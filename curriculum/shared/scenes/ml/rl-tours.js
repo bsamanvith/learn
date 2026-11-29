@@ -490,4 +490,91 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Exploration · a combination lock, dithering against deep exploration ----------
+  // The chapter's lock: states 0..N-1, one hidden "right" action per state moves on (cost 0.01/N), the
+  // other ends the episode with reward 0; moving on from the last state opens the lock (reward 1).
+  // Tabular Q-learning (γ = 0.99, step size 0.5) with ε-greedy (ε = 0.1, Q = 0), optimism (Q starts at 1,
+  // plus a count bonus 0.1/√n) and an ensemble of 10 Q-tables with N(0, 1) random priors and bootstrap
+  // masks, one sampled per episode. All three run on the same lock for up to 1,000 episodes.
+  L.register("deep-lock", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { N: 12, agent: root.dataset.agent || "optimism", tween: null };
+    const show = knobs(root, S, 0);
+    const AG = ["eps", "optimism", "ensemble"], NAME = { eps: "ε-greedy", optimism: "optimism", ensemble: "random-prior ensemble" }, M = 1000;
+    let seed = 1, key = "", runs, t = 1, acc = 0;
+    function run(N, agent) {
+      const r = rng(seed * 7919 + 13), good = Array.from({ length: N }, () => r() < 0.5 ? 0 : 1);
+      const H = agent === "ensemble" ? 10 : 1, Q = [], P = [];
+      for (let h = 0; h < H; h++) { Q.push([]); P.push([]); for (let s = 0; s <= N; s++) { const q0 = agent === "optimism" && s < N ? 1 : 0; Q[h].push([q0, q0]); P[h].push(agent === "ensemble" && s < N ? [L.gauss(r), L.gauss(r)] : [0, 0]); } }
+      const n = Array.from({ length: N }, () => [0, 0]), depth = [0], visits = [new Array(N).fill(0)];
+      let opened = null;
+      for (let ep = 1; ep <= M; ep++) {
+        const h = Math.floor(r() * H); let s = 0, d = 0;
+        const vis = visits[ep - 1].slice();
+        while (true) {
+          vis[s]++;
+          const q = [Q[h][s][0] + P[h][s][0], Q[h][s][1] + P[h][s][1]];
+          let a = q[0] > q[1] ? 0 : q[1] > q[0] ? 1 : (r() < 0.5 ? 0 : 1);
+          if (agent === "eps" && r() < 0.1) a = r() < 0.5 ? 0 : 1;
+          n[s][a]++;
+          let s2, rew, done = false;
+          if (a === good[s]) { s2 = s + 1; d = s2; if (s2 === N) { opened = ep; break; } rew = -0.01 / N; }
+          else { s2 = N; rew = 0; done = true; }
+          const rb = rew + (agent === "optimism" ? 0.1 / Math.sqrt(n[s][a]) : 0);
+          for (let k = 0; k < H; k++) {
+            if (H > 1 && r() < 0.5) continue;
+            const nxt = done ? 0 : Math.max(Q[k][s2][0] + P[k][s2][0], Q[k][s2][1] + P[k][s2][1]);
+            Q[k][s][a] += 0.5 * (rb + 0.99 * nxt - P[k][s][a] - Q[k][s][a]);
+          }
+          if (done) break; s = s2;
+        }
+        depth.push(d); visits.push(vis);
+        if (opened) break;
+      }
+      return { depth, visits, opened };
+    }
+    wire(root, S, { reset: () => { seed++; key = ""; } }, () => {});
+    function draw() {
+      const N = Math.round(S.N), k2 = `${N}|${seed}`;
+      if (k2 !== key) { key = k2; runs = {}; AG.forEach(g => { runs[g] = run(N, g); }); t = 1; acc = 0; }
+      const R = runs[S.agent], last = R.depth.length - 1, te = Math.min(t, last);
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2 }), k = P.k, a = P.a, cols = { eps: C.muted, optimism: C.accent, ensemble: C.data };
+      label(k, `${NAME[S.agent]}: episode ${te}${R.opened && te === last ? " · the lock opens" : ""}`, a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const perRow = P.narrow ? Math.min(N + 1, 10) : Math.min(N + 1, 13), rows = Math.ceil((N + 1) / perRow);
+      const bw = Math.min(40, (a.w - 16) / perRow), gy = a.y + 40, rh = Math.min(64, (a.h - 90) / rows);
+      const vis = R.visits[te], vmax = Math.max(1, ...R.visits[last]), dep = R.depth[te];
+      for (let s = 0; s <= N; s++) {
+        const x = a.x + 8 + (s % perRow) * bw, y = gy + Math.floor(s / perRow) * rh, sz = bw - 6;
+        if (s === N) {
+          const open = R.opened && te === last;
+          k.fillStyle = open ? alpha(C.good, 0.5) : alpha(C.line, 0.3); k.strokeStyle = open ? C.good : C.muted; k.lineWidth = 1.5;
+          k.beginPath(); k.rect(x, y, sz, sz); k.fill(); k.stroke();
+          label(k, "+1", x + sz / 2, y + sz / 2, { align: "center", base: "middle", size: 11, color: C.ink });
+          continue;
+        }
+        const v = vis[s], f = v ? Math.log(1 + v) / Math.log(1 + vmax) : 0;
+        k.fillStyle = v ? alpha(cols[S.agent] === C.muted ? C.data : cols[S.agent], 0.12 + 0.7 * f) : "transparent";
+        k.strokeStyle = s <= dep ? C.ink : alpha(C.muted, 0.6); k.lineWidth = s <= dep ? 2 : 1;
+        k.beginPath(); k.rect(x, y, sz, sz); k.fill(); k.stroke();
+        if (sz > 18) label(k, String(s), x + sz / 2, y + sz / 2, { align: "center", base: "middle", size: 10, color: C.ink });
+      }
+      const ly = gy + rows * rh + 6;
+      label(k, "shading: visits so far (log scale) · dark outline: this episode's path", a.x + 4, ly, { size: 10.5 });
+      label(k, `deepest state reached so far: ${Math.max(...R.depth.slice(0, te + 1))} of ${N}`, a.x + 4, ly + 18, { size: 11, color: C.ink });
+      const B = boxIn(P.b, 0, Math.log10(M), 0, N, 40, 26, 22, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0, Math.round(N / 2), N], fx: v => String(10 ** v), fy: v => fmt(v, 0), xl: "episodes (log scale) →", grid: true });
+      label(k, "deepest state reached so far", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const ends = [];
+      AG.forEach(g => {
+        const D = runs[g].depth, upto = Math.min(t, D.length - 1), pts = []; let best = 0;
+        for (let e = 1; e <= upto; e++) { best = Math.max(best, D[e]); if (runs[g].opened === e) best = N; pts.push([Math.log10(e), best]); pts.push([Math.log10(e + 1), best]); }
+        if (pts.length) { path(k, B, pts, cols[g], g === S.agent ? 2.8 : 1.6); ends.push([B.Y(best) - 7, g, B.X(pts[pts.length - 1][0])]); }
+      });
+      ends.sort((p, q) => p[0] - q[0]); for (let j = 1; j < ends.length; j++) ends[j][0] = Math.max(ends[j][0], ends[j - 1][0] + 13);
+      ends.forEach(([y, g, x]) => label(k, NAME[g].split(" ")[0], Math.min(x + 4, B.X(3) - 50), y, { size: 11, color: cols[g], base: "middle" }));
+      const res = AG.map(g => `${NAME[g]} ${runs[g].opened ? `opens it at episode <b>${runs[g].opened}</b>` : "<b>has not opened it</b> in 1,000 episodes"}`).join(" · ");
+      out.innerHTML = `N = ${N} · ${res}`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.03))); } } stepTween(S, dt, show); draw(); } };
+  });
 })();

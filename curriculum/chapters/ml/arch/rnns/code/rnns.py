@@ -91,9 +91,32 @@ for T in [5, 20, 50]:
     a_lstm = train(LSTM(32, np.random.default_rng(2)), T)
     print(f"T = {T:2d}: test accuracy  RNN {a_rnn:.3f}   LSTM {a_lstm:.3f}")
 
+# 3. Contraction: with ||W|| = 0.9, two runs from different starts, fed the same inputs, merge.
+r = np.random.default_rng(3); W = 0.9 * np.linalg.qr(r.standard_normal((32, 32)))[0]
+U = r.standard_normal((32, 1)); xs = r.standard_normal((50, 1))
+h, g = r.standard_normal(32), r.standard_normal(32); d0 = np.linalg.norm(h - g)
+for t in range(1, 51):
+    h, g = np.tanh(W @ h + U @ xs[t - 1]), np.tanh(W @ g + U @ xs[t - 1])
+    if t in (1, 10, 50):
+        print(f"t = {t:3d}: ||h_t - h'_t|| / ||h_0 - h'_0|| = {np.linalg.norm(h - g) / d0:.1e}   bound 0.9^t = {0.9 ** t:.1e}")
+
+# 4. The spectral radius, not the largest singular value, decides the long run (linear RNN, h_t = W h_{t-1}).
+W = np.array([[0.9, 5.0], [0.0, 0.9]])
+print("rho(W) =", max(abs(np.linalg.eigvals(W))), " sigma_max(W) =", round(np.linalg.norm(W, 2), 2))
+for n in (1, 10, 50, 200):
+    print(f"n = {n:3d}: ||W^n|| = {np.linalg.norm(np.linalg.matrix_power(W, n), 2):.2e}")
+
 # W = 0.5 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 5.0e-01  3.1e-04  2.5e-19
 # W = 1.0 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 1.0e+00  1.9e-01  4.6e-06
 # W = 2.0 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 2.0e+00  2.5e+01  3.6e+03
 # T =  5: test accuracy  RNN 1.000   LSTM 1.000
 # T = 20: test accuracy  RNN 0.983   LSTM 0.999
 # T = 50: test accuracy  RNN 0.504   LSTM 0.896
+# t =   1: ||h_t - h'_t|| / ||h_0 - h'_0|| = 4.8e-01   bound 0.9^t = 9.0e-01
+# t =  10: ||h_t - h'_t|| / ||h_0 - h'_0|| = 7.5e-03   bound 0.9^t = 3.5e-01
+# t =  50: ||h_t - h'_t|| / ||h_0 - h'_0|| = 1.7e-11   bound 0.9^t = 5.2e-03
+# rho(W) = 0.9  sigma_max(W) = 5.16
+# n =   1: ||W^n|| = 5.16e+00
+# n =  10: ||W^n|| = 1.94e+01
+# n =  50: ||W^n|| = 1.43e+00
+# n = 200: ||W^n|| = 7.84e-07

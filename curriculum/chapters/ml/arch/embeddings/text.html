@@ -1,8 +1,8 @@
 <header class="lesson-head">
-  <div class="eyebrow">Lesson 18 · Stage 5: deep architectures</div>
+  <div class="eyebrow">Machine learning · Natural language processing</div>
   <h1>Word embeddings</h1>
-  <p class="lede">A network can't do arithmetic on the word "queen". It needs a vector. Word embeddings assign each word a point in a space of a few hundred dimensions, learned so that words used in similar contexts land close together. The result has surprising structure: the offset from "man" to "woman" is roughly the offset from "king" to "queen". This lesson builds embeddings from co-occurrence counts and from word2vec's skip-gram objective, proves that the two are secretly the same thing, and explains where the analogy structure comes from.</p>
-  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/classical/softmax-regression/">lesson 06</a>, <a href="/math/linalg/eigen-svd-pca/">M1 linear algebra</a>, <a href="/math/information/entropy-and-kl/">M4 information theory</a></span><span><b>Math pulled in:</b> one-hot vectors, co-occurrence matrices, pointwise mutual information, low-rank factorisation, negative sampling as logistic regression</span></div>
+  <p class="lede">A network can't do arithmetic on the word "queen". It needs a vector. Word embeddings assign each word a point in a space of a few hundred dimensions, learned so that words used in similar contexts land close together. The result has surprising structure: the offset from "man" to "woman" is roughly the offset from "king" to "queen". This chapter builds embeddings from co-occurrence counts and from word2vec's skip-gram objective, proves that the two are secretly the same thing, explains where the analogy structure comes from, and proves that exact analogies in the co-occurrence statistics survive the compression into a few dimensions.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/softmax-regression">softmax regression</Ref>, <Ref to="math/linalg/eigen-svd-pca">eigenvectors, the SVD and PCA</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>, <Ref to="ml/nlp/n-gram-language-models">n-gram language models</Ref></span><span><b>Math pulled in:</b> one-hot vectors, co-occurrence matrices, pointwise mutual information, low-rank factorisation, negative sampling as logistic regression</span></div>
 </header>
 
 <article class="lesson">
@@ -16,16 +16,16 @@
     <h2>Counting: PMI and the SVD</h2>
     <p>Slide a window over a corpus and count $\#(w, c)$, the number of times context word $c$ appears within the window around word $w$. Raw counts are dominated by frequent words ("the" co-occurs with everything), so compare each count with what independence would predict. The <b>pointwise mutual information</b> is</p>
     <div class="eq">$$\operatorname{PMI}(w, c) = \log\frac{P(w, c)}{P(w)P(c)} = \log\frac{\#(w, c)\cdot|D|}{\#(w)\,\#(c)},$$</div>
-    <p>where $|D|$ is the number of (word, context) pairs. It is positive when $w$ and $c$ co-occur more than chance, negative when less, and its average over pairs is the mutual information of M4. The $V\times V$ PMI matrix (with negative or undefined entries clipped to 0, "positive PMI") is a good representation already, but it is huge and noisy. Its truncated SVD (M1), $M\approx U_d\Sigma_dV_d^\top$, keeps the $d$ strongest directions; the rows of $U_d\Sigma_d^{1/2}$ are word embeddings. This is latent semantic analysis, the classical method.</p>
+    <p>where $|D|$ is the number of (word, context) pairs. It is positive when $w$ and $c$ co-occur more than chance, negative when less, and its average over pairs is the mutual information (<Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>). The $V\times V$ PMI matrix (with negative or undefined entries clipped to 0, "positive PMI") is a good representation already, but it is huge and noisy. Its truncated SVD (<Ref to="math/linalg/eigen-svd-pca">the SVD</Ref>), $M\approx U_d\Sigma_dV_d^\top$, keeps the $d$ strongest directions; the rows of $U_d\Sigma_d^{1/2}$ are word embeddings. This is latent semantic analysis, the classical method.</p>
   </section>
 
   <section id="word2vec">
     <h2>Predicting: word2vec's skip-gram</h2>
-    <p>Mikolov et al. (2013) turned the problem into prediction. Give every word two vectors: $\mathbf{w}$ when it is the centre word and $\mathbf{c}$ when it is a context word. The <b>skip-gram</b> model predicts each context word from the centre word with a softmax (lesson 06):</p>
+    <p>Mikolov et al. (2013) turned the problem into prediction. Give every word two vectors: $\mathbf{w}$ when it is the centre word and $\mathbf{c}$ when it is a context word. The <b>skip-gram</b> model predicts each context word from the centre word with a softmax (<Ref to="ml/classical/softmax-regression">softmax regression</Ref>):</p>
     <div class="eq">$$P(c\mid w) = \frac{\exp(\mathbf{c}^\top\mathbf{w})}{\sum_{c'=1}^{V}\exp(\mathbf{c}'^\top\mathbf{w})} .$$</div>
     <p>The denominator sums over the whole vocabulary, which costs $O(Vd)$ per training pair: far too slow for $V = 10^6$. <b>Negative sampling</b> replaces the $V$-way classification by a binary one: is this (word, context) pair real, or a fake made by pairing $w$ with a random word? For each real pair, draw $k$ "negative" words $c_1,\dots,c_k$ from a noise distribution $P_n$ and maximise</p>
     <div class="eq">$$\ell(w, c) = \log\sigma(\mathbf{c}^\top\mathbf{w}) + \sum_{j=1}^k\log\sigma(-\mathbf{c}_j^\top\mathbf{w}) .$$</div>
-    <p>This is lesson 03's logistic regression, with score $\mathbf{c}^\top\mathbf{w}$, label 1 for the real pair and 0 for the fakes, so the gradients are "label minus prediction" again: $\partial\ell/\partial\mathbf{w} = (1 - \sigma(\mathbf{c}^\top\mathbf{w}))\mathbf{c} - \sum_j\sigma(\mathbf{c}_j^\top\mathbf{w})\mathbf{c}_j$. Each step costs $O(kd)$ instead of $O(Vd)$. Mikolov et al. found $P_n(c)\propto\#(c)^{3/4}$ works best: it flattens the unigram distribution, so rare words are drawn as negatives more often than their frequency alone would give.</p>
+    <p>This is <a href="/ml/classical/logistic-regression/">logistic regression</a>, with score $\mathbf{c}^\top\mathbf{w}$, label 1 for the real pair and 0 for the fakes, so the gradients are "label minus prediction" again: $\partial\ell/\partial\mathbf{w} = (1 - \sigma(\mathbf{c}^\top\mathbf{w}))\mathbf{c} - \sum_j\sigma(\mathbf{c}_j^\top\mathbf{w})\mathbf{c}_j$. Each step costs $O(kd)$ instead of $O(Vd)$. Mikolov et al. found $P_n(c)\propto\#(c)^{3/4}$ works best: it flattens the unigram distribution, so rare words are drawn as negatives more often than their frequency alone would give.</p>
   </section>
 
   <section id="pmi">
@@ -47,20 +47,45 @@
     <p>Embeddings famously solve analogies by vector arithmetic: the word closest (by cosine similarity) to $\mathbf{v}_{\text{king}} - \mathbf{v}_{\text{man}} + \mathbf{v}_{\text{woman}}$ is "queen". Why would linear structure appear? Suppose, as in the code's toy language, the contexts of a word depend on a few independent attributes (gender, status, age), each affecting different context words. Then $P(c\mid w)$ factorises over attributes, and the PMI of $w$ with a context word $c$ is a sum of one term per attribute value of $w$. A matrix whose rows are sums of attribute vectors has embeddings of the same form, $\mathbf{w}\approx\mathbf{a}_{\text{gender}} + \mathbf{a}_{\text{status}} + \mathbf{a}_{\text{age}}$, and then</p>
     <div class="eq">$$\mathbf{w}_{\text{king}} - \mathbf{w}_{\text{man}} = \mathbf{a}_{\text{royal}} - \mathbf{a}_{\text{common}} = \mathbf{w}_{\text{queen}} - \mathbf{w}_{\text{woman}} .$$</div>
     <p>Real language is far messier, but Arora et al. (2016) and Allen &amp; Hospedales (2019) make versions of this argument precise: analogies hold to the extent that the relevant PMI differences are shared across word pairs.</p>
-    <figure class="plate wide">
-      <div class="stage"><!-- figure: embeddings --></div>
+    <figure class="plate wide" data-scene="analogy-geometry">
+      <div class="stage">
+        <canvas aria-label="The eight person words of the toy language in an oblique 3-D view of their top three SVD coordinates, with an analogy drawn as two parallel arrows and a circle at the predicted point."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="q" role="group" aria-label="Analogy"><button type="button" data-v="0">man : king :: woman : ?</button><button type="button" data-v="1">boy : girl :: prince : ?</button><button type="button" data-v="2">queen : princess :: man : ?</button><button type="button" data-v="3">girl : woman :: prince : ?</button></div>
+            <label for="ag-n">sentences 10^ <input id="ag-n" type="range" data-k="logn" min="1.5" max="4" step="0.1"><output data-out="logn"></output></label>
+            <label for="ag-t">view <input id="ag-t" type="range" data-k="turn" min="-1.5" max="1.5" step="0.02"><output data-out="turn"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
     </figure>
-    <p class="muted">From the code. Left: an oblique view of the eight person words along three directions, each the difference of group averages: royal minus common (mostly horizontal), female minus male (mostly vertical) and child minus adult (diagonal). The "royal" offsets (man → king, woman → queen, and so on) are nearly parallel, and so are the gender offsets, which is what makes the analogies work. The eight vectors live almost entirely in a 3-dimensional subspace of the 16: three principal components explain 99.7% of their variance, one per hidden attribute. Right: every frequent (word, context) pair's score $\mathbf{c}^\top\mathbf{w}$ against $\operatorname{PMI}(w, c) - \log k$; the dashed line is the theorem's prediction. The PMI values fall in a few bands because the toy language has only a few kinds of (word, context) relationship.</p>
+    <p class="muted"><b>Try it.</b> The embeddings here are the top three SVD directions of the PPMI matrix between the eight person words and the context words, computed live from the chapter's toy language. Every analogy is a parallelogram: the arrow from $a$ to $b$ moved to start at $c$ lands on the answer. Shrink the corpus to a few dozen sentences and the counts get noisy, the parallelograms skew, and some analogies fail. The rigour section explains why, with exact counts, they can't fail.</p>
   </section>
 
   <section id="limits">
     <h2>Limits, and what came next</h2>
     <ul>
-      <li><b>One vector per word.</b> "Bank" gets one point, averaged over riverbanks and money banks. Contextual embeddings, where a word's vector depends on the sentence around it, solved this; they are the hidden states of transformers (lessons 20 and 26).</li>
+      <li><b>One vector per word.</b> "Bank" gets one point, averaged over riverbanks and money banks. Contextual embeddings, where a word's vector depends on the sentence around it, solved this; they are the hidden states of transformers (<a href="/ml/arch/transformer/">the transformer</a>, <a href="/ml/nlp/pretrained-encoders/">pretrained encoders</a>).</li>
       <li><b>Bias.</b> Embeddings learn whatever regularities the corpus has, including social stereotypes: Bolukbasi et al. (2016) found "man : programmer :: woman : homemaker" in embeddings trained on news text. The same mechanism that gives analogies gives these.</li>
-      <li><b>Subwords.</b> A word never seen in training gets no vector. fastText represents a word as the sum of its character $n$-gram vectors; modern language models split rare words into subword tokens (lesson 26).</li>
+      <li><b>Subwords.</b> A word never seen in training gets no vector. fastText represents a word as the sum of its character $n$-gram vectors; modern language models split rare words into subword tokens (<a href="/ml/nlp/text-processing/">text processing</a>).</li>
     </ul>
     <p>The embedding layer itself survives unchanged as the first layer of every language model: a $V\times d$ lookup table trained with everything else. Its gradient is sparse, nonzero only for the rows of tokens in the batch, which the code exploits with <code>np.add.at</code>.</p>
+  </section>
+
+  <section id="linear-relations">
+    <h2>Rigour: exact analogies survive the compression</h2>
+    <p>The analogy argument above has two steps: the co-occurrence statistics of the four words satisfy a linear relation, and the embedding keeps it. The second step is where one might worry, since a truncated SVD throws most of the matrix away. It doesn't matter.</p>
+    <p>Let $M\in\mathbb R^{V\times C}$ be the (PPMI or shifted PMI) matrix, with row $\mathbf m_w^\top$ for word $w$. Say a set of words satisfies a <b>linear relation</b> with coefficients $a_w$ if $\sum_wa_w\mathbf m_w = \mathbf 0$; an exact analogy $a : b :: c : d$ is the relation $\mathbf m_b - \mathbf m_a - \mathbf m_d + \mathbf m_c = \mathbf 0$.</p>
+    <div class="result">
+      <div class="label">Theorem (linear relations are preserved)</div>
+      <p>(a) Let $M = U\Sigma V^\top$ be an SVD and, for any $d$ with $\sigma_d &gt; 0$, let the embedding of $w$ be row $w$ of $U_d\Sigma_d^{1/2}$. Every linear relation among the rows of $M$ holds exactly among the embeddings, for every $d$.</p>
+      <p>(b) More generally, if $M = WC^\top$ with $W\in\mathbb R^{V\times d}$ and $C\in\mathbb R^{C\times d}$ of full column rank $d$, every linear relation among the rows of $M$ holds among the rows of $W$.</p>
+    </div>
+    <p><b>Proof.</b> (a) Since $MV = U\Sigma$, keeping the first $d$ columns gives $MV_d = U_d\Sigma_d$, so $U_d\Sigma_d^{1/2} = MV_d\Sigma_d^{-1/2}$. Row $w$ of the embedding is therefore $\mathbf m_w^\top V_d\Sigma_d^{-1/2}$: the same linear map applied to every row of $M$. A linear map sends $\sum_wa_w\mathbf m_w = \mathbf 0$ to $\sum_wa_w(\text{embedding of } w) = \mathbf 0$.</p>
+    <p>(b) Let $\mathbf u = \sum_wa_w\mathbf w_w\in\mathbb R^d$. Then $C\mathbf u = \sum_wa_wC\mathbf w_w = \sum_wa_w\mathbf m_w = \mathbf 0$, because row $w$ of $WC^\top$ is $(C\mathbf w_w)^\top$. A matrix of full column rank has trivial null space, so $\mathbf u = \mathbf 0$. $\blacksquare$</p>
+    <p><b>Where exact relations come from.</b> Suppose the context distribution of a word is a product of one factor per attribute, $P(c\mid w)\propto\prod_ag_a(\text{value}_a(w), c)$, which holds in the toy language because each context word there responds to a single attribute. Then $\operatorname{PMI}(w, c) = \sum_a\log g_a(\text{value}_a(w), c) - \log Z_w - \log P(c)$. For king, man, queen, woman, which differ in status between the pairs and in gender within them, every term cancels in $\mathbf m_{\text{king}} - \mathbf m_{\text{man}} - \mathbf m_{\text{queen}} + \mathbf m_{\text{woman}}$ except the normalisers $\log Z_w$, which add the same constant to every entry of a row. Centring each row, or a factorisation with a per-word bias as in GloVe, removes that constant, so the relation is exact, and by the theorem so is the analogy in the embedding.</p>
+    <p>Three caveats keep this honest. PPMI's clipping at 0 is not linear, so relations among PMI rows survive only where no entry is clipped. Skip-gram reaches $\operatorname{PMI} - \log k$ only at its optimum and with enough dimensions, and SGD with a finite corpus adds noise, which is why the code's scores correlate 0.6 with the theory rather than 1. And real language has attributes that interact, so its relations are approximate. The theorem says the compression is not where analogies break: they break when the statistics themselves don't factorise.</p>
   </section>
 
   <section id="code">
@@ -160,12 +185,14 @@ print(f"{right} of {len(tests)} analogies right")
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>A full-softmax skip-gram model has $V = 100{,}000$ and $d = 300$. How many multiply-adds does the softmax normalisation cost per training pair, and how many does negative sampling with $k = 5$ cost?</li>
-      <li>Show that $\frac{d}{dx}\log\sigma(x) = \sigma(-x)$, and derive $\partial\ell/\partial\mathbf{c}$ and $\partial\ell/\partial\mathbf{c}_j$ for the negative-sampling objective.</li>
-      <li>In the PMI theorem, what happens to the optimal score of a pair that never co-occurs? What does this say about why PPMI clips negative values, and why low-rank factorisation helps?</li>
-      <li>The noise distribution is $P_n(c)\propto\#(c)^{3/4}$. For two words with counts 1,000 and 1, compare their probability of being drawn under $\#(c)^1$ and under $\#(c)^{3/4}$.</li>
-      <li>Cosine similarity ignores vector length. Why might the length of a word vector correlate with the word's frequency, and why is it sensible to ignore it for similarity?</li>
-      <li>An embedding layer is a linear layer applied to a one-hot vector. Write the gradient of the loss with respect to $E$ for a batch of tokens, and explain why only a few rows change at each step.</li>
+      <li><span class="tag warm-up">warm-up</span> A full-softmax skip-gram model has $V = 100{,}000$ and $d = 300$. How many multiply-adds does the softmax normalisation cost per training pair, and how many does negative sampling with $k = 5$ cost?</li>
+      <li><span class="tag core">core</span> Show that $\frac{d}{dx}\log\sigma(x) = \sigma(-x)$, and derive $\partial\ell/\partial\mathbf{c}$ and $\partial\ell/\partial\mathbf{c}_j$ for the negative-sampling objective.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In the PMI theorem, what happens to the optimal score of a pair that never co-occurs? What does this say about why PPMI clips negative values, and why low-rank factorisation helps?</li>
+      <li><span class="tag warm-up">warm-up</span> The noise distribution is $P_n(c)\propto\#(c)^{3/4}$. For two words with counts 1,000 and 1, compare their probability of being drawn under $\#(c)^1$ and under $\#(c)^{3/4}$.</li>
+      <li><span class="tag core">core</span> Cosine similarity ignores vector length. Why might the length of a word vector correlate with the word's frequency, and why is it sensible to ignore it for similarity?</li>
+      <li><span class="tag core">core</span> An embedding layer is a linear layer applied to a one-hot vector. Write the gradient of the loss with respect to $E$ for a batch of tokens, and explain why only a few rows change at each step.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Analogies under the SVD.</b> Let $M$ have rows satisfying $\mathbf m_b - \mathbf m_a = \mathbf m_d - \mathbf m_c$. Show that the nearest neighbour of $\mathbf e_b - \mathbf e_a + \mathbf e_c$ (embeddings from part (a) of the theorem) is $d$ whenever $d$'s embedding is distinct from all others. Now suppose the relation holds only up to a perturbation $\boldsymbol\varepsilon$ in $M$'s rows. Bound the error in the embedding by $\lVert\boldsymbol\varepsilon\rVert/\sqrt{\sigma_d}$, and explain why small $\sigma_d$ makes analogies fragile.</li>
+      <li><span class="tag code">code</span> Replace skip-gram in the code by the SVD of the PPMI matrix ($d = 16$, embeddings $U_d\Sigma_d^{1/2}$). Do the six analogies still come out right? Repeat with only 500 sentences, for both methods.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -176,8 +203,19 @@ print(f"{right} of {len(tests)} analogies right")
         <p><b>4.</b> With power 1 their probabilities are in the ratio $1000:1$; with $3/4$, $1000^{0.75} = 178$, so $178:1$. Rare words are drawn about 5.6 times more often relative to the frequent one.</p>
         <p><b>5.</b> Frequent words get many gradient updates in many directions; rare words few. In practice length tends to grow with how consistently a word appears in specific contexts, which is partly a frequency effect. Similarity of meaning is about the direction (which contexts), not how strongly; cosine compares only directions.</p>
         <p><b>6.</b> With $\mathbf{v}_t = E^\top\mathbf{e}_t$, $\partial L/\partial E = \sum_t\mathbf{e}_t\,\bar{\mathbf{v}}_t^\top$: the gradient of row $w$ is the sum of $\bar{\mathbf{v}}_t$ over the positions where token $w$ occurs, and every other row gets zero. Frameworks store it sparsely.</p>
+        <p><b>7.</b> By the theorem, $\mathbf e_b - \mathbf e_a + \mathbf e_c = \mathbf e_d$ exactly, so its nearest neighbour (by distance, or by cosine if the embeddings are distinct in direction) is $d$ itself. With a perturbation, the embedding map $\mathbf m\mapsto V_d^\top\mathbf m$ scaled by $\Sigma_d^{-1/2}$ has operator norm $\sigma_d^{-1/2}$, so the relation's error in the embedding is at most $\lVert\boldsymbol\varepsilon\rVert/\sqrt{\sigma_d}$. Keeping directions with small singular values amplifies noise; truncating at a well-separated $d$ keeps analogies stable, which is one reason a low dimension helps.</p>
+        <p><b>8.</b> With 20,000 sentences the SVD of PPMI gets all six analogies, like skip-gram. With 500 sentences both degrade; the SVD is usually more robust on this tiny corpus because it uses the counts exactly rather than sampling them.</p>
       </div>
     </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nlp/n-gram-language-models">N-gram language models</Ref> count the same co-occurrences, but with separate parameters for every word; embeddings let similar words share them. <Ref to="ml/classical/softmax-regression">Softmax regression</Ref> is skip-gram's output layer.</li>
+      <li>← <Ref to="math/linalg/eigen-svd-pca">The SVD</Ref> gives the count-based embedding and the theorem; <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref> gives PMI its meaning.</li>
+      <li>→ <a href="/ml/arch/rnns/">Recurrent networks</a> and <a href="/ml/arch/transformer/">transformers</a> start with an embedding layer and learn contextual vectors on top; <a href="/ml/nlp/text-classification/">text classification</a> can average embeddings instead of counting words (fastText).</li>
+    </ul>
   </section>
 
   <section id="reading">

@@ -1,8 +1,8 @@
 <header class="lesson-head">
-  <div class="eyebrow">Lesson 17 · Stage 5: deep architectures</div>
+  <div class="eyebrow">Machine learning · Architectures</div>
   <h1>Recurrent networks</h1>
-  <p class="lede">Text, speech and time series arrive as sequences of any length. A recurrent network reads them one step at a time, carrying a hidden state that summarises everything so far, and it uses the same weights at every step. Unrolled through time it is a very deep network with shared weights, and it inherits deep networks' problem in an extreme form: gradients that vanish or explode over long spans. This lesson derives backpropagation through time, shows exactly why gradients vanish, and builds the LSTM, whose additive memory cell fixes it.</p>
-  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/nn/backpropagation/">lesson 13</a>, <a href="/ml/nn/training-deep-networks/">lesson 14</a>, <a href="/ml/arch/resnets/">lesson 16</a></span><span><b>Math pulled in:</b> recurrences, unrolled computational graphs, products of Jacobians, singular values and operator norms, gating</span></div>
+  <p class="lede">Text, speech and time series arrive as sequences of any length. A recurrent network reads them one step at a time, carrying a hidden state that summarises everything so far, and it uses the same weights at every step. Unrolled through time it is a very deep network with shared weights, and it inherits deep networks' problem in an extreme form: gradients that vanish or explode over long spans. This chapter derives backpropagation through time, shows exactly why gradients vanish, builds the LSTM, whose additive memory cell fixes it, and proves that a contracting recurrence forgets its past exponentially fast, which turns out to be the same fact as the vanishing gradient.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref>; for the rigour section, <Ref to="math/linalg/conditioning-and-norms">matrix norms</Ref> and <Ref to="math/linalg/eigenvectors">eigenvectors</Ref></span><span><b>Math pulled in:</b> recurrences, unrolled computational graphs, products of Jacobians, singular values and operator norms, gating</span></div>
 </header>
 
 <article class="lesson">
@@ -10,15 +10,15 @@
     <h2>The idea</h2>
     <p>Feed the elements $\mathbf{x}_1, \dots, \mathbf{x}_T$ of a sequence in one at a time. Keep a state $\mathbf{h}_t\in\mathbb{R}^H$, and update it with the same function at every step:</p>
     <div class="eq">$$\mathbf{h}_t = \tanh\big(W\mathbf{h}_{t-1} + U\mathbf{x}_t + \mathbf{b}\big), \qquad \mathbf{h}_0 = \mathbf{0} .$$</div>
-    <p>The state is the network's memory: $\mathbf{h}_t$ depends on the whole prefix $\mathbf{x}_1,\dots,\mathbf{x}_t$, through a fixed number of parameters $H^2 + HD + H$ however long the sequence. Outputs are read from the states, depending on the task: one output from $\mathbf{h}_T$ (classify a sentence), an output at every step (tag each word, predict the next character), or a second recurrent network that generates an output sequence from $\mathbf{h}_T$ (translation, "sequence to sequence"). This is the Elman network (1990); the same idea with weight sharing in time that convolutions use in space.</p>
-    <p><b>Unrolling.</b> Writing out the recurrence for $T$ steps gives an ordinary feed-forward graph with $T$ layers that all share $W$, $U$ and $\mathbf{b}$. Everything from lesson 13 applies to it.</p>
+    <p>The state is the network's memory: $\mathbf{h}_t$ depends on the whole prefix $\mathbf{x}_1,\dots,\mathbf{x}_t$, through a fixed number of parameters $H^2 + HD + H$ however long the sequence. Outputs are read from the states, depending on the task: one output from $\mathbf{h}_T$ (classify a sentence), an output at every step (tag each word, predict the next character), or a second recurrent network that generates an output sequence from $\mathbf{h}_T$ (translation, "sequence to sequence"). This is the Elman network (1990); the same idea of weight sharing that <a href="/ml/arch/cnns/">convolutions</a> use in space, applied in time. Its input $\mathbf{x}_t$ is usually a <a href="/ml/arch/embeddings/">word embedding</a> or an audio frame.</p>
+    <p><b>Unrolling.</b> Writing out the recurrence for $T$ steps gives an ordinary feed-forward graph with $T$ layers that all share $W$, $U$ and $\mathbf{b}$. Everything in <Ref to="ml/nn/backpropagation">backpropagation</Ref> applies to it.</p>
   </section>
 
   <section id="bptt">
     <h2>Backpropagation through time</h2>
     <p>Let $\mathbf{z}_t = W\mathbf{h}_{t-1} + U\mathbf{x}_t + \mathbf{b}$ and let the loss $L$ depend on the states (through outputs at some or all steps). Running the chain rule backwards through the unrolled graph, the gradient reaching $\mathbf{h}_t$ has two sources: the output at step $t$ and the next state $\mathbf{h}_{t+1}$:</p>
     <div class="eq">$$\bar{\mathbf{h}}_t = \frac{\partial L_t}{\partial\mathbf{h}_t} + W^\top\bar{\mathbf{z}}_{t+1}, \qquad \bar{\mathbf{z}}_t = \bar{\mathbf{h}}_t\odot(1 - \mathbf{h}_t^2) .$$</div>
-    <p>Since $W$ is used at every step, its gradient is the sum of the contributions from each step (lesson 13's sum over uses):</p>
+    <p>Since $W$ is used at every step, its gradient is the sum of the contributions from each step (backpropagation's rule for a parameter used several times):</p>
     <div class="eq">$$\bar W = \sum_{t=1}^T\bar{\mathbf{z}}_t\mathbf{h}_{t-1}^\top, \qquad \bar U = \sum_t\bar{\mathbf{z}}_t\mathbf{x}_t^\top, \qquad \bar{\mathbf{b}} = \sum_t\bar{\mathbf{z}}_t .$$</div>
     <p>This is <b>backpropagation through time</b> (BPTT). It needs all $T$ states in memory. For long streams, <b>truncated BPTT</b> runs the forward pass continuously but backpropagates only through the last $k$ steps: cheaper, but the network can then learn dependencies only up to about $k$ steps long.</p>
   </section>
@@ -27,17 +27,13 @@
     <h2>Why gradients vanish or explode</h2>
     <p>How much does the loss at step $T$ care about the state at step $t$? By the chain rule through the intermediate states,</p>
     <div class="eq">$$\frac{\partial\mathbf{h}_T}{\partial\mathbf{h}_t} = \prod_{s=t+1}^{T}D_sW, \qquad D_s = \operatorname{diag}(1 - \mathbf{h}_s^2) .$$</div>
-    <p>The operator norm of a product is at most the product of norms (M1), and the entries of $D_s$ lie in $(0, 1]$, so</p>
+    <p>The operator norm of a product is at most the product of norms (<Ref to="math/linalg/conditioning-and-norms">matrix norms</Ref>), and the entries of $D_s$ lie in $(0, 1]$, so</p>
     <div class="result">
       <div class="label">The vanishing-gradient bound (Bengio et al., 1994; Pascanu et al., 2013)</div>
       <div class="eq">$$\left\lVert\frac{\partial\mathbf{h}_T}{\partial\mathbf{h}_t}\right\rVert\le\big(\sigma_{\max}(W)\big)^{T-t} .$$</div>
       <p>If the largest singular value of $W$ is below 1, the influence of step $t$ on step $T$ decays exponentially in $T - t$. If it is above 1, the product <i>can</i> grow exponentially (it must, along some direction, when the tanh is not saturated and the spectral radius exceeds 1).</p>
     </div>
-    <p>The code measures this on an untrained network with $W = a\times$(an orthogonal matrix), so every singular value of $W$ equals $a$. With $a = 0.5$ the Jacobian norm after 50 steps is $10^{-19}$; even with $a = 1$ it is $5\times10^{-6}$, because the tanh derivative is below 1 whenever the state is nonzero; with $a = 2$ it grows to $4\times10^3$. Neither extreme is usable. When gradients vanish, the parameters get almost no signal about long-range dependencies, so the network learns only short ones. When they explode, a single step can wreck the weights; <b>gradient clipping</b> (lesson 14) fixes that symptom, which is why every RNN is trained with it. Vanishing needs a change of architecture.</p>
-    <figure class="plate wide">
-      <div class="stage"><!-- figure: rnn-gradients --></div>
-    </figure>
-    <p class="muted">Left: the norm of $\partial\mathbf{h}_t/\partial\mathbf{h}_0$ for an untrained tanh RNN with $W$ equal to 0.5, 1 and 2 times an orthogonal matrix, on a log scale. Right: test accuracy on the code's task (output the first of $T$ noisy bits) after the same training. The plain RNN falls to chance at $T = 50$; the LSTM still gets about 90% right.</p>
+    <p>The code measures this on an untrained network with $W = a\times$(an orthogonal matrix), so every singular value of $W$ equals $a$. With $a = 0.5$ the Jacobian norm after 50 steps is $10^{-19}$; even with $a = 1$ it is $5\times10^{-6}$, because the tanh derivative is below 1 whenever the state is nonzero; with $a = 2$ it grows to $4\times10^3$. Neither extreme is usable. When gradients vanish, the parameters get almost no signal about long-range dependencies, so the network learns only short ones. When they explode, a single step can wreck the weights; <b>gradient clipping</b> (<Ref to="ml/nn/training-deep-networks">training deep networks</Ref>) fixes that symptom, which is why every RNN is trained with it. Vanishing needs a change of architecture.</p>
     <figure class="plate wide" data-scene="bptt">
       <div class="stage">
         <canvas aria-label="Gradient size against number of steps back for a tanh RNN and for an LSTM cell path"></canvas>
@@ -57,22 +53,47 @@
     <h2>The LSTM: an additive memory</h2>
     <p>The <b>long short-term memory</b> (Hochreiter &amp; Schmidhuber, 1997, with the forget gate of Gers et al., 2000) adds a second state, the <b>cell</b> $\mathbf{c}_t$, which is updated by addition rather than by passing through a squashing matrix product. Three gates, each a sigmoid of $[\mathbf{h}_{t-1}, \mathbf{x}_t]$ with values in $(0, 1)$, decide what to forget, what to write and what to show:</p>
     <div class="eq">$$\begin{aligned}\mathbf{f}_t &amp;= \sigma(W_f[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_f) &amp;&amp;\text{forget gate}\\ \mathbf{i}_t &amp;= \sigma(W_i[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_i) &amp;&amp;\text{input gate}\\ \mathbf{o}_t &amp;= \sigma(W_o[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_o) &amp;&amp;\text{output gate}\\ \mathbf{g}_t &amp;= \tanh(W_g[\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_g) &amp;&amp;\text{candidate}\\ \mathbf{c}_t &amp;= \mathbf{f}_t\odot\mathbf{c}_{t-1} + \mathbf{i}_t\odot\mathbf{g}_t, \qquad \mathbf{h}_t = \mathbf{o}_t\odot\tanh(\mathbf{c}_t) .\end{aligned}$$</div>
-    <p>Look at the cell's own path: $\partial\mathbf{c}_t/\partial\mathbf{c}_{t-1}$ along it is $\operatorname{diag}(\mathbf{f}_t)$, with no weight matrix and no tanh derivative. If the forget gate is near 1, the gradient flows back through many steps almost unchanged, a "constant error carousel". The network can learn to hold the gate open to keep information and close it to erase. It is the same trick as the residual connection of lesson 16, $\mathbf{x}_{\ell+1} = \mathbf{x}_\ell + F(\mathbf{x}_\ell)$, applied in time instead of depth, with a learned, input-dependent gate on the identity path. Initialising the forget-gate bias to 1, so that the cell remembers by default, is a simple trick that helps a lot (Jozefowicz et al., 2015); the code does it.</p>
+    <p>Look at the cell's own path: $\partial\mathbf{c}_t/\partial\mathbf{c}_{t-1}$ along it is $\operatorname{diag}(\mathbf{f}_t)$, with no weight matrix and no tanh derivative. If the forget gate is near 1, the gradient flows back through many steps almost unchanged, a "constant error carousel". The network can learn to hold the gate open to keep information and close it to erase. It is the same trick as the residual connection of <Ref to="ml/arch/resnets">residual networks</Ref>, $\mathbf{x}_{\ell+1} = \mathbf{x}_\ell + F(\mathbf{x}_\ell)$, applied in time instead of depth, with a learned, input-dependent gate on the identity path. Initialising the forget-gate bias to 1, so that the cell remembers by default, is a simple trick that helps a lot (Jozefowicz et al., 2015); the code does it. On long spans the value matters: a gate at $\sigma(1) = 0.73$ keeps $0.73^{50} \approx 10^{-7}$ of the cell gradient over 50 steps, one at $\sigma(3) = 0.95$ keeps 8%. The playground lets you compare them.</p>
     <p>The <b>GRU</b> (Cho et al., 2014) merges cell and state and uses two gates: $\mathbf{h}_t = (1 - \mathbf{u}_t)\odot\mathbf{h}_{t-1} + \mathbf{u}_t\odot\tilde{\mathbf{h}}_t$, with an update gate $\mathbf{u}_t$ and a candidate $\tilde{\mathbf{h}}_t$ computed with a reset gate. It has three weight blocks instead of four and usually performs similarly.</p>
     <div class="detour">
       <div class="label">Math detour · gates are soft switches</div>
-      <p>A gate multiplies a signal elementwise by a number in $(0, 1)$ computed from the data. Because the sigmoid is smooth, "how open" a gate is can be learned by gradient descent, unlike a hard if-statement. Gating, multiplying one learned signal by another, reappears everywhere: in attention weights (lesson 19), in the GLU and SwiGLU layers of modern transformers, and in mixture-of-experts routing (lesson 29).</p>
+      <p>A gate multiplies a signal elementwise by a number in $(0, 1)$ computed from the data. Because the sigmoid is smooth, "how open" a gate is can be learned by gradient descent, unlike a hard if-statement. Gating, multiplying one learned signal by another, reappears everywhere: in <a href="/ml/arch/attention/">attention</a> weights, in the GLU and SwiGLU layers of modern <a href="/ml/arch/transformer/">transformers</a>, and in <a href="/ml/arch/mixture-of-experts/">mixture-of-experts</a> routing.</p>
     </div>
   </section>
 
   <section id="limits">
     <h2>What recurrence can't fix</h2>
-    <p>LSTMs made machine translation, speech recognition and handwriting recognition work in the 2010s. Two limits remain. Computation is <b>sequential</b>: step $t$ needs step $t-1$, so a sequence of length $T$ takes $T$ dependent steps and can't use a GPU's parallelism across time. And a sequence-to-sequence model squeezes the whole input into one <b>fixed-size</b> vector $\mathbf{h}_T$ before decoding. Attention (lesson 19) removed the bottleneck by letting the decoder look back at every input state, and the Transformer (lesson 20) then removed the recurrence altogether.</p>
+    <p>LSTMs made machine translation, speech recognition and handwriting recognition work in the 2010s. Two limits remain. Computation is <b>sequential</b>: step $t$ needs step $t-1$, so a sequence of length $T$ takes $T$ dependent steps and can't use a GPU's parallelism across time. And a sequence-to-sequence model squeezes the whole input into one <b>fixed-size</b> vector $\mathbf{h}_T$ before decoding. <a href="/ml/arch/attention/">Attention</a> removed the bottleneck by letting the decoder look back at every input state, and the <a href="/ml/arch/transformer/">transformer</a> then removed the recurrence altogether. Recurrence has since come back in a different form: <a href="/ml/arch/state-space-models/">state-space models</a> use a <i>linear</i> recurrence, which can be computed in parallel over time with a scan, and keep it stable by controlling its eigenvalues, exactly the quantity the next section shows governs long-range memory.</p>
+  </section>
+
+  <section id="contraction">
+    <h2>Rigour: forgetting and vanishing are the same fact</h2>
+    <p>The bound above says gradients from far back are small when $\sigma_{\max}(W) &lt; 1$. Here is what it means for the network's <i>state</i>, why the eigenvalues of $W$ rather than its singular values decide the long run, and why a plain RNN can't have both a robust memory and a usable gradient.</p>
+    <p>Take the recurrence $\mathbf h_t = \phi(W\mathbf h_{t-1} + U\mathbf x_t + \mathbf b)$ with $\phi$ applied elementwise and $|\phi'| \le \gamma$ everywhere ($\gamma = 1$ for tanh, $\tfrac14$ for the sigmoid). Write $\lVert\cdot\rVert$ for the Euclidean norm of vectors and the induced operator norm $\sigma_{\max}$ of matrices.</p>
+    <div class="result">
+      <div class="label">Theorem (contraction)</div>
+      <p>(a) For any inputs and $t \le T$, $\;\lVert\partial\mathbf h_T/\partial\mathbf h_t\rVert \le (\gamma\lVert W\rVert)^{T-t}$.</p>
+      <p>(b) Run the network twice, from initial states $\mathbf h_0$ and $\mathbf h_0'$, on the <i>same</i> inputs. Then $\lVert\mathbf h_T - \mathbf h_T'\rVert \le (\gamma\lVert W\rVert)^T\,\lVert\mathbf h_0 - \mathbf h_0'\rVert$.</p>
+      <p>So if $\gamma\lVert W\rVert &lt; 1$, the state forgets where it started exponentially fast: after enough steps it is, to any accuracy, a function of the recent inputs only. This is the <b>echo state property</b> (Jaeger, 2001).</p>
+    </div>
+    <p><b>Proof.</b> (a) One step has Jacobian $\partial\mathbf h_s/\partial\mathbf h_{s-1} = D_sW$ with $D_s = \operatorname{diag}\big(\phi'(\mathbf z_s)\big)$, whose norm is its largest diagonal entry, at most $\gamma$. So $\lVert D_sW\rVert \le \gamma\lVert W\rVert$, and the chain rule and submultiplicativity give the product bound. (b) Fix the inputs and view $\mathbf h_T$ as a function $F$ of $\mathbf h_0$. Along the segment $\mathbf h_0' + \tau(\mathbf h_0 - \mathbf h_0')$, $\tau \in [0, 1]$,</p>
+    <div class="eq">$$\mathbf h_T - \mathbf h_T' = \int_0^1 \frac{\partial F}{\partial\mathbf h_0}\big(\mathbf h_0' + \tau(\mathbf h_0 - \mathbf h_0')\big)\,(\mathbf h_0 - \mathbf h_0')\,d\tau ,$$</div>
+    <p>and by (a) the Jacobian inside has norm at most $(\gamma\lVert W\rVert)^T$ at every point of the segment. $\square$</p>
+    <p>Part (b) is part (a) integrated, which is the point: the gradient that would carry information about step $t$ to the loss at step $T$ is small exactly when the state at step $T$ no longer depends on step $t$. The same argument with $\mathbf x_1$ in place of $\mathbf h_0$ shows that changing the first input moves $\mathbf h_T$ by at most $(\gamma\lVert W\rVert)^{T-1}\gamma\lVert U\rVert$ times the change. A contracting RNN cannot remember the first bit of the code's task, and no training signal will tell it to, because the condition is on $W$ alone. Taking the contrapositive of (a) gives the <b>necessary condition for exploding gradients</b> of Pascanu et al. (2013): the gradient can grow only if $\sigma_{\max}(W) &gt; 1/\gamma$.</p>
+    <p>The condition is sufficient for forgetting, not necessary. The derivative factors $D_s$ also shrink things when the inputs drive the tanh into saturation, so networks with $\lVert W\rVert$ somewhat above 1 often forget too (exercise 8).</p>
+    <div class="result">
+      <div class="label">Proposition (the spectral radius decides the long run)</div>
+      <p>For a linear recurrence $\mathbf h_t = W\mathbf h_{t-1} + U\mathbf x_t$, $\partial\mathbf h_T/\partial\mathbf h_t = W^{T-t}$, and $\lVert W^n\rVert^{1/n} \to \rho(W)$, the largest $|\lambda|$ over eigenvalues of $W$. If $W = V\Lambda V^{-1}$ is diagonalisable,</p>
+      <div class="eq">$$\rho(W)^n \;\le\; \lVert W^n\rVert \;\le\; \kappa(V)\,\rho(W)^n, \qquad \kappa(V) = \lVert V\rVert\,\lVert V^{-1}\rVert .$$</div>
+    </div>
+    <p><b>Proof</b> (diagonalisable case; the general limit is Gelfand's formula). If $W\mathbf v = \lambda\mathbf v$ with $|\lambda| = \rho$ and $\lVert\mathbf v\rVert = 1$, then $\lVert W^n\mathbf v\rVert = \rho^n$, so $\lVert W^n\rVert \ge \rho^n$ (for complex $\lambda$, the same holds for the complex extension of $W$, which has the same norm). And $W^n = V\Lambda^nV^{-1}$ gives $\lVert W^n\rVert \le \lVert V\rVert\,\lVert\Lambda^n\rVert\,\lVert V^{-1}\rVert = \kappa(V)\rho^n$. Taking $n$-th roots, both bounds tend to $\rho$. $\square$</p>
+    <p>So over long spans the gradient of a linear RNN vanishes when $\rho(W) &lt; 1$ and explodes when $\rho(W) &gt; 1$, whatever $\sigma_{\max}(W)$ is. The two numbers can be far apart when $W$ is not normal. The code's example $W = \left(\begin{smallmatrix}0.9 &amp; 5\\ 0 &amp; 0.9\end{smallmatrix}\right)$ has $\rho = 0.9$ but $\sigma_{\max} = 5.16$: $\lVert W^n\rVert$ first <i>grows</i> to 19 at $n = 10$ and only then decays (exercise 7). Initialising $W$ orthogonal, where $\rho = \sigma_{\max} = 1$, avoids such transients, and it is why the code uses an orthogonal $W$.</p>
+    <p><b>The dilemma</b> (Bengio, Simard &amp; Frasconi, 1994). To store a bit reliably, the state must sit near an attractor that pulls it back when noisy inputs push it: in that region, small perturbations must shrink, which means $\lVert D_sW\rVert \le \lambda &lt; 1$ there. By part (a), the gradient through those same steps shrinks like $\lambda^{T-t}$. Robust storage and a long-range learning signal pull in opposite directions in a plain RNN. The LSTM escapes because its cell path has Jacobian $\operatorname{diag}(\mathbf f_t)$: with the forget gate near 1 that path is <i>neutral</i>, neither contracting nor expanding, and the network decides from the input when to make it contract.</p>
   </section>
 
   <section id="code">
     <h2>Code from scratch</h2>
-    <p>Part 1 measures $\lVert\partial\mathbf{h}_t/\partial\mathbf{h}_0\rVert$ in an untrained RNN by multiplying the Jacobians step by step. Part 2 trains a tanh RNN and an LSTM, both with 32 hidden units, BPTT, gradient clipping and Adam, on a pure memory task: read $T$ noisy $\pm1$ bits and output the first one. Everything after the first bit is a distraction to be ignored. Both backward passes were checked against finite differences to $10^{-9}$.</p>
+    <p>Part 1 measures $\lVert\partial\mathbf{h}_t/\partial\mathbf{h}_0\rVert$ in an untrained RNN by multiplying the Jacobians step by step. Part 2 trains a tanh RNN and an LSTM, both with 32 hidden units, BPTT, gradient clipping and Adam, on a pure memory task: read $T$ noisy $\pm1$ bits and output the first one. Everything after the first bit is a distraction to be ignored. Both backward passes were checked against finite differences to $10^{-9}$. Part 3 checks the contraction theorem, and part 4 shows a matrix whose powers grow before they decay.</p>
 <pre><code>import numpy as np
 
 rng = np.random.default_rng(0)
@@ -166,24 +187,49 @@ for T in [5, 20, 50]:
     a_lstm = train(LSTM(32, np.random.default_rng(2)), T)
     print(f"T = {T:2d}: test accuracy  RNN {a_rnn:.3f}   LSTM {a_lstm:.3f}")
 
+# 3. Contraction: with ||W|| = 0.9, two runs from different starts, fed the same inputs, merge.
+r = np.random.default_rng(3); W = 0.9 * np.linalg.qr(r.standard_normal((32, 32)))[0]
+U = r.standard_normal((32, 1)); xs = r.standard_normal((50, 1))
+h, g = r.standard_normal(32), r.standard_normal(32); d0 = np.linalg.norm(h - g)
+for t in range(1, 51):
+    h, g = np.tanh(W @ h + U @ xs[t - 1]), np.tanh(W @ g + U @ xs[t - 1])
+    if t in (1, 10, 50):
+        print(f"t = {t:3d}: ||h_t - h'_t|| / ||h_0 - h'_0|| = {np.linalg.norm(h - g) / d0:.1e}   bound 0.9^t = {0.9 ** t:.1e}")
+
+# 4. The spectral radius, not the largest singular value, decides the long run (linear RNN, h_t = W h_{t-1}).
+W = np.array([[0.9, 5.0], [0.0, 0.9]])
+print("rho(W) =", max(abs(np.linalg.eigvals(W))), " sigma_max(W) =", round(np.linalg.norm(W, 2), 2))
+for n in (1, 10, 50, 200):
+    print(f"n = {n:3d}: ||W^n|| = {np.linalg.norm(np.linalg.matrix_power(W, n), 2):.2e}")
+
 # W = 0.5 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 5.0e-01  3.1e-04  2.5e-19
 # W = 1.0 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 1.0e+00  1.9e-01  4.6e-06
 # W = 2.0 x orthogonal: ||dh_t/dh_0|| at t = 1, 10, 50: 2.0e+00  2.5e+01  3.6e+03
 # T =  5: test accuracy  RNN 1.000   LSTM 1.000
 # T = 20: test accuracy  RNN 0.983   LSTM 0.999
-# T = 50: test accuracy  RNN 0.504   LSTM 0.896</code></pre>
-    <p class="muted">At $T = 5$ both networks are perfect, and at $T = 20$ the RNN still manages 98%. At $T = 50$ it is at chance: the gradient connecting the output to the first input is about $10^{-6}$ of its size at one step, so nothing tells the weights to preserve that bit. The LSTM, with the same training budget, reaches 90%; its cell can carry the bit with a forget gate near 1. More training steps raise its accuracy further.</p>
+# T = 50: test accuracy  RNN 0.504   LSTM 0.896
+# t =   1: ||h_t - h'_t|| / ||h_0 - h'_0|| = 4.8e-01   bound 0.9^t = 9.0e-01
+# t =  10: ||h_t - h'_t|| / ||h_0 - h'_0|| = 7.5e-03   bound 0.9^t = 3.5e-01
+# t =  50: ||h_t - h'_t|| / ||h_0 - h'_0|| = 1.7e-11   bound 0.9^t = 5.2e-03
+# rho(W) = 0.9  sigma_max(W) = 5.16
+# n =   1: ||W^n|| = 5.16e+00
+# n =  10: ||W^n|| = 1.94e+01
+# n =  50: ||W^n|| = 1.43e+00
+# n = 200: ||W^n|| = 7.84e-07</code></pre>
+    <p class="muted">At $T = 5$ both networks are perfect, and at $T = 20$ the RNN still manages 98%. At $T = 50$ it is at chance: the gradient connecting the output to the first input is about $10^{-6}$ of its size at one step, so nothing tells the weights to preserve that bit. The LSTM, with the same training budget, reaches 90%; its cell can carry the bit with a forget gate near 1. More training steps raise its accuracy further. In part 3 the two runs merge far faster than the bound $0.9^t$ requires, because the tanh derivatives add their own contraction. Part 4 is the proposition in action: norm 5 after one step, 19 after ten, then geometric decay at the rate $\rho = 0.9$.</p>
   </section>
 
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>How many parameters does an LSTM layer with input size $D$ and hidden size $H$ have? Compare with a vanilla RNN and a GRU for $D = H = 512$.</li>
-      <li>Show that a vanilla RNN with ReLU instead of tanh and $W = 1.1I$ has states that grow exponentially for a constant positive input. What happens to the gradients?</li>
-      <li>Training on sequences of length 1,000 with batch 32 and $H = 512$ in 32-bit floats: how much memory do the stored hidden states take for full BPTT? What does truncation to 100 steps change?</li>
-      <li>Ignoring the dependence of the gates on $\mathbf{h}_{t-1}$, show that $\partial\mathbf{c}_T/\partial\mathbf{c}_t = \operatorname{diag}\big(\prod_{s=t+1}^T\mathbf{f}_s\big)$. If every forget gate is 0.98, how much of the gradient survives 50 steps? 200 steps?</li>
-      <li>Write the GRU update with $\mathbf{u}_t\in(0, 1)$ as $\mathbf{h}_t = \mathbf{h}_{t-1} + \mathbf{u}_t\odot(\tilde{\mathbf{h}}_t - \mathbf{h}_{t-1})$. In what sense is it a residual update? What value of $\mathbf{u}_t$ copies the state unchanged?</li>
-      <li>A character-level language model reads text one character at a time and predicts the next. During training the true previous character is fed in at each step ("teacher forcing"); at generation time the model's own sample is fed in. Why might this mismatch cause problems?</li>
+      <li><span class="tag warm-up">warm-up</span> How many parameters does an LSTM layer with input size $D$ and hidden size $H$ have? Compare with a vanilla RNN and a GRU for $D = H = 512$.</li>
+      <li><span class="tag core">core</span> Show that a vanilla RNN with ReLU instead of tanh and $W = 1.1I$ has states that grow exponentially for a constant positive input. What happens to the gradients?</li>
+      <li><span class="tag warm-up">warm-up</span> Training on sequences of length 1,000 with batch 32 and $H = 512$ in 32-bit floats: how much memory do the stored hidden states take for full BPTT? What does truncation to 100 steps change?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Ignoring the dependence of the gates on $\mathbf{h}_{t-1}$, show that $\partial\mathbf{c}_T/\partial\mathbf{c}_t = \operatorname{diag}\big(\prod_{s=t+1}^T\mathbf{f}_s\big)$. If every forget gate is 0.98, how much of the gradient survives 50 steps? 200 steps?</li>
+      <li><span class="tag core">core</span> Write the GRU update with $\mathbf{u}_t\in(0, 1)$ as $\mathbf{h}_t = \mathbf{h}_{t-1} + \mathbf{u}_t\odot(\tilde{\mathbf{h}}_t - \mathbf{h}_{t-1})$. In what sense is it a residual update? What value of $\mathbf{u}_t$ copies the state unchanged?</li>
+      <li><span class="tag core">core</span> A character-level language model reads text one character at a time and predicts the next. During training the true previous character is fed in at each step ("teacher forcing"); at generation time the model's own sample is fed in. Why might this mismatch cause problems?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Transient growth.</b> Let $W = \left(\begin{smallmatrix}\lambda &amp; c\\ 0 &amp; \lambda\end{smallmatrix}\right)$ with $0 &lt; \lambda &lt; 1$ and $c &gt; 0$. Show that $W^n = \left(\begin{smallmatrix}\lambda^n &amp; nc\lambda^{n-1}\\ 0 &amp; \lambda^n\end{smallmatrix}\right)$, find the $n$ that maximises the off-diagonal entry, and check the code's $\lVert W^{10}\rVert = 19.4$ for $\lambda = 0.9$, $c = 5$. Why does the diagonalisable bound of the proposition not apply?</li>
+      <li><span class="tag code">code</span> Rerun part 3 of the code with $W$ equal to 1.5 and 3 times an orthogonal matrix, where the theorem no longer applies. Do the two runs still merge? Explain what the theorem's bound leaves out.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -194,8 +240,19 @@ for T in [5, 20, 50]:
         <p><b>4.</b> With the gates treated as constants, $\mathbf{c}_s = \mathbf{f}_s\odot\mathbf{c}_{s-1} + (\text{terms without }\mathbf{c}_{s-1})$, so each step's Jacobian is $\operatorname{diag}(\mathbf{f}_s)$ and they multiply. $0.98^{50} = 0.36$ and $0.98^{200} = 0.018$: decay is still exponential, but with a rate the network controls and can set very close to 1, rather than a rate fixed by $\sigma_{\max}(W)$ and the tanh slopes.</p>
         <p><b>5.</b> The new state is the old one plus a gated correction, like $\mathbf{x} + F(\mathbf{x})$ with the step size per unit set by $\mathbf{u}_t$. With $\mathbf{u}_t = \mathbf{0}$ the state is copied exactly, and its Jacobian along that path is the identity.</p>
         <p><b>6.</b> During training the model never sees its own mistakes as input. At generation time an early mistake produces a context unlike anything in training, which can cause more mistakes, and errors compound ("exposure bias"). Remedies include scheduled sampling (gradually feeding in model samples during training) and, in large language models, simply very large and diverse training data.</p>
+        <p><b>7.</b> By induction: $W = \lambda I + N$ with $N = \left(\begin{smallmatrix}0 &amp; c\\ 0 &amp; 0\end{smallmatrix}\right)$, $N^2 = 0$, and $\lambda I$ commutes with $N$, so the binomial theorem gives $W^n = \lambda^nI + n\lambda^{n-1}N$. The function $n\lambda^{n-1}$ has derivative proportional to $1 + n\ln\lambda$, so it peaks at $n \approx -1/\ln\lambda$, about 9.5 for $\lambda = 0.9$; at $n = 10$, $nc\lambda^{n-1} = 50\cdot0.9^9 = 19.37$, and the diagonal entries $0.35$ barely change the norm. $W$ has the single eigenvalue $\lambda$ with a one-dimensional eigenspace, so it is not diagonalisable (a Jordan block): the polynomial factor $n$ is what $\kappa(V)$ can't capture, and for near-defective matrices $\kappa(V)$ is huge. The limit $\lVert W^n\rVert^{1/n} \to \lambda$ still holds, since $n^{1/n} \to 1$.</p>
+        <p><b>8.</b> With $1.5\times$ orthogonal the ratio falls to about $10^{-3}$ by $t = 50$: still merging, though more slowly. With $3\times$ it stays near 0.5: the runs never meet. The theorem bounds $\lVert D_sW\rVert$ by $\gamma\lVert W\rVert$, the worst case $\phi' = 1$. The inputs (here with $\lVert U\mathbf x\rVert$ of order 5) push many units into saturation, where $\tanh' \ll 1$, so the actual one-step Jacobians are contracting on average even at $1.5$. At $3$ the recurrent drive dominates and the network has several attractors, or chaotic dynamics, so where it ends up depends on where it started.</p>
       </div>
     </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nn/backpropagation">Backpropagation</Ref> run on the unrolled graph is BPTT; <Ref to="ml/nn/training-deep-networks">training deep networks</Ref> has the same vanishing and exploding signals, in depth instead of time, and the clipping that tames one of them.</li>
+      <li>← <Ref to="ml/arch/resnets">Residual networks</Ref> fix depth with an identity path; the LSTM's cell is that identity path in time, with a learned gate on it. <Ref to="math/linalg/eigenvectors">Eigenvalues</Ref> and <Ref to="math/linalg/conditioning-and-norms">operator norms</Ref> are the whole of the rigour section.</li>
+      <li>→ <a href="/ml/nlp/seq2seq-and-translation/">Sequence-to-sequence translation</a> chains two of these networks; <a href="/ml/arch/attention/">attention</a> and the <a href="/ml/arch/transformer/">transformer</a> replaced the recurrence; <a href="/ml/arch/state-space-models/">state-space models</a> brought back a linear one whose eigenvalues are kept just inside the unit circle.</li>
+    </ul>
   </section>
 
   <section id="reading">
@@ -203,6 +260,7 @@ for T in [5, 20, 50]:
     <ul class="refs">
       <li><b>Hochreiter &amp; Schmidhuber, "Long short-term memory"</b> (Neural Computation, 1997), and <b>Gers, Schmidhuber &amp; Cummins, "Learning to forget"</b> (2000).</li>
       <li><b>Bengio, Simard &amp; Frasconi, "Learning long-term dependencies with gradient descent is difficult"</b> (1994), and <b>Pascanu, Mikolov &amp; Bengio, "On the difficulty of training recurrent neural networks"</b> (ICML 2013).</li>
+      <li><b>Herbert Jaeger, "The 'echo state' approach to analysing and training recurrent neural networks"</b> (2001). The echo state property, and networks whose recurrent weights are never trained.</li>
       <li><b>Christopher Olah, "Understanding LSTM networks"</b> (blog post, 2015). The clearest diagrams of the gates.</li>
       <li><b>Andrej Karpathy, "The unreasonable effectiveness of recurrent neural networks"</b> (blog post, 2015). Character-level models generating text and code.</li>
       <li><b>Cho et al., "Learning phrase representations using RNN encoder–decoder for statistical machine translation"</b> (2014), and <b>Sutskever, Vinyals &amp; Le, "Sequence to sequence learning with neural networks"</b> (NeurIPS 2014).</li>

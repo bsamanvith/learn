@@ -1,0 +1,68 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>String algorithms: search, compare, match</h1>
+  <p class="lede">Every search box, spell checker, genome browser and log filter runs a string algorithm. This tour covers the four ideas behind most of them: never re-reading the text (KMP), fingerprinting windows with a rolling hash (Rabin–Karp), measuring difference by dynamic programming (edit distance and alignment), and matching regular expressions by running every possibility at once.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/dynamic-programming">dynamic programming</Ref>, <Ref to="computing/data-structures/hash-tables">hash tables</Ref>, <Ref to="computing/theory/automata-and-regular-languages">automata</Ref> · <b>See also:</b> <a href="/computing/data-structures/strings-and-tries/">strings and tries</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="exact-matching" class="slide">
+    <h2>Finding a pattern</h2>
+    <p class="say">Find every occurrence of a pattern $P$ of length $m$ in a text $T$ of length $n$. The naive method tries each shift and compares left to right: up to $(n - m + 1)m$ comparisons. On $T = \texttt{A}^{10000}$ and $P = \texttt{A}^{99}\texttt{B}$ that is 990,100.</p>
+    <p class="q" data-step>After matching $\texttt{ABABA}$ and failing on the next character, what do we already know about the text?</p>
+    <p class="say" data-step>We know the last five characters exactly. Shifting by one is pointless ($\texttt{BABA}$ doesn't start with $\texttt A$), but shifting by two lines up $\texttt{ABA}$ with what we just read. The useful shifts depend only on the pattern, so they can be computed in advance.</p>
+  </section>
+
+  <section id="tour-kmp" class="slide">
+    <h2>Knuth–Morris–Pratt: borders</h2>
+    <p class="say">A <b>border</b> of a string is a proper prefix that is also a suffix. The <b>failure function</b> $\pi[q]$ is the length of the longest border of $P[1..q]$. For $P = \texttt{ABABCABAB}$ it is $0, 0, 1, 2, 0, 1, 2, 3, 4$.</p>
+    <p class="say" data-step>On a mismatch after $q$ matched characters, KMP keeps the text position and continues as if $\pi[q]$ characters had matched. The text pointer never moves back, and each comparison either advances it or shrinks $q$, so there are at most $2n$ comparisons in total.</p>
+    <figure class="plate" data-scene="cs-kmp" data-mode="kmp" data-set="example">
+      <div class="stage">
+        <canvas aria-label="A text in a row of cells with the pattern aligned beneath at the current shift. Green cells matched, red is the current mismatch; the failure table is shown under the pattern and found occurrences are underlined."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Algorithm"><button type="button" data-v="naive">Naive</button><button type="button" data-v="kmp">KMP</button></div>
+            <div class="seg" data-opt="set" role="group" aria-label="Example"><button type="button" data-v="example">Example</button><button type="button" data-v="worst">Worst case</button><button type="button" data-v="dna">DNA</button></div>
+            <button type="button" data-act="play" class="primary">Play</button>
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="finish">Finish</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Counts: 29 against 23 comparisons on the example, 102 against 38 on the worst case, 45 against 29 on the DNA text with three matches.</p>
+  </section>
+
+  <section id="rolling-hashes" class="slide">
+    <h2>Rabin–Karp: compare fingerprints</h2>
+    <p class="say">Treat a window of $m$ characters as a number in base $b$ and reduce it modulo a prime $p$:</p>
+    <p class="eq">$$h(t_s \dots t_{s+m-1}) = \Bigl(\sum_{i=0}^{m-1} t_{s+i}\, b^{m-1-i}\Bigr) \bmod p.$$</p>
+    <p class="say" data-step>Sliding the window drops the leading term and appends a new one: $h_{s+1} = \bigl((h_s - t_s b^{m-1})\,b + t_{s+m}\bigr) \bmod p$, $O(1)$ per shift. Only windows whose hash equals the pattern's are checked character by character.</p>
+    <p class="say" data-step>With $b$ random, two different windows collide with probability at most $m/p$. In the sim, 100,000 random DNA letters give 968 false alarms with $p = 101$, 10 with $p = 10\,007$, and none with $p = 2^{61} - 1$. Rolling hashes also find many patterns at once, repeated substrings, and 2-D patterns.</p>
+  </section>
+
+  <section id="edit-distance-and-alignment" class="slide">
+    <h2>How different are two strings?</h2>
+    <p class="say">The <b>edit distance</b> is the fewest insertions, deletions and substitutions turning one string into the other. With $D[i][j]$ the distance between prefixes,</p>
+    <p class="eq">$$D[i][j] = \min\bigl(D[i-1][j] + 1,\; D[i][j-1] + 1,\; D[i-1][j-1] + [a_i \ne b_j]\bigr).$$</p>
+    <p class="say" data-step>Biology scores <b>alignments</b> instead: $+1$ for a match, $-1$ for a mismatch, $-2$ for a gap, maximised over the whole strings (Needleman–Wunsch) or over the best pair of substrings (Smith–Waterman, which clamps scores at 0). All are $O(nm)$, and conditionally on SETH nothing is much faster.</p>
+  </section>
+
+  <section id="regular-expressions" class="slide">
+    <h2>Regular expressions without blow-up</h2>
+    <p class="say">Most regex libraries <b>backtrack</b>: try one way to match, undo and try another on failure. The pattern $(\texttt{a?})^{20}\texttt{a}^{20}$ against $\texttt{a}^{20}$ takes the sim's backtracker 12.6 million calls.</p>
+    <p class="say" data-step>Thompson (1968) compiles the expression into an NFA with $O(m)$ states and keeps the <em>set</em> of states the NFA could be in, updating it once per text character: $O(nm)$ always. The same match costs 441 state visits.</p>
+    <p class="say" data-step>Backreferences, as in $\texttt{(a+)}\backslash\texttt{1}$, go beyond regular languages, and matching with them is NP-hard; that is the price some engines pay for supporting them.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is the failure function of $\texttt{AAAAB}$?</summary><div><p>$0, 1, 2, 3, 0$.</p></div></details>
+    <details><summary>2. Why does Rabin–Karp still check characters when hashes match?</summary><div><p>Different windows can share a hash; the check makes it Las Vegas, always correct, with expected $O(n + m)$ time.</p></div></details>
+    <details><summary>3. What is the edit distance from $\texttt{INTENTION}$ to $\texttt{EXECUTION}$?</summary><div><p>5: delete I, substitute N→E and T→X, keep E, insert C, substitute N→U, and keep TION.</p></div></details>
+    <details><summary>4. Why can a backtracking regex matcher be exponential while Thompson's is not?</summary><div><p>Backtracking explores each way of matching separately, and there can be exponentially many; the NFA simulation merges them into one set of at most $O(m)$ states per text position.</p></div></details>
+  </section>
+</article>

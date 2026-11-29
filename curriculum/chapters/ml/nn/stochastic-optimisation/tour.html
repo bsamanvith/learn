@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>SGD, momentum and Adam in nine slides</h1>
+  <p class="lede">Every large model is trained on gradients computed from a tiny random batch. That gradient is right <b>on average</b> and noisy each time. This tour measures the noise, derives the floor it puts under the loss, shows how momentum and Adam fix two different problems, and proves when SGD converges.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/gradient-descent">gradient descent</Ref>, <Ref to="ml/classical/regularisation">weight decay as ridge</Ref> · <b>Next:</b> <a href="/ml/nn/mlp/">the multilayer perceptron</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-minibatch" class="slide">
+    <h2>A gradient from 32 examples instead of a billion</h2>
+    <p class="say">The training loss is a mean, $L(\mathbf w) = \frac1n\sum_i\ell_i(\mathbf w)$, so its gradient is a mean of $n$ per-example gradients. Pick $B$ indices at random and average only those: $\mathbf g_\mathcal B = \frac1B\sum_{i\in\mathcal B}\nabla\ell_i$.</p>
+    <div class="eq" data-step>$$\mathbb E[\mathbf g_\mathcal B] = \nabla L(\mathbf w), \qquad \operatorname{Cov}(\mathbf g_\mathcal B) = \frac{\Sigma(\mathbf w)}{B} ,$$</div>
+    <p class="say" data-step>where $\Sigma$ is the covariance of one example's gradient. The estimate is <b>unbiased</b>, and its spread falls like $1/\sqrt B$.</p>
+    <p class="q" data-step>Going from $B = 32$ to $B = 128$ costs four times the compute per step. What does it buy?</p>
+    <p class="say" data-step>Half the noise. That diminishing return is why moderate batches are so efficient: a step on 32 examples is nearly as good as a step on 128, at a quarter of the price.</p>
+  </section>
+
+  <section id="tour-floor" class="slide">
+    <h2>Noise puts a floor under the loss</h2>
+    <p class="say">Near the minimum, one direction with curvature $h$ evolves as $e_{t+1} = (1 - \eta h)e_t - \eta\xi_t$, with fresh noise of variance $s/B$ each step. Variances add, and the spread settles where $V = (1-\eta h)^2V + \eta^2 s/B$:</p>
+    <div class="result" data-step><span class="label">Stationary spread of SGD</span>$$V = \frac{\eta\,s}{B\,h\,(2 - \eta h)} .$$</div>
+    <p class="say" data-step>The iterate never stops at $\mathbf w^*$; it jitters around it forever, and that jitter costs $\frac12hV$ in loss. Halve $\eta$ or double $B$ and the floor halves.</p>
+  </section>
+
+  <section id="tour-walkers" class="slide">
+    <h2>Watch 400 runs of SGD settle</h2>
+    <p class="say">Each orange bar counts walkers: 400 independent SGD runs on the same one-dimensional quadratic ($h = 1$, $s = 1$), all started at $e = 3$. The teal curve is the Gaussian with the predicted variance $V$.</p>
+    <figure class="plate" data-scene="sgd-floor">
+      <div class="stage">
+        <canvas aria-label="Left: histogram of 400 SGD walkers' errors with the predicted stationary Gaussian. Right: the mean squared error over time on a log scale, with the predicted floor dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sf-eta">step size η <input id="sf-eta" type="range" data-k="eta" min="0.02" max="1.9" step="0.02"><output data-out="eta"></output></label>
+            <label for="sf-b">log₂ batch <input id="sf-b" type="range" data-k="lb" min="0" max="8" step="1"><output data-out="B"></output></label>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Set $\eta = 0.5$, then raise the batch from 1 to 4. By what factor does the floor fall? Now push $\eta$ towards 1.9. What happens to the floor, and why?</p>
+    <p class="say" data-step>A factor of 4: the floor is proportional to $1/B$. Near $\eta h = 2$ the factor $2 - \eta h$ goes to zero and the floor explodes; at $\eta h = 2$ plain gradient descent itself stops converging.</p>
+  </section>
+
+  <section id="tour-scaling" class="slide">
+    <h2>Only η / B matters: the linear scaling rule</h2>
+    <p class="say">For small $\eta h$ the floor is $\approx \eta s/(2Bh)$: it depends on $\eta$ and $B$ only through their ratio. Double both and the floor is unchanged, while each epoch takes half as many steps.</p>
+    <p class="say" data-step>That is the <b>linear scaling rule</b>. Goyal et al. (2017) used it, with a warm-up, to train a ResNet-50 on ImageNet with batches of 8,192 in one hour.</p>
+    <p class="say" data-step>It breaks down once $\eta$ nears the stability limit $2/h_\text{max}$. Past that <b>critical batch size</b>, a bigger batch no longer buys fewer steps. The text proves where that limit comes from.</p>
+    <p class="say" data-step>To actually converge, the step must shrink: Robbins and Monro (1951) showed that $\sum_t\eta_t = \infty$ and $\sum_t\eta_t^2 < \infty$ suffice, so $\eta_t \propto 1/t$ works.</p>
+  </section>
+
+  <section id="tour-momentum" class="slide">
+    <h2>Momentum: from κ to √κ</h2>
+    <p class="say">On a long thin valley, the step must suit the steepest direction, so progress along the flat one is slow: gradient descent shrinks the error by $\frac{\kappa - 1}{\kappa + 1}$ per step, with $\kappa = h_\text{max}/h_\text{min}$. Heavy-ball momentum keeps a running sum of gradients:</p>
+    <div class="eq" data-step>$$\mathbf v_t = \beta\mathbf v_{t-1} + \mathbf g_t, \qquad \mathbf w_{t+1} = \mathbf w_t - \eta\mathbf v_t .$$</div>
+    <p class="say" data-step>Across the valley the gradient flips sign and cancels in $\mathbf v$; along it, the gradient adds up to $\mathbf g/(1 - \beta)$. On a quadratic the error obeys $e_{t+1} = (1 + \beta - \eta h)e_t - \beta e_{t-1}$, whose characteristic roots have product $\beta$. Tune $\eta, \beta$ so the roots are complex for every curvature in $[h_\text{min}, h_\text{max}]$:</p>
+    <div class="eq" data-step>$$\text{rate per step} = \frac{\sqrt\kappa - 1}{\sqrt\kappa + 1} .$$</div>
+    <p class="say" data-step>For $\kappa = 100$: about 50 steps per factor of $e$ without momentum, about 5 with it.</p>
+  </section>
+
+  <section id="tour-adam" class="slide">
+    <h2>Adam: a step size for every coordinate</h2>
+    <p class="say">Momentum still uses one step size for all weights. If one weight's gradients are a hundred times another's, no single $\eta$ suits both. Adam keeps two moving averages and divides one by the root of the other, elementwise:</p>
+    <div class="eq" data-step>$$\mathbf m_t = \beta_1\mathbf m_{t-1} + (1-\beta_1)\mathbf g_t, \quad \mathbf v_t = \beta_2\mathbf v_{t-1} + (1-\beta_2)\mathbf g_t^2, \quad \mathbf w_{t+1} = \mathbf w_t - \eta\,\frac{\hat{\mathbf m}_t}{\sqrt{\hat{\mathbf v}_t} + \epsilon},$$</div>
+    <p class="say" data-step>where the hats divide by $1 - \beta^t$ to undo the pull towards the zero start. Each coordinate's step is about $\eta$ whatever its gradient's scale. Rescale a weight's gradient by 100 and Adam's step doesn't change.</p>
+    <p class="say" data-step><b>AdamW</b> applies weight decay directly, $\mathbf w \leftarrow \mathbf w - \eta\lambda\mathbf w$, instead of adding $\lambda\mathbf w$ to the gradient. Inside Adam the two differ: added to the gradient, the decay gets divided by $\sqrt{\hat{\mathbf v}}$ too, so large-gradient weights are barely decayed.</p>
+  </section>
+
+  <section id="tour-schedules" class="slide">
+    <h2>Big steps early, small steps late</h2>
+    <p class="say">The floor says the step must shrink to settle. Modern schedules do two things:</p>
+    <ul class="say">
+      <li data-step><b>Warm-up</b>: ramp $\eta$ up from near zero over the first few hundred or thousand steps. Early on, Adam's $\hat{\mathbf v}$ is estimated from a handful of gradients and the network is far from any minimum; full-size steps there can blow it up.</li>
+      <li data-step><b>Cosine decay</b>: $\eta_t = \eta_\text{min} + \frac12(\eta_\text{max} - \eta_\text{min})\bigl(1 + \cos\frac{\pi t}{T}\bigr)$, which spends a long time near the peak and lands gently at the end.</li>
+    </ul>
+    <p class="say" data-step>Almost every large language model since GPT-3 uses AdamW with linear warm-up and cosine decay. The chapter's playground races SGD, momentum and Adam on three landscapes; the one for training deep networks adds a learning-rate range test.</p>
+  </section>
+
+  <section id="tour-convergence" class="slide">
+    <h2>Rigour: SGD converges to a ball</h2>
+    <div class="result"><span class="label">Theorem</span><p>Let $L$ be $\mu$-strongly convex and $\beta$-smooth, and let the minibatch gradient be unbiased with $\mathbb E\|\mathbf g_\mathcal B - \nabla L\|^2 \le \sigma^2/B$. With a constant step $\eta \le 1/\beta$, the error $\mathbf e_t = \mathbf w_t - \mathbf w^*$ satisfies</p>$$\mathbb E\|\mathbf e_t\|^2 \le (1 - \eta\mu)^t\,\|\mathbf e_0\|^2 + \frac{\eta\sigma^2}{\mu B} .$$</div>
+    <p class="say" data-step>Two terms: a <b>geometric</b> forgetting of the start, at the rate of plain gradient descent, and a <b>floor</b> proportional to $\eta/B$, the same ratio as in the walkers. The text proves it in five lines from two inequalities about convex functions, and reads off the critical batch size.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>A minibatch gradient is unbiased with variance $\Sigma/B$.</li>
+      <li data-step>With a constant step, SGD stalls at a floor $\propto \eta/B$. Schedules shrink $\eta$ to go below it.</li>
+      <li data-step>Momentum turns $\kappa$ into $\sqrt\kappa$; Adam rescales each coordinate; AdamW decouples weight decay.</li>
+      <li data-step>Everything after this, from <a href="/ml/nn/mlp/">MLPs</a> to transformers, is trained with these few lines.</li>
+    </ul>
+  </section>
+
+</article>

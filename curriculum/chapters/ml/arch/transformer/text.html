@@ -252,13 +252,15 @@ print("example:", " ".join(map(str, a[0])), "-&gt;", " ".join(map(str, seq[0, L 
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>Count the parameters of BERT-base ($L = 12$, $d = 768$, vocabulary 30,522, 512 learned positions) with the $12Ld^2$ rule. Its published size is 110 million. Where is the rest?</li>
-      <li>Show that multi-head attention with $h$ heads of size $d/h$ has the same number of parameters and (for the projections) the same number of FLOPs as one head of size $d$. Why do we not use $h = d$, heads of size 1?</li>
-      <li>In the code, change the input at one position $s$ and check that the logits at all positions $t &lt; s$ don't change. Then remove the mask and check that they do. Prove the causal property by induction over layers.</li>
-      <li>Remove the positional embeddings from the code (<code>self.pos</code> set to zero and not trained) and retrain. What accuracy do you get, and why? Is anything about the task still solvable?</li>
-      <li>Show that the sinusoidal encoding has $\mathbf{p}_t^\top\mathbf{p}_{t+k} = \sum_i\cos(\omega_ik)$, which depends only on $k$.</li>
-      <li>A 13-billion-parameter model is trained on 1 trillion tokens. Estimate the training FLOPs and the time on 1,000 GPUs each sustaining $4\times10^{14}$ FLOP/s.</li>
-      <li>With RoPE, the score between positions $m$ and $n$ depends only on $n - m$. Does that make the whole model translation equivariant? (Hint: the causal mask and the first position.)</li>
+      <li><span class="tag core">core</span> Count the parameters of BERT-base ($L = 12$, $d = 768$, vocabulary 30,522, 512 learned positions) with the $12Ld^2$ rule. Its published size is 110 million. Where is the rest?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that multi-head attention with $h$ heads of size $d/h$ has the same number of parameters and (for the projections) the same number of FLOPs as one head of size $d$. Why do we not use $h = d$, heads of size 1?</li>
+      <li><span class="tag core">core</span> In the code, change the input at one position $s$ and check that the logits at all positions $t &lt; s$ don't change. Then remove the mask and check that they do. Prove the causal property by induction over layers.</li>
+      <li><span class="tag core">core</span> Remove the positional embeddings from the code (<code>self.pos</code> set to zero and not trained) and retrain. What accuracy do you get, and why? Is anything about the task still solvable?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that the sinusoidal encoding has $\mathbf{p}_t^\top\mathbf{p}_{t+k} = \sum_i\cos(\omega_ik)$, which depends only on $k$.</li>
+      <li><span class="tag warm-up">warm-up</span> A 13-billion-parameter model is trained on 1 trillion tokens. Estimate the training FLOPs and the time on 1,000 GPUs each sustaining $4\times10^{14}$ FLOP/s.</li>
+      <li><span class="tag hard">hard</span> With RoPE, the score between positions $m$ and $n$ depends only on $n - m$. Does that make the whole model translation equivariant? (Hint: the causal mask and the first position.)</li>
+      <li><span class="tag hard">hard</span> In the induction-head construction, a position $t$ whose token has not appeared before has $M_t$ empty. What does the layer-2 head output then, and why is that harmless for the construction? What happens at a position where $w_{t-1} = w_t$ (a repeated token)?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove the claim that one attention layer cannot select positions by their preceding token: show that for any single attention head acting on $\mathbf x_s = [\mathbf e_{w_s}; \mathbf p_s]$, there are two contexts that differ only in $w_{s-1}$ for which position $t$ gives position $s$ the same weight.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -270,6 +272,8 @@ print("example:", " ".join(map(str, a[0])), "-&gt;", " ".join(map(str, seq[0, L 
         <p><b>5.</b> $\mathbf{p}_t^\top\mathbf{p}_{t+k} = \sum_i[\sin\omega_it\sin\omega_i(t+k) + \cos\omega_it\cos\omega_i(t+k)] = \sum_i\cos(\omega_i(t + k) - \omega_it) = \sum_i\cos\omega_ik$.</p>
         <p><b>6.</b> $6\cdot1.3\times10^{10}\cdot10^{12} = 7.8\times10^{22}$ FLOPs; at $4\times10^{17}$ FLOP/s in total, $1.95\times10^5$ seconds, about 2.3 days.</p>
         <p><b>7.</b> Not exactly. Within the attention scores, shifting every position by the same amount changes nothing, but the sequence has a start: the first token attends only to itself, the second to two tokens, and so on, so the network can tell how far it is from the beginning. Models do use this, for example by treating the first token as an "attention sink".</p>
+        <p><b>8.</b> All layer-2 scores are then about 0, so the softmax is close to uniform over $s \le t$ and the output is the average of all earlier token embeddings: a weak, spread-out vote that the rest of the model (or a bias towards unigram frequencies) can outweigh. If $w_{t-1} = w_t$, then $s = t$ itself is in $M_t$, so the head puts some weight on copying $w_t$ again: after "a a" it predicts "a", which is the right in-context guess for a repeated token.</p>
+        <p><b>9.</b> The score between $t$ and $s$ is $\mathbf x_t^\top W_QW_K^\top\mathbf x_s/\sqrt d$, a function of $(w_t, t, w_s, s)$. Take a context with $s - 1 \ne t$ and change only $w_{s-1}$: the score between $t$ and $s$ is unchanged. The score between $t$ and $s - 1$ may change, which changes the normaliser, but the <b>ratio</b> of the weights on $s$ and on every other unchanged position stays fixed. So the head cannot raise $s$ above an otherwise identical position $s'$ according to what precedes them, which is exactly what the induction task requires.</p>
       </div>
     </details>
   </section>

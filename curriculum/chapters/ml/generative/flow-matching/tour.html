@@ -1,0 +1,108 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Generative models</div>
+  <h1>Flow matching in nine slides</h1>
+  <p class="lede">Draw a straight line from each noise sample to a data point, and train a network to predict the direction of travel. Integrate what it learned and noise flows into data. That's flow matching, the training method behind Stable Diffusion 3 and many video models. This tour shows why such a naive recipe is exactly right, why the learned paths curve even though every training line is straight, and how to straighten them so that a few steps suffice.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/ode/odes-and-flows">ODEs and flows</Ref>, <Ref to="ml/generative/score-and-guidance">scores, guidance and fast sampling</Ref>, <Ref to="ml/nn/backpropagation">backpropagation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>Sampling as following a velocity field</h2>
+    <p class="say">An <Ref to="math/ode/odes-and-flows">ODE</Ref> $\dot{\mathbf x} = \mathbf v(\mathbf x, t)$ moves every point from $t = 0$ to $t = 1$. Start with Gaussian noise; if $\mathbf v$ is right, the points arrive distributed like the data.</p>
+    <p class="q" data-step>Continuous normalising flows trained $\mathbf v_\theta$ by maximum likelihood. What makes that expensive?</p>
+    <p class="say" data-step>Every training step must solve the ODE, and track how the density changes along the way, with the solver inside the gradient. Flow matching never solves an ODE during training. It chooses the path of densities in advance and does plain regression on its velocity.</p>
+  </section>
+
+  <section id="continuity" class="slide">
+    <h2>Velocity fields move probability</h2>
+    <p class="say">Probability mass is conserved as it flows, which ties the velocity to the densities $p_t$ it produces:</p>
+    <div class="eq">$$\frac{\partial p_t}{\partial t} + \nabla\cdot\big(p_t\,\mathbf v_t\big) = 0 .$$</div>
+    <p class="say" data-step>This is the continuity equation of fluid flow, with probability as the fluid. If $\mathbf v$ satisfies it for a path that starts at $\mathcal N(\mathbf 0, I)$ and ends at $p_\text{data}$, integrating $\mathbf v$ is a sampler.</p>
+    <p class="say" data-step>So: pick a path, find its velocity. For a single data point both are easy. Pair noise $\mathbf x_0$ with data $\mathbf x_1$ and slide along the straight line $\mathbf x_t = (1 - t)\mathbf x_0 + t\mathbf x_1$, at constant velocity $\mathbf x_1 - \mathbf x_0$.</p>
+  </section>
+
+  <section id="crossing" class="slide">
+    <h2>Lines cross. Flows can't.</h2>
+    <p class="q">Different pairs' lines cross. At a crossing point, which way should the velocity field point?</p>
+    <figure class="plate" data-scene="flow-paths" data-step>
+      <div class="stage">
+        <canvas aria-label="Straight training lines between noise and data, or the curved trajectories of the learned flow"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="mode" role="group" aria-label="Show"><button type="button" data-v="lines">training pairs</button><button type="button" data-v="flow">the learned flow</button></div>
+            <label class="sliders">Euler steps <input type="range" data-k="steps" min="1" max="100" step="1"><output data-out="steps"></output></label>
+            <button type="button" data-act="play">Replay</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">The average of the lines through it</div>
+      <p>$$\mathbf v^*(\mathbf x, t) = \mathbb E\big[\mathbf x_1 - \mathbf x_0\,\big|\,\mathbf x_t = \mathbf x\big].$$ Averaging the continuity equations of all the single-pair paths shows that $\mathbf v^*$ generates the path of the whole distribution. Its trajectories never cross, so they curve. (This figure runs time the diffusion way, data at 0.)</p>
+    </div>
+  </section>
+
+  <section id="cfm" class="slide">
+    <h2>Regress on the line, get the average for free</h2>
+    <p class="say">$\mathbf v^*$ requires the posterior over data points, which is the whole problem. But we can regress on what we have, the per-pair velocity:</p>
+    <div class="eq">$$\mathcal L_\text{CFM}(\theta) = \mathbb E_{t,\mathbf x_0,\mathbf x_1}\big\lVert\mathbf v_\theta(\mathbf x_t, t) - (\mathbf x_1 - \mathbf x_0)\big\rVert^2 .$$</div>
+    <p class="q" data-step>The targets are noisy: many different $\mathbf x_1 - \mathbf x_0$ pass through the same $\mathbf x_t$. Does the noise bias the answer?</p>
+    <div class="result" data-step>
+      <div class="label">No: it only adds a constant</div>
+      <p>Expand around $\mathbf v^*$. The cross term has conditional mean zero given $\mathbf x_t$, so $\mathcal L_\text{CFM} = \lVert\mathbf v_\theta - \mathbf v^*\rVert^2$ in expectation $+\ \mathbb E\operatorname{tr}\operatorname{Cov}(\mathbf x_1 - \mathbf x_0\mid\mathbf x_t)$. Same gradients, same minimiser. In the chapter's code the constant is 3.7, against a reachable error of 0.1: don't expect the loss curve to approach zero.</p>
+    </div>
+  </section>
+
+  <section id="eight" class="slide">
+    <h2>The exact flow onto eight Gaussians</h2>
+    <p class="say">For a mixture of Gaussians, $\mathbf v^*$ has a closed form, so we can watch the true flow. With $\mathbf x_0\sim\mathcal N(\mathbf 0, I)$ and data on a ring of eight blobs:</p>
+    <p class="q" data-step>Take a single Euler step from $t = 0$. Where does every sample land?</p>
+    <figure class="plate" data-scene="fm-2d" data-step>
+      <div class="stage">
+        <canvas aria-label="Five hundred noise samples carried by the exact marginal flow onto eight Gaussian modes, with trajectories, for a chosen number of Euler steps"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>Euler steps <input type="range" data-k="steps" min="1" max="40" step="1"><output data-out="steps"></output></label>
+            <button type="button" data-act="play">Play from t = 0</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>At the origin. At $t = 0$ the noise says nothing about where it will end, so $\mathbf v^*(\mathbf x, 0) = \mathbb E[\mathbf x_1] - \mathbf x$, and one step lands everyone on the mean of the data. The posterior over modes sharpens as $t$ grows, which is why the paths bend; 8 steps are as good as the data.</p>
+  </section>
+
+  <section id="reflow" class="slide">
+    <h2>Rectified flow: straighten by reflowing</h2>
+    <p class="say">A straight trajectory is solved exactly by one Euler step. How curved a flow is shows in its kinetic energy, which is at least the straight-line value, with equality only for straight paths:</p>
+    <div class="eq">$$\mathbb E\int_0^1\lVert\mathbf v\rVert^2dt\ \ge\ \mathbb E\lVert\mathbf x(1) - \mathbf x(0)\rVert^2 .$$</div>
+    <p class="say" data-step><b>Reflow</b>: run the trained flow to get pairs $(\mathbf z, \Phi(\mathbf z))$, then do flow matching again on those pairs instead of random ones. The marginals are unchanged, but the pairs come from non-crossing trajectories, so their lines barely cross and the new flow is nearly straight.</p>
+    <div class="result" data-step>
+      <div class="label">In the chapter's code</div>
+      <p>Kinetic energy 2.31 → 0.82, against straight-line values 0.88 → 0.78. One Euler step: mean distance to the data 1.80 before reflow, 0.45 after. Reflow plus distillation is how InstaFlow generates images in one step.</p>
+    </div>
+  </section>
+
+  <section id="diffusion" class="slide">
+    <h2>Diffusion was flow matching all along</h2>
+    <p class="say">Write the general path $\mathbf x_t = \alpha_t\mathbf x_1 + \sigma_t\mathbf x_0$. Diffusion's forward process is one choice of $(\alpha_t, \sigma_t)$. For every such path, predicting the noise, the data, the velocity or the <Ref to="ml/generative/score-and-guidance">score</Ref> are equivalent: each is an affine function of the others.</p>
+    <p class="q" data-step>For the straight line, express the score through the velocity.</p>
+    <div class="result" data-step>
+      <div class="label">Velocity to score</div>
+      <p>$$\nabla_{\mathbf x}\log p_t(\mathbf x) = \frac{t\,\mathbf v^*(\mathbf x, t) - \mathbf x}{1 - t}.$$ From $\hat{\mathbf x}_0 = \mathbf x - t\mathbf v^*$ and Tweedie's formula. The code checks it to $10^{-14}$. So guidance and stochastic samplers carry over unchanged.</p>
+    </div>
+  </section>
+
+  <section id="practice" class="slide">
+    <h2>In practice</h2>
+    <ul>
+      <li><b>Stable Diffusion 3</b> is a rectified-flow transformer in an autoencoder's latent space. Its biggest finding was about <i>when</i> to train: sampling $t$ with $\operatorname{logit}t\sim\mathcal N(0, 1)$ beat uniform $t$ and the diffusion objectives it compared.</li>
+      <li data-step><b>Why the middle?</b> Near $t = 0$ the target is about $\mathbb E[\mathbf x_1] - \mathbf x_0$; near $t = 1$ about $\mathbf x_1 - $(nearly known noise). The hard decision, what to draw, happens in between. The chapter's code agrees on its toy data.</li>
+      <li data-step><b>Beyond images</b>: video (Movie Gen), proteins and molecules (flow matching on manifolds), robot actions (π0). All it needs is samples at both ends and a way to interpolate.</li>
+    </ul>
+    <details data-step><summary>Check: with data that is a single point $\boldsymbol\mu$, how many Euler steps does sampling need?</summary><p>One. Then $\mathbf v^* = (\boldsymbol\mu - \mathbf x)/(1 - t)$, the velocity of the straight line to $\boldsymbol\mu$, so every trajectory is straight and one step from $t = 0$ lands exactly on $\boldsymbol\mu$. Curvature comes from data points competing for the same noise.</p></details>
+  </section>
+
+</article>

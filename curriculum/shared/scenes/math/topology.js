@@ -153,4 +153,112 @@
     }
     return { el: root, tick(dt) { if (S.play && !L.reduced()) step(dt); else if (S.play && L.reduced()) step(16); draw(); } };
   });
+
+  // ---------- compactness · open covers and finite subcovers on the line ----------
+  // [0, 1]: each point x gets an interval of radius δ(x); a greedy sweep picks a finite subcover.
+  // (0, 1) with U_k = (1/(k+1), 1), and [0, ∞) with U_k = (k − 1, k + 1): no finite subfamily covers.
+  L.register("pm-cover", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { space: "closed", size: 0.6, sets: 6 };
+    const show = knobs(root, S, 2);
+    const lab = key => root.querySelector(`input[data-k=${key}]`)?.closest("label");
+    wire(root, S, {}, () => show());
+    const delta = x => S.size * (0.03 + 0.12 * Math.abs(Math.sin(4 * x + 1)) + 0.1 * x * x);
+    function draw() {
+      if (lab("size")) lab("size").style.display = S.space === "closed" ? "" : "none";
+      if (lab("sets")) lab("sets").style.display = S.space === "closed" ? "none" : "";
+      const { k, W, H } = shape(cv, 0.42, 0.95);
+      const L0 = 34, R0 = W - 24, base = H - 46;
+      const [a, b] = S.space === "ray" ? [-0.3, 8.5] : [-0.12, 1.12];
+      const X = x => L0 + (x - a) / (b - a) * (R0 - L0);
+      // the space itself
+      k.strokeStyle = C.ink; k.lineWidth = 4; k.beginPath();
+      const right = S.space === "ray" ? b : 1;
+      k.moveTo(X(0), base); k.lineTo(X(right), base); k.stroke();
+      const endDot = (x, closed) => dot(k, X(x), base, 6, closed ? C.ink : C.panel, C.ink, 2.5);
+      endDot(0, S.space !== "open"); if (S.space !== "ray") endDot(1, S.space === "closed"); else label(k, "→ ∞", X(b) - 4, base - 10, { align: "right", size: 12, color: C.ink });
+      for (const t of S.space === "ray" ? [0, 2, 4, 6, 8] : [0, 0.25, 0.5, 0.75, 1]) label(k, String(t), X(t), base + 22, { align: "center", size: 11 });
+      const bar = (lo, hi, row, col, lw, faint) => { const y = base - 18 - row * 13; k.strokeStyle = col; k.lineWidth = lw; k.globalAlpha = faint ? 0.35 : 1; k.beginPath(); k.moveTo(X(lo), y); k.lineTo(X(hi), y); k.stroke(); dot(k, X(lo), y, 3.2, C.panel, col, 1.5); dot(k, X(hi), y, 3.2, C.panel, col, 1.5); k.globalAlpha = 1; };
+      let msg = "";
+      if (S.space === "closed") {
+        const centres = [...Array(41)].map((_, i) => i / 40), U = centres.map(c => [c - delta(c), c + delta(c)]);
+        // greedy: from the left end, take the set containing the current point that reaches furthest right
+        const chosen = []; let cur = 0, guard = 0;
+        while (guard++ < 200) {
+          let best = -1; U.forEach(([lo, hi], i) => { if (lo < cur && hi > cur && (best < 0 || hi > U[best][1])) best = i; });
+          if (best < 0) break; chosen.push(best); if (U[best][1] > 1) break; cur = U[best][1];
+        }
+        const rows = Math.max(4, Math.floor((base - 40) / 13));
+        U.forEach(([lo, hi], i) => { if (!chosen.includes(i)) bar(lo, hi, i % rows, C.muted, 1.5, true); });
+        chosen.forEach((i, j) => bar(U[i][0], U[i][1], j % rows, C.accent, 3.5, false));
+        const leb = Math.min(...centres.map(c => delta(c)));
+        msg = `One open interval round every point (41 shown faint; really one for each of the uncountably many points). Sweeping from 0, always taking the set that reaches furthest, needs <b>${chosen.length}</b> sets to reach past 1: a <b>finite subcover</b>. Shrink the sets and the count grows, but it stays finite: [0, 1] is compact (Heine–Borel). In the full cover every interval has radius at least ${fmt(leb, 3)}, so any set of diameter below ${fmt(leb, 3)} fits inside one of them: a Lebesgue number.`;
+      } else if (S.space === "open") {
+        for (let j = 1; j <= S.sets; j++) bar(1 / (j + 1), 1.02, (j - 1) % 16, j === S.sets ? C.accent : C.data, 2.5, false);
+        k.fillStyle = alpha(C.bad, 0.2); k.fillRect(X(0), base - 6, X(1 / (S.sets + 1)) - X(0), 12);
+        msg = `U<sub>k</sub> = (1/(k+1), 1) for k = 1, 2, …: together they cover (0, 1), since every x > 0 has 1/(k+1) < x for some k. But any <b>finite</b> family stops at its largest k: the first ${S.sets} sets miss (0, ${fmt(1 / (S.sets + 1), 3)}] (red). No finite subcover: (0, 1) is <b>not compact</b>. Add 0 and 1 and a set round 0 would swallow the tail.`;
+      } else {
+        for (let j = 0; j < S.sets; j++) bar(j - 1, j + 1, j % 12, j === S.sets - 1 ? C.accent : C.data, 2.5, false);
+        if (S.sets < 9.5) { k.fillStyle = alpha(C.bad, 0.2); k.fillRect(X(S.sets), base - 6, X(b) - X(S.sets), 12); }
+        msg = `U<sub>k</sub> = (k − 1, k + 1) for k = 0, 1, 2, … cover [0, ∞). Any finite family has a largest k, and misses [k + 1, ∞) (red after ${S.sets} sets). Closed but <b>unbounded</b>, so not compact.`;
+      }
+      out.innerHTML = msg;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- compactness and connectedness · extreme and intermediate values ----------
+  const FUNCS = {
+    wave: { f: x => 0.55 * Math.sin(5 * x) + 0.4 * x, name: "0.55 sin 5x + 0.4x" },
+    lin: { f: x => x, name: "x" },
+    recip: { f: x => 1 / x, name: "1/x" },
+    osc: { f: x => Math.sin(1 / x), name: "sin(1/x)" },
+  };
+  const DOMS = {
+    closed: { parts: [[0, 1, true, true]], name: "[0, 1]", compact: true, connected: true },
+    half: { parts: [[0, 1, false, true]], name: "(0, 1]", compact: false, connected: true },
+    split: { parts: [[0, 1, true, true], [2, 3, true, true]], name: "[0, 1] ∪ [2, 3]", compact: true, connected: false },
+  };
+  L.register("pm-evt", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { dom: "closed", fn: "wave", c: 0.5 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const { k, W, H } = shape(cv, 0.46, 1.0);
+      const D = DOMS[S.dom], F = FUNCS[S.fn], f = F.f;
+      // sample each part; an open end is approached but not included
+      const samp = D.parts.map(([lo, hi, cl, cr]) => { const n = 1200, pts = []; for (let i = 0; i <= n; i++) { const t = lo + (hi - lo) * (i / n); if (t === lo && !cl) continue; if (t === 0 && (S.fn === "recip" || S.fn === "osc")) continue; pts.push([t, f(t)]); } return pts; });
+      const ys = samp.flat().map(p => p[1]).filter(isFinite), cap = 4;
+      const ymin = Math.max(-cap, Math.min(...ys, S.c) - 0.15), ymax = Math.min(cap, Math.max(...ys, S.c) + 0.15);
+      const xr = S.dom === "split" ? [-0.1, 3.1] : [-0.06, 1.06];
+      const Bx = L.box(xr[0], xr[1], ymin, ymax, 64, 18, W - 80 - (W < 600 ? 0 : 40), H - 56);
+      L.axes(k, Bx, { xs: S.dom === "split" ? [0, 1, 2, 3] : [0, 0.5, 1], ys: [ymin, ymax].map(v => +v.toFixed(1)), fy: v => fmt(v, 1) });
+      // the image on the y-axis, one bar per part
+      samp.forEach(pts => { const v = pts.map(p => p[1]).filter(isFinite); const lo = Math.max(ymin, Math.min(...v)), hi = Math.min(ymax, Math.max(...v)); k.strokeStyle = alpha(C.data, 0.55); k.lineWidth = 7; k.beginPath(); k.moveTo(Bx.left - 26, Bx.Y(lo)); k.lineTo(Bx.left - 26, Bx.Y(hi)); k.stroke(); });
+      label(k, "f(X)", Bx.left - 26, Bx.top - 4, { align: "center", size: 11, color: C.data });
+      samp.forEach(pts => L.path(k, Bx, pts.filter(p => p[1] > ymin - 1 && p[1] < ymax + 1), C.ink, 2.2));
+      // open / closed end markers on the graph
+      D.parts.forEach(([lo, hi, cl, cr]) => { for (const [x, closed] of [[lo, cl], [hi, cr]]) { const y = f(x); if (isFinite(y) && y >= ymin && y <= ymax) dot(k, Bx.X(x), Bx.Y(y), 4.5, closed ? C.ink : C.panel, C.ink, 2); } });
+      // max and min
+      const flat = samp.flat(); let iM = 0, im = 0; flat.forEach((p, i) => { if (p[1] > flat[iM][1]) iM = i; if (p[1] < flat[im][1]) im = i; });
+      const nearOpen = x => D.parts.some(([lo, hi, cl]) => !cl && x - lo < 0.02);
+      const attained = i => !nearOpen(flat[i][0]) && isFinite(flat[i][1]) && Math.abs(flat[i][1]) < cap;
+      for (const [i, col, nm] of [[iM, C.good, "max"], [im, C.accent, "min"]]) {
+        if (attained(i)) { dot(k, Bx.X(flat[i][0]), Bx.Y(flat[i][1]), 6, col, C.panel, 2); label(k, nm, Bx.X(flat[i][0]) + 8, Bx.Y(flat[i][1]) + (nm === "max" ? -6 : 14), { size: 11, color: col }); }
+      }
+      // the level c and the solutions of f(x) = c
+      k.strokeStyle = C.bad; k.setLineDash([5, 4]); k.lineWidth = 1.3; k.beginPath(); k.moveTo(Bx.left, Bx.Y(S.c)); k.lineTo(Bx.left + Bx.width, Bx.Y(S.c)); k.stroke(); k.setLineDash([]);
+      label(k, `c = ${fmt(S.c, 2)}`, Bx.left + Bx.width + 4, Bx.Y(S.c) + 4, { size: 11, color: C.bad });
+      const sols = []; samp.forEach(pts => { for (let i = 1; i < pts.length; i++) { const [x0, y0] = pts[i - 1], [x1, y1] = pts[i]; if (isFinite(y0) && isFinite(y1) && Math.abs(y1 - y0) < 1 && (y0 - S.c) * (y1 - S.c) <= 0 && y0 !== y1) sols.push(x0 + (S.c - y0) / (y1 - y0) * (x1 - x0)); } });
+      sols.slice(0, 40).forEach(x => dot(k, Bx.X(x), Bx.Y(S.c), 4, C.bad, C.panel, 1.5));
+      const vals = flat.map(p => p[1]).filter(isFinite), sup = Math.max(...vals), inf = Math.min(...vals);
+      const evt = attained(iM) && attained(im);
+      out.innerHTML = `f(x) = ${F.name} on ${D.name} (${D.compact ? "compact" : "not compact"}, ${D.connected ? "connected" : "not connected"}). ` +
+        (evt ? `Max and min are <b>attained</b>${D.compact ? ", as the extreme value theorem promises on a compact set" : " (luckily: on a non-compact set nothing guarantees it)"}. ` : `${S.fn === "recip" && S.dom === "half" ? "f is <b>unbounded</b>" : "The " + (attained(iM) ? "inf" : "sup") + " is <b>not attained</b>"}: the domain is not compact, so the extreme value theorem doesn't apply. `) +
+        `f(x) = ${fmt(S.c, 2)} has <b>${sols.length > 40 ? "many" : sols.length}</b> solution${sols.length === 1 ? "" : "s"}` +
+        (sols.length === 0 && S.c > inf && S.c < sup ? `, although c lies between values f takes: the domain is <b>not connected</b>, so the image has a gap.` : sols.length ? "." : `: c is outside the image.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

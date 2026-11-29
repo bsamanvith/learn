@@ -147,4 +147,126 @@
     }
     return { el: root, tick(dt) { if (S.play && !L.reduced()) S.t = (S.t + dt / 900) % (2 * Math.PI); draw(); } };
   });
+
+  // ---------- holomorphic functions: the maps the next two scenes use ----------
+  const cexp = ([a, b]) => { const r = Math.exp(a); return [r * Math.cos(b), r * Math.sin(b)]; };
+  const cdiv = ([a, b], [c, d]) => { const n = c * c + d * d; return [(a * c + b * d) / n, (b * c - a * d) / n]; };
+  const csin = ([a, b]) => [Math.sin(a) * Math.cosh(b), Math.cos(a) * Math.sinh(b)];
+  const MAPS = {
+    sq: { f: z => cm(z, z), name: "z²", holo: true, region: [-1.6, 1.6, -1.6, 1.6], z0: [0.8, 0.5] },
+    exp: { f: cexp, name: "eᶻ", holo: true, region: [-1.5, 1, -Math.PI, Math.PI], z0: [0.2, 0.6] },
+    inv: { f: z => cdiv([1, 0], z), name: "1/z", holo: true, region: [0.25, 2, -1.6, 1.6], z0: [0.9, 0.5] },
+    sin: { f: csin, name: "sin z", holo: true, region: [-1.57, 1.57, -1, 1], z0: [0.6, 0.4] },
+    mob: { f: z => cdiv(csub(z, [0, 1]), cadd(z, [0, 1])), name: "(z − i)/(z + i)", holo: true, region: [-2.5, 2.5, 0.02, 3], z0: [0.5, 0.8] },
+    conj: { f: ([a, b]) => [a, -b], name: "z̄ (conjugate)", holo: false, region: [-1.6, 1.6, -1.6, 1.6], z0: [0.7, 0.5] },
+    str: { f: ([a, b]) => [a + 0.4 * b * b, 2 * b], name: "x + 0.4y² + 2iy", holo: false, region: [-1.6, 1.6, -1.6, 1.6], z0: [0.6, 0.5] },
+  };
+  // Jacobian [[u_x, u_y], [v_x, v_y]] by central differences.
+  const jac = (f, [x, y], h = 1e-5) => { const a = f([x + h, y]), b = f([x - h, y]), c = f([x, y + h]), d = f([x, y - h]); return [[(a[0] - b[0]) / (2 * h), (c[0] - d[0]) / (2 * h)], [(a[1] - b[1]) / (2 * h), (c[1] - d[1]) / (2 * h)]]; };
+
+  // ---------- holomorphic functions · what f does to a tiny square ----------
+  // Left: the z-plane with a small grid square at z₀ (drag it). Right: its image, magnified so it has the same size.
+  // A holomorphic f turns and scales the square (Cauchy–Riemann); a non-holomorphic one shears it.
+  L.register("pm-localmap", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "sq", z: [...MAPS.sq.z0], h: 0.3 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, key => { if (key === "f") S.z = [...MAPS[S.f].z0]; show(); });
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => B && Math.hypot(B.X(S.z[0]) - x, B.Y(S.z[1]) - y) < 26 ? "z" : null,
+      move: (_, x, y) => { const [a, b] = B.inv(x, y); S.z = [Math.max(-1.9, Math.min(1.9, a)), Math.max(-1.9, Math.min(1.9, b))]; },
+    });
+    function draw() {
+      const { k, a, b } = panes(cv, { frac: 0.5, wide: 0.48, narrow: 1.9 });
+      const M = MAPS[S.f], f = M.f, z0 = S.z, h = S.h, w0 = f(z0);
+      B = sqIn(a, 2); planeGrid(k, B);
+      // the small grid square: lines x = const (orange) and y = const (blue)
+      const lines = []; const n = 4;
+      for (let i = 0; i <= n; i++) {
+        const t = -h / 2 + h * i / n;
+        lines.push({ col: C.accent, pts: [...Array(21)].map((_, j) => [z0[0] + t, z0[1] - h / 2 + h * j / 20]) });
+        lines.push({ col: C.data, pts: [...Array(21)].map((_, j) => [z0[0] - h / 2 + h * j / 20, z0[1] + t]) });
+      }
+      const circ = [...Array(61)].map((_, j) => [z0[0] + 0.5 * h * Math.cos(2 * Math.PI * j / 60), z0[1] + 0.5 * h * Math.sin(2 * Math.PI * j / 60)]);
+      const stroke = (Bx, pts, col, lw, dash) => { k.strokeStyle = col; k.lineWidth = lw; k.setLineDash(dash || []); k.beginPath(); pts.forEach(([x, y], i) => i ? k.lineTo(Bx.X(x), Bx.Y(y)) : k.moveTo(Bx.X(x), Bx.Y(y))); k.stroke(); k.setLineDash([]); };
+      lines.forEach(l => stroke(B, l.pts, l.col, 1.6));
+      stroke(B, circ, C.ink, 1.4, [3, 3]);
+      dot(k, B.X(z0[0]), B.Y(z0[1]), 6, C.panel, C.ink, 2.5);
+      label(k, "z-plane: drag z₀", a.x + 6, a.y + 14, { size: 12, color: C.ink });
+      // right: image, centred on f(z₀), magnified so the image has about the size of the source square
+      const J = jac(f, z0), sc = Math.sqrt(Math.abs(J[0][0] * J[1][1] - J[0][1] * J[1][0])) || 1;
+      const half = 1.7 * h * Math.max(sc, 0.03), Bw = sqIn(b, half);
+      const BW = { ...Bw, X: x => Bw.X(x - w0[0]), Y: y => Bw.Y(y - w0[1]) };
+      k.save(); k.beginPath(); k.rect(Bw.left, Bw.top, Bw.size, Bw.size); k.clip();
+      k.strokeStyle = alpha(C.line, 0.6); k.lineWidth = 1; k.strokeRect(Bw.left, Bw.top, Bw.size, Bw.size);
+      lines.forEach(l => stroke(BW, l.pts.map(f), l.col, 1.6));
+      stroke(BW, circ.map(f), C.ink, 1.4, [3, 3]);
+      k.restore();
+      dot(k, BW.X(w0[0]), BW.Y(w0[1]), 6, C.panel, C.ink, 2.5);
+      label(k, `w = ${M.name}, magnified ×${fmt(2 / half, 1)}`, b.x + 6, b.y + 14, { size: 12, color: C.ink });
+      const [[ux, uy], [vx, vy]] = J, cr1 = ux - vy, cr2 = uy + vx, holo = Math.abs(cr1) < 1e-3 && Math.abs(cr2) < 1e-3;
+      const d2 = (v) => fmt(v, 2);
+      out.innerHTML = `z₀ = ${cs(z0)}, f(z₀) = ${cs(w0)}. Jacobian [[u<sub>x</sub>, u<sub>y</sub>], [v<sub>x</sub>, v<sub>y</sub>]] = [[${d2(ux)}, ${d2(uy)}], [${d2(vx)}, ${d2(vy)}]]. ` +
+        `Cauchy–Riemann: u<sub>x</sub> − v<sub>y</sub> = ${d2(cr1)}, u<sub>y</sub> + v<sub>x</sub> = ${d2(cr2)}. ` +
+        (holo ? (sc < 1e-3 ? `<b>Holds, but f′(z₀) = 0</b>: a critical point, where the square is crushed and angles are not preserved.` : `<b>Both 0</b>: the Jacobian is a rotation by ${deg(Math.atan2(vx, ux))} times a scaling by ${fmt(Math.hypot(ux, vx), 2)}, which is multiplication by f′(z₀) = ${cs([ux, vx])}. Squares go to squares, the circle to a circle.`)
+          : `<b>Not both 0</b>: f is not complex-differentiable here. The square becomes a parallelogram and the circle an ellipse.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- holomorphic functions · a whole grid, and the angles at one point ----------
+  L.register("pm-gridmap", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "sq", p: null };
+    wire(root, S, {}, () => { S.p = null; });
+    let Bz = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!Bz) return null; const [a, b] = Bz.inv(x, y), r = MAPS[S.f].region; return a >= r[0] && a <= r[1] && b >= r[2] && b <= r[3] ? "p" : null; },
+      move: (_, x, y) => { const [a, b] = Bz.inv(x, y), r = MAPS[S.f].region; S.p = [Math.max(r[0], Math.min(r[1], a)), Math.max(r[2], Math.min(r[3], b))]; },
+    });
+    function draw() {
+      const { k, a, b } = panes(cv, { frac: 0.5, wide: 0.48, narrow: 1.9 });
+      const M = MAPS[S.f], f = M.f, [x0, x1, y0, y1] = M.region, p = S.p || M.z0;
+      const span = Math.max(x1 - x0, y1 - y0) / 2;
+      const B0 = sqIn(a, span * 1.08);
+      Bz = { ...B0, X: x => B0.X(x - (x0 + x1) / 2), Y: y => B0.Y(y - (y0 + y1) / 2), inv: (px, py) => { const [u, v] = B0.inv(px, py); return [u + (x0 + x1) / 2, v + (y0 + y1) / 2]; } };
+      const NL = 12, seg = 80, linesZ = [];
+      for (let i = 0; i <= NL; i++) {
+        const xv = x0 + (x1 - x0) * i / NL, yv = y0 + (y1 - y0) * i / NL;
+        linesZ.push({ col: C.accent, pts: [...Array(seg + 1)].map((_, j) => [xv, y0 + (y1 - y0) * j / seg]) });
+        linesZ.push({ col: C.data, pts: [...Array(seg + 1)].map((_, j) => [x0 + (x1 - x0) * j / seg, yv]) });
+      }
+      const imgs = linesZ.map(l => l.pts.map(f));
+      // the w-plane window: the bulk of the image, clipped
+      const all = imgs.flat().filter(([u, v]) => isFinite(u) && isFinite(v) && Math.hypot(u, v) < 50);
+      const q = (arr, t) => { const s = [...arr].sort((m, n) => m - n); return s[Math.floor(t * (s.length - 1))]; };
+      const ux0 = q(all.map(w => w[0]), 0.02), ux1 = q(all.map(w => w[0]), 0.98), vy0 = q(all.map(w => w[1]), 0.02), vy1 = q(all.map(w => w[1]), 0.98);
+      const wspan = Math.max(ux1 - ux0, vy1 - vy0) / 2 * 1.15, Bw0 = sqIn(b, wspan), wc = [(ux0 + ux1) / 2, (vy0 + vy1) / 2];
+      const BW = { ...Bw0, X: x => Bw0.X(x - wc[0]), Y: y => Bw0.Y(y - wc[1]) };
+      const stroke = (Bx, pts, col, lw) => { k.strokeStyle = col; k.lineWidth = lw; k.beginPath(); let on = false, prev = null; for (const [x, y] of pts) { if (!isFinite(x) || !isFinite(y) || (prev && Math.hypot(Bx.X(x) - Bx.X(prev[0]), Bx.Y(y) - Bx.Y(prev[1])) > 200)) { on = false; prev = null; continue; } on ? k.lineTo(Bx.X(x), Bx.Y(y)) : k.moveTo(Bx.X(x), Bx.Y(y)); on = true; prev = [x, y]; } k.stroke(); };
+      for (const [Bx] of [[Bz], [BW]]) { k.strokeStyle = alpha(C.line, 0.7); k.lineWidth = 1; k.strokeRect(Bx.left, Bx.top, Bx.size, Bx.size); }
+      linesZ.forEach(l => stroke(Bz, l.pts, alpha(l.col, 0.75), 1.3));
+      k.save(); k.beginPath(); k.rect(Bw0.left, Bw0.top, Bw0.size, Bw0.size); k.clip();
+      imgs.forEach((pts, i) => stroke(BW, pts, alpha(linesZ[i].col, 0.75), 1.3));
+      // two short perpendicular arrows at p, and their images
+      const e = 0.18 * span / 1.6, J = jac(f, p), wp = f(p);
+      const ar = (Bx, o, d, col) => L.arrow(k, Bx.X(o[0]), Bx.Y(o[1]), Bx.X(o[0] + d[0]), Bx.Y(o[1] + d[1]), col, 2.6, 9);
+      const img = d => [J[0][0] * d[0] + J[0][1] * d[1], J[1][0] * d[0] + J[1][1] * d[1]];
+      const scale = Math.hypot(J[0][0], J[1][0], J[0][1], J[1][1]) / Math.SQRT2 || 1, ew = e * span / span;
+      const d1 = img([e, 0]), d2 = img([0, e]), nrm = Math.max(Math.hypot(...d1), Math.hypot(...d2), 1e-9), fac = (wspan * 0.22) / nrm;
+      ar(BW, wp, [d1[0] * fac, d1[1] * fac], C.ink); ar(BW, wp, [d2[0] * fac, d2[1] * fac], C.bad);
+      dot(k, BW.X(wp[0]), BW.Y(wp[1]), 5, C.panel, C.ink, 2);
+      k.restore();
+      ar(Bz, p, [ew, 0], C.ink); ar(Bz, p, [0, ew], C.bad); dot(k, Bz.X(p[0]), Bz.Y(p[1]), 6, C.panel, C.ink, 2.5);
+      label(k, "z: drag the point", a.x + 6, a.y + 14, { size: 12, color: C.ink });
+      label(k, `w = ${M.name}`, b.x + 6, b.y + 14, { size: 12, color: C.ink });
+      const ang = Math.abs(((Math.atan2(d2[1], d2[0]) - Math.atan2(d1[1], d1[0])) * 180 / Math.PI + 540) % 360 - 180);
+      void scale;
+      out.innerHTML = `Orange lines are x = const, blue lines y = const. ` + (M.holo
+        ? `${M.name} is holomorphic, so wherever f′ ≠ 0 the image curves still cross at right angles. At your point the two arrows (90° apart) land <b>${fmt(ang, 1)}°</b> apart.` + (Math.hypot(J[0][0], J[1][0]) < 0.05 ? ` Here f′ ≈ 0: angles are not preserved at a critical point (z² doubles them at 0).` : "")
+        : `${M.name} is <b>not</b> holomorphic. The arrows land <b>${fmt(ang, 1)}°</b> apart` + (S.f === "conj" ? `: conjugation keeps the size of angles but reverses their direction, so it is anti-conformal.` : `: angles are distorted.`));
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

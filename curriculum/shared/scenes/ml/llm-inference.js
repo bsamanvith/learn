@@ -1444,4 +1444,107 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---- mixture of experts ----
+  // Top-2 routing of 1,024 random tokens to 8 experts whose router favours some; balance by auxiliary loss or bias.
+  L.register("router-balance", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const E = 8, K = 2, T = 1024, SKEW = [1.0, 0.6, 0.3, 0, 0, -0.2, -0.4, -0.6];
+    const S = { method: "none", cap: 1.25 };
+    let r, off, hist, load, steps, acc;
+    const reset = () => { r = L.rng(7); off = new Float64Array(E); hist = []; load = new Float64Array(E).fill(1 / E); steps = 0; acc = 0; };
+    reset();
+    wire(root, S, { restart: reset }, key => { if (key === "method") reset(); });
+    const g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+    function step() {
+      const cnt = new Float64Array(E), P = new Float64Array(E), pt = new Float64Array(E), rows = [];
+      for (let t = 0; t < T; t++) {
+        const lg = SKEW.map((sk, i) => g() + sk + off[i]);
+        const o = [...lg.keys()].sort((a, b) => lg[b] - lg[a]); cnt[o[0]]++; cnt[o[1]]++;
+        if (S.method === "aux") { const m = Math.max(...lg); let z = 0; for (let i = 0; i < E; i++) { pt[i] = Math.exp(lg[i] - m); z += pt[i]; } for (let i = 0; i < E; i++) { pt[i] /= z; P[i] += pt[i] / T; } rows.push(Float64Array.from(pt)); }
+      }
+      load = cnt.map(c => c / (T * K));
+      if (S.method === "bias") for (let i = 0; i < E; i++) off[i] -= 0.03 * Math.sign(load[i] - 1 / E);
+      if (S.method === "aux") {        // gradient of E·Σ f_j P_j with respect to each expert's logit offset
+        const gr = new Float64Array(E);
+        for (const p of rows) { let fp = 0; for (let j = 0; j < E; j++) fp += load[j] * p[j]; for (let i = 0; i < E; i++) gr[i] += E * p[i] * (load[i] - fp) / T; }
+        for (let i = 0; i < E; i++) off[i] -= 3 * gr[i];
+      }
+      const cap = S.cap / E, drop = load.reduce((a, l) => a + Math.max(0, l - cap), 0);
+      hist.push([Math.max(...load) * E, drop]); if (hist.length > 200) hist.shift(); steps++;
+    }
+    function draw() {
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.15, gap: 30 }), k = P.k, cap = S.cap / E;
+      const top = Math.max(0.32, ...load) * 1.1, A = boxIn(P.a, 0, E, 0, top, 40, 30, 10, 36);
+      axes(k, A, { ys: [0, 0.1, 0.2, 0.3], fy: v => `${Math.round(100 * v)}%`, grid: true });
+      label(k, P.narrow ? "share of tokens per expert" : "share of routed tokens per expert, this batch", P.a.x, P.a.y + 12, { size: 11 });
+      for (let i = 0; i < E; i++) {
+        const x0 = A.X(i) + 4, w = A.X(i + 1) - A.X(i) - 8, l = load[i];
+        k.fillStyle = alpha(C.data, 0.8); k.fillRect(x0, A.Y(Math.min(l, cap)), w, A.Y(0) - A.Y(Math.min(l, cap)));
+        if (l > cap) { k.fillStyle = alpha(C.bad, 0.85); k.fillRect(x0, A.Y(l), w, A.Y(cap) - A.Y(l)); }
+        label(k, String(i + 1), x0 + w / 2, A.Y(0) + 14, { align: "center", size: 11 });
+      }
+      k.strokeStyle = C.accent; k.setLineDash([5, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(A.left, A.Y(cap)); k.lineTo(A.left + A.width, A.Y(cap)); k.stroke(); k.setLineDash([]);
+      label(k, `capacity ${S.cap}×`, A.left + A.width - 4, A.Y(cap) - 6, { align: "right", size: 11, color: C.accent });
+      k.strokeStyle = alpha(C.ink, 0.5); k.beginPath(); k.moveTo(A.left, A.Y(1 / E)); k.lineTo(A.left + A.width, A.Y(1 / E)); k.stroke();
+      label(k, "fair share", A.left + A.width - 4, A.Y(1 / E) + 13, { align: "right", size: 11, color: C.muted });
+      const B = boxIn(P.b, 0, 200, 1, 2.6, 40, 30, 12, 36);
+      axes(k, B, { xs: [0, 100, 200], ys: [1, 1.5, 2, 2.5], fy: v => `${v}×`, grid: true });
+      label(k, "busiest expert ÷ average, by step", P.b.x, P.b.y + 12, { size: 11 });
+      path(k, B, hist.map(([m], i) => [i, Math.min(m, 2.6)]), C.accent, 2);
+      const [m, dr] = hist.length ? hist[hist.length - 1] : [1, 0];
+      out.innerHTML = `${S.method === "none" ? "no balancing" : S.method === "aux" ? "auxiliary loss E·Σ fᵢPᵢ trains each expert's logit offset" : "bias bᵢ −= 0.03·sign(loadᵢ − 1/8), used only to choose experts"} · step ${steps} · busiest expert gets <b>${fmt(m, 2)}×</b> its fair share · at capacity ${S.cap}× (each expert takes at most ${Math.round(S.cap * T * K / E)} of ${T * K} assignments) <b>${fmt(100 * dr, 1)}%</b> of assignments are dropped (red)`;
+    }
+    return { el: root, tick(dt) { acc += dt; if (acc > 90 && !L.reduced()) { acc = 0; step(); } else if (L.reduced() && steps < 150) { while (steps < 150) step(); } draw(); } };
+  });
+
+  // A mixture of linear experts learns a 1-D function; colours show which expert handles each x.
+  L.register("expert-fit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { E: 4, aux: 0, seed: 1 };
+    const f = x => x < -0.5 ? -2 * x - 1.5 : x < 0.3 ? 0.3 * Math.sin(4 * x) : 1.2 * x - 0.2;
+    let r, We, Wr, steps, acc;
+    const reset = () => {
+      r = L.rng(S.seed * 7919 + S.E * 31); const g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      We = Array.from({ length: S.E }, () => [0.5 * g(), 0.5 * g()]); Wr = Array.from({ length: S.E }, () => [g(), g()]); steps = 0; acc = 0;
+    };
+    reset();
+    wire(root, S, { restart: () => { S.seed++; reset(); } }, () => reset());
+    const probs = x => { const lg = Wr.map(w => 4 * (w[0] * x + w[1])), m = Math.max(...lg), e = lg.map(v => Math.exp(v - m)), z = e.reduce((a, b) => a + b, 0); return e.map(v => v / z); };
+    const pick = p => p.indexOf(Math.max(...p));
+    const pred = x => { const p = probs(x), i = pick(p); return [p[i] * (We[i][0] * x + We[i][1]), i]; };
+    function train(n) {
+      for (let s2 = 0; s2 < n; s2++) {
+        const B = 64, gE = We.map(() => [0, 0]), gR = Wr.map(() => [0, 0]), fr = new Float64Array(S.E), batch = [];
+        for (let b = 0; b < B; b++) { const x = 2 * r() - 1, p = probs(x); fr[pick(p)] += 1 / B; batch.push([x, p]); }
+        for (const [x, p] of batch) {
+          const i = pick(p), ex = We.map(w => w[0] * x + w[1]), y = f(x), err = p[i] * ex[i] - y;
+          gE[i][0] += err * p[i] * x / B; gE[i][1] += err * p[i] / B;
+          const dp = new Float64Array(S.E); dp[i] = err * ex[i]; for (let j = 0; j < S.E; j++) dp[j] += S.aux * S.E * fr[j];
+          let sp = 0; for (let j = 0; j < S.E; j++) sp += dp[j] * p[j];
+          for (let j = 0; j < S.E; j++) { const dl = 4 * p[j] * (dp[j] - sp) / B; gR[j][0] += dl * x; gR[j][1] += dl; }
+        }
+        for (let j = 0; j < S.E; j++) for (let q = 0; q < 2; q++) { We[j][q] -= 0.05 * gE[j][q]; Wr[j][q] -= 0.05 * gR[j][q]; }
+        steps++;
+      }
+    }
+    const COL = () => [C.data, C.accent, C.good, C.bad, C.class1 || C.ink, C.muted];
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.85), col = COL();
+      const B = box(-1, 1, -0.9, 0.9, 40, 24, W - 56, H - 86);
+      axes(k, B, { xs: [-1, -0.5, 0, 0.5, 1], ys: [-0.5, 0, 0.5], grid: true });
+      curve(k, B, f, -1, 1, alpha(C.ink, 0.35), 5);
+      let prev = null, segs = [], err = 0, n = 400, use = new Float64Array(S.E);
+      for (let s2 = 0; s2 <= n; s2++) { const x = -1 + 2 * s2 / n, [y, i] = pred(x); err += (y - f(x)) ** 2; use[i]++; if (!prev || prev.i !== i) { prev = { i, pts: [] }; segs.push(prev); } prev.pts.push([x, y]); }
+      for (const sg of segs) path(k, B, sg.pts, col[sg.i % col.length], 2.5);
+      const ys = B.top + B.height + 22;
+      for (const sg of segs) { const x0 = B.X(sg.pts[0][0]), x1 = B.X(sg.pts[sg.pts.length - 1][0]) + B.width / n; k.fillStyle = alpha(col[sg.i % col.length], 0.85); k.fillRect(x0, ys, Math.max(1, x1 - x0), 10); }
+      label(k, "expert chosen for each x", B.left, ys + 26, { size: 11 });
+      label(k, "target (grey) and the mixture's output", B.left, 12, { size: 11 });
+      let v = 0, mu = 0; for (let s2 = 0; s2 <= n; s2++) mu += f(-1 + 2 * s2 / n) / (n + 1); for (let s2 = 0; s2 <= n; s2++) v += (f(-1 + 2 * s2 / n) - mu) ** 2;
+      const inUse = [...use].filter(u => u > 8).length;
+      out.innerHTML = `${S.E} linear expert${S.E > 1 ? "s" : ""}, top-1 routing${S.aux ? `, auxiliary loss ${S.aux}` : ""} · step ${steps.toLocaleString()} · relative error <b>${fmt(err / v, 3)}</b> · experts in use: <b>${inUse}</b> of ${S.E}`;
+    }
+    return { el: root, tick(dt) { if (steps < 8000) train(L.reduced() ? 8000 : 40); draw(); } };
+  });
 })();

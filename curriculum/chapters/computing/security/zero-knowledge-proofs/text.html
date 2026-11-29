@@ -1,0 +1,242 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Security</div>
+  <h1>Zero-knowledge proofs and secure computation</h1>
+  <p class="lede">Classical cryptography protects data in transit and at rest. This chapter is about protecting it <i>during use</i>: proving statements about secret data without revealing the data, and computing on data that nobody may see in full. Zero-knowledge proofs convince a verifier and reveal nothing else; SNARKs compress a proof of an arbitrary computation into a few hundred bytes; secure multiparty computation lets parties compute a joint function of their private inputs; homomorphic encryption lets an untrusted server compute on ciphertexts. The rigour section proves the three properties of Schnorr's protocol, the perfect secrecy of Shamir sharing and the Schwartz–Zippel lemma.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/security/public-key-crypto">public-key cryptography</Ref>, <Ref to="computing/theory/interactive-proofs-and-pcp">interactive proofs and PCPs</Ref></span><span><b>Back to:</b> <a href="/computing/security/security-principles/">security principles</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="zero-knowledge-proofs">
+    <h2>Zero-knowledge proofs</h2>
+    <p>An <Ref to="computing/theory/interactive-proofs-and-pcp#interactive-proofs">interactive proof</Ref> for a statement is a protocol between a prover $P$ and a probabilistic polynomial-time verifier $V$ with two properties: <b>completeness</b> (if the statement is true, honest $P$ convinces $V$) and <b>soundness</b> (if it is false, no prover convinces $V$ except with small probability). Goldwasser, Micali and Rackoff (1985) added a third, <Ref to="computing/theory/interactive-proofs-and-pcp#zero-knowledge">zero knowledge</Ref>: the verifier learns nothing except that the statement is true. "Learns nothing" is made precise by <b>simulation</b>: there is an efficient simulator that, given only the statement, produces transcripts with the same distribution as real interactions. Whatever $V$ could compute from a real transcript, it could have computed from a simulated one, without talking to $P$.</p>
+    <p>The <b>cave</b> story (Quisquater and others) shows the shape. The cave is a ring with a locked door at the back; Peggy claims to know the word that opens it. She enters by path A or B unseen, Victor shouts a side, and she must come out of it. If she knows the word, she always can (completeness). If not, she can only come out where she went in, so she survives each round with probability 1/2 and $k$ rounds with probability $2^{-k}$ (soundness amplification: the code measures $5.0 \times 10^{-1}$, $3.2 \times 10^{-2}$ and $9.2 \times 10^{-4}$ over 200,000 trials of 1, 5 and 10 rounds). And a video of the rounds proves nothing to a third party, because it could be staged by editing out failed rounds: that is the simulator.</p>
+    <p><b>Schnorr's protocol</b> is the standard real example. In a group of prime order $q$ with generator $g$ (the code uses the squares modulo a 256-bit safe prime), Peggy knows $x$ with public $y = g^x$:</p>
+    <ol>
+      <li><b>Commit</b>: Peggy picks a uniform $r \in \mathbb Z_q$ and sends $t = g^r$.</li>
+      <li><b>Challenge</b>: Victor sends a uniform $c \in \mathbb Z_q$.</li>
+      <li><b>Response</b>: Peggy sends $s = r + cx \bmod q$, and Victor accepts if $g^s = t\, y^c$.</li>
+    </ol>
+    <p>Completeness: $g^{r + cx} = g^r (g^x)^c$. The code runs it 100 times honestly and all pass. It has two further properties, proved in the rigour section. <b>Special soundness</b>: from two accepting transcripts $(t, c_1, s_1)$ and $(t, c_2, s_2)$ with the same commitment, $x = (s_1 - s_2)/(c_1 - c_2) \bmod q$; the code extracts $x$ this way. So anyone who can answer two challenges <i>knows</i> $x$: the protocol is a <b>proof of knowledge</b>. <b>Honest-verifier zero knowledge</b>: choose $s$ and $c$ uniformly, set $t = g^s y^{-c}$, and $(t, c, s)$ has exactly the distribution of a real transcript; the code's simulated transcripts all verify, made without $x$. (Against a verifier who picks $c$ maliciously, a standard modification, committing to the challenge first or using small challenges with repetition, restores zero knowledge.)</p>
+    <p>The <b>Fiat–Shamir transform</b> (1986) removes the interaction: the prover computes the challenge itself as $c = H(t, m)$ for a hash function $H$ and a message $m$. Since $t$ is fixed before $c$ is known, $H$ acts like an honest random verifier. The result, a pair $(t, s)$ or equivalently $(c, s)$, is a <b>Schnorr signature</b> on $m$; in the code it verifies on "hello" and fails on "hullo". Ed25519 and Bitcoin's Taproot signatures are Schnorr signatures. Fiat–Shamir is proved secure in the random oracle model; careless versions that leave the statement or the commitment out of the hash have broken real systems.</p>
+    <p>Every problem in NP has a zero-knowledge proof, assuming one-way functions exist (Goldreich, Micali and Wigderson, 1986), for example by committing to a 3-colouring of a graph under a random permutation of the colours and opening the two endpoints of an edge the verifier picks. Graph isomorphism has a beautifully simple one (exercise 8).</p>
+  </section>
+
+  <section id="snarks">
+    <h2>SNARKs</h2>
+    <p>A <b>SNARK</b> is a succinct non-interactive argument of knowledge. <i>Succinct</i>: proofs are short (constant or polylogarithmic in the size of the computation) and fast to verify. <i>Non-interactive</i>: one message. <i>Argument</i>: soundness holds against computationally bounded provers. <i>Of knowledge</i>: a convincing prover must know a witness. With zero knowledge added, a zk-SNARK lets a prover show "I know a secret input $w$ such that this program, on public input $x$ and $w$, outputs 1" without revealing $w$, in a proof of a few hundred bytes that takes milliseconds to check, however long the program ran.</p>
+    <p>The pipeline shared by most constructions:</p>
+    <ol>
+      <li><b>Arithmetisation.</b> Compile the program to an arithmetic circuit over a large prime field, and express "the circuit is satisfied" as constraints, for example rank-1 constraints $\langle a_i, z\rangle \cdot \langle b_i, z \rangle = \langle c_i, z\rangle$ on the vector $z$ of all wire values.</li>
+      <li><b>Polynomial encoding.</b> Interpolate the constraints into polynomials so that all constraints hold exactly when a polynomial identity holds, such as $A(X)B(X) - C(X) = H(X)Z(X)$, where $Z$ vanishes on the constraint points (a quadratic arithmetic program).</li>
+      <li><b>Random evaluation.</b> Check the identity at a random point $\tau$. By the <b>Schwartz–Zippel lemma</b> (rigour section), two different polynomials of degree $d$ agree at a random point of a field $\mathbb F$ with probability at most $d/|\mathbb F|$, which for $d \approx 2^{30}$ and $|\mathbb F| \approx 2^{255}$ is negligible. The code's toy example takes two different cubics over $\mathbb F_{101}$ whose difference is $(z-1)(z-2)(z-3)$: they agree at exactly 3 of the 101 points, the maximum the lemma allows.</li>
+      <li><b>Polynomial commitments.</b> The prover commits to its polynomials and later opens them at the challenge point with short proofs: KZG commitments use elliptic-curve pairings; FRI uses Merkle trees of evaluations and only hash functions.</li>
+      <li><b>Fiat–Shamir</b> turns the interactive protocol into a single proof.</li>
+    </ol>
+    <p>Groth16 (2016) proofs are three elliptic-curve points, about 200 bytes, but need a <b>trusted setup</b> per circuit: a ceremony generating parameters from a secret $\tau$ that must be destroyed, since knowing it lets one forge proofs (it is run as an MPC among many participants, secure if any one is honest). PLONK-style systems use one universal setup. <b>STARKs</b> use only hashes, need no trusted setup and are plausibly post-quantum, at the cost of larger proofs (tens to hundreds of kilobytes). Applications: <b>Zcash</b> (2016) hides senders, receivers and amounts of payments while proving no money was created; <b>rollups</b> batch thousands of blockchain transactions off-chain and post one proof of their correct execution; and zero-knowledge proofs of identity attributes ("over 18", without the birth date) are appearing in digital identity wallets. The theoretical root is the PCP theorem: every NP statement has a proof that can be checked by reading a constant number of random bits of it.</p>
+  </section>
+
+  <section id="secure-multiparty-computation">
+    <h2>Secure multiparty computation</h2>
+    <p>In <b>secure multiparty computation</b> (MPC), $n$ parties with private inputs $x_1, \dots, x_n$ compute $f(x_1, \dots, x_n)$ so that each learns the output and nothing more than the output implies. Security is defined by comparison with an ideal world where a trusted party computes $f$: whatever an adversary corrupting some parties can do in the protocol, it could do in the ideal world. Adversaries are <b>semi-honest</b> (follow the protocol but try to learn more) or <b>malicious</b> (deviate arbitrarily).</p>
+    <p><b>Additive secret sharing.</b> To share $v$ among three parties modulo $M$, pick $r_1, r_2$ uniformly and give out $r_1$, $r_2$ and $v - r_1 - r_2$. All three shares sum to $v$, and any two are uniformly random and independent of $v$. Shares can be added locally, so sums are free: in the code three colleagues share salaries of 61,000, 87,000 and 54,000, each adds the pieces they received, and the three partial sums add to 202,000, while each person's pieces from the others are uniform. This is the core of <b>secure aggregation</b>, which lets a server learn only the sum of many clients' model updates in <Ref to="ml/trust/federated-learning#privacy-and-secure-aggregation">federated learning</Ref>.</p>
+    <p><b>Shamir secret sharing</b> (1979) adds a threshold. To share a secret $s$ in a field $\mathbb F$ with threshold $t$, choose a uniform polynomial $f$ of degree $t - 1$ with $f(0) = s$ and give party $i$ the share $f(i)$. Any $t$ shares determine $f$ by Lagrange interpolation, and hence $s = f(0)$:</p>
+    <div class="eq">$$s = \sum_{i \in S} f(i) \prod_{j \in S,\, j \ne i} \frac{-j}{i - j}.$$</div>
+    <p>Any $t - 1$ or fewer shares are consistent with every secret, equally often (rigour section). The code shares a secret among 5 with threshold 3 over the field of size $2^{127} - 1$ and rebuilds it from all 10 triples; it also checks exhaustively over $\mathbb F_{11}$ that for every pair of share values, each of the 11 secrets arises from exactly one polynomial. The <a href="/curriculum/chapters/computing/security/zero-knowledge-proofs/scenes/secret-sharing.html">playground</a> draws it. Shamir sharing protects keys (a signing key that needs 3 of 5 officers) and is the basis of the BGW protocol for general MPC: additions are local, and each multiplication of shared values needs one round of communication to reduce the polynomial degree again.</p>
+    <p><b>Garbled circuits</b> (Yao, 1986) handle two parties. The garbler assigns two random keys to every wire of a Boolean circuit, one for 0 and one for 1, and encrypts each gate's truth table so that the keys for its inputs decrypt only the key for its output. The evaluator gets the keys for its own input bits by <b>oblivious transfer</b> (it receives one of two values without the sender learning which) and evaluates the circuit gate by gate, seeing only random keys. Yao's motivating example was the <b>millionaires' problem</b>: two people learn who is richer without revealing their wealth.</p>
+    <p>MPC is deployed for private set intersection (finding common contacts or matching advertising data without revealing the rest), threshold signatures in cryptocurrency custody, and statistics across organisations (an Estonian study of students' tax records, and Boston's gender pay-gap study across employers, used it). Costs grow with circuit size and communication rounds, so the art is in choosing functions and representations that keep circuits small.</p>
+  </section>
+
+  <section id="homomorphic-encryption">
+    <h2>Homomorphic encryption</h2>
+    <p>An encryption scheme is <b>homomorphic</b> for an operation if anyone can compute an encryption of $m_1 \circ m_2$ from encryptions of $m_1$ and $m_2$, without the key. Textbook RSA and ElGamal are multiplicatively homomorphic (see <a href="/computing/security/public-key-crypto/">public-key cryptography</a>), which is also why they are malleable.</p>
+    <p><b>Paillier</b> encryption (1999) is additively homomorphic. With $N = pq$ and $\lambda = \mathrm{lcm}(p-1, q-1)$, encrypt $m \in \mathbb Z_N$ as $c = (1 + N)^m r^N \bmod N^2$ for random $r$. Since $(1 + N)^m = 1 + mN \pmod{N^2}$ by the binomial theorem, and $r^{N\lambda} \equiv 1 \pmod{N^2}$, decryption computes $c^\lambda \equiv 1 + m\lambda N$, recovers $m\lambda \bmod N$ as $(c^\lambda - 1)/N$, and multiplies by $\lambda^{-1} \bmod N$. Then $c_1 c_2 = (1+N)^{m_1 + m_2} (r_1 r_2)^N$ encrypts $m_1 + m_2$, and $c^k$ encrypts $km$. In the code, seven encrypted yes/no votes are multiplied into one ciphertext that decrypts to 5, the number of yes votes, so a tallier never sees an individual vote. Paillier can't multiply two encrypted values together.</p>
+    <p><b>Fully homomorphic encryption</b> (FHE) supports both addition and multiplication, hence any circuit. It was an open problem for 30 years until Gentry (2009). Modern schemes (BGV, BFV, CKKS for approximate arithmetic, TFHE for bits) are based on <a href="/computing/security/public-key-crypto/">learning with errors</a>: a ciphertext hides the message under a small error, additions add errors, multiplications roughly multiply them, and once the error passes a threshold decryption fails. Gentry's <b>bootstrapping</b> evaluates the decryption circuit homomorphically on an encryption of the secret key, giving a fresh ciphertext of the same message with small error, so computation can continue indefinitely. FHE remains many orders of magnitude slower than computing on plaintext, and ciphertexts are much larger, but it is used for private information retrieval, encrypted search and some private machine-learning inference, with hardware accelerators in development.</p>
+    <p>The tools combine: MPC protocols use homomorphic encryption to generate correlated randomness, SNARKs prove that encrypted computations were done correctly, and zero-knowledge proofs make semi-honest MPC protocols secure against malicious parties.</p>
+  </section>
+
+  <section id="zk-foundations">
+    <h2>Rigour: proofs of knowledge, simulation and random evaluation</h2>
+    <p class="muted"><b>Depth D2.</b> Schnorr's protocol is complete, special sound and honest-verifier zero knowledge; Shamir's scheme is perfectly secret; and a random point exposes a false polynomial identity.</p>
+    <div class="result"><div class="label">Theorem 1 (Schnorr's protocol)</div>
+      <p>In a group of prime order $q$ with generator $g$, for the relation $y = g^x$: (a) honest runs always accept; (b) from two accepting transcripts $(t, c_1, s_1)$, $(t, c_2, s_2)$ with $c_1 \ne c_2$ one can compute $x$; (c) the simulator that picks $s, c$ uniformly and sets $t = g^s y^{-c}$ outputs transcripts with exactly the distribution of honest transcripts with an honest verifier.</p>
+    </div>
+    <p><i>Proof.</i> (a) $g^s = g^{r + cx} = g^r (g^x)^c = t y^c$. (b) Dividing the two verification equations, $g^{s_1 - s_2} = y^{c_1 - c_2} = g^{x(c_1 - c_2)}$, so $s_1 - s_2 \equiv x (c_1 - c_2) \pmod q$, and since $q$ is prime and $c_1 \ne c_2$, $x = (s_1 - s_2)(c_1 - c_2)^{-1} \bmod q$. (c) In an honest run, $c$ is uniform and, given $c$, $s = r + cx$ is uniform because $r$ is; then $t = g^{s - cx} = g^s y^{-c}$ is determined. So honest transcripts are distributed as: $c, s$ independent and uniform, $t = g^s y^{-c}$. That is exactly the simulator's distribution. $\square$</p>
+    <p>From (b), a prover who convinces the verifier with probability $\varepsilon$ noticeably larger than $1/q$ can be turned into an <b>extractor</b>: run it to get an accepting $(t, c_1, s_1)$, rewind to just after it sent $t$, and run again with a fresh challenge. The <b>reset lemma</b> (Bellare and Palacio) shows that both runs accept with distinct challenges with probability at least $(\varepsilon - 1/q)^2$, and then (b) yields $x$. So a convincing prover must "know" $x$ in the sense that $x$ can be computed from it, and if discrete logs are hard, Schnorr signatures can't be forged: the same rewinding, applied to the random oracle in Fiat–Shamir, turns a forger into a discrete-log solver.</p>
+    <div class="result"><div class="label">Theorem 2 (Shamir sharing is perfectly secret)</div>
+      <p>Over a finite field $\mathbb F$, let $f$ be uniform among polynomials of degree at most $t-1$ with $f(0) = s$, and let $i_1, \dots, i_{t-1}$ be distinct nonzero points. Then the shares $(f(i_1), \dots, f(i_{t-1}))$ are uniform on $\mathbb F^{t-1}$, whatever $s$ is.</p>
+    </div>
+    <p><i>Proof.</i> Fix $s$ and target values $v_1, \dots, v_{t-1}$. By Lagrange interpolation, there is exactly one polynomial of degree at most $t - 1$ through the $t$ points $(0, s), (i_1, v_1), \dots, (i_{t-1}, v_{t-1})$ (the points have distinct $x$-coordinates, and the interpolating polynomial is unique since a nonzero polynomial of degree at most $t-1$ has at most $t-1$ roots). So each of the $|\mathbb F|^{t-1}$ share vectors arises from exactly one of the $|\mathbb F|^{t-1}$ equally likely polynomials, for every $s$. $\square$</p>
+    <p>The code's exhaustive check over $\mathbb F_{11}$ with $t = 3$ verifies exactly this count: each (share pair, secret) combination occurs once. Over the real numbers no uniform distribution on polynomials exists, which is why secret sharing uses finite fields.</p>
+    <div class="result"><div class="label">Theorem 3 (Schwartz–Zippel)</div>
+      <p>Let $P \in \mathbb F[X_1, \dots, X_n]$ be a nonzero polynomial of total degree $d$, and $S \subseteq \mathbb F$ finite. If $r_1, \dots, r_n$ are independent and uniform on $S$, then $\Pr[P(r_1, \dots, r_n) = 0] \le d/|S|$.</p>
+    </div>
+    <p><i>Proof.</i> Induction on $n$. For $n = 1$, a nonzero polynomial of degree $d$ has at most $d$ roots, so the probability is at most $d/|S|$. For $n &gt; 1$, write $P = \sum_{i=0}^{k} X_1^i P_i(X_2, \dots, X_n)$ with $P_k \ne 0$, so $P_k$ has total degree at most $d - k$. By induction, $\Pr[P_k(r_2, \dots, r_n) = 0] \le (d - k)/|S|$. If $P_k(r_2, \dots, r_n) \ne 0$, then $P(X_1, r_2, \dots, r_n)$ is a nonzero univariate polynomial of degree $k$ in $X_1$, which vanishes at $r_1$ with probability at most $k/|S|$. Adding the two bounds gives $d/|S|$. $\square$</p>
+    <p>Applied to $P = A - B$ for two different polynomials, the lemma says a single random evaluation distinguishes them except with probability $d/|S|$; the code's cubics differing by $(z-1)(z-2)(z-3)$ attain the bound, agreeing at exactly 3 of 101 points. This one inequality is why SNARK verifiers, polynomial identity testing and many probabilistic proof systems can check enormous claims by looking at a handful of random evaluations.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Schnorr's protocol in a 255-bit prime-order group: completeness, extracting $x$ from two transcripts, a simulator that never sees $x$, and Fiat–Shamir signatures; a cheating prover's survival over repeated rounds; Shamir sharing with an exhaustive secrecy check; a secure salary sum by additive sharing; a Paillier tally of encrypted votes; and Schwartz–Zippel's worst case. Standard library only.</p>
+<pre><code>import hashlib, math, random
+
+rng = random.Random(3)
+def is_prime(n):
+    if n &lt; 2 or any(n % p == 0 for p in [2, 3, 5, 7, 11, 13]): return n in (2, 3, 5, 7, 11, 13)
+    d, s = n - 1, 0
+    while d % 2 == 0: d //= 2; s += 1
+    for a in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]:
+        x = pow(a, d, n)
+        if x in (1, n - 1): continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1: break
+        else: return False
+    return True
+def prime(bits):
+    while True:
+        c = rng.getrandbits(bits) | (3 &lt;&lt; bits - 2) | 1
+        if is_prime(c): return c
+while True:                                                     # a group of prime order q: squares mod a safe prime
+    q = prime(255)
+    if is_prime(2 * q + 1): p = 2 * q + 1; break
+g = 4
+
+# 1. Schnorr's protocol: prove you know x with y = g^x, revealing nothing about x.
+x = rng.randrange(1, q); y = pow(g, x, p)
+def transcript(c=None):
+    r = rng.randrange(q); t = pow(g, r, p)                       # commit
+    c = rng.randrange(q) if c is None else c                     # challenge
+    return t, c, (r + c * x) % q                                 # response
+ok = lambda t, c, s: pow(g, s, p) == t * pow(y, c, p) % p
+print("completeness: 100 honest runs accepted:", all(ok(*transcript()) for _ in range(100)))
+# Special soundness: two accepting answers to different challenges for the same commitment reveal x.
+r = rng.randrange(q); t = pow(g, r, p); c1, c2 = 5, 9
+s1, s2 = (r + c1 * x) % q, (r + c2 * x) % q
+print("two transcripts with one commitment give x:", (s1 - s2) * pow(c1 - c2, -1, q) % q == x)
+# Zero knowledge: a simulator that never sees x makes accepting transcripts by choosing s and c first.
+def simulate():
+    s, c = rng.randrange(q), rng.randrange(q)
+    return pow(g, s, p) * pow(y, -c, p) % p, c, s
+print("simulated transcripts (made without x) are accepted too:", all(ok(*simulate()) for _ in range(100)))
+# Fiat-Shamir: replace the verifier's challenge with a hash, and the proof becomes a signature.
+def fs_sign(msg):
+    r = rng.randrange(q); t = pow(g, r, p); c = int.from_bytes(hashlib.sha256(str(t).encode() + msg).digest(), "big") % q
+    return t, (r + c * x) % q
+def fs_verify(msg, sig):
+    t, s = sig; return ok(t, int.from_bytes(hashlib.sha256(str(t).encode() + msg).digest(), "big") % q, s)
+sig = fs_sign(b"hello")
+print("Schnorr signature via Fiat-Shamir verifies:", fs_verify(b"hello", sig), "; on another message:", fs_verify(b"hullo", sig))
+
+# 2. Soundness amplification: a cheating prover for graph isomorphism must guess each 1-bit challenge.
+for rounds in [1, 5, 10]:
+    wins = sum(all(rng.randrange(2) == rng.randrange(2) for _ in range(rounds)) for _ in range(200_000))
+    print(f"{rounds:&gt;2} rounds: cheater accepted in {wins / 200_000:.1e} of 200,000 tries (2^-{rounds} = {2 ** -rounds:.1e})")
+
+# 3. Shamir secret sharing over a prime field: any 3 of 5 shares rebuild the secret; 2 shares say nothing.
+F = 2 ** 127 - 1
+def share(secret, t, n):
+    coef = [secret] + [rng.randrange(F) for _ in range(t - 1)]
+    return [(i, sum(a * pow(i, k, F) for k, a in enumerate(coef)) % F) for i in range(1, n + 1)]
+def rebuild(sh):
+    total = 0
+    for i, yi in sh:
+        num = den = 1
+        for j, _ in sh:
+            if j != i: num = num * -j % F; den = den * (i - j) % F
+        total = (total + yi * num * pow(den, -1, F)) % F
+    return total
+shares = share(123456789, 3, 5)
+print("any 3 of 5 shares rebuild the secret:", all(rebuild([shares[a], shares[b], shares[c]]) == 123456789 for a in range(5) for b in range(a + 1, 5) for c in range(b + 1, 5)))
+# Two shares reveal nothing: over the field of 11 elements, list all 11^3 sharing polynomials. For every pair of
+# share values seen by two parties, each of the 11 possible secrets arises from exactly one polynomial.
+from collections import Counter
+seen = Counter()
+for s0 in range(11):
+    for a1 in range(11):
+        for a2 in range(11):
+            y1, y2 = (s0 + a1 + a2) % 11, (s0 + 2 * a1 + 4 * a2) % 11
+            seen[(y1, y2, s0)] += 1
+print("two shares: every (share pair, secret) combination occurs equally often:", set(seen.values()) == {1} and len(seen) == 11 ** 3)
+
+# 4. Secure sum by additive sharing: three people learn their total salary, and nothing else.
+salaries = [61_000, 87_000, 54_000]; M = 2 ** 64
+parts = []
+for s_ in salaries:
+    r1, r2 = rng.randrange(M), rng.randrange(M); parts.append([r1, r2, (s_ - r1 - r2) % M])   # one piece to each person
+received = [sum(parts[i][j] for i in range(3)) % M for j in range(3)]                       # each sums what they got
+print("secure sum:", sum(received) % M, "= true total", sum(salaries), "; any one person's pieces look uniformly random")
+
+# 5. Paillier encryption is additively homomorphic: multiplying ciphertexts adds the plaintexts.
+P1, Q1 = prime(512), prime(512); N = P1 * Q1; N2 = N * N; lam = math.lcm(P1 - 1, Q1 - 1)
+mu = pow((pow(N + 1, lam, N2) - 1) // N, -1, N)
+encp = lambda m: pow(N + 1, m, N2) * pow(rng.randrange(1, N), N, N2) % N2
+decp = lambda c: (pow(c, lam, N2) - 1) // N * mu % N
+votes = [1, 0, 1, 1, 0, 1, 1]
+tally = 1
+for v in votes: tally = tally * encp(v) % N2
+print("Paillier: product of 7 encrypted votes decrypts to", decp(tally), "= number of yes votes", sum(votes))
+
+# 6. The heart of SNARKs: checking a polynomial identity at one random point (Schwartz-Zippel).
+#    Two different polynomials of degree d agree at a random point of a field of size |F| with probability &lt;= d/|F|.
+Fs = 101; d = 3
+A = [3, 0, 2, 1]; D = [-6, 11, -6, 1]                            # D = (z - 1)(z - 2)(z - 3), the worst case
+B = [(a + b) % Fs for a, b in zip(A, D)]
+ev = lambda c, z: sum(a * pow(z, k, Fs) for k, a in enumerate(c)) % Fs
+fool = sum(ev(A, z) == ev(B, z) for z in range(Fs))
+print(f"degree-{d} polynomials that differ agree at {fool} of {Fs} points (bound d/|F| = {d}/{Fs})")
+
+# completeness: 100 honest runs accepted: True
+# two transcripts with one commitment give x: True
+# simulated transcripts (made without x) are accepted too: True
+# Schnorr signature via Fiat-Shamir verifies: True ; on another message: False
+#  1 rounds: cheater accepted in 5.0e-01 of 200,000 tries (2^-1 = 5.0e-01)
+#  5 rounds: cheater accepted in 3.2e-02 of 200,000 tries (2^-5 = 3.1e-02)
+# 10 rounds: cheater accepted in 9.2e-04 of 200,000 tries (2^-10 = 9.8e-04)
+# any 3 of 5 shares rebuild the secret: True
+# two shares: every (share pair, secret) combination occurs equally often: True
+# secure sum: 202000 = true total 202000 ; any one person's pieces look uniformly random
+# Paillier: product of 7 encrypted votes decrypts to 5 = number of yes votes 5
+# degree-3 polynomials that differ agree at 3 of 101 points (bound d/|F| = 3/101)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> How many rounds of the cave protocol make a cheater's success probability below one in a million?</li>
+      <li><span class="tag warm-up">warm-up</span> Over $\mathbb F_{11}$, a secret was shared with threshold 3 and you hold the shares $(1, 1)$, $(2, 10)$, $(3, 1)$. Recover the secret by Lagrange interpolation.</li>
+      <li><span class="tag core">core</span> A Schnorr prover's random number generator repeats $r$ in two runs with different challenges. What does the verifier learn? Relate this to the ECDSA nonce reuse in <a href="/computing/security/hashes-and-signatures/">hashes and signatures</a>.</li>
+      <li><span class="tag core">core</span> Explain why an honest-verifier Schnorr transcript convinces nobody but the verifier, while a Fiat–Shamir proof $(t, s)$ with $c = H(t, m)$ convinces everyone. What property of $H$ makes the difference?</li>
+      <li><span class="tag core">core</span> Show that Paillier ciphertexts can be added and multiplied by a known constant, and explain how a server holding encrypted salaries $E(x_1), \dots, E(x_n)$ can compute an encryption of their mean (the decryptor divides at the end). Why can't it compute the variance on its own?</li>
+      <li><span class="tag core">core</span> In the secure salary sum with three people, what can two colluders learn about the third? Is that a weakness of the protocol?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove Theorem 1 and the univariate case of Theorem 3. Then use Theorem 3 to give a randomised algorithm that checks whether $AB = C$ for $n \times n$ matrices over $\mathbb F_p$ in $O(n^2)$ time, with error probability at most $1/p$ (Freivalds).</li>
+      <li><span class="tag hard">hard</span> Graph isomorphism. Peggy knows an isomorphism $\pi$ with $G_1 = \pi(G_0)$. Each round she sends $H = \sigma(G_1)$ for a random permutation $\sigma$; Victor sends a random bit $b$; Peggy reveals a permutation mapping $G_b$ to $H$. Prove completeness, soundness error 1/2 per round, and honest-verifier zero knowledge.</li>
+      <li><span class="tag code">code</span> Implement the graph-isomorphism protocol for random graphs on 10 vertices: an honest prover, a cheating prover who doesn't know $\pi$, and a simulator. Check that the cheater survives $k$ rounds with frequency close to $2^{-k}$, and that simulated transcripts verify.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Need $2^{-k} &lt; 10^{-6}$, so $k &gt; 6 \log_2 10 = 19.93$: 20 rounds ($2^{-20} \approx 9.5 \times 10^{-7}$).</p>
+        <p><b>2.</b> The Lagrange coefficients at 0 are $\frac{(0-2)(0-3)}{(1-2)(1-3)} = 3$, $\frac{(0-1)(0-3)}{(2-1)(2-3)} = -3$ and $\frac{(0-1)(0-2)}{(3-1)(3-2)} = 1$. So $s = 1 \cdot 3 + 10 \cdot (-3) + 1 \cdot 1 = -26 \equiv 7 \pmod{11}$. (The polynomial was $7 + 3x + 2x^2$.)</p>
+        <p><b>3.</b> Repeating $r$ repeats $t$, so the verifier holds two accepting transcripts with the same commitment and different challenges, and special soundness hands it $x = (s_1 - s_2)/(c_1 - c_2)$. ECDSA's nonce plays the same role as $r$, and its reuse leaks the key for the same reason.</p>
+        <p><b>4.</b> The verifier could have produced an honest-verifier transcript itself with the simulator, so showing it to others proves nothing: it is <b>deniable</b>. With Fiat–Shamir, the challenge is $H(t, m)$, which the prover can't choose after $t$; the simulator's trick of picking $c$ first and then $t$ fails because it would need $t$ with $H(t, m) = c$, a preimage. Modelling $H$ as a random oracle (unpredictable, and fixed for everyone) is what makes the proof transferable.</p>
+        <p><b>5.</b> $E(a)E(b) = E(a + b)$ and $E(a)^k = E(ka)$, as shown in the text. The server computes $\prod_i E(x_i) = E(\sum x_i)$, and the decryptor divides by $n$. The variance needs $\sum x_i^2$, which requires multiplying two encrypted values ($x_i \cdot x_i$), which Paillier can't do; either clients send $E(x_i^2)$ as well, or one needs FHE or an interactive protocol.</p>
+        <p><b>6.</b> They learn the third salary, by subtracting their own two from the total. That follows from the output itself, not from the protocol: an ideal trusted party announcing the total would leak the same. MPC promises nothing beyond what the output implies, so the choice of output function matters (for example, only release averages over groups of at least $k$ people).</p>
+        <p><b>7.</b> The proofs are in the rigour section. Freivalds: pick $v$ uniform in $\mathbb F_p^n$ and check $A(Bv) = Cv$, three matrix-vector products in $O(n^2)$. If $AB \ne C$, some row $i$ of $D = AB - C$ is nonzero, and $(Dv)_i = \sum_j D_{ij} v_j$ is a nonzero polynomial of degree 1 in $v$, which vanishes with probability at most $1/p$ by Schwartz–Zippel.</p>
+        <p><b>8.</b> Completeness: for $b = 1$ reveal $\sigma$; for $b = 0$ reveal $\sigma \circ \pi$, which maps $G_0$ to $\sigma(\pi(G_0)) = \sigma(G_1) = H$. Soundness: if $G_0 \not\cong G_1$, then $H$ is isomorphic to at most one of them, so Peggy can answer at most one of the two challenges, and does so with probability at most 1/2 per round, independent across rounds. Zero knowledge: the simulator picks $b$ and a random permutation $\rho$, sets $H = \rho(G_b)$, and outputs $(H, b, \rho)$. In a real run, $H$ is a uniformly random relabelling of $G_1$ (equivalently of $G_0$, as they are isomorphic), $b$ is uniform and independent of $H$, and the revealed permutation is uniform among those mapping $G_b$ to $H$: the same distribution as the simulator's.</p>
+        <p><b>9.</b> Open-ended. A cheater who knows no isomorphism picks a bit $b'$ in advance and sends $H = \sigma(G_{b'})$, surviving exactly when $b = b'$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Boneh and Shoup, <i>A Graduate Course in Applied Cryptography</i></b>, chapters 19 and 20, free online: Sigma protocols, Schnorr and zero knowledge.</li>
+      <li><b>Goldwasser, Micali and Rackoff, "The knowledge complexity of interactive proof systems"</b> (1985, journal version 1989).</li>
+      <li><b>Schnorr, "Efficient signature generation by smart cards"</b> (1991), and <b>Fiat and Shamir, "How to prove yourself"</b> (1986).</li>
+      <li><b>Shamir, "How to share a secret"</b> (1979), and <b>Yao, "How to generate and exchange secrets"</b> (1986).</li>
+      <li><b>Paillier, "Public-key cryptosystems based on composite degree residuosity classes"</b> (1999), and <b>Gentry, "Fully homomorphic encryption using ideal lattices"</b> (2009).</li>
+      <li><b>Groth, "On the size of pairing-based non-interactive arguments"</b> (2016), and Thaler's free book <i>Proofs, Arguments, and Zero-Knowledge</i> (2022).</li>
+    </ul>
+  </section>
+</article>

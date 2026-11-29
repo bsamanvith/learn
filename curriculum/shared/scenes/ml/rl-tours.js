@@ -252,4 +252,79 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && t < N) { acc += dt; while (acc > 30 && t < N) { acc -= 30; t = Math.min(N, t + Math.max(1, Math.floor(t * 0.05))); } } stepTween(S, dt, show); draw(); } };
   });
+  // ---------- MCTS · UCT and PUCT on a two-move game with a trap ----------
+  // The root player picks A, B or C; the opponent replies with one of three moves; the game then
+  // ends with a win for the root player with the probability shown at the leaf. Minimax: B (0.5).
+  // A looks best on average (0.72) but the opponent can answer it with 0.3. Each simulation picks
+  // a root child and a reply by the tree policy, samples the outcome, and backs it up.
+  //   flat: uniform choices at both levels, choose the root move with the highest mean;
+  //   UCT:  W/N + c √(ln N / N_a), unvisited first; PUCT: Q + c P_a √N / (1 + N_a), unvisited Q = 0.5,
+  //   with a root prior that favours B (good) or A (bad); the opponent's prior is uniform.
+  L.register("mcts-tree", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { c: 1, mode: root.dataset.mode || "uct", tween: null };
+    const show = knobs(root, S, 1);
+    const LEAF = [[0.95, 0.9, 0.3], [0.6, 0.55, 0.5], [0.4, 0.45, 0.35]], NAMES = ["A", "B", "C"];
+    const PRIOR = { good: [0.15, 0.7, 0.15], bad: [0.7, 0.15, 0.15] }, M = 2000;
+    let hist, seed = 1, key = "", t = 1, acc = 0;
+    function pick(N, W, prior, flip, r) {
+      const tot = sum(N);
+      if (S.mode === "flat") return Math.floor(r() * 3);
+      if (S.mode === "uct") {
+        const u = N.findIndex(n => n === 0); if (u >= 0) return u;
+        return argmax(N.map((n, i) => { const q = W[i] / n; return (flip ? 1 - q : q) + S.c * Math.sqrt(Math.log(tot) / n); }));
+      }
+      return argmax(N.map((n, i) => { const q = n ? W[i] / n : 0.5; return (flip ? 1 - q : q) + S.c * prior[i] * Math.sqrt(Math.max(tot, 1)) / (1 + n); }));
+    }
+    function compute() {
+      const r = rng(seed * 97 + 5), N0 = [0, 0, 0], W0 = [0, 0, 0], N1 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], W1 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      hist = [{ N0: N0.slice(), W0: W0.slice(), N1: N1.map(v => v.slice()), W1: W1.map(v => v.slice()) }];
+      const pr = PRIOR[S.mode] || [1 / 3, 1 / 3, 1 / 3];
+      for (let i = 1; i <= M; i++) {
+        const a = pick(N0, W0, pr, false, r), b = pick(N1[a], W1[a], [1 / 3, 1 / 3, 1 / 3], true, r), z = r() < LEAF[a][b] ? 1 : 0;
+        N0[a]++; W0[a] += z; N1[a][b]++; W1[a][b] += z;
+        hist.push({ N0: N0.slice(), W0: W0.slice(), N1: N1.map(v => v.slice()), W1: W1.map(v => v.slice()) });
+      }
+    }
+    wire(root, S, { reset: () => { seed++; key = ""; } }, () => { key = ""; });
+    const choice = h => S.mode === "flat" ? argmax(h.N0.map((n, i) => n ? h.W0[i] / n : -1)) : argmax(h.N0);
+    function draw() {
+      const k2 = `${S.c}|${S.mode}|${seed}`; if (k2 !== key) { key = k2; compute(); t = 1; }
+      const h = hist[t], P = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.25 }), k = P.k, a = P.a;
+      const cols = [C.data, C.accent, C.muted];
+      label(k, `the search tree after ${t} simulation${t === 1 ? "" : "s"}`, a.x + 6, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const y0 = a.y + 40, y1 = a.y + a.h * 0.46, y2 = a.y + a.h - 46, rx = a.x + a.w / 2;
+      const cx = i => a.x + a.w * (i + 0.5) / 3, lx = (i, j) => a.x + a.w * (i * 3 + j + 0.5) / 9;
+      const wid = n => 1 + 9 * Math.sqrt(n / Math.max(1, t));
+      for (let i = 0; i < 3; i++) {
+        k.strokeStyle = alpha(cols[i], 0.85); k.lineWidth = wid(h.N0[i]); k.beginPath(); k.moveTo(rx, y0); k.lineTo(cx(i), y1); k.stroke();
+        for (let j = 0; j < 3; j++) { k.strokeStyle = alpha(cols[i], 0.6); k.lineWidth = wid(h.N1[i][j]); k.beginPath(); k.moveTo(cx(i), y1); k.lineTo(lx(i, j), y2); k.stroke(); }
+      }
+      dot(k, rx, y0, 7, C.ink, null); label(k, "you move", rx + 12, y0, { base: "middle", size: 11 });
+      for (let i = 0; i < 3; i++) {
+        dot(k, cx(i), y1, 7, cols[i], null);
+        const m = h.N0[i] ? fmt(h.W0[i] / h.N0[i], 2) : "–";
+        label(k, `${NAMES[i]}  N ${h.N0[i]}  mean ${m}`, cx(i), y1 - 14, { align: "center", size: 11, color: C.ink });
+        for (let j = 0; j < 3; j++) {
+          const x = lx(i, j), worst = LEAF[i][j] === Math.min(...LEAF[i]);
+          k.fillStyle = worst ? alpha(cols[i], 0.25) : "transparent"; k.strokeStyle = C.muted; k.lineWidth = 1; k.beginPath(); k.rect(x - 15, y2 + 2, 30, 18); k.fill(); k.stroke();
+          label(k, fmt(LEAF[i][j], 2), x, y2 + 11, { align: "center", base: "middle", size: 10.5, color: C.ink });
+          label(k, String(h.N1[i][j]), x, y2 + 32, { align: "center", base: "middle", size: 10 });
+        }
+      }
+      label(k, "opponent replies", a.x + 6, (y1 + y2) / 2, { base: "middle", size: 11 });
+      label(k, "P(you win); shaded = opponent's best reply; below: visits", a.x + a.w / 2, a.y + a.h - 2, { align: "center", size: 10.5 });
+      const B = boxIn(P.b, 0, Math.log10(M), 0, 1, 40, 26, 14, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 0.5, 1], fx: v => String(10 ** v), fy: v => fmt(v, 1), xl: "simulations (log scale) →", grid: true });
+      label(k, "share of root visits", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      for (let i = 0; i < 3; i++) {
+        const pts = []; for (let s2 = 1; s2 <= t; s2++) pts.push([Math.log10(s2), hist[s2].N0[i] / s2]);
+        path(k, B, pts, cols[i], 2.2);
+        label(k, NAMES[i] + (i === 1 ? " (minimax)" : ""), B.X(Math.log10(t)) - 4, B.Y(h.N0[i] / t) - 7, { align: "right", size: 11, color: cols[i] });
+      }
+      const ch = choice(h);
+      out.innerHTML = `after <b>${t}</b> simulations the search plays <b>${NAMES[ch]}</b> ${S.mode === "flat" ? "(highest mean)" : "(most visits)"} · minimax move B, value 0.5 · A averages 0.72 over random replies, but the opponent answers it with 0.3${S.mode === "flat" ? " · flat Monte Carlo never learns the reply, so it falls for A" : ""}`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.04))); } } stepTween(S, dt, show); draw(); } };
+  });
 })();

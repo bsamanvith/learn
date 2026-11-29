@@ -1,0 +1,65 @@
+---
+// One course as a metro line: every chapter from the first to the goal, in the order to read them,
+// with the milestones as interchange stations and the subject of each stop as its colour.
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import Base from "../../layouts/Base.astro";
+import { courses, coursePlan, coursesSrc, L, subjectOfId, trail, prepare, u, chapterUrl } from "../../lib/learn";
+import { CURRICULUM } from "../../../../tools/lib/load.ts";
+
+export function getStaticPaths() {
+  return courses.map((c) => ({ params: { id: c.id } }));
+}
+const { id } = Astro.params;
+const course = courses.find((c) => c.id === id)!;
+const src = coursesSrc.find((c) => c.id === id)!;
+const plan = coursePlan(id);
+const pageFile = path.join(CURRICULUM, "courses", `${id}.html`);
+const page = existsSync(pageFile) ? prepare(readFileSync(pageFile, "utf8")) : "";
+const subjectsOn = [...new Set(plan.items.map((i) => subjectOfId(i.id).id))].map((s) => subjectOfId(s));
+const hours = (m: number) => `${Math.round(m / 6) / 10} h`;
+const STRATEGY = { "just-in-time": "Just in time: each prerequisite comes right before the chapter that needs it.", "foundations-first": "Foundations first: all the groundwork, then the goal." };
+---
+<Base title={`${course.title} · learn`} description={course.goal} trail={[{ label: "Courses", href: "/courses/" }, { label: course.title }]}>
+  {page && <Fragment slot="head"><link rel="stylesheet" href={u("/curriculum/shared/engine/ml.css")} /></Fragment>}
+  <main class="shelf course" data-course={id}>
+    <header class="shelf-head" style="--subject:var(--accent)">
+      <p class="kicker">Course</p>
+      <h1>{course.title}</h1>
+      <p class="lede">{course.goal}</p>
+      {src.summary && <p>{src.summary}</p>}
+      <p class="mono muted">{plan.items.length} chapters · about {hours(plan.totalMinutes)} · <span data-course-progress></span></p>
+      <p class="metro-legend">{subjectsOn.map((s) => <span style={`--c:${s.colour}`}><i></i>{s.title}</span>)}<span class="ms"><i></i>milestone</span></p>
+      <p><a class="btn primary" data-start href={chapterUrl(plan.items[0].id)}>Start</a> <a class="btn" href={u(`/plan/?course=${id}`)}>Adjust it in the planner</a> <a class="btn" href={u(`/atlas/?focus=${plan.items.at(-1)!.id}`)}>See it in the Atlas</a></p>
+      <p class="muted">{STRATEGY[course.strategy]}</p>
+    </header>
+
+    <ol class="metro">
+      {plan.items.map((i, k) => (
+        <li class:list={["stop", { milestone: i.target }]} style={`--c:${subjectOfId(i.id).colour}`} data-progress={i.id}>
+          <span class="dot" aria-hidden="true"></span>
+          <div>
+            <span class="where mono">{trail(i.area).map((t) => t.title).join(" › ")} · {i.minutes} min</span>
+            <a href={chapterUrl(i.id)}><b>{i.title}</b></a>{i.target && <span class="chip status">milestone</span>}
+            <span class="idea" data-tex>{L.chapters.get(i.id)!.idea}</span>
+            {!i.target && i.neededBy.length > 0 && <span class="why">Needed by {i.neededBy.map((n) => L.chapters.get(n)?.title ?? n).join(", ")}</span>}
+          </div>
+        </li>
+      ))}
+    </ol>
+    {plan.warnings.length > 0 && <details class="muted"><summary>Notes from the planner</summary><ul>{plan.warnings.map((w) => <li>{w}</li>)}</ul></details>}
+    {page && <div class="ml ml-page course-page" data-tex set:html={page} />}
+  </main>
+</Base>
+<script>
+  import renderMathInElement from "katex/contrib/auto-render";
+  import { statusOf } from "../../scripts/progress.ts";
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tex]")) renderMathInElement(el, { delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }], throwOnError: false, strict: "ignore" });
+  const stops = [...document.querySelectorAll<HTMLElement>(".stop[data-progress]")];
+  let read = 0;
+  for (const s of stops) { const st = statusOf(s.dataset.progress!); s.dataset.state = st ?? "new"; if (st === "read") read++; }
+  document.querySelector("[data-course-progress]")!.textContent = read ? `${read} of ${stops.length} read` : "nothing read yet";
+  const next = stops.find((s) => s.dataset.state !== "read");
+  const start = document.querySelector<HTMLAnchorElement>("[data-start]")!;
+  if (read && next) { start.href = next.querySelector("a")!.href; start.textContent = "Continue"; }
+</script>

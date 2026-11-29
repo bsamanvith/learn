@@ -1,0 +1,41 @@
+---
+// Every page whose address is a curriculum id:
+//   /math/                      a subject
+//   /math/linalg/               an area
+//   /math/linalg/svd/           a chapter (seven parts)
+//   /math/probability/counting/sims/counting/   a chapter's simulation script
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { Code } from "astro:components";
+import Base from "../layouts/Base.astro";
+import ChapterPage from "../components/ChapterPage.astro";
+import AreaPage from "../components/AreaPage.astro";
+import { chapters, areas, subjects, simsOf, chapterUrl, chaptersUnder, trail, u } from "../lib/learn";
+import { CURRICULUM } from "../../../tools/lib/load.ts";
+
+export function getStaticPaths() {
+  return [
+    ...subjects.map((s) => ({ params: { path: s.id }, props: { kind: "area" as const, id: s.id } })),
+    ...[...areas.keys()].filter((a) => chaptersUnder(a).length).map((a) => ({ params: { path: a }, props: { kind: "area" as const, id: a } })),
+    ...[...chapters.keys()].map((id) => ({ params: { path: id }, props: { kind: "chapter" as const, id } })),
+    ...[...chapters.keys()].flatMap((id) => simsOf(id).map((name) => ({ params: { path: `${id}/sims/${name}` }, props: { kind: "sim" as const, id, name } }))),
+  ];
+}
+type P = { kind: "area" | "chapter"; id: string } | { kind: "sim"; id: string; name: string };
+const p = Astro.props as P;
+const code = p.kind === "sim" ? readFileSync(path.join(CURRICULUM, "chapters", p.id, "sims", `${p.name}.py`), "utf8") : "";
+const title = chapters.get(p.id)?.row.title;
+---
+{p.kind === "chapter" && <ChapterPage id={p.id} />}
+{p.kind === "area" && <AreaPage id={p.id} />}
+{p.kind === "sim" && (
+  <Base title={`${p.name}.py · ${title}`} trail={[...trail(chapters.get(p.id)!.row.area).map((t) => ({ label: t.title, href: `/${t.id}/` })), { label: title!, href: `/${p.id}/` }, { label: `${p.name}.py` }]}>
+    <main class="sim-page prose" style="max-width:900px">
+      <p class="kicker"><a href={chapterUrl(p.id)}>{title} · simulation</a></p>
+      <h1 style="font-family:var(--mono);font-size:1.8rem;letter-spacing:0">{p.name}.py</h1>
+      <p>Run it from the repo root (after the setup in <code>tools/README.md</code>):</p>
+      <pre><code>.venv/bin/python curriculum/chapters/{p.id}/sims/{p.name}.py</code></pre>
+      <Code code={code} lang="python" themes={{ light: "github-light", dark: "github-dark" }} defaultColor={false} />
+    </main>
+  </Base>
+)}

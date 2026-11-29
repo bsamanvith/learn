@@ -1,65 +1,58 @@
 ---
-import { getCollection } from "astro:content";
+// The library: every subject as a shelf, the named courses, what's next for you, and what's new.
 import Base from "../layouts/Base.astro";
-import { SUBJECTS, entries, widgetsOf, pagesOf, meta, recentlyAdded, subjectTitle, chapterUrl, byChapter, u } from "../subjects";
+import { subjects, chaptersUnder, areas, L, chapterUrl, u, courses, coursePlan, globalOrder, addedOn, books, widgetsOf, chapters } from "../lib/learn";
 
-const all = await entries();
-const exercises = await getCollection("exercises");
-const subjects = SUBJECTS.map((s) => {
-  const chapters = all.filter((e) => e.subject === s.slug).sort(byChapter);
-  const problems = exercises.filter((e) => e.id.startsWith(`${s.slug}/`))
-    .reduce((n, e) => n + (e.body?.match(/^### \d/gm)?.length ?? 0), 0);
-  return {
-    ...s, tagline: meta(s.slug)?.tagline ?? s.tagline, live: chapters.length > 0, chapters, problems,
-    animations: widgetsOf(s.slug).length + pagesOf(s.slug).length,
-  };
+const shelves = subjects.map((s) => {
+  const ids = chaptersUnder(s.id);
+  const live = s.areas.map((a) => areas.get(a.id)!).filter((a) => chaptersUnder(a.id).length);
+  return { ...s, ids, live, minutes: ids.reduce((n, c) => n + L.chapters.get(c)!.minutes, 0), planned: s.areas.length - live.length };
 });
-const live = subjects.filter((s) => s.live);
-const planned = subjects.filter((s) => !s.live);
-const recent = await recentlyAdded(8);
+const live = shelves.filter((s) => s.ids.length);
+const planned = shelves.filter((s) => !s.ids.length);
+const recent = [...chapters.keys()].map((id) => ({ id, date: addedOn(id), rank: globalOrder.indexOf(id) }))
+  .sort((a, b) => b.date.localeCompare(a.date) || b.rank - a.rank).slice(0, 8);
 const fmt = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-const start = live[0]?.chapters[0];
-const play = live.flatMap((s) => [
-  ...pagesOf(s.slug).map((p) => ({ subject: s.slug, href: u(`/${s.slug}/${p.file}/`), title: p.title, idea: p.idea ?? "" })),
-  ...widgetsOf(s.slug).map((w) => ({ subject: s.slug, href: u(`/subjects/${s.slug}/widgets/${w.file}`), title: w.title, idea: w.idea })),
-]);
+const start = globalOrder[0];
+const widgets = [...chapters.keys()].flatMap((id) => widgetsOf(id));
+const problemCount = books.reduce((n, b) => n + b.sets.reduce((k, s) => k + s.problems.length, 0), 0);
+const hours = (m: number) => `${Math.round(m / 60)} h`;
 ---
 <Base title="learn">
   <main class="home library">
     <section class="hero">
       <p class="kicker">A personal library</p>
       <h1>Learning things <em>properly.</em></h1>
-      <p>Machine learning first, with probability, statistics and calculus pulled in when a lesson needs them. Every derivation written out, every idea with a figure you can move.</p>
+      <p>Mathematics, physics, machine learning and reinforcement learning, as one connected library. Every chapter says what it builds on, so you can start anywhere and the map tells you what to read first. Every derivation is written out, and every idea has a figure you can move.</p>
     </section>
 
-    <a class="continue" href={start ? chapterUrl(start.id) : u("/")} data-continue>
+    <a class="continue" href={chapterUrl(start)} data-continue>
       <span class="continue-text">
         <span class="kicker" data-continue-kicker>Start here</span>
-        <span class="t" data-continue-title>{start ? `${start.chapter} · ${start.title}` : "Pick a subject"}</span>
-        <span class="where" data-continue-where>{start ? `${subjectTitle(start.subject)} · the first lesson` : ""}</span>
+        <span class="t" data-continue-title>{L.chapters.get(start)!.title}</span>
+        <span class="where" data-continue-where>The first chapter in the library</span>
       </span>
       <span class="btn primary" data-continue-btn>Start reading</span>
     </a>
 
     <section class="subjects">
-      <h2 class="section-label">Subjects</h2>
+      <h2 class="section-label">Shelves</h2>
       <div class="subject-grid">
         {live.map((s) => (
-          <a class="subject-card live" href={u(`/${s.slug}/`)} data-subject={s.slug} data-ids={JSON.stringify(s.chapters.map((c) => c.id))}>
-            <span class="mode">{s.mode}</span>
+          <a class="subject-card live" href={u(`/${s.id}/`)} style={`--subject:${s.colour}`} data-ids={JSON.stringify(s.ids)}>
             <span class="t">{s.title}</span>
             <span class="tag">{s.tagline}</span>
+            <span class="areas">{s.live.map((a) => <span>{a.title}</span>)}</span>
             <span class="bar" aria-hidden="true"><span></span></span>
             <span class="stats">
-              <span><b>{s.chapters.length}</b> {s.chapters.length === 1 ? "chapter" : "chapters"}</span>
-              {s.problems > 0 && <span><b>{s.problems}</b> exercises</span>}
-              {s.animations > 0 && <span><b>{s.animations}</b> animations</span>}
+              <span><b>{s.ids.length}</b> {s.ids.length === 1 ? "chapter" : "chapters"}</span>
+              <span>about <b>{hours(s.minutes)}</b></span>
               <span data-read></span>
             </span>
           </a>
         ))}
         {planned.map((s) => (
-          <div class="subject-card planned">
+          <div class="subject-card planned" style={`--subject:${s.colour}`}>
             <span class="mode">Coming later</span>
             <span class="t">{s.title}</span>
             <span class="tag">{s.tagline}</span>
@@ -68,33 +61,48 @@ const play = live.flatMap((s) => [
       </div>
     </section>
 
+    <section class="next-up" data-next hidden>
+      <h2 class="section-label">Ready for you</h2>
+      <p class="muted">Chapters whose prerequisites you've already read.</p>
+      <ol class="next-list" data-next-list></ol>
+    </section>
+
+    <section class="courses-strip">
+      <h2 class="section-label">Courses</h2>
+      <div class="play-grid">
+        {courses.map((k) => { const p = coursePlan(k.id); return (
+          <a class="play-card" href={u(`/courses/${k.id}/`)}><span class="subj">{p.items.length} chapters · {hours(p.totalMinutes)}</span><b>{k.title}</b><span>{k.goal}</span></a>
+        ); })}
+        <a class="play-card" href={u("/plan/")}><span class="subj">Your own</span><b>Plan a path</b><span>Pick any chapter or topic as a goal; the planner lists what to read first, in order.</span></a>
+      </div>
+    </section>
+
     <section class="recent">
       <h2 class="section-label">Recently added</h2>
       <ol class="recent-list">
         {recent.map((r) => (
-          <li><a href={r.href}><time datetime={r.date}>{fmt(r.date)}</time><span class="subj">{subjectTitle(r.subject)}</span><span class="what">{r.label}</span></a></li>
+          <li><a href={chapterUrl(r.id)}><time datetime={r.date}>{fmt(r.date)}</time><span class="subj">{subjects.find((s) => s.id === r.id.split("/")[0])!.title}</span><span class="what">{L.chapters.get(r.id)!.title}</span></a></li>
         ))}
       </ol>
     </section>
 
-    {play.length > 0 && (
-      <section class="play">
-        <h2 class="section-label">Playground</h2>
-        <div class="play-grid">
-          {play.slice(0, 6).map((p) => (
-            <a class="play-card" href={p.href}><span class="subj">{subjectTitle(p.subject)}</span><b>{p.title}</b><span>{p.idea}</span></a>
-          ))}
-        </div>
-        <p class="more"><a href={u("/animations/")}>All {play.length} animations, with notes for review →</a></p>
-      </section>
-    )}
+    <section class="play">
+      <h2 class="section-label">Also here</h2>
+      <div class="play-grid">
+        <a class="play-card" href={u("/atlas/")}><span class="subj">Map</span><b>The Atlas</b><span>Every chapter and how they connect. Zoom from shelves to topics.</span></a>
+        <a class="play-card" href={u("/problems/")}><span class="subj">{problemCount} problems</span><b>Problem books</b><span>Problem sets with worked solutions, named classics and one-evening builds.</span></a>
+        <a class="play-card" href={u("/animations/")}><span class="subj">{widgets.length} playgrounds</span><b>Playground</b><span>Every standalone interactive, full size, with notes for review.</span></a>
+      </div>
+    </section>
   </main>
 </Base>
 
 <script>
-  // "Continue where you left off", and per-subject progress, from this browser's reading history.
-  let store: { last?: { href: string; title?: string; subject?: string; section?: string }; read?: Record<string, string> } = {};
-  try { store = JSON.parse(localStorage.getItem("learn-progress") || "{}"); } catch {}
+  import { frontier, type GraphIndex } from "@learn/graph";
+  import { load } from "../scripts/progress.ts";
+  const base = document.querySelector<HTMLAnchorElement>(".brand")!.getAttribute("href")!.replace(/\/$/, "");
+  const store = load();
+  // "Continue where you left off".
   const last = store.last;
   const card = document.querySelector<HTMLAnchorElement>("[data-continue]");
   if (card && last?.href) {
@@ -108,8 +116,15 @@ const play = live.flatMap((s) => [
   for (const s of document.querySelectorAll<HTMLElement>(".subject-card[data-ids]")) {
     const ids: string[] = JSON.parse(s.dataset.ids!);
     const done = ids.filter((id) => read[id] === "read").length;
-    const seen = ids.filter((id) => read[id]).length;
     s.querySelector<HTMLElement>(".bar span")!.style.width = `${(100 * done) / Math.max(ids.length, 1)}%`;
-    if (seen) s.querySelector("[data-read]")!.textContent = `${done} read`;
+    if (ids.some((id) => read[id])) s.querySelector("[data-read]")!.textContent = `${done} read`;
   }
+  // "Ready for you": the frontier of what's read, once anything is.
+  const done = new Set(Object.entries(read).filter(([, v]) => v === "read").map(([k]) => k));
+  if (done.size) fetch(`${base}/graph/index.json`).then((r) => r.json()).then((index: GraphIndex) => {
+    const next = frontier(index, done).filter((c) => !read[c.id] || read[c.id] === "started").slice(0, 6);
+    if (!next.length) return;
+    document.querySelector<HTMLElement>("[data-next]")!.hidden = false;
+    document.querySelector("[data-next-list]")!.innerHTML = next.map((c) => `<li><a href="${base}/${c.id}/"><b>${c.title}</b></a> <span class="muted">${c.minutes} min</span></li>`).join("");
+  }).catch(() => {});
 </script>

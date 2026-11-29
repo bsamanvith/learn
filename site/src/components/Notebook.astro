@@ -1,0 +1,118 @@
+---
+// Your notebook for this chapter: notes, questions and links, plus "Suggest a change".
+// Signed out, notes stay in this browser (localStorage "learn-notes"). Signed in, they go to your account
+// on the learn service, where Claude can read them through the MCP server, and feedback becomes a GitHub
+// issue. Signed out, "Suggest a change" opens a pre-filled GitHub issue instead.
+interface Props { id: string; title: string; issueUrl: string }
+const { id, title, issueUrl } = Astro.props;
+---
+<section class="side-box notebook" data-notebook={id} data-issue={issueUrl} data-title={title}>
+  <h4>Your notebook</h4>
+  <ul class="nb-list" data-notes></ul>
+  <form class="nb-form" data-note-form>
+    <label class="sr" for="nb-body">Add a note</label>
+    <textarea id="nb-body" name="body" rows="3" placeholder="A note, a question, a link…" required></textarea>
+    <div class="nb-row">
+      <select name="kind" aria-label="Kind of note">
+        <option value="note">Note</option>
+        <option value="question">Question</option>
+        <option value="link">Link</option>
+        <option value="research">Research idea</option>
+      </select>
+      <button type="submit">Add note</button>
+    </div>
+    <p class="nb-where muted" data-where>Saved in this browser.</p>
+  </form>
+  <details class="nb-suggest">
+    <summary>Suggest a change</summary>
+    <form data-suggest-form>
+      <select name="kind" aria-label="Kind of suggestion">
+        <option value="error">Something is wrong</option>
+        <option value="unclear">Something is unclear</option>
+        <option value="missing-prerequisite">A prerequisite is missing</option>
+        <option value="better-explanation">I have a better explanation</option>
+        <option value="suggestion">Another idea</option>
+      </select>
+      <textarea name="body" rows="4" minlength="10" placeholder="What, and where (slide, paragraph, equation)?" required></textarea>
+      <button type="submit">Send</button>
+      <p class="muted" data-suggest-status></p>
+    </form>
+  </details>
+</section>
+
+<script>
+  import renderMathInElement from "katex/contrib/auto-render";
+  import { api, signedIn } from "../scripts/account.ts";
+
+  type Note = { id: string; kind: string; body: string; at?: string; created_at?: string; remote?: boolean };
+  const box = document.querySelector<HTMLElement>("[data-notebook]");
+  if (box) {
+    const id = box.dataset.notebook!;
+    const KEY = "learn-notes";
+    const local = (): Record<string, Note[]> => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } };
+    const saveLocal = (all: Record<string, Note[]>) => { try { localStorage.setItem(KEY, JSON.stringify(all)); } catch {} };
+    const list = box.querySelector<HTMLUListElement>("[data-notes]")!;
+    const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const linkify = (s: string) => esc(s).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" rel="noopener">${u}</a>`);
+
+    async function paint() {
+      let notes: Note[] = (local()[id] ?? []).map((n) => ({ ...n }));
+      if (signedIn()) {
+        const r = await api<{ notes: Note[] }>(`/notes?chapter=${encodeURIComponent(id)}`).catch(() => undefined);
+        if (r) notes = [...r.notes.map((n) => ({ ...n, remote: true })), ...notes];
+      }
+      box!.querySelector("[data-where]")!.textContent = signedIn() ? "Saved to your account." : "Saved in this browser. Sign in to keep notes in your account.";
+      list.innerHTML = notes.map((n) => `<li class="nb-${n.kind}" data-id="${esc(n.id)}"><span class="nb-kind">${n.kind}</span> ${linkify(n.body)}${n.remote ? "" : ` <button type="button" class="linklike" data-del title="Delete">×</button>`}</li>`).join("");
+      renderMathInElement(list, { delimiters: [{ left: "$", right: "$", display: false }], throwOnError: false, strict: "ignore" });
+    }
+    box.querySelector<HTMLFormElement>("[data-note-form]")!.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target as HTMLFormElement;
+      const body = (f.elements.namedItem("body") as HTMLTextAreaElement).value.trim();
+      const kind = (f.elements.namedItem("kind") as HTMLSelectElement).value;
+      if (!body) return;
+      let sent = false;
+      if (signedIn()) sent = !!(await api("/notes", { method: "POST", body: { target: id, body, kind } }).catch(() => undefined));
+      if (!sent) {
+        const all = local();
+        (all[id] ??= []).push({ id: String(Date.now()), kind, body, at: new Date().toISOString() });
+        saveLocal(all);
+      }
+      f.reset();
+      paint();
+    });
+    list.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest("[data-del]");
+      if (!b) return;
+      const nid = b.closest("li")!.dataset.id;
+      const all = local();
+      all[id] = (all[id] ?? []).filter((n) => n.id !== nid);
+      saveLocal(all);
+      paint();
+    });
+
+    // Suggest a change: the service files it as an issue; signed out, a pre-filled GitHub issue opens.
+    box.querySelector<HTMLFormElement>("[data-suggest-form]")!.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target as HTMLFormElement;
+      const kind = (f.elements.namedItem("kind") as HTMLSelectElement).value;
+      const body = (f.elements.namedItem("body") as HTMLTextAreaElement).value.trim();
+      const part = document.querySelector<HTMLElement>(".chapter")?.dataset.part ?? "";
+      const status = f.querySelector("[data-suggest-status]")!;
+      const text = `${body}\n\n(Part: ${part || "start"})`;
+      if (signedIn()) {
+        try {
+          const r = await api<{ issue_url: string | null }>("/feedback", { method: "POST", body: { target: id, kind, body: text } });
+          if (r) { status.innerHTML = r.issue_url ? `Thanks. Filed as <a href="${r.issue_url}">an issue</a>.` : "Thanks. It's queued and will become an issue."; f.reset(); return; }
+        } catch (err) { status.textContent = `The service didn't take it (${(err as Error).message}); opening GitHub instead.`; }
+      }
+      const url = new URL(box!.dataset.issue!);
+      url.searchParams.set("title", `[${kind}] ${id}: ${body.split("\n")[0].slice(0, 70)}`);
+      url.searchParams.set("body", `**Chapter:** \`${id}\`\n**Part:** ${part || "start"}\n**Kind:** ${kind}\n\n${body}\n`);
+      window.open(url, "_blank", "noopener");
+      status.textContent = "Opened a pre-filled GitHub issue in a new tab.";
+    });
+    document.addEventListener("learn:account", paint);
+    paint();
+  }
+</script>

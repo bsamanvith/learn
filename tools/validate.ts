@@ -4,10 +4,16 @@
 import { validateCurriculum, type Issue } from "@learn/graph";
 import { isMain, loadCurriculum } from "./lib/load.ts";
 import { lintPlaceholders } from "./lib/lint.ts";
+import { loadBooks, validateBooks } from "./lib/books.ts";
 
 export function runValidation(): { issues: Issue[]; chapters: number } {
   const { curriculum, issues } = loadCurriculum();
-  return { issues: [...issues, ...validateCurriculum(curriculum), ...lintPlaceholders(curriculum)], chapters: curriculum.chapters.length };
+  const books = loadBooks(issues);
+  const ids = new Set(curriculum.chapters.map((c) => c.record.id));
+  return {
+    issues: [...issues, ...validateCurriculum(curriculum), ...lintPlaceholders(curriculum), ...validateBooks(books, ids)],
+    chapters: curriculum.chapters.length,
+  };
 }
 
 if (isMain(import.meta.url)) {

@@ -855,4 +855,158 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Weight quantisation · two weights, an elliptical loss, and why the nearest grid point is not the best ----------
+  // Loss (w − w*)ᵀ H (w − w*) with H = [[1, ρ], [ρ, 1]] (two correlated inputs of equal size); grid step 1.
+  L.register("obs-grid", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { rho: 0.8, seed: 0, tween: null };
+    const show = knobs(root, S, 2);
+    wire(root, S, { regen: () => { S.seed++; } });
+    function draw() {
+      const r = L.rng(S.seed * 7717), ws = S.seed ? [r() * 2 - 1, r() * 2 - 1] : [0.4, 0.3], rho = S.rho;   // seed 0: the text's worked example
+      const loss = (a, b) => { const d1 = a - ws[0], d2 = b - ws[1]; return d1 * d1 + 2 * rho * d1 * d2 + d2 * d2; };
+      const rtn = [Math.round(ws[0]), Math.round(ws[1])];
+      const q1 = Math.round(ws[0]), w2 = ws[1] + rho * (ws[0] - q1), gp = [q1, Math.round(w2)];
+      let best = rtn; for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (loss(i, j) < loss(...best)) best = [i, j];
+      const { k, W, H } = shape(cv, 0.5, 1.25), narrow = W < 600, side = Math.min(W - (narrow ? 20 : 300), H - (narrow ? 70 : 40));
+      const B = box(-2, 2, -2, 2, narrow ? (W - side) / 2 : 24, 20, side, side);
+      // loss contours: ellipses x² + 2ρxy + y² = c, drawn parametrically along the eigenvectors (1,1)/√2 and (1,−1)/√2
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip();
+      for (const c of [0.25, 1, 2.25, 4, 6.25, 9]) {
+        k.strokeStyle = alpha(C.data, 0.45); k.lineWidth = 1.2; k.beginPath();
+        for (let t = 0; t <= 64; t++) {
+          const th = 2 * Math.PI * t / 64, u = Math.sqrt(c / (1 + rho)) * Math.cos(th), v = Math.sqrt(c / (1 - rho)) * Math.sin(th);
+          const x = ws[0] + (u + v) / Math.SQRT2, y = ws[1] + (u - v) / Math.SQRT2;
+          t ? k.lineTo(B.X(x), B.Y(y)) : k.moveTo(B.X(x), B.Y(y));
+        }
+        k.stroke();
+      }
+      k.restore();
+      for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) dot(k, B.X(i), B.Y(j), 3, alpha(C.ink, 0.5));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(B.left, B.top, B.width, B.height);
+      // GPTQ path: round w1, move w2 to its best value given w1, round w2
+      path(k, B, [ws, [q1, w2], gp], C.good, 2, [5, 4]);
+      dot(k, B.X(q1), B.Y(w2), 3.5, C.good);
+      k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(B.X(best[0]), B.Y(best[1]), 10, 0, 2 * Math.PI); k.stroke();
+      dot(k, B.X(rtn[0]) - 3, B.Y(rtn[1]), 6, C.accent); dot(k, B.X(gp[0]) + 3, B.Y(gp[1]), 6, C.good);
+      dot(k, B.X(ws[0]), B.Y(ws[1]), 5, C.ink);
+      label(k, "w₁", B.left + B.width - 4, B.top + B.height + 14, { align: "right", size: 11 });
+      label(k, "w₂", narrow ? B.left + 6 : B.left - 6, B.top + (narrow ? 14 : 8), { align: narrow ? "left" : "right", size: 11 });
+      if (!narrow) swatches(k, [["w*: the trained weights", C.ink], ["round to nearest", C.accent], ["GPTQ: round w₁, adjust w₂, round w₂", C.good]], B.left + B.width + 24, B.top + 10, W - B.left - B.width - 30);
+      else swatches(k, [["w*", C.ink], ["nearest", C.accent], ["GPTQ", C.good]], B.left, B.top + B.height + 28, B.width);
+      if (!narrow) label(k, "black ring: the best grid point", B.left + B.width + 24, B.top + 70, { size: 11 });
+      out.innerHTML = `inputs correlated with ρ = <b>${fmt(rho, 2)}</b> · ellipses: equal output error (w − w*)ᵀH(w − w*) · output error: round to nearest <b style="color:${C.accent}">${fmt(loss(...rtn), 3)}</b>, GPTQ <b style="color:${C.good}">${fmt(loss(...gp), 3)}</b>, best grid point (ring) <b>${fmt(loss(...best), 3)}</b>`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Weight quantisation playground · one small layer, five ways to round it ----------
+  // Same recipe as weight-quantisation.py, scaled down: 64 inputs (groups of 16), 24 outputs, 512 calibration tokens.
+  L.register("layer-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 3, ao: 20, wo: 1, basis: "orig", seed: 1, tween: null, bitsFmt: v => String(Math.round(v)), aoFmt: v => `${Math.round(v)}×`, woFmt: v => `${Math.round(v)}×` };
+    const show = ints(root, S, ["bits", "ao", "wo"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const D = 64, M = 24, N = 512, G = 16;
+    const zeros = (r, c) => Array.from({ length: r }, () => new Float64Array(c));
+    const mul = (A, B) => { const C2 = zeros(A.length, B[0].length); for (let i = 0; i < A.length; i++) for (let k2 = 0; k2 < B.length; k2++) { const a = A[i][k2]; if (a) for (let j = 0; j < B[0].length; j++) C2[i][j] += a * B[k2][j]; } return C2; };
+    const T = A => { const R2 = zeros(A[0].length, A.length); A.forEach((r, i) => r.forEach((v, j) => { R2[j][i] = v; })); return R2; };
+    function inv(A) {     // Gauss–Jordan with partial pivoting
+      const n2 = A.length, a = A.map((r, i) => { const x = new Float64Array(2 * n2); x.set(r); x[n2 + i] = 1; return x; });
+      for (let c = 0; c < n2; c++) {
+        let p = c; for (let r = c + 1; r < n2; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+        [a[c], a[p]] = [a[p], a[c]]; const d = a[c][c]; for (let j = 0; j < 2 * n2; j++) a[c][j] /= d;
+        for (let r = 0; r < n2; r++) if (r !== c) { const f = a[r][c]; if (f) for (let j = 0; j < 2 * n2; j++) a[r][j] -= f * a[c][j]; }
+      }
+      return a.map(r => r.slice(n2));
+    }
+    function cholU(A) {   // upper U with A = UᵀU
+      const n2 = A.length, Lw = zeros(n2, n2);
+      for (let i = 0; i < n2; i++) for (let j = 0; j <= i; j++) {
+        let sum = A[i][j]; for (let k2 = 0; k2 < j; k2++) sum -= Lw[i][k2] * Lw[j][k2];
+        Lw[i][j] = i === j ? Math.sqrt(Math.max(sum, 1e-12)) : sum / Lw[j][j];
+      }
+      return T(Lw);
+    }
+    const qm = b => 2 ** (b - 1) - 1;
+    function rtn(W, b) { return W.map(r => { const o = new Float64Array(D); for (let g0 = 0; g0 < D; g0 += G) { let m = 0; for (let j = g0; j < g0 + G; j++) m = Math.max(m, Math.abs(r[j])); const s = m / qm(b) || 1; for (let j = g0; j < g0 + G; j++) o[j] = clamp(Math.round(r[j] / s), -qm(b), qm(b)) * s; } return o; }); }
+    function gptq(W0, H, b, order) {
+      const perm = order || [...Array(D).keys()], tr = H.reduce((a, r, i) => a + r[i], 0) / D;
+      const Hp = perm.map(i => perm.map(j => H[i][j] + (i === j ? 0.01 * tr : 0)));
+      const U = cholU(inv(Hp)), W = W0.map(r => Float64Array.from(perm.map(j => r[j]))), Q = zeros(M, D);
+      for (let i = 0; i < M; i++) {
+        let s = 1;
+        for (let j = 0; j < D; j++) {
+          if (j % G === 0) { let m = 0; for (let t = j; t < j + G; t++) m = Math.max(m, Math.abs(W[i][t])); s = m / qm(b) || 1; }
+          const q = clamp(Math.round(W[i][j] / s), -qm(b), qm(b)) * s, e = (W[i][j] - q) / U[j][j];
+          Q[i][j] = q; for (let t = j + 1; t < D; t++) W[i][t] -= e * U[j][t];
+        }
+      }
+      return Q.map(r => { const o = new Float64Array(D); perm.forEach((p, j) => { o[p] = r[j]; }); return o; });
+    }
+    let cache = {};
+    function compute() {
+      const b = Math.round(S.bits), key = [b, Math.round(S.ao), Math.round(S.wo), S.seed].join();
+      if (cache[key]) return cache[key];
+      const r = L.rng(S.seed * 104729), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const A = zeros(D, 8).map(row => row.map(() => g() / Math.sqrt(8))), Z = zeros(8, N).map(row => row.map(g));
+      const X = mul(A, Z); X.forEach(row => { for (let t = 0; t < N; t++) row[t] += 0.5 * g(); });
+      const aout = [5, 37], wout = [12, 50];
+      for (const c of aout) for (let t = 0; t < N; t++) X[c][t] *= S.ao;
+      const W = zeros(M, D).map(row => row.map(() => g() / 8));
+      for (const row of W) for (const c of wout) row[c] *= S.wo;
+      const H = mul(X, T(X)).map(row => row.map(v => v / N));
+      const err = Q => { let e = 0, y = 0; for (let i = 0; i < M; i++) { const d = W[i].map((w, j) => w - Q[i][j]); for (let j = 0; j < D; j++) for (let k2 = 0; k2 < D; k2++) { e += d[j] * H[j][k2] * d[k2]; y += W[i][j] * H[j][k2] * W[i][k2]; } } return e / y; };
+      // random-sign Hadamard rotation R (orthogonal), W X = (W R)(Rᵀ X)
+      let Hd = [[1]]; while (Hd.length < D) Hd = [...Hd.map(row => [...row, ...row]), ...Hd.map(row => [...row, ...row.map(v => -v)])];
+      const sg = Array.from({ length: D }, () => r() < 0.5 ? -1 : 1), R = Hd.map((row, i) => Float64Array.from(row.map((v, j) => v * sg[j] / Math.sqrt(D))));
+      const Wr = mul(W, R), Hr = mul(mul(T(R), H), R), back = Q => mul(Q, T(R));
+      const diag = H.map((row, i) => row[i]), order = [...Array(D).keys()].sort((a, c) => diag[c] - diag[a]);
+      const mag = X.map(row => row.reduce((a, v) => a + Math.abs(v), 0) / N);
+      let awq = Infinity, alphaBest = 0;
+      for (let a = 0; a <= 1.0001; a += 0.1) {
+        const sc = mag.map(m => m ** a), mx = Math.max(...sc), mn = Math.min(...sc), nz = Math.sqrt(mx * mn), s2 = sc.map(v => v / nz);
+        const Q = rtn(W.map(row => row.map((w, j) => w * s2[j])), b).map(row => row.map((q, j) => q / s2[j]));
+        const e = err(Q); if (e < awq) { awq = e; alphaBest = a; }
+      }
+      const res = [
+        ["round to nearest", err(rtn(W, b))],
+        ["AWQ (α = " + fmt(alphaBest, 1) + ")", awq],
+        ["GPTQ", err(gptq(W, H, b))],
+        ["GPTQ, act-order", err(gptq(W, H, b, order))],
+        ["rotate, then round", err(back(rtn(Wr, b)))],
+        ["rotate, then GPTQ", err(back(gptq(Wr, Hr, b)))],
+      ];
+      const rms = M2 => M2.map(row => Math.sqrt(row.reduce((a, v) => a + v * v, 0) / row.length));
+      const Xr = mul(T(R), X);
+      cache = { [key]: { res, xr: rms(X), xrr: rms(Xr), wc: rms(T(W)), wcr: rms(T(Wr)), b } };
+      return cache[key];
+    }
+    function draw() {
+      const c = compute(), P = panes(cv, { frac: 0.45, wide: 0.42, narrow: 1.2, gap: 30 }), k = P.k;
+      const rot = S.basis === "rot", xs = rot ? c.xrr : c.xr, wsr = rot ? c.wcr : c.wc;
+      const nx = xs.map(v => v / Math.max(...c.xr)), nw = wsr.map(v => v / Math.max(...c.wc));
+      const A = boxIn(P.a, 0, D, -1, 1, 8, 36, 8, 22);
+      label(k, `input channels${rot ? " after rotation" : ""}: activation size (up), weight column size (down)`, P.a.x, P.a.y + 12, { size: 11 });
+      for (let j = 0; j < D; j++) {
+        const x0 = A.X(j) + 0.5, w = A.X(j + 1) - A.X(j) - 1;
+        k.fillStyle = alpha(C.data, 0.85); k.fillRect(x0, A.Y(nx[j]), w, A.Y(0) - A.Y(nx[j]));
+        k.fillStyle = alpha(C.accent, 0.85); k.fillRect(x0, A.Y(0), w, A.Y(-nw[j]) - A.Y(0));
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      const top = Math.max(...c.res.map(x => x[1])) * 1.1, lw = P.narrow ? 132 : 150;
+      const B = boxIn(P.b, 0, top, 0, c.res.length, lw, 36, 56, 22);
+      label(k, `relative output error at ${c.b} bits, groups of ${G}`, P.b.x, P.b.y + 12, { size: 11 });
+      c.res.forEach(([nm, e], i) => {
+        const y0 = B.top + i * B.height / c.res.length, h = B.height / c.res.length - 6;
+        k.fillStyle = alpha(i === 0 ? C.accent : i < 4 ? C.data : C.good, 0.85); k.fillRect(B.left, y0, B.X(e) - B.left, h);
+        label(k, nm, B.left - 8, y0 + h / 2, { align: "right", base: "middle", size: 11 });
+        label(k, fmt(100 * e, e < 0.01 ? 2 : 1) + "%", B.X(e) + 6, y0 + h / 2, { base: "middle", size: 11, color: C.ink });
+      });
+      const best = c.res.slice(1).reduce((m, x) => x[1] < m[1] ? x : m);
+      out.innerHTML = `relative output error ‖(W − Q)X‖² / ‖WX‖² on 512 calibration tokens: ${c.res.map(([nm, e]) => `${nm} ${fmt(100 * e, 2)}%`).join(", ")} · best here: <b>${best[0]}</b>, ${fmt(c.res[0][1] / best[1], 1)}× less error than round to nearest · activation outliers in channels 5 and 37, weight outliers in channels 12 and 50`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

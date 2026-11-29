@@ -1,0 +1,78 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Architectures</div>
+  <h1>Many experts, few at a time</h1>
+  <p class="lede">A dense transformer uses every weight for every token. A mixture of experts replaces each MLP with many smaller MLPs and a router that sends each token to a few of them. The model can then hold far more knowledge than it spends compute on per token. Most of the largest open models of 2025 are built this way. The hard part is the router: it must learn to spread tokens evenly, or experts sit idle while others overflow.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/arch/transformer">the Transformer</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A 47B model at the cost of a 13B one</h2>
+    <p class="say">Mixtral 8x7B (2024) has 46.7 billion parameters but uses 12.9 billion for each token, and it matched or beat Llama 2 70B on most benchmarks of the time.</p>
+    <p class="q" data-step>How can a token use barely a quarter of the weights?</p>
+    <p class="say" data-step>Each layer's MLP is replaced by 8 expert MLPs, and a small router sends each token to 2 of them. Attention and embeddings are shared, so the experts hold 45B parameters but a token passes through two of the eight, about 11B, plus the shared 1.6B.</p>
+  </section>
+
+  <section id="tour-layer" class="slide">
+    <h2>The layer</h2>
+    <p class="say">The router is one linear map: scores $\mathbf s = W_r\mathbf x$, probabilities $\mathbf p = \mathrm{softmax}(\mathbf s)$. The layer keeps the top $k$ and returns $\mathbf y$ $= \sum_{i\in\text{top-}k} g_i\,\mathrm{FFN}_i(\mathbf x)$, with gates $g_i$ the kept probabilities, renormalised.</p>
+    <p class="q" data-step>The top-$k$ choice is not differentiable. How does the router learn?</p>
+    <p class="say" data-step>Through the gate values $g_i$, which multiply the experts' outputs: if raising $g_i$ would lower the loss, gradient raises expert $i$'s score. Experts that are not chosen get no gradient for that token at all.</p>
+  </section>
+
+  <section id="tour-balance" class="slide">
+    <h2>Keeping the experts evenly loaded</h2>
+    <p class="say">Eight experts, top-2 routing, a router that favours expert 1. Each expert can take at most a capacity of tokens per batch; the overflow, in red, is dropped. Compare no balancing, the Switch Transformer's auxiliary loss, and DeepSeek-V3's bias adjustment.</p>
+    <figure class="plate" data-scene="router-balance">
+      <div class="stage">
+        <canvas aria-label="Left: bars of the share of tokens each of eight experts receives in the current batch, with a dashed capacity line; the part of a bar above capacity is red. Right: the ratio of the busiest expert's load to the average over training steps."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="method" role="group" aria-label="Balancing method"><button type="button" data-v="none">none</button><button type="button" data-v="aux">auxiliary loss</button><button type="button" data-v="bias">bias</button></div>
+            <div class="seg" data-opt="cap" role="group" aria-label="Capacity factor"><button type="button" data-v="1">1.0×</button><button type="button" data-v="1.25">1.25×</button><button type="button" data-v="2">2×</button></div>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-aux" class="slide">
+    <h2>The auxiliary loss</h2>
+    <p class="say">Switch Transformer adds $\alpha E\sum_i f_iP_i$, where $f_i$ is the fraction of tokens sent to expert $i$ and $P_i$ its mean router probability. The fractions are counts, with no gradient; the probabilities carry it.</p>
+    <p class="q" data-step>If $f_i = P_i$ for every expert, what is the smallest possible value of $E\sum_iP_i^2$?</p>
+    <p class="say" data-step>1, reached only when every $P_i = 1/E$: by Cauchy–Schwarz, $1 = (\sum_iP_i)^2 \le E\sum_iP_i^2$. In the code, the skewed router starts at 1.39 and balancing brings it to 1.00. Too large a weight $\alpha$ fights the language-modelling loss, so it is kept small, around 0.01.</p>
+  </section>
+
+  <section id="tour-bias" class="slide">
+    <h2>Balancing without a loss</h2>
+    <p class="say">DeepSeek-V3 (2024) added a bias $b_i$ to each expert's score, used only to choose the top $k$, never in the gate values. After each step it nudges $b_i$ down for overloaded experts and up for idle ones.</p>
+    <p class="q" data-step>Why might that be better than an auxiliary loss?</p>
+    <p class="say" data-step>It changes which experts are chosen without adding any gradient that competes with the language-modelling loss. In the code, the busiest expert's load falls from 2.3 times the average to 1.04, and the learned biases nearly cancel the router's built-in skew.</p>
+  </section>
+
+  <section id="tour-fine" class="slide">
+    <h2>More, smaller experts</h2>
+    <p class="say">DeepSeekMoE split each expert into several smaller ones and routed to proportionally more, keeping the compute per token fixed. It also added shared experts that every token uses, to hold common knowledge.</p>
+    <p class="q" data-step>Top-2 of 16 experts gives 120 combinations. What does top-8 of 64 quarter-size experts give?</p>
+    <p class="say" data-step>About 4.4 billion, for the same compute. DeepSeek-V3 routes each token to 8 of 256 experts plus one shared expert, so a token uses 37B of 671B parameters, 5.5%. Kimi K2 (2025) has 1 trillion parameters with 32B active.</p>
+  </section>
+
+  <section id="tour-parallel" class="slide">
+    <h2>Experts on different devices</h2>
+    <p class="say">No GPU holds 256 experts per layer, so experts are spread across devices: expert parallelism. Each layer then sends every token's hidden state to the devices of its chosen experts and brings the results back.</p>
+    <p class="q" data-step>What does that cost?</p>
+    <p class="say" data-step>Two all-to-all exchanges per MoE layer, each moving $k$ copies of every token's hidden state. They can take as long as the experts' arithmetic, which is why DeepSeek-V3 limited each token to experts on at most 4 nodes and overlapped communication with computation. The serving side is in <a href="/ml/llm/inference/moe-inference/">serving MoE models</a>.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does a token cost in an MoE layer with $E$ experts and top-$k$ routing?</summary><p>The FLOPs of $k$ experts plus the router; but all $E$ experts must be stored.</p></details>
+    <details><summary>Why is load balancing needed?</summary><p>Routers collapse onto a few experts, which then overflow their capacity (tokens dropped) while others idle and their parameters go untrained.</p></details>
+    <details><summary>How does DeepSeek-V3's bias balancing work?</summary><p>A per-expert bias added to scores only for top-$k$ selection, nudged against each expert's excess load after every step.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/moe-inference/">serving mixture-of-experts models</a>.</p>
+  </section>
+
+</article>

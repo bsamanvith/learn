@@ -1,0 +1,75 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>AlphaZero in eight slides</h1>
+  <p class="lede">A network that predicts moves and values makes tree search far stronger, and the search, in turn, produces a better policy for the network to learn. Repeated through self-play this is policy iteration with search as the improvement step. The tour runs from AlphaGo through the PUCT rule and why its visit counts are an improved policy, to AlphaZero and MuZero, which plans inside a model it learned itself.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/planning/model-based-and-mcts">MCTS and UCT</Ref>, <Ref to="rl/policy/policy-gradients">policy gradients</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Search and a network, improving each other</h2>
+    <p class="say">Pure <Ref to="rl/planning/model-based-and-mcts">MCTS</Ref> spreads its simulations over every legal move and judges positions by random playouts. Go has about 250 moves per position, and a random playout says almost nothing.</p>
+    <p class="say" data-step>A network $f_\theta(s) = (\mathbf p, v)$ gives the search a <b>prior</b> to focus on and a <b>value</b> instead of a playout. The search's visit counts are a better policy than $\mathbf p$: train $\mathbf p$ towards them, and $v$ towards game results.</p>
+  </section>
+
+  <section id="alphago" class="slide">
+    <h2>AlphaGo (2016)</h2>
+    <p class="say">A supervised policy network on 30 million human positions (57% move accuracy); an RL policy network improved by <Ref to="rl/policy/policy-gradients">REINFORCE</Ref> in self-play; a value network on one position per self-play game.</p>
+    <p class="say" data-step>Search used the human-like prior, which searched better than the stronger RL policy, and scored leaves by half value network, half fast rollout.</p>
+  </section>
+
+  <section id="puct" class="slide">
+    <h2>PUCT: UCB with a prior</h2>
+    <div class="eq">$$a^\star = \arg\max_a\Big(Q_a + c\,P_a\frac{\sqrt N}{1 + N_a}\Big),\quad N = \textstyle\sum_bN_b$$</div>
+    <figure class="plate" data-scene="mcts-tree" data-mode="good" data-step>
+      <div class="stage">
+        <canvas aria-label="A two-level game tree searched with UCT or PUCT, with edge widths showing visit counts, and the share of root visits for each move against the number of simulations"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="mode"><button type="button" data-v="uct">UCT</button><button type="button" data-v="good">PUCT, good prior</button><button type="button" data-v="bad">PUCT, bad prior</button></div>
+          <div class="sliders">
+            <label>exploration c <input type="range" data-k="c" min="0.2" max="3" step="0.1"><output data-out="c"></output></label>
+            <button type="button" data-act="reset">New run</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>A good prior finds the minimax move B in a few dozen simulations; a prior pointing at the trap A costs hundreds, but the values win in the end.</p>
+  </section>
+
+  <section id="improvement" class="slide">
+    <h2>Why visit counts are a better policy</h2>
+    <div class="eq">$$\hat\pi\approx\arg\max_{\mathbf y\in\Delta}\Big[\mathbf q^\top\mathbf y - \lambda_N D_\text{KL}(\mathbf p\,\|\,\mathbf y)\Big],\qquad\lambda_N = c_\text{puct}\frac{\sqrt N}{|\mathcal A| + N}.$$</div>
+    <p class="say" data-step>A trust-region policy improvement at every node (Grill et al., 2020): improve on the current values, stay close to the prior, and let the prior's pull fade like $1/\sqrt N$.</p>
+  </section>
+
+  <section id="alphazero" class="slide">
+    <h2>AlphaGo Zero and AlphaZero</h2>
+    <div class="eq">$$\ell(\theta) = (z - v)^2 - \boldsymbol\pi^\top\log\mathbf p + c\|\theta\|^2$$</div>
+    <p class="say" data-step>One <Ref to="ml/arch/resnets">residual network</Ref>, random initialisation, self-play only, no rollouts. The policy target is low-variance but biased; the value target, the game result, is unbiased but noisy.</p>
+    <p class="say" data-step>AlphaGo Zero beat the version that beat Lee Sedol 100–0; AlphaZero ran the same algorithm on chess and shogi.</p>
+  </section>
+
+  <section id="muzero" class="slide">
+    <h2>MuZero: plan in a learned model</h2>
+    <p class="say">Representation $s^0 = h(o_{1:t})$, dynamics $(r^k, s^k) = g(s^{k-1}, a^k)$, prediction $(\mathbf p^k, v^k) = f(s^k)$. PUCT runs in hidden-state space.</p>
+    <p class="say" data-step>The model is trained only to predict rewards, values and search policies along a 5-step unroll, never to reconstruct the screen: <b>value equivalence</b>. It matched AlphaZero without the rules and led on Atari.</p>
+  </section>
+
+  <section id="tictactoe" class="slide">
+    <h2>AlphaZero on tic-tac-toe</h2>
+    <div class="result">
+      <div class="label">In the chapter's code, graded against exact minimax</div>
+      <p>After 5 iterations of 40 self-play games the raw policy is optimal in 94% of tricky positions; after 30 the network draws every game against perfect play, with or without search.</p>
+    </div>
+    <p class="say" data-step>The value head is right on 97% of the positions self-play visits but 70% of the rest. With less exploration in self-play, the agent lost 14 of 100 games as O.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>At a node with 100 visits and $c_\text{puct} = 1.5$, an unvisited move has prior 0.01; a move with 60 visits has $Q = 0.3$, $P = 0.5$. Which is chosen?</summary><p>Unvisited: $15\times0.01 = 0.15$. Visited: $0.3 + 15\times0.5/61 = 0.42$. The visited move; the other is tried only once $Q$ falls below about 0.03.</p></details>
+    <details data-step><summary>Why may AlphaGo Zero use every position of every game for the value target, when AlphaGo used one per game?</summary><p>With millions of fresh, noisy self-play games from an improving player, and a shared trunk regularised by the policy loss, the network cannot simply memorise each game's outcome.</p></details>
+  </section>
+
+</article>

@@ -741,4 +741,227 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Modules · Smith normal form over ℤ by row and column operations ----------
+  // Records every elementary operation, so the scene can step through them. Returns the steps and the final P (P·A·Q = D).
+  function smithSteps(A0) {
+    const A = A0.map(r => r.slice()), m = A.length, n = A[0].length, P = A.map((_, i) => A.map((_, j) => +(i === j)));
+    const steps = [{ A: A.map(r => r.slice()), text: "start", hi: [] }];
+    const rec = (text, hi) => steps.push({ A: A.map(r => r.slice()), text, hi });
+    const R = i => `R${i + 1}`, Cc = j => `C${j + 1}`;
+    const rswap = (i, j) => { if (i === j) return; [A[i], A[j]] = [A[j], A[i]]; [P[i], P[j]] = [P[j], P[i]]; rec(`swap ${R(i)} and ${R(j)}`, [["r", i], ["r", j]]); };
+    const cswap = (i, j) => { if (i === j) return; A.forEach(r => { [r[i], r[j]] = [r[j], r[i]]; }); rec(`swap ${Cc(i)} and ${Cc(j)}`, [["c", i], ["c", j]]); };
+    const radd = (i, j, q) => { if (!q) return; A[i] = A[i].map((a, c) => a - q * A[j][c]); P[i] = P[i].map((a, c) => a - q * P[j][c]); rec(`${R(i)} ← ${R(i)} ${q > 0 ? "−" : "+"} ${Math.abs(q) === 1 ? "" : Math.abs(q) + "·"}${R(j)}`, [["r", i]]); };
+    const cadd = (i, j, q) => { if (!q) return; A.forEach(r => { r[i] -= q * r[j]; }); rec(`${Cc(i)} ← ${Cc(i)} ${q > 0 ? "−" : "+"} ${Math.abs(q) === 1 ? "" : Math.abs(q) + "·"}${Cc(j)}`, [["c", i]]); };
+    for (let t = 0, guard = 0; t < Math.min(m, n) && guard < 400; t++) {
+      let best = null;
+      for (let i = t; i < m; i++) for (let j = t; j < n; j++) if (A[i][j] && (!best || Math.abs(A[i][j]) < best[0])) best = [Math.abs(A[i][j]), i, j];
+      if (!best) break;
+      rswap(t, best[1]); cswap(t, best[2]);
+      while (guard++ < 400) {
+        let done = true;
+        for (let i = t + 1; i < m; i++) { radd(i, t, Math.floor(A[i][t] / A[t][t])); if (A[i][t]) done = false; }
+        for (let j = t + 1; j < n; j++) { cadd(j, t, Math.floor(A[t][j] / A[t][t])); if (A[t][j]) done = false; }
+        if (!done) {
+          let b = null;
+          for (let i = t; i < m; i++) if (A[i][t] && (!b || Math.abs(A[i][t]) < b[0])) b = [Math.abs(A[i][t]), i, t];
+          for (let j = t; j < n; j++) if (A[t][j] && (!b || Math.abs(A[t][j]) < b[0])) b = [Math.abs(A[t][j]), t, j];
+          rswap(t, b[1]); cswap(t, b[2]); continue;
+        }
+        let bad = null;
+        for (let i = t + 1; i < m && !bad; i++) for (let j = t + 1; j < n; j++) if (A[i][j] % A[t][t]) { bad = i; break; }
+        if (bad !== null) { radd(t, bad, -1); continue; }
+        break;
+      }
+      if (A[t][t] < 0) { A[t] = A[t].map(a => -a); P[t] = P[t].map(a => -a); rec(`${R(t)} ← −${R(t)}`, [["r", t]]); }
+    }
+    const d = []; for (let i = 0; i < Math.min(m, n); i++) d.push(A[i][i]);
+    return { steps, P, d, m, n };
+  }
+  const cyc = (d, m) => { const f = d.concat(Array(Math.max(0, m - d.length)).fill(0)).filter(x => x !== 1); return f.length ? f.map(x => x === 0 ? "ℤ" : `ℤ/${x}`).join(" ⊕ ") : "0"; };
+  const SMITH = {
+    a2: { A: [[2, 6], [4, 8]], note: "relations 2x + 4y = 0 and 6x + 8y = 0" },
+    b3: { A: [[2, 4, 4], [-6, 6, 12], [10, -4, -16]], note: "three generators, three relations" },
+    tri: { A: [[-1, 0, 1], [1, -1, 0], [0, 1, -1]], note: "∂₁ of a triangle: H₀ = ℤ³ / im ∂₁" },
+    f6: { A: [[4, 6], [6, 4]], note: "the faded example in the text" },
+  };
+  L.register("pm-smith", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { m: "b3", i: 0 };
+    let R = smithSteps(SMITH[S.m].A);
+    wire(root, S, {
+      step: () => { S.i = Math.min(R.steps.length - 1, S.i + 1); },
+      back: () => { S.i = Math.max(0, S.i - 1); },
+      end: () => { S.i = R.steps.length - 1; },
+      reset: () => { S.i = 0; },
+    }, () => { R = smithSteps(SMITH[S.m].A); S.i = 0; });
+    function draw() {
+      const { k, W, H } = shape(cv, 0.4, 0.95), narrow = W < 600;
+      const st = R.steps[S.i], A = st.A, m = A.length, n = A[0].length, last = S.i === R.steps.length - 1;
+      const areaW = narrow ? W - 40 : W * 0.5, cell = Math.min(64, areaW / n, (H - (narrow ? 150 : 70)) / m);
+      const x0 = narrow ? (W - cell * n) / 2 : 40, y0 = 40;
+      label(k, last ? "Smith normal form" : `step ${S.i} of ${R.steps.length - 1}`, x0, 22, { size: 12, color: C.ink });
+      st.hi.forEach(([t, i]) => { k.fillStyle = alpha(C.accent, 0.14); t === "r" ? k.fillRect(x0, y0 + i * cell, n * cell, cell) : k.fillRect(x0 + i * cell, y0, cell, m * cell); });
+      for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) {
+        const v = A[i][j], diag = i === j, settled = diag && (last || (i < m - 1 && A[i].every((x, c) => c === i || !x) && A.every((r, c) => c === i || !r[i])));
+        if (diag && v && settled) { k.fillStyle = alpha(C.data, 0.16); k.fillRect(x0 + j * cell + 3, y0 + i * cell + 3, cell - 6, cell - 6); }
+        label(k, String(v), x0 + (j + 0.5) * cell, y0 + (i + 0.5) * cell + 5, { size: Math.min(18, cell * 0.36), color: v ? C.ink : alpha(C.muted, 0.7), align: "center" });
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1.5;
+      [[x0 - 2, 1], [x0 + n * cell + 2, -1]].forEach(([x, s]) => { k.beginPath(); k.moveTo(x + 6 * s, y0); k.lineTo(x, y0); k.lineTo(x, y0 + m * cell); k.lineTo(x + 6 * s, y0 + m * cell); k.stroke(); });
+      const tx = narrow ? 16 : x0 + n * cell + 40, ty = narrow ? y0 + m * cell + 34 : 60;
+      label(k, st.text === "start" ? SMITH[S.m].note : st.text, tx, ty, { size: narrow ? 12 : 14, color: C.accent });
+      if (last) {
+        label(k, `d = (${R.d.join(", ")})`, tx, ty + 30, { size: 13, color: C.ink });
+        label(k, `ℤ${"⁰¹²³⁴⁵"[R.m]} / (columns) ≅ ${cyc(R.d, R.m)}`, tx, ty + 56, { size: 13, color: C.ink });
+      } else label(k, "press step: row and column operations over ℤ", tx, ty + 30, { size: 12 });
+      out.innerHTML = last
+        ? `Done in ${R.steps.length - 1} operations: <b>diag(${R.d.join(", ")})</b>, each entry dividing the next. Row operations change the generators and column operations change the relations, so the group ℤ<sup>${R.m}</sup> / (column span) is <b>${cyc(R.d, R.m)}</b>. Check: d₁ is the gcd of all entries, and d₁d₂⋯d<sub>k</sub> is the gcd of the k × k minors, which the operations do not change.`
+        : `Step ${S.i}: <b>${st.text === "start" ? "the relation matrix" : st.text}</b>. The rule: move the smallest nonzero entry to the pivot, clear its row and column by division with remainder, repeat until the pivot divides everything left, then move on.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Modules · ℤ² modulo the lattice spanned by the columns of a 2 × 2 matrix ----------
+  L.register("pm-zlattice", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 2, b: 1, c: 0, d: 3 };
+    knobs(root, S, 0);
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 1.15), narrow = W < 600;
+      const M = [[S.a, S.b], [S.c, S.d]], R = smithSteps(M), P = R.P, [d1, d2] = R.d, det = S.a * S.d - S.b * S.c;
+      const side = narrow ? Math.min(W - 24, H - 24) : Math.min(H - 24, W * 0.6), span = 6.5, s = side / (2 * span);
+      const ox = narrow ? (W - side) / 2 : 12, oy = 12, X = x => ox + side / 2 + x * s, Y = y => oy + side / 2 - y * s;
+      const K = 6, cls = (x, y) => {
+        const u = P[0][0] * x + P[0][1] * y, v = P[1][0] * x + P[1][1] * y;
+        const a = d1 ? mod(u, d1) : mod(u, K), b = d2 ? mod(v, d2) : mod(v, K);
+        return a * (d2 || K) + b;
+      };
+      const ncls = (d1 || K) * (d2 || K);
+      const col = i => `hsl(${Math.round((i * 137.508) % 360)}, 55%, 52%)`;
+      k.save(); k.beginPath(); k.rect(ox, oy, side, side); k.clip();
+      k.strokeStyle = alpha(C.line, 0.6); k.lineWidth = 1;
+      k.beginPath(); k.moveTo(X(-span), Y(0)); k.lineTo(X(span), Y(0)); k.moveTo(X(0), Y(-span)); k.lineTo(X(0), Y(span)); k.stroke();
+      if (det) { k.fillStyle = alpha(C.accent, 0.12); k.beginPath(); k.moveTo(X(0), Y(0)); k.lineTo(X(S.a), Y(S.c)); k.lineTo(X(S.a + S.b), Y(S.c + S.d)); k.lineTo(X(S.b), Y(S.d)); k.closePath(); k.fill(); k.strokeStyle = alpha(C.accent, 0.7); k.stroke(); }
+      const r = Math.max(2.5, Math.min(6, s * 0.2)), zero = cls(0, 0);
+      for (let x = -Math.ceil(span); x <= Math.ceil(span); x++) for (let y = -Math.ceil(span); y <= Math.ceil(span); y++) {
+        const c = cls(x, y); dot(k, X(x), Y(y), c === zero ? r + 1.5 : r, ncls > 1 ? col(c) : C.data, c === zero ? C.ink : null, 1.5);
+      }
+      k.restore();
+      if (S.a || S.c) L.arrow(k, X(0), Y(0), X(S.a), Y(S.c), C.ink, 2.2);
+      if (S.b || S.d) L.arrow(k, X(0), Y(0), X(S.b), Y(S.d), C.ink, 2.2);
+      label(k, "v₁", X(S.a) + 6, Y(S.c) - 6, { size: 12, color: C.ink }); label(k, "v₂", X(S.b) + 6, Y(S.d) - 6, { size: 12, color: C.ink });
+      k.strokeStyle = alpha(C.line, 0.9); k.strokeRect(ox, oy, side, side);
+      const grp = cyc(R.d, 2);
+      if (!narrow) {
+        const x0 = ox + side + 28;
+        [["v₁ = (a, c)", `(${S.a}, ${S.c})`], ["v₂ = (b, d)", `(${S.b}, ${S.d})`], ["det", det], ["Smith form", `diag(${d1}, ${d2})`], ["cosets", det ? Math.abs(det) : "∞"], ["ℤ² / ⟨v₁, v₂⟩", grp]].forEach(([t, v], i) => {
+          label(k, t, x0, 36 + i * 26, { size: 12 }); label(k, String(v), W - 12, 36 + i * 26, { size: 13, color: C.ink, align: "right" }); });
+        label(k, "ringed: the lattice ⟨v₁, v₂⟩ itself", x0, 36 + 6 * 26 + 8, { size: 11 });
+      }
+      out.innerHTML = `v₁ = (${S.a}, ${S.c}), v₂ = (${S.b}, ${S.d}). Points of ℤ² get the same colour when they differ by an integer combination of v₁ and v₂; the ringed points are that sublattice. ` +
+        (det ? `There are |det| = <b>${Math.abs(det)}</b> colours, one lattice point of each in the shaded parallelogram (counting it half-open), and the Smith form diag(${d1}, ${d2}) says ℤ² / ⟨v₁, v₂⟩ ≅ <b>${grp}</b>${d1 === 1 ? ", a cyclic group" : ""}.`
+             : `det = 0, so v₁ and v₂ span at most a line and there are infinitely many cosets: ℤ² / ⟨v₁, v₂⟩ ≅ <b>${grp}</b> (colours repeat with period ${K} along the free direction).`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- Representation theory · a symmetry group acting on a polygon, as matrices ----------
+  L.register("pm-rep-act", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { g: "s3", M: [1, 0, 0, 1], prev: [1, 0, 0, 1], op: null, t: 1, word: "" };
+    const mul = (A, B) => [A[0] * B[0] + A[1] * B[2], A[0] * B[1] + A[1] * B[3], A[2] * B[0] + A[3] * B[2], A[2] * B[1] + A[3] * B[3]];
+    const nOf = () => S.g === "s3" ? 3 : 4;
+    const rot = th => [Math.cos(th), -Math.sin(th), Math.sin(th), Math.cos(th)], REF = [1, 0, 0, -1];
+    const apply = op => { S.prev = S.M; S.op = op; S.t = reduced() ? 1 : 0; S.M = mul(op === "r" ? rot(2 * Math.PI / nOf()) : REF, S.M).map(v => Math.round(v * 1e9) / 1e9); S.word = (op + S.word).slice(0, 12); };
+    wire(root, S, { r: () => apply("r"), s: () => apply("s"), reset: () => { S.M = S.prev = [1, 0, 0, 1]; S.t = 1; S.word = ""; } }, () => { S.M = S.prev = [1, 0, 0, 1]; S.t = 1; S.word = ""; });
+    function draw() {
+      const n = nOf(), { k, a, b, narrow } = panes(cv, { frac: 0.46, wide: 0.46, narrow: 1.5 });
+      const f = ease(Math.min(1, S.t));
+      const shown = S.t >= 1 || !S.op ? S.M : mul(S.op === "r" ? rot(2 * Math.PI / n * f) : [1, 0, 0, 1 - 2 * f], S.prev);
+      const cx = a.x + a.w / 2, cy = a.y + a.h / 2 + 6, R = Math.min(a.w, a.h) * 0.34;
+      const V = i => [Math.cos(2 * Math.PI * i / n), Math.sin(2 * Math.PI * i / n)];
+      const at = (A, v) => [A[0] * v[0] + A[1] * v[1], A[2] * v[0] + A[3] * v[1]];
+      const px = v => [cx + R * v[0], cy - R * v[1]];
+      k.setLineDash([4, 4]); k.strokeStyle = alpha(C.muted, 0.6); k.lineWidth = 1;
+      k.beginPath(); k.moveTo(cx - R * 1.25, cy); k.lineTo(cx + R * 1.25, cy); k.stroke(); k.setLineDash([]);
+      label(k, "mirror", cx - R * 1.25, cy - 6, { size: 10 });
+      k.fillStyle = alpha(C.accent, 0.12); k.strokeStyle = C.accent; k.lineWidth = 2; k.beginPath();
+      for (let i = 0; i < n; i++) { const [x, y] = px(at(shown, V(i))); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.closePath(); k.fill(); k.stroke();
+      for (let i = 0; i < n; i++) { const [x, y] = px(V(i)); dot(k, x, y, 15, null, alpha(C.line, 0.9), 1); }
+      for (let i = 0; i < n; i++) { const [x, y] = px(at(shown, V(i))); dot(k, x, y, 13, C.data, C.panel, 2); label(k, String(i + 1), x, y + 4, { size: 12, color: C.panel, align: "center" }); }
+      label(k, S.word ? `g = ${S.word.split("").join("·")}` : "g = e", a.x + 4, a.y + 16, { size: 12, color: C.ink });
+      // the matrices
+      const perm = []; for (let i = 0; i < n; i++) { const w = at(S.M, V(i)); let j = 0, bd = 9; for (let q = 0; q < n; q++) { const v = V(q), d = Math.hypot(v[0] - w[0], v[1] - w[1]); if (d < bd) { bd = d; j = q; } } perm.push(j); }
+      const fixed = perm.filter((j, i) => i === j).length, chiStd = S.M[0] + S.M[3];
+      const f2 = v => { const r = Math.round(v * 1000) / 1000; return Math.abs(r - Math.round(r)) < 1e-6 ? String(Math.round(r)) : (Math.abs(Math.abs(r) - 0.866) < 0.001 ? (r < 0 ? "−" : "") + "√3/2" : (r < 0 ? "−" : "") + fmtP(Math.abs(r))); };
+      const fmtP = v => Math.abs(v - 0.5) < 1e-6 ? "1/2" : v.toFixed(2);
+      const bx = b.x + (narrow ? 8 : 4), by = b.y + 18, cs = narrow ? 26 : 30;
+      label(k, "2-dimensional: ρ(g)", bx, by, { size: 12, color: C.ink });
+      [[0, 0], [0, 1], [1, 0], [1, 1]].forEach(([i, j]) => label(k, f2(S.M[2 * i + j]).replace("-", "−"), bx + 34 + j * 66, by + 30 + i * 26, { size: 13, color: C.ink, align: "center" }));
+      k.strokeStyle = C.ink; k.lineWidth = 1.3; [[bx + 6, 1], [bx + 128, -1]].forEach(([x, s]) => { k.beginPath(); k.moveTo(x + 5 * s, by + 12); k.lineTo(x, by + 12); k.lineTo(x, by + 62); k.lineTo(x + 5 * s, by + 62); k.stroke(); });
+      label(k, `trace = ${f2(chiStd).replace("-", "−")}`, bx + 148, by + 42, { size: 12, color: C.accent });
+      const py = by + 92;
+      label(k, `permutation of the ${n} vertices`, bx, py, { size: 12, color: C.ink });
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const on = perm[j] === i; k.fillStyle = on ? (i === j ? C.accent : C.data) : alpha(C.line, 0.35); k.fillRect(bx + 8 + j * cs, py + 12 + i * cs, cs - 4, cs - 4); }
+      label(k, `trace = ${fixed}`, bx + 20 + n * cs, py + 12 + n * cs / 2, { size: 12, color: C.accent });
+      label(k, "(fixed vertices)", bx + 20 + n * cs, py + 28 + n * cs / 2, { size: 10 });
+      const extra = fixed - 1 - Math.round(chiStd);
+      out.innerHTML = `g = ${S.word ? S.word.split("").join("·") : "e"} acts on the plane by ρ(g), with trace <b>${f2(chiStd).replace("-", "−")}</b>, and on ℂ<sup>${n}</sup> by permuting the vertices, with trace = number of fixed vertices = <b>${fixed}</b>. ` +
+        (S.g === "s3" ? `For every g, ${fixed} = 1 + (${f2(chiStd).replace("-", "−")}): the permutation representation is the trivial one (the line through (1, 1, 1)) plus the 2-dimensional one (the plane x + y + z = 0).`
+          : `Here ${fixed} = 1 + (${f2(chiStd).replace("-", "−")}) + (${extra < 0 ? "−1" : extra}): the permutation representation of the square's symmetries is trivial + the 2-dimensional one + a 1-dimensional character that is −1 on the rotations by 90° and the edge reflections.`) +
+        ` Press r and s: the traces depend only on the conjugacy class of g.`;
+    }
+    return { el: root, tick(dt) { if (S.t < 1 && dt > 0) S.t = Math.min(1, S.t + dt / 450); draw(); } };
+  });
+
+  // ---------- Representation theory · character tables, orthogonality and decomposition ----------
+  const W3 = [-0.5, Math.sqrt(3) / 2], W3b = [-0.5, -Math.sqrt(3) / 2];
+  const CHT = {
+    s3: { name: "S₃", order: 6, cls: ["e", "(12)", "(123)"], size: [1, 3, 2], irr: ["1", "sgn", "ρ"], rows: [[1, 1, 1], [1, -1, 1], [2, 0, -1]], perm: [3, 1, 0], permName: "on 3 points", std: 2 },
+    d4: { name: "D₄", order: 8, cls: ["e", "r²", "r", "s", "rs"], size: [1, 1, 2, 2, 2], irr: ["1", "χ₂", "χ₃", "χ₄", "ρ"], rows: [[1, 1, 1, 1, 1], [1, 1, 1, -1, -1], [1, 1, -1, 1, -1], [1, 1, -1, -1, 1], [2, -2, 0, 0, 0]], perm: [4, 0, 0, 2, 0], permName: "on the 4 vertices", std: 4 },
+    q8: { name: "Q₈", order: 8, cls: ["1", "−1", "±i", "±j", "±k"], size: [1, 1, 2, 2, 2], irr: ["1", "χ_i", "χ_j", "χ_k", "ρ"], rows: [[1, 1, 1, 1, 1], [1, 1, 1, -1, -1], [1, 1, -1, 1, -1], [1, 1, -1, -1, 1], [2, -2, 0, 0, 0]], perm: [4, 4, 0, 0, 0], permName: "on the 4 cosets of {±1}", std: 4 },
+    a4: { name: "A₄", order: 12, cls: ["e", "(12)(34)", "(123)", "(132)"], size: [1, 3, 4, 4], irr: ["1", "χ_ω", "χ_ω²", "ρ"], rows: [[1, 1, 1, 1], [1, 1, W3, W3b], [1, 1, W3b, W3], [3, -1, 0, 0]], perm: [4, 0, 1, 1], permName: "on 4 points", std: 3 },
+    s4: { name: "S₄", order: 24, cls: ["e", "(12)", "(12)(34)", "(123)", "(1234)"], size: [1, 6, 3, 8, 6], irr: ["1", "sgn", "ρ₂", "ρ₃", "ρ₃′"], rows: [[1, 1, 1, 1, 1], [1, -1, 1, 1, -1], [2, 0, 2, -1, 0], [3, 1, -1, 0, -1], [3, -1, -1, 0, 1]], perm: [4, 2, 0, 1, 0], permName: "on 4 points", std: 3 },
+  };
+  const cx_ = v => Array.isArray(v) ? v : [v, 0];
+  const cfmt = v => { const [re, im] = cx_(v); if (Math.abs(im) < 1e-9) return String(Math.round(re)).replace("-", "−"); return Math.abs(re + 0.5) < 1e-9 ? (im > 0 ? "ω" : "ω²") : `${re.toFixed(2)}${im < 0 ? "−" : "+"}${Math.abs(im).toFixed(2)}i`; };
+  L.register("pm-chartable", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { g: "s4", rep: "perm", sel: [3, 3] };
+    wire(root, S, {}, key => { if (key === "g") S.sel = [CHT[S.g].std, CHT[S.g].std]; });
+    let hits = [];
+    cv.style.cursor = "pointer";
+    cv.addEventListener("click", e => { const r = cv.getBoundingClientRect(), y = e.clientY - r.top, h = hits.find(q => y > q.y0 && y < q.y1); if (h) S.sel = [S.sel[1], h.i]; });
+    const inner = (T, u, v) => { let re = 0, im = 0; T.size.forEach((s, c) => { const [a, b] = cx_(u[c]), [p, q] = cx_(v[c]); re += s * (a * p + b * q); im += s * (b * p - a * q); }); return [re / T.order, im / T.order]; };
+    function draw() {
+      const T = CHT[S.g], nc = T.cls.length, { k, W, H } = shape(cv, 0.42, 1.0), narrow = W < 600;
+      const repChar = S.rep === "reg" ? T.cls.map((_, i) => i ? 0 : T.order) : S.rep === "perm" ? T.perm : T.rows[T.std].map(v => { const [a, b] = cx_(v); return a * a + b * b; });
+      const mult = T.rows.map(r => Math.round(inner(T, repChar, r)[0] * 1000) / 1000);
+      const left = narrow ? 50 : 90, colW = Math.min(narrow ? (W - left - 46) / nc : 96, 110), rowH = narrow ? 30 : 32, top = 46, fs = narrow ? 11 : 13;
+      const mx = left + nc * colW + (narrow ? 22 : 40);
+      T.cls.forEach((c, j) => { label(k, c, left + (j + 0.5) * colW, top - 22, { size: narrow ? 9 : fs, color: C.ink, align: "center" }); label(k, `×${T.size[j]}`, left + (j + 0.5) * colW, top - 6, { size: 10, align: "center" }); });
+      label(k, "mult.", mx, top - 6, { size: 10, align: "center" });
+      hits = [];
+      T.rows.forEach((r, i) => {
+        const y = top + i * rowH, on = S.sel.includes(i);
+        if (on) { k.fillStyle = alpha(S.sel[1] === i ? C.accent : C.data, 0.16); k.fillRect(4, y + 2, mx - 16, rowH - 4); }
+        label(k, T.irr[i], 10, y + rowH / 2 + 5, { size: fs, color: C.ink });
+        r.forEach((v, j) => label(k, cfmt(v), left + (j + 0.5) * colW, y + rowH / 2 + 5, { size: fs + 1, color: C.ink, align: "center" }));
+        label(k, String(mult[i]), mx, y + rowH / 2 + 5, { size: fs + 1, color: mult[i] ? C.accent : alpha(C.muted, 0.7), align: "center" });
+        hits.push({ i, y0: y, y1: y + rowH });
+      });
+      const yr = top + T.rows.length * rowH + 10;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.beginPath(); k.moveTo(4, yr - 4); k.lineTo(mx + 16, yr - 4); k.stroke();
+      const rn = S.rep === "reg" ? "regular" : S.rep === "perm" ? "perm." : `${T.irr[T.std]}⊗${T.irr[T.std]}`;
+      label(k, rn, 10, yr + rowH / 2 + 5, { size: fs, color: C.accent });
+      repChar.forEach((v, j) => label(k, cfmt(v), left + (j + 0.5) * colW, yr + rowH / 2 + 5, { size: fs + 1, color: C.accent, align: "center" }));
+      const [a, b2] = S.sel, ip = inner(T, T.rows[b2], T.rows[a]);
+      label(k, `⟨${T.irr[b2]}, ${T.irr[a]}⟩ = ${cfmt([Math.round(ip[0] * 1e6) / 1e6, Math.round(ip[1] * 1e6) / 1e6])}`, 10, yr + rowH + 34, { size: 13, color: C.ink });
+      const sumsq = T.rows.reduce((s, r) => s + cx_(r[0])[0] ** 2, 0);
+      if (!narrow) label(k, `Σ (dim)² = ${T.rows.map(r => cx_(r[0])[0] + "²").join(" + ")} = ${sumsq} = |G|`, W - 12, yr + rowH + 34, { size: 12, align: "right" });
+      const parts = mult.map((m, i) => m ? (m === 1 ? T.irr[i] : `${m}·${T.irr[i]}`) : null).filter(Boolean).join(" ⊕ ");
+      out.innerHTML = `Character table of ${T.name} (order ${T.order}): ${nc} conjugacy classes, so ${nc} irreducible characters. Tap two rows: ⟨${T.irr[b2]}, ${T.irr[a]}⟩ = (1/|G|) Σ |class| χ·ψ̄ = <b>${cfmt([Math.round(ip[0] * 1e6) / 1e6, Math.round(ip[1] * 1e6) / 1e6])}</b> (1 for a row with itself, 0 otherwise). ` +
+        `The bottom row is the ${S.rep === "reg" ? "regular representation" : S.rep === "perm" ? `permutation representation ${T.permName}` : `tensor square of ${T.irr[T.std]}`}; taking its inner product with each row gives the multiplicities: it is <b>${parts}</b>.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

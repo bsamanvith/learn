@@ -1,0 +1,221 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Image classification and the ImageNet story</h1>
+  <p class="lede">In 2012 a convolutional network cut the error on the ImageNet benchmark from 26% to 15%, and within three years computer vision had become deep learning. This chapter is about what that benchmark is, and about the part of the story the architectures leave out: the training recipe. Data augmentation, label smoothing, mixup, learning-rate schedules and long training add as much accuracy as a new architecture, and they decide how well a model is calibrated. It ends with two exact results: what label smoothing does to the optimal logits, and why mixup does nothing at all to a linear least-squares model.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span><span><b>Math pulled in:</b> cross-entropy and KL divergence, Gibbs' inequality, calibration error, Beta distributions, vicinal risk</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: the same network, five points better</h2>
+    <p>The standard ResNet-50, trained with the 2015-style recipe, reaches 76.1% top-1 accuracy on ImageNet. In 2021 Wightman, Touvron and Jégou trained the <i>same architecture</i>, layer for layer, to 80.4%, with nothing changed but the training procedure: longer training, stronger augmentation, mixup and CutMix, a different loss and optimiser. That is more than four points, about three times the gap between ResNet-50 and the three-times-deeper ResNet-152 in the original paper. Architectures get the headlines; recipes do much of the work.</p>
+  </section>
+
+  <section id="the-imagenet-benchmark">
+    <h2>The ImageNet benchmark</h2>
+    <p><b>ImageNet</b> (Deng et al., 2009) is a database of photographs organised by the noun hierarchy of WordNet. The benchmark everyone means, the ILSVRC 2012 classification task, has 1,000 classes, about 1.28 million training images (roughly 1,300 per class), 50,000 validation images and 100,000 test images. Classes range from "tabby cat" to "container ship" to 120 breeds of dog, so it rewards fine-grained distinctions. The labels were collected by crowd workers on Amazon Mechanical Turk.</p>
+    <p>Two scores are reported. <b>Top-1 accuracy</b> is the fraction of images whose highest-scoring class is the label. <b>Top-5 error</b> is the fraction whose label is not among the five highest scores, a concession to images that contain several objects or ambiguous classes. Formally, with scores $\mathbf z(x)\in\mathbb R^{1000}$, top-$k$ accuracy is $\Pr[\,y \in \operatorname{top}_k\mathbf z(x)\,]$.</p>
+    <p><b>The turning point.</b> In ILSVRC 2010 and 2011 the winners used hand-designed features (SIFT descriptors and Fisher vectors) with linear classifiers, at about 26–28% top-5 error. In 2012 AlexNet (Krizhevsky, Sutskever and Hinton), an 8-layer CNN with 60 million parameters trained for a week on two consumer GPUs, scored 15.3%. Its ingredients were not new one by one: convolutions and backprop came from LeNet; ReLUs, dropout and heavy augmentation were the additions; scale and GPUs were the difference. Error then fell every year: 11.7% (ZFNet, 2013), 6.7% (GoogLeNet, 2014), 3.6% (ResNet, 2015). Top-1 accuracy, the harder number, has since passed 90% with very large pretrained models.</p>
+    <p><b>How much the number means.</b> Two studies put limits on it. Recht et al. (2019) rebuilt a new test set by following the original collection process as closely as they could; every model lost 11–14 points of accuracy, but the <i>ranking</i> of models was almost perfectly preserved. And Northcutt et al. (2021) estimated that about 6% of the validation labels are wrong. Beyond a point, gains on ImageNet measure fitting the benchmark's quirks; what it remains good at is comparing methods and providing a pretrained backbone.</p>
+  </section>
+
+  <section id="data-augmentation">
+    <h2>Data augmentation</h2>
+    <p>A trained network should give the same answer for a photo and a slightly shifted, cropped, mirrored or recoloured version of it. <b>Data augmentation</b> builds that knowledge in by training on random transformations $g\sim\mathcal G$ of each image, minimising $\mathbb E_{(x,y)}\mathbb E_{g}\,\ell(f(g(x)), y)$ instead of the empirical risk. Every epoch, the network sees a fresh version of every image. The standard set for ImageNet:</p>
+    <ul>
+      <li><b>Random resized crop</b> (from GoogLeNet): pick a rectangle covering 8–100% of the image with aspect ratio between 3/4 and 4/3, and resize it to $224\times224$. This is the single most important augmentation; it teaches scale and position invariance and forces the model to recognise objects from parts.</li>
+      <li><b>Horizontal flip</b> with probability 1/2. Mirror images of natural scenes are natural scenes; vertical flips usually aren't, and for text or digits even horizontal flips change the class.</li>
+      <li><b>Colour jitter</b>: random changes of brightness, contrast, saturation and hue, so that colour constancy isn't left to chance. AlexNet used a PCA-based variant on the RGB values.</li>
+      <li><b>Random erasing / cutout</b>: blank a random rectangle, so the model can't rely on one discriminative part.</li>
+      <li><b>RandAugment</b> (Cubuk et al., 2020): apply $N$ operations drawn uniformly from a list of 14 (rotate, shear, posterise, solarise, equalise, …), each at a shared magnitude $M$. Two hyperparameters instead of a learned policy, and as good as the search-based AutoAugment.</li>
+    </ul>
+    <p>The test for a valid augmentation is that it maps the data distribution into itself while keeping the label: $p(y\mid g(x)) = p(y\mid x)$. Augmentation is the cheapest way to add a symmetry the architecture doesn't have, and it matters most when data is scarce. In the code below, random shifts and flips on 300 training images raise test accuracy from 45% to 82%: the network had overfit to where the patterns happened to be.</p>
+    <p><b>Mixing two images.</b> <b>Mixup</b> (Zhang et al., 2018) trains on convex combinations of pairs, with the labels mixed the same way:</p>
+    <div class="eq">$$\tilde x = \lambda x_i + (1 - \lambda)x_j, \qquad \tilde{\mathbf y} = \lambda\mathbf e_{y_i} + (1 - \lambda)\mathbf e_{y_j}, \qquad \lambda\sim\operatorname{Beta}(\alpha, \alpha),$$</div>
+    <p>with $\alpha$ around 0.2–0.4 for ImageNet, so most $\lambda$ are near 0 or 1. The mixed image is not a natural image, so mixup is not a label-preserving augmentation; it is a regulariser that asks the model to behave linearly between training points, which smooths decision boundaries and reduces overconfidence. <b>CutMix</b> (Yun et al., 2019) pastes a rectangle of one image into another and mixes the labels by area, which keeps local image statistics natural and works better for CNNs.</p>
+  </section>
+
+  <section id="training-recipes">
+    <h2>Training recipes</h2>
+    <p>A modern ImageNet recipe for a ResNet-50 (He et al., 2019, "Bag of tricks"; Wightman et al., 2021) combines the following, each worth a fraction of a point to a point or two.</p>
+    <ul>
+      <li><b>Label smoothing</b> (Szegedy et al., 2016): train against the target $\mathbf q = (1 - \varepsilon)\mathbf e_y + \frac\varepsilon K\mathbf 1$ with $\varepsilon\approx0.1$. The theory section proves what it does: the optimal logits stop running off to infinity.</li>
+      <li><b>Learning-rate schedule</b>: a linear <b>warm-up</b> over the first few epochs, then <b>cosine decay</b>, $\eta_t = \frac{\eta_0}2(1 + \cos(\pi t/T))$. Warm-up matters at large batch sizes, where the first steps are otherwise unstable.</li>
+      <li><b>Large batches</b>: Goyal et al. (2017) trained ResNet-50 in one hour on 256 GPUs with batch size 8,192 and no loss of accuracy, using the <b>linear scaling rule</b> $\eta = 0.1\times b/256$ plus warm-up. The rule follows from SGD's noise scale (see <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation</a>): doubling the batch halves the gradient variance, which doubling the step restores.</li>
+      <li><b>Weight decay</b> around $10^{-4}$ for SGD, not applied to biases or batch-norm parameters; <b>zero-initialised residual branches</b>; an <b>exponential moving average</b> of the weights for evaluation.</li>
+      <li><b>Long training</b>: 90 epochs was the standard in 2015; recipes with strong augmentation run 300–600, since augmentation keeps the model from overfitting long enough to benefit.</li>
+      <li><b>Train-test resolution</b>: random crops make objects look larger in training than at test time, where a centre crop is used. Testing at a slightly higher resolution, or fine-tuning briefly at the test resolution (FixRes, Touvron et al., 2019), recovers a point or more.</li>
+    </ul>
+    <p><b>Calibration.</b> A classifier is <b>calibrated</b> if, among inputs where it reports confidence $c$, a fraction $c$ is correct: $\Pr[\hat y = y\mid \max_k p_k = c] = c$. The <b>expected calibration error</b> (ECE) bins predictions by confidence and averages $|\text{accuracy} - \text{confidence}|$ over bins, weighted by bin size. Guo et al. (2017) found that modern deep networks are badly overconfident, much more than the shallow networks of the 1990s, and that a single scalar <b>temperature</b> fitted on held-out data, $\operatorname{softmax}(\mathbf z/T)$, fixes most of it without changing any prediction. Label smoothing and mixup also reduce overconfidence; in the code, the plain network is 82% confident and 45% accurate (ECE 0.37), and augmentation plus mixup brings the ECE to 0.04.</p>
+  </section>
+
+  <section id="transfer-from-imagenet">
+    <h2>Transfer from ImageNet</h2>
+    <p>ImageNet's lasting value is as a source of <b>pretrained backbones</b>. A network trained on it computes features in its penultimate layer that are good for almost any natural-image task: Razavian et al. (2014) showed that a linear SVM on off-the-shelf CNN features beat the hand-engineered state of the art on a dozen recognition benchmarks. Three ways to transfer, in increasing order of cost and accuracy:</p>
+    <ul>
+      <li><b>Linear probe</b>: freeze the backbone and fit a linear classifier on its features.</li>
+      <li><b>Fine-tuning</b>: initialise from the pretrained weights and train everything on the new task, with a learning rate 10–100 times smaller than from scratch, and often a larger one for the new head.</li>
+      <li><b>Dense transfer</b>: use the backbone inside a detector or segmenter (<a href="/ml/vision/object-detection/">object detection</a>, <a href="/ml/vision/segmentation/">segmentation</a>), where its feature maps at several resolutions feed task-specific heads.</li>
+    </ul>
+    <p>Kornblith, Shlens and Le (2019) measured 16 architectures on 12 datasets and found that ImageNet accuracy predicts transfer accuracy remarkably well (correlation 0.99 for fixed features and 0.96 for fine-tuning), but that some regularisers that help on ImageNet, notably label smoothing and dropout, make the <i>fixed</i> features worse for linear probes. The reason is visible in the theory below: label smoothing pulls the penultimate-layer features of each class into tight clusters and erases information about how examples within a class differ, which a new task may need.</p>
+    <p>Since 2020 the best backbones are no longer trained on ImageNet labels alone but on larger weakly labelled or unlabelled collections (<a href="/ml/arch/vit-and-clip/">CLIP</a>, <a href="/ml/vision/self-supervised-vision/">self-supervised learning</a>), and ImageNet has become the place to evaluate them.</p>
+  </section>
+
+  <section id="label-smoothing-theory">
+    <h2>Rigour: what label smoothing and mixup do</h2>
+    <p class="muted"><b>Depth D3.</b> Two exact statements. Label smoothing changes the optimum of the loss from "infinitely confident" to a specific finite logit gap. Mixup with a linear model and squared loss changes nothing at all, so its effect on networks comes entirely from their nonlinearity.</p>
+    <p><b>Setting.</b> A softmax output $\mathbf p = \operatorname{softmax}(\mathbf z)$ over $K$ classes and a target distribution $\mathbf q$. The cross-entropy decomposes as</p>
+    <div class="eq">$$H(\mathbf q, \mathbf p) = -\sum_kq_k\log p_k = H(\mathbf q) + \operatorname{KL}(\mathbf q\,\Vert\,\mathbf p),$$</div>
+    <p>and by Gibbs' inequality $\operatorname{KL}(\mathbf q\Vert\mathbf p)\ge0$ with equality only if $\mathbf p = \mathbf q$.</p>
+    <div class="result">
+      <div class="label">Proposition 1 (the optimum of label smoothing)</div>
+      <p>With one-hot targets ($\varepsilon = 0$), $\inf_\mathbf z H(\mathbf e_y, \operatorname{softmax}(\mathbf z)) = 0$ but no finite $\mathbf z$ attains it: the loss is reduced by sending $z_y - z_j\to\infty$. With smoothed targets $\mathbf q = (1 - \varepsilon)\mathbf e_y + \frac\varepsilon K\mathbf 1$, $0 &lt; \varepsilon &lt; 1$, the loss is minimised exactly when $\operatorname{softmax}(\mathbf z) = \mathbf q$, that is, when for every $j\ne y$</p>
+      <p>$$z_y - z_j = \log\frac{1 - \varepsilon + \varepsilon/K}{\varepsilon/K} ,$$</p>
+      <p>and the minimum value is $H(\mathbf q)$.</p>
+    </div>
+    <p><b>Proof.</b> For $\varepsilon = 0$, $H(\mathbf e_y, \mathbf p) = -\log p_y &gt; 0$ for every finite $\mathbf z$, and taking $z_y = t$, $z_j = 0$ gives $-\log p_y = \log(1 + (K - 1)e^{-t})\to0$. For $\varepsilon &gt; 0$, every entry of $\mathbf q$ is positive, so $\mathbf q$ is in the range of the softmax: $\mathbf z = \log\mathbf q$ maps to it. By the decomposition, $H(\mathbf q, \mathbf p)\ge H(\mathbf q)$ with equality iff $\mathbf p = \mathbf q$. The softmax is invariant to adding a constant to all logits, so $\mathbf p = \mathbf q$ fixes exactly the differences $z_y - z_j = \log(q_y/q_j)$, which is the formula. $\blacksquare$</p>
+    <p>For $K = 1000$ and $\varepsilon = 0.1$ the gap is $\log(0.9001/0.0001)\approx9.1$; for the code's $K = 3$ it is 3.33. Two consequences. The smoothed loss equals $(1 - \varepsilon)H(\mathbf e_y, \mathbf p) + \varepsilon H(\mathbf u, \mathbf p)$ with $\mathbf u$ uniform, and $H(\mathbf u, \mathbf p) = \log K + \operatorname{KL}(\mathbf u\Vert\mathbf p)$, so label smoothing is ordinary cross-entropy plus a penalty $\varepsilon\operatorname{KL}(\mathbf u\Vert\mathbf p)$ on confident predictions. And since all wrong classes get the <i>same</i> target logit, the penultimate features $\mathbf h$ of a class are pushed so that $\mathbf w_y^\top\mathbf h - \mathbf w_j^\top\mathbf h$ is the same constant for every $j\ne y$, which forces each class's features towards a tight cluster equidistant from the other classes' weight vectors. Müller, Kornblith and Hinton (2019) visualised exactly this, and it is why label smoothing hurts linear-probe transfer and knowledge distillation from the smoothed model.</p>
+    <p><b>Mixup and linear models.</b> Write the residual of a linear model with an intercept as $r_i = \mathbf w^\top\mathbf x_i + b - y_i$ (for regression, or one-hot targets coordinate by coordinate). Draw $i, j$ independently and uniformly from the $n$ training points and $\lambda\sim\operatorname{Beta}(\alpha, \alpha)$, independent of them, and set $m_2 = \mathbb E\lambda^2$.</p>
+    <div class="result">
+      <div class="label">Proposition 2 (mixup is invisible to linear least squares)</div>
+      <p>The expected mixup loss is</p>
+      <p>$$\mathbb E\bigl(\mathbf w^\top\tilde{\mathbf x} + b - \tilde y\bigr)^2 = 2m_2\cdot\frac1n\sum_ir_i^2 + (1 - 2m_2)\,\bar r^2, \qquad \bar r = \frac1n\sum_ir_i,$$</p>
+      <p>and its minimisers over $(\mathbf w, b)$ are exactly the ordinary least-squares solutions.</p>
+    </div>
+    <p><b>Proof.</b> Because $\lambda + (1 - \lambda) = 1$, the mixed residual is linear in the two residuals: $\mathbf w^\top\tilde{\mathbf x} + b - \tilde y = \lambda r_i + (1 - \lambda)r_j$. Expanding the square and using independence, $\mathbb E[(\lambda r_i + (1-\lambda)r_j)^2] = \mathbb E\lambda^2\,\mathbb E r_i^2 + \mathbb E(1-\lambda)^2\,\mathbb Er_j^2 + 2\,\mathbb E[\lambda(1-\lambda)]\,\mathbb Er_i\,\mathbb Er_j$. By symmetry of $\operatorname{Beta}(\alpha, \alpha)$, $\mathbb E(1 - \lambda)^2 = m_2$ and $\mathbb E\lambda(1 - \lambda) = \mathbb E\lambda - m_2 = \frac12 - m_2$. With $\mathbb Er_i^2 = \frac1n\sum r_i^2$ and $\mathbb Er_i = \bar r$ this is the formula. Now $m_2\in[\frac14, \frac12]$ (since $\operatorname{Var}\lambda\ge0$ and $\lambda^2\le\lambda$), so both coefficients are non-negative and the first is positive. The OLS solution minimises $\frac1n\sum r_i^2$ and, because the model has an intercept, its residuals sum to zero (the normal equation for $b$), so it minimises $\bar r^2$ too. Any minimiser of the mixup loss must therefore minimise $\frac1n\sum r_i^2$, i.e. be an OLS solution. $\blacksquare$</p>
+    <p>So for least squares with an intercept, mixup is a reweighting of the same objective. Everything mixup does to a network, it does through the nonlinearity of the model or of the loss: with cross-entropy, the mixed target $\tilde{\mathbf y}$ is soft, so as with label smoothing the optimum is finite, and with nonlinear features it asks the model to be linear between training points, which is the "vicinal risk minimisation" view of Chapelle et al. (2001) that Zhang et al. cite. Carratino et al. (2022) make this precise: to second order, mixup is ERM on shrunk inputs plus a data-dependent Tikhonov penalty on the model's Jacobian.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A small, controlled version of the ImageNet recipe. Three classes are fixed random $5\times5$ stroke patterns; each $12\times12$ image shows one at a random place, mirrored half the time, under Gaussian noise. There are only 300 training images. The same MLP ($144\to64\to3$, ReLU, Adam, weight decay) is trained five ways: plain; with random shifts and flips; with label smoothing $\varepsilon = 0.1$; with mixup $\alpha = 0.4$; and with augmentation plus mixup. Test accuracy and calibration are measured on 3,000 fresh images.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+K, S = 3, 12                                              # 3 classes, 12x12 images
+
+# each class is a fixed random 5x5 stroke pattern; an image shows it at a random place, maybe mirrored
+pats = [(rng.random((5, 5)) &lt; 0.45).astype(float) for _ in range(K)]
+def make(n):
+    X = 0.3 * rng.standard_normal((n, S, S)); y = rng.integers(0, K, n)
+    for i in range(n):
+        p = pats[y[i]][:, ::-1] if rng.random() &lt; 0.5 else pats[y[i]]
+        r, c = rng.integers(0, S - 4, 2); X[i, r:r + 5, c:c + 5] += p
+    return X, y
+Xtr, ytr = make(300)                                      # 100 images per class: a small dataset
+Xte, yte = make(3000)
+
+def augment(X):
+    """Random translation (up to 3 pixels, with wrap-around) and random horizontal flip."""
+    out = np.empty_like(X)
+    for i, x in enumerate(X):
+        x = np.roll(x, tuple(rng.integers(-3, 4, 2)), axis=(0, 1))
+        out[i] = x[:, ::-1] if rng.random() &lt; 0.5 else x
+    return out
+
+def softmax(Z):
+    Z = Z - Z.max(1, keepdims=True); E = np.exp(Z); return E / E.sum(1, keepdims=True)
+
+def train(mode, steps=1500, lr=3e-3, H=64):
+    r = np.random.default_rng(1)
+    W1 = r.standard_normal((S * S, H)) * np.sqrt(2 / (S * S)); b1 = np.zeros(H)
+    W2 = r.standard_normal((H, K)) * np.sqrt(2 / H); b2 = np.zeros(K)
+    P = [W1, b1, W2, b2]; m = [0 * p for p in P]; v = [0 * p for p in P]
+    for t in range(1, steps + 1):
+        X, T = Xtr, np.eye(K)[ytr]
+        if mode in ("augment", "recipe"): X = augment(X)
+        if mode == "smooth": T = 0.9 * T + 0.1 / K           # label smoothing, eps = 0.1
+        if mode in ("mixup", "recipe"):                       # mixup, lambda ~ Beta(0.4, 0.4)
+            lam = r.beta(0.4, 0.4, (len(X), 1)); j = r.permutation(len(X))
+            X = lam[:, :, None] * X + (1 - lam[:, :, None]) * X[j]; T = lam * T + (1 - lam) * T[j]
+        A = X.reshape(len(X), -1); Hh = np.maximum(A @ W1 + b1, 0); Pr = softmax(Hh @ W2 + b2)
+        d = (Pr - T) / len(X); dH = (d @ W2.T) * (Hh &gt; 0)
+        G = [A.T @ dH, dH.sum(0), Hh.T @ d, d.sum(0)]
+        for k, (p, g) in enumerate(zip(P, G)):
+            g = g + (5e-4 * p if p.ndim == 2 else 0)          # weight decay on the matrices
+            m[k] = 0.9 * m[k] + 0.1 * g; v[k] = 0.999 * v[k] + 0.001 * g * g
+            p -= lr * (m[k] / (1 - 0.9 ** t)) / (np.sqrt(v[k] / (1 - 0.999 ** t)) + 1e-8)
+    return lambda X: softmax(np.maximum(X.reshape(len(X), -1) @ W1 + b1, 0) @ W2 + b2)
+
+def ece(Pr, y, bins=10):
+    """Expected calibration error: |accuracy - confidence| averaged over confidence bins."""
+    c, ok = Pr.max(1), Pr.argmax(1) == y; e = 0
+    for lo in np.linspace(0, 1, bins, endpoint=False):
+        s = (c &gt; lo) &amp; (c &lt;= lo + 1 / bins)
+        if s.any(): e += s.mean() * abs(ok[s].mean() - c[s].mean())
+    return e
+
+for mode in ["plain", "augment", "smooth", "mixup", "recipe"]:
+    f = train(mode); Ptr, Pte = f(Xtr), f(Xte)
+    print(f"{mode:8s} train acc {np.mean(Ptr.argmax(1) == ytr):.3f}   test acc {np.mean(Pte.argmax(1) == yte):.3f}   "
+          f"mean confidence {Pte.max(1).mean():.3f}   ECE {ece(Pte, yte):.3f}")
+
+# label smoothing caps the logit gap: the optimum of the smoothed loss is softmax(z) = q
+eps = 0.1
+print(f"optimal logit gap with eps = {eps}, K = {K}: log((1 - eps + eps/K)/(eps/K)) = {np.log((1 - eps + eps / K) / (eps / K)):.3f}")
+
+# plain    train acc 1.000   test acc 0.449   mean confidence 0.820   ECE 0.370
+# augment  train acc 0.933   test acc 0.816   mean confidence 0.869   ECE 0.053
+# smooth   train acc 1.000   test acc 0.473   mean confidence 0.648   ECE 0.175
+# mixup    train acc 1.000   test acc 0.436   mean confidence 0.740   ECE 0.304
+# recipe   train acc 0.930   test acc 0.818   mean confidence 0.779   ECE 0.041
+# optimal logit gap with eps = 0.1, K = 3: log((1 - eps + eps/K)/(eps/K)) = 3.332</code></pre>
+    <p class="muted">Every plain variant fits the training set perfectly and generalises poorly (45%), because an MLP has no translation symmetry and 300 images don't show each pattern at each place. Augmentation supplies the missing symmetry and is worth 37 points. Label smoothing and mixup leave accuracy roughly unchanged here but lower the overconfidence (mean confidence 82% at 45% accuracy without them). Augmentation plus mixup is both the most accurate and the best calibrated: ECE 0.04. A CNN would get most of the augmentation gain for free from its architecture (see <a href="/ml/arch/cnns/">convolutional networks</a>); flips and crops still help it, because it is not built to be invariant to mirroring or scale.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A model's top-5 error on ImageNet is 5%. Is its top-1 accuracy more or less than 95%? Give the inequality between top-1 accuracy and top-5 accuracy.</li>
+      <li><span class="tag warm-up">warm-up</span> Which of these are label-preserving augmentations for (a) ImageNet, (b) handwritten digits, (c) chest X-rays: horizontal flip, rotation by 90°, colour jitter, random crop to 30% of the area?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Compute the optimal logit gap for label smoothing with $\varepsilon = 0.1$ and $K = 1000$, and the confidence $p_y$ at the optimum. What is the minimum value of the smoothed loss?</li>
+      <li><span class="tag core">core</span> Show that the smoothed cross-entropy equals $(1 - \varepsilon)H(\mathbf e_y, \mathbf p) + \varepsilon\log K + \varepsilon\operatorname{KL}(\mathbf u\Vert\mathbf p)$.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> For $\lambda\sim\operatorname{Beta}(\alpha, \alpha)$, $\mathbb E\lambda^2 = \frac{\alpha + 1}{2(2\alpha + 1)}$. Evaluate it for $\alpha = 0.2$ and $\alpha = 1$, and explain what $\alpha\to0$ and $\alpha\to\infty$ do to mixup.</li>
+      <li><span class="tag core">core</span> The linear scaling rule says $\eta = 0.1\times b/256$. Derive it from the requirement that one step at batch size $kb$ should match $k$ steps at batch size $b$ to first order in $\eta$, assuming the gradient barely changes over $k$ steps.</li>
+      <li><span class="tag core">core</span> Write the expected calibration error with $M$ bins. Show that a classifier that always predicts the majority class with confidence equal to its frequency has ECE 0, and explain why this means ECE is not a measure of quality on its own.</li>
+      <li><span class="tag hard">hard</span> <b>Temperature scaling preserves accuracy.</b> Show that $\operatorname{argmax}_k\operatorname{softmax}(\mathbf z/T)_k$ doesn't depend on $T &gt; 0$, and that the negative log-likelihood of held-out data is a convex function of $1/T$.</li>
+      <li><span class="tag hard">hard</span> <b>Mixup with cross-entropy.</b> Take $K = 2$ classes and a pair of points with different labels. Show that the mixup target $\tilde{\mathbf y}$ has both entries positive when $0 &lt; \lambda &lt; 1$, and conclude, as in Proposition 1, that the loss on a mixed point has a finite optimal logit. Why does the argument of Proposition 2 fail for cross-entropy?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Augmentation as averaging.</b> Let $\mathcal G$ be a finite group acting on inputs, with $p(y\mid gx) = p(y\mid x)$. Show that for a convex loss, the symmetrised model $\bar f(x) = \frac1{|\mathcal G|}\sum_gf(gx)$ has augmented risk no larger than $f$'s, and that $\bar f$ is invariant. What does this say about test-time augmentation?</li>
+      <li><span class="tag code">code</span> In the code, add test-time augmentation: average the softmax outputs over the 2 flips and 9 shifts by $-1, 0, 1$ pixels. How much do accuracy and ECE change for the plain and the augmented model?</li>
+      <li><span class="tag code">code</span> Replace the MLP by a small CNN (8 filters of $5\times5$, ReLU, global max pool, linear), with the convolution code from <a href="/ml/arch/cnns/">convolutional networks</a>. How much of the augmentation gain remains?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Less, or at most equal: top-1 accuracy ≤ top-5 accuracy = 95%, since being first implies being in the top five.</p>
+        <p><b>2.</b> (a) Flip, colour jitter and moderate crops yes; 90° rotation mostly no (upright photos), and a 30% crop can cut the object out, which is a known source of label noise in random-resized-crop. (b) None of flip or 90° rotation (6 and 9, 2 and 5); small crops, shifts and slight rotations yes; colour is irrelevant. (c) Flips are risky (the heart is on the left; mirrored X-rays exist but signal situs inversus), rotations by small angles and contrast changes are reasonable, aggressive crops can remove the finding.</p>
+        <p><b>3.</b> $q_y = 0.9 + 0.0001 = 0.9001$, $q_j = 0.0001$: gap $\log 9001\approx9.10$, confidence $p_y = 0.9001$. The minimum loss is $H(\mathbf q) = -0.9001\log0.9001 - 999\times0.0001\log0.0001\approx0.0948 + 0.9201 = 1.015$ nats.</p>
+        <p><b>4.</b> $H(\mathbf q, \mathbf p) = -\sum_k[(1 - \varepsilon)[k = y] + \varepsilon/K]\log p_k = (1 - \varepsilon)H(\mathbf e_y, \mathbf p) + \varepsilon H(\mathbf u, \mathbf p)$, and $H(\mathbf u, \mathbf p) = H(\mathbf u) + \operatorname{KL}(\mathbf u\Vert\mathbf p) = \log K + \operatorname{KL}(\mathbf u\Vert\mathbf p)$.</p>
+        <p><b>5.</b> $\alpha = 0.2$: $1.2/2.8 = 0.429$; $\alpha = 1$ (uniform): $2/6 = 1/3$. As $\alpha\to0$, $\lambda$ concentrates on $\{0, 1\}$ and $\mathbb E\lambda^2\to\frac12$: no mixing, ordinary ERM. As $\alpha\to\infty$, $\lambda\to\frac12$ and $\mathbb E\lambda^2\to\frac14$: every example is a half-half blend.</p>
+        <p><b>6.</b> $k$ SGD steps at batch $b$ move by $-\eta\sum_{t=1}^k\mathbf g_t$ where each $\mathbf g_t$ averages $b$ gradients; if the gradient barely changes, this is $-\eta k\,\bar{\mathbf g}$ with $\bar{\mathbf g}$ the mean over $kb$ examples. One step at batch $kb$ with rate $\eta'$ moves $-\eta'\bar{\mathbf g}$, so $\eta' = k\eta$. Starting from $\eta = 0.1$ at $b = 256$ gives the rule. It fails early in training, when gradients change fast (hence warm-up), and at very large batches.</p>
+        <p><b>7.</b> $\text{ECE} = \sum_{m=1}^M\frac{|B_m|}{n}|\operatorname{acc}(B_m) - \operatorname{conf}(B_m)|$. The majority-class predictor puts everything in one bin whose accuracy equals the class frequency, which equals its confidence: ECE 0, with no discrimination at all. Calibration and accuracy are separate properties; proper scoring rules (log loss, Brier score) measure both.</p>
+        <p><b>8.</b> Dividing by $T &gt; 0$ preserves the order of the logits, and softmax is increasing in each logit, so the argmax is unchanged. With $\beta = 1/T$, the NLL is $\sum_i[-\beta z_{i,y_i} + \log\sum_ke^{\beta z_{ik}}]$; the log-sum-exp of a linear function of $\beta$ is convex in $\beta$, and the first term is linear. So fitting $T$ is a one-dimensional convex problem.</p>
+        <p><b>9.</b> $\tilde{\mathbf y} = \lambda\mathbf e_a + (1 - \lambda)\mathbf e_b = (\lambda, 1 - \lambda)$, both positive for $0 &lt; \lambda &lt; 1$, so it lies in the range of the softmax, and by Gibbs' inequality the cross-entropy against it is minimised at the finite logit gap $\log(\lambda/(1 - \lambda))$. (For $K &gt; 2$ the classes not in the pair still have target 0, but over a dataset every class appears in some mix.) Proposition 2 used that the mixed residual is a linear combination of the two residuals, and the squared loss is a quadratic in it; the cross-entropy of a mixed input is not a function of the two inputs' losses, because the log-sum-exp is nonlinear in the logits and the logits are nonlinear in the input for any network with hidden layers.</p>
+        <p><b>10.</b> For each $x$, convexity (Jensen) gives $\ell(\bar f(gx), y)\le\frac1{|\mathcal G|}\sum_h\ell(f(hgx), y)$, using $\bar f(gx) = \frac1{|\mathcal G|}\sum_hf(hgx)$ (reindexing the group). Averaging over $g$ and over the data, and using that $\{hg\}$ runs over the whole group, the augmented risk of $\bar f$ is at most that of $f$. $\bar f(gx) = \bar f(x)$ by the same reindexing. Test-time augmentation computes $\bar f$ (for the finite set of augmentations used), so it never hurts in expectation under a convex loss when the augmentations are true symmetries.</p>
+        <p><b>11.</b> Expect a large gain for the plain model (several points) and a small one for the augmented model, which is already nearly invariant; ECE usually drops, because averaging softens overconfident outputs.</p>
+        <p><b>12.</b> The CNN is translation equivariant and globally pooled, so shifts add little; the flip augmentation still helps unless the filters learn both orientations. Expect the CNN without augmentation to beat the MLP with augmentation.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/cnns">Convolutional networks</Ref> and <Ref to="ml/arch/resnets">residual networks</Ref> are the backbones trained here; <Ref to="ml/nn/training-deep-networks">training deep networks</Ref> supplies batch norm and initialisation.</li>
+      <li>→ <a href="/ml/vision/object-detection/">Object detection</a> and <a href="/ml/vision/segmentation/">segmentation</a> start from these backbones; <a href="/ml/vision/efficient-cnns/">efficient CNNs</a> trade accuracy for speed; <a href="/ml/arch/vit-and-clip/">vision transformers</a> need the strong recipes most.</li>
+      <li>→ Calibration and temperature scaling return in <a href="/ml/trust/uncertainty-quantification/">uncertainty quantification</a>; ImageNetV2's accuracy drop is a case of <a href="/ml/trust/distribution-shift/">distribution shift</a>.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Russakovsky et al., "ImageNet Large Scale Visual Recognition Challenge"</b> (IJCV 2015). How the benchmark was built, and the human-accuracy study.</li>
+      <li><b>Krizhevsky, Sutskever &amp; Hinton, "ImageNet classification with deep convolutional neural networks"</b> (NeurIPS 2012).</li>
+      <li><b>He et al., "Bag of tricks for image classification with convolutional neural networks"</b> (CVPR 2019), and <b>Wightman, Touvron &amp; Jégou, "ResNet strikes back"</b> (2021). The recipes, ablated.</li>
+      <li><b>Müller, Kornblith &amp; Hinton, "When does label smoothing help?"</b> (NeurIPS 2019). The cluster picture behind Proposition 1.</li>
+      <li><b>Guo et al., "On calibration of modern neural networks"</b> (ICML 2017). Overconfidence, ECE and temperature scaling.</li>
+      <li><b>Recht et al., "Do ImageNet classifiers generalize to ImageNet?"</b> (ICML 2019).</li>
+    </ul>
+  </section>
+</article>

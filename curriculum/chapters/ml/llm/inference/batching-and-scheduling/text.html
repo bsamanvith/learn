@@ -1,0 +1,179 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Batching and scheduling</h1>
+  <p class="lede">A serving engine spends most of its effort deciding what to run at each step. This chapter derives the four ideas that every modern engine (vLLM, SGLang, TensorRT-LLM) is built on. Batching is nearly free because decode is bandwidth bound. Static batches waste a fraction $1 - 1/H_B$ of their slots, and iteration-level scheduling recovers it. Chunked prefill keeps each step near the roofline's ridge. Disaggregation separates the two phases at a transfer cost that does not depend on prompt length. Then queueing theory explains why latency explodes before throughput saturates. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref></span><span><b>Overview:</b> <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In 2022 the Orca serving system (Yu et al.) was benchmarked against NVIDIA's FasterTransformer, serving GPT-3 175B on the same GPUs. At the same latency, Orca handled 36.9 times the throughput.</p>
+    <p>Orca did not compute attention faster or compress the model. The difference was entirely in which requests ran at each step. FasterTransformer, like most systems before it, formed a batch of requests, ran it until every member had finished, and then formed the next. Orca made that decision again at every iteration of the model.</p>
+    <p>Why would that matter so much? And if scheduling can buy a factor of thirty, what is the best a scheduler can do, and what stops it? Answering these needs three pieces: the cost of one step as a function of what is in it, a model of how long requests run, and a model of how they arrive.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a bus that never waits</h2>
+    <p>Picture a bus with $B$ seats that goes round a loop. Each lap is one decode step and gives every passenger one token. A lap takes nearly the same time however many passengers are aboard, because most of the time is spent driving (reading the weights), not boarding.</p>
+    <ul>
+      <li><b>Static batching</b> fills the bus, then refuses new passengers until everyone has reached their stop. As riders get off, seats stay empty for the rest of the trip.</li>
+      <li><b>Continuous batching</b> lets someone board at every stop where a seat has freed up.</li>
+      <li><b>Prefill</b> is a passenger with a lot of luggage: loading it takes many laps' worth of time, and everyone waits. <b>Chunked prefill</b> loads the luggage a bag per lap.</li>
+      <li><b>Disaggregation</b> puts luggage loading at a separate depot and drives the loaded passenger over.</li>
+    </ul>
+    <p>Two things limit the bus: its seats (the memory for each passenger's KV cache) and its passengers' patience (every extra passenger makes the lap a little slower, because each has their own cache to read).</p>
+  </section>
+
+  <section id="why-batching-helps">
+    <h2>Why batching helps</h2>
+    <p>We use the cost model of <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>: a step that does $F$ FLOPs and moves $Q$ bytes takes $\max(F/\pi, Q/\beta)$. The running example is the 8B model ($N_\text{matmul} = 7.505$B, weights $W = 2N_\text{matmul} = 15.0$ GB in 16 bits, KV cache $\kappa = 128$ KiB per token) on an H100 ($\pi = 989$ TFLOP/s, $\beta = 3.35$ TB/s).</p>
+    <p>A decode step for $B$ sequences with contexts $t_1, \dots, t_B$ does $F \approx 2N_\text{matmul}B$ FLOPs (ignoring attention FLOPs, which are small next to the cache reads they come with) and moves</p>
+    <div class="eq">$$Q = W + \kappa\sum_{i=1}^B t_i$$</div>
+    <p>bytes: the weights once, and every sequence's cache.</p>
+    <div class="result"><span class="label">Proposition 1 (the batch regimes)</span>
+      <p>With all contexts equal to $t$, the decode step time is</p>
+      <div class="eq">$$T(B) = \max\!\left(\frac{2N_\text{matmul}B}{\pi},\ \frac{W + B\kappa t}{\beta}\right).$$</div>
+      <p>Throughput $B/T(B)$ is increasing in $B$. In the bandwidth-bound regime, $T(B) = T(0) + B\kappa t/\beta$ with $T(0) = W/\beta$, so throughput is $B/(W/\beta + B\kappa t/\beta)$, which is near-linear while $B\kappa t \ll W$ and saturates at $\beta/(\kappa t)$ tokens per second.</p>
+    </div>
+    <p><b>Proof.</b> Both arguments of the max are affine in $B$ with nonnegative intercept, so $T(B)/B$ is decreasing: $2N/\pi$ is constant and $(W + B\kappa t)/(\beta B) = W/(\beta B) + \kappa t/\beta$ decreases. Hence $B/T(B)$ increases. The rest is substitution. $\blacksquare$</p>
+    <p>For our model at $t = 2048$, one sequence's cache is $268$ MB, so $B\kappa t$ equals the 15 GB of weights at $B = 56$. Below that, batching is nearly free; above it, each added user slows everyone by 0.08 ms per step. The step goes from 4.6 ms at $B = 1$ to 9.6 ms at $B = 64$, a 30-fold throughput gain for a doubling of time per token. Without the cache term, decode would turn compute bound at $B^* = b\pi/(16\beta) = 295$ for $b$-bit weights, as shown in the pipeline chapter; with it, at $t = 2048$ it never does.</p>
+    <p><b>The two limits.</b> A latency target $\tau$ on the time per output token (TPOT) caps $B \le (\tau - W/\beta)\beta/(\kappa t)$: 194 at 20 ms and 568 at 50 ms. Memory caps it too: with 80 GB, 16 GB of weights and 5 GB reserved, the caches of at most 219 sequences of 2,048 tokens fit, and that batch steps in 22.0 ms. Whichever limit binds first sets the batch. The <Ref to="ml/llm/inference/kv-cache">KV cache</Ref> chapter shrinks $\kappa$; <a href="/ml/llm/inference/paged-attention/">paged attention</a> stops memory being wasted so that the memory limit is reached by real tokens.</p>
+  </section>
+
+  <section id="continuous-batching">
+    <h2>Continuous batching</h2>
+    <p>Suppose the batch has $B$ slots and requests are always waiting. Under <b>static batching</b> a group of $B$ requests starts together and the group occupies the GPU until its longest output is finished. Under <b>continuous batching</b> (Orca's <b>iteration-level scheduling</b>) the scheduler runs between every pair of steps: finished sequences leave and waiting ones take their slots.</p>
+    <p>Let output lengths $L_1, \dots, L_B$ be independent with mean $m$. The slot-steps used are $\sum L_i$ out of $B\max_i L_i$ reserved, so static batching's long-run <b>slot utilisation</b> is</p>
+    <div class="eq">$$U_B = \frac{\mathbb E\left[\sum_i L_i\right]}{B\,\mathbb E\left[\max_i L_i\right]} = \frac{m}{\mathbb E[\max_i L_i]},$$</div>
+    <p>by the renewal-reward theorem applied to the sequence of batches.</p>
+    <div class="result"><span class="label">Theorem 2 (static batching with exponential lengths)</span>
+      <p>If the $L_i$ are independent exponential with mean $m$, then $\mathbb E[\max_i L_i] = mH_B$, where $H_B = \sum_{k=1}^B 1/k$, so</p>
+      <div class="eq">$$U_B = \frac{1}{H_B} \sim \frac{1}{\ln B + \gamma}.$$</div>
+    </div>
+    <p><b>Proof.</b> Sort the lengths, $L_{(1)} \le \dots \le L_{(B)}$. While $j$ of the $B$ requests are still running, the time to the next completion is the minimum of $j$ independent exponentials, which by memorylessness is exponential with rate $j/m$, so its mean is $m/j$. The maximum is the sum of these spacings for $j = B, B-1, \dots, 1$:</p>
+    <div class="eq">$$\mathbb E[L_{(B)}] = \sum_{j=1}^{B}\frac{m}{j} = mH_B.$$</div>
+    <p>The asymptotic is $H_B = \ln B + \gamma + O(1/B)$ with $\gamma \approx 0.5772$. $\blacksquare$</p>
+    <p>So $U_8 = 0.368$, $U_{32} = 0.246$, $U_{128} = 0.184$; the code confirms each by simulation to three digits. Exponential lengths are a pessimistic but realistic model: a sequence ends when the model samples an end token, and if that happens with roughly constant probability per step the length is geometric, the discrete exponential. Lighter tails waste less. For lengths uniform on $\{1, \dots, n\}$ the maximum of $B$ is about $nB/(B+1)$, giving $U_B \approx (B+1)/(2B)$, which is 0.52 at $B = 32$.</p>
+    <p>Under continuous batching a slot is idle only between a completion and the next admission, which is one step, so utilisation is $1 - O(1/m)$ when requests are waiting. Static batching's other cost is latency: a short request in a batch with a long one waits for it, even though its answer is complete.</p>
+    <p><b>What iteration-level scheduling needs.</b> Sequences in the same step have different lengths, so the step can't be a single rectangular batch. Orca's <b>selective batching</b> handles this: the matrix products against weights don't care which sequence a token came from, so all tokens are concatenated into one $(\text{tokens})\times d$ matrix, while attention, the only operation that mixes positions, runs per sequence against its own cache. Modern engines use variable-length attention kernels (see <a href="/ml/llm/inference/flashattention/">FlashAttention</a>) that take the whole ragged batch at once.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: sizing a batch</h2>
+    <p>We serve the 8B model on one H100 with contexts around 2,048 tokens and a TPOT target of 20 ms.</p>
+    <ol>
+      <li><b>Fixed cost.</b> Reading the weights takes $W/\beta = 15.01/3.35 = 4.48$ ms per step.</li>
+      <li><b>Per-sequence cost.</b> Each sequence's cache is $2048\times131{,}072 = 268$ MB, which takes $0.080$ ms to read.</li>
+      <li><b>Latency limit.</b> $4.48 + 0.080B \le 20$ gives $B \le 194$.</li>
+      <li><b>Memory limit.</b> $80 - 16.06 - 5 = 58.9$ GB free holds $\lfloor 58.9/0.268\rfloor = 219$ caches.</li>
+      <li><b>Compute check.</b> At $B = 194$, $F/\pi = 2\times7.505\times10^9\times194/989\times10^{12} = 2.9$ ms, well under the 20 ms bandwidth time: still bandwidth bound.</li>
+    </ol>
+    <p>The latency target binds first: run at most 194 sequences, for $194/0.020 = 9{,}700$ tokens per second. With static batching at $B = 194$ the average slot is busy a fraction $1/H_{194} = 0.17$ of the time, so the same GPU would deliver about 1,700 tokens per second.</p>
+  </section>
+
+  <section id="chunked-prefill">
+    <h2>Chunked prefill</h2>
+    <p>Continuous batching lets a new request join at any step, but its first step must process its whole prompt (prefill). A step with $c$ prompt tokens and $B$ decodes does about $2N_\text{matmul}(c + B)$ FLOPs and moves about the same bytes as a decode step. If $c$ is large, the step becomes compute bound and slow, and every decoding user sees that step's time as one long gap between tokens. In our example, a 2,000-token prompt joining 64 decodes at $t = 2048$ makes the step take 31.3 ms instead of 9.6 ms.</p>
+    <p><b>Chunked prefill</b> (Sarathi-Serve, Agrawal et al. 2024) splits a prompt into chunks of $c$ tokens and runs at most one chunk per step. The prompt's attention is unchanged: chunk $j$ attends to chunks $1, \dots, j$ through the cache, so the result is exact.</p>
+    <div class="result"><span class="label">Proposition 3 (the step token budget)</span>
+      <p>Ignoring cache reads, a step processing $n$ tokens in total is bandwidth bound exactly when</p>
+      <div class="eq">$$n \le n^* = \frac{\pi W}{2N_\text{matmul}\beta} = \frac{b\,\pi}{16\,\beta}$$</div>
+      <p>for $b$-bit weights. A chunk of $c = n^* - B$ prompt tokens therefore runs at no extra cost to the $B$ decodes in its step. Including cache reads $\kappa\sum t_i$ only raises the budget.</p>
+    </div>
+    <p><b>Proof.</b> The step is bandwidth bound when $2N_\text{matmul}n/\pi \le Q/\beta$ with $Q \ge W = N_\text{matmul}b/8$. With $Q = W$ this is $n \le \pi W/(2N_\text{matmul}\beta)$, and substituting $W$ gives $b\pi/(16\beta)$. Larger $Q$ loosens the inequality. $\blacksquare$</p>
+    <p>For the H100, $n^* = 295, 148, 74$ tokens at 16, 8 and 4 bits. Quantised weights shrink the budget, because the free bandwidth time they leave is shorter. With 64 decodes and a 256-token chunk, the step takes 9.6 ms, the same as without the chunk, because cache reads keep the step bandwidth bound; the prompt is done in eight steps.</p>
+    <p><b>The trade.</b> Chunking delays the new request's first token: it now waits for eight steps instead of one long step. The prefill also reads the weights eight times instead of once, but those reads were happening anyway for the decodes. Engines expose the chunk size (a "token budget" per step) as the knob between time to first token (TTFT) and TPOT. A further subtlety is attention: chunk $j$ reads the cache of chunks $1, \dots, j-1$, so total prefill bytes grow like $P^2/c$, which is why chunks shouldn't be made very small for long prompts.</p>
+  </section>
+
+  <section id="disaggregation">
+    <h2>Prefill–decode disaggregation</h2>
+    <p>Chunking manages the interference between prefill and decode. <b>Disaggregation</b> removes it: one pool of GPUs runs only prefills, another runs only decodes, and each request's KV cache is sent from the first to the second. DistServe (Zhong et al. 2024) and Splitwise (Patel et al. 2024) introduced the design; Mooncake (Qin et al. 2024), which serves Moonshot's Kimi, builds its whole architecture around a distributed KV store.</p>
+    <p>The gains come from specialising each pool. Prefill GPUs can use tensor parallelism to cut TTFT for long prompts; decode GPUs can run huge batches tuned for TPOT. Each pool can be sized for its own load and target, which is why DistServe measures <b>goodput</b>, the rate of requests that meet both their TTFT and TPOT targets, rather than raw throughput.</p>
+    <div class="result"><span class="label">Proposition 4 (transfer cost)</span>
+      <p>Sending a $P$-token prompt's cache over a link of bandwidth $\beta_\text{net}$ takes $P\kappa/\beta_\text{net}$; its prefill takes at least $2N_\text{matmul}P/\pi$. The ratio</p>
+      <div class="eq">$$\rho_\text{net} = \frac{\kappa\,\pi}{2N_\text{matmul}\,\beta_\text{net}}$$</div>
+      <p>does not depend on $P$.</p>
+    </div>
+    <p>The proof is division. For our model, $\rho_\text{net} = 0.17$ over a 400 Gb/s network (50 GB/s) and $0.02$ over NVLink (450 GB/s). A 1,000-token prompt's 131 MB cache takes 2.6 ms over the network, against 15.2 ms of prefill. Because layer $\ell$'s cache is complete when layer $\ell$ finishes, the transfer can be pipelined behind the remaining layers of prefill, and most of it hides. Attention FLOPs grow faster than $P$, so long prompts make the ratio smaller still. Models with small caches, such as those using <Ref to="ml/llm/inference/kv-cache">multi-head latent attention</Ref>, make disaggregation cheaper again.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: a long-context deployment</h2>
+    <p>Now the contexts are 16,384 tokens and the TPOT target is 50 ms. Complete the blanks, then check against the code.</p>
+    <ol>
+      <li>One cache is $16384\times131{,}072 = \underline{\quad}$ GB, which takes $\underline{\quad}$ ms to read. <i>(2.15 GB; 0.64 ms.)</i></li>
+      <li>The latency limit $4.48 + 0.64B \le 50$ gives $B \le \underline{\quad}$. <i>(71.)</i></li>
+      <li>Memory holds $\lfloor 58.9/2.15\rfloor = \underline{\quad}$ caches. <i>(27.)</i></li>
+      <li>So $\underline{\quad}$ binds, the batch is $\underline{\quad}$, and the step takes $\underline{\quad}$ ms. <i>(Memory; 27; $4.48 + 27\times0.64 = 21.8$ ms.)</i></li>
+    </ol>
+    <p>At long context, memory binds before latency. That is the case for the cache-shrinking methods of the next chapters: halving $\kappa$ by quantising the cache to 8 bits doubles the batch.</p>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <ul>
+      <li>Why is $T(B)/B$ decreasing? <i>Both terms of the max are affine in $B$ with nonnegative intercepts.</i></li>
+      <li>Static batching at $B = 8$ with exponential lengths keeps what fraction of slots busy? <i>$1/H_8 = 0.368$.</i></li>
+      <li>Why does quantising weights to 4 bits shrink the chunked-prefill budget? <i>The step's bandwidth time falls, so fewer tokens of arithmetic fit inside it: $n^* = b\pi/(16\beta)$.</i></li>
+    </ul>
+  </section>
+
+  <section id="queueing-and-slos">
+    <h2>Queueing and service-level objectives</h2>
+    <p>So far requests were always waiting. In reality they arrive at random. A server's behaviour under random arrivals is the subject of queueing theory, and two results carry most of the intuition.</p>
+    <div class="result"><span class="label">Theorem 5 (Little's law)</span>
+      <p>For any system in which items arrive, spend some time and leave, if the long-run arrival rate $\lambda$ and the long-run mean time in the system $W$ exist and are finite, the long-run average number in the system is $L = \lambda W$.</p>
+    </div>
+    <p><b>Proof sketch.</b> Let $N(s)$ be the number in the system at time $s$ and $W_k$ the time item $k$ spends in it. Then $\int_0^T N(s)\,ds$ is the total time all items spent inside up to $T$, which lies between the sum of $W_k$ over items that both arrived and left by $T$ and the sum over all items that arrived by $T$. Dividing by $T$, both bounds tend to $\lambda W$ (the first because items still inside at $T$ contribute $o(T)$ when $W$ is finite). $\blacksquare$</p>
+    <p>Little's law holds whatever the arrival process or schedule. For a server it ties concurrency to latency: at 30 requests a second and 8 seconds per request, there are 240 requests in flight on average, and the server needs memory for 240 caches.</p>
+    <div class="result"><span class="label">Theorem 6 (the M/M/1 queue)</span>
+      <p>Let requests arrive as a Poisson process of rate $\lambda$ and be served one at a time with independent exponential service times of rate $\mu &gt; \lambda$. With load $\rho = \lambda/\mu$, the number in the system has the geometric stationary distribution $\pi_n = (1-\rho)\rho^n$, and the mean time in the system is</p>
+      <div class="eq">$$W = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1 - \rho}.$$</div>
+    </div>
+    <p><b>Proof.</b> The number in the system is a birth–death <Ref to="math/probability/continuous-time-markov-chains">continuous-time Markov chain</Ref> that moves $n \to n+1$ at rate $\lambda$ and $n \to n-1$ at rate $\mu$ for $n \ge 1$. Balancing the flow across the cut between $n$ and $n+1$ gives $\lambda\pi_n = \mu\pi_{n+1}$, so $\pi_n = \rho^n\pi_0$, and normalising gives $\pi_0 = 1-\rho$. The mean is $L = \sum n(1-\rho)\rho^n = \rho/(1-\rho)$, and Little's law gives $W = L/\lambda = 1/(\mu - \lambda)$. $\blacksquare$</p>
+    <p>The factor $1/(1-\rho)$ is the knee: twice the service time at 50% load, five times at 80%, ten at 90%, a hundred at 99%. A batching server isn't an M/M/1 queue (it serves many requests at once, and its service rate grows with the batch), but the same shape appears, because any server whose capacity is nearly used has long stretches when arrivals outpace service. The chapter's code simulates a continuous-batching server with 1,000-token prompts and mean 200-token answers, admitting up to 64 sequences:</p>
+    <div class="eq">$$\begin{array}{r|rrrrrrr} \text{req/s} &amp; 2 &amp; 8 &amp; 16 &amp; 24 &amp; 28 &amp; 30 &amp; 32\\ \hline \text{mean TTFT (ms)} &amp; 17.5 &amp; 19.0 &amp; 21.4 &amp; 26.3 &amp; 129 &amp; 846 &amp; 7004 \end{array}$$</div>
+    <p>Throughput saturates near 6,000 tokens per second (30 requests per second). TTFT is nearly flat to 24, then explodes. The playground's load lab runs the same simulation with chunking on or off.</p>
+    <p><b>Service-level objectives.</b> A production server publishes targets such as "p90 TTFT under 500 ms and p90 TPOT under 50 ms" and is sized for the load at which both still hold, well below raw capacity. Requests beyond that are queued, rejected, or routed to another replica. Among waiting requests, the scheduler can also choose an order: first-come-first-served is fair, while preferring requests with short prompts or shared prefixes (SGLang's cache-aware scheduling) can raise throughput at the cost of starving long ones, the same trade as shortest-job-first in <Ref to="computing/os/scheduling">CPU scheduling</Ref>.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Quoting throughput without latency.</b> Any server can show high throughput by queueing requests indefinitely. Compare systems at equal TTFT and TPOT targets (goodput), as Orca's 36.9× claim does.</li>
+      <li><b>Assuming batching is free at long context.</b> It is free while $B\kappa t \ll W$. At 16K context one cache is 2 GB, and each added sequence costs 0.64 ms per step.</li>
+      <li><b>Forgetting preemption.</b> Continuous batching admits requests without knowing their output length, so caches can outgrow memory mid-generation. The engine must then evict a sequence and later swap or recompute its cache; <a href="/ml/llm/inference/paged-attention/">paged attention</a> covers the policies.</li>
+      <li><b>Mean latency hides the tail.</b> At 28 req/s in the simulation the mean TTFT is 129 ms, but the 90th percentile is 424 ms. Targets are set on percentiles.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/batching-and-scheduling.py</code> checks Theorem 2 by simulating static batches, computes the chunk budgets, the batch limits and the transfer ratios, checks Little's law and Theorem 6 on a simulated M/M/1 queue (mean time 5.010 against 5 at $\rho = 0.8$), and runs a discrete-event continuous-batching server under Poisson load to produce the table above.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/batching-and-scheduling/scenes/load-lab.html">Load lab: latency against request rate</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/inference-pipeline">The inference pipeline</Ref> supplies the step-cost model; <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref> sets the per-sequence memory and bandwidth.</li>
+      <li>← <Ref to="math/probability/poisson-processes">Poisson processes</Ref> model the arrivals, and their exponential spacings give Theorem 2.</li>
+      <li>→ <a href="/ml/llm/inference/paged-attention/">Paged attention</a> manages the memory that limits the batch; <a href="/ml/llm/inference/speculative-decoding/">speculative decoding</a> spends spare compute in bandwidth-bound steps.</li>
+      <li>→ <Ref to="computing/systems/serving">Serving models</Ref> treats routing, autoscaling and production engines from the systems side.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Yu et al., <i>Orca</i> (OSDI 2022): iteration-level scheduling and selective batching.</li>
+      <li>Agrawal et al., <i>Sarathi-Serve</i> (2024): chunked prefill and stall-free batching, with the token-budget analysis.</li>
+      <li>Zhong et al., <i>DistServe</i> (2024), and Patel et al., <i>Splitwise</i> (2024): disaggregation and goodput.</li>
+      <li>Qin et al., <i>Mooncake</i> (2024): a production disaggregated system built around a KV-cache store.</li>
+      <li>Harchol-Balter, <i>Performance Modeling and Design of Computer Systems</i> (2013): queueing theory for computer systems, from Little's law onwards.</li>
+    </ul>
+  </section>
+
+</article>

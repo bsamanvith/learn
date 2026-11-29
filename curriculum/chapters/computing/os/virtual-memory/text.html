@@ -1,0 +1,210 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>Virtual memory</h1>
+  <p class="lede">Virtual memory gives every process a private, contiguous, enormous address space and lets the kernel decide, page by page, where each piece really lives, or whether it lives in memory at all. This chapter covers the translation from virtual to physical addresses and the multi-level page tables that store it, the TLB that makes it fast, demand paging and the replacement policies that decide what to evict, and the sharing that mmap and copy-on-write build on top. The rigour section proves that LRU cannot suffer Belady's anomaly and that Belady's MIN is optimal.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">processes</Ref>, <Ref to="computing/architecture/caches-and-memory-hierarchy">caches</Ref></span><span><b>Used in:</b> <Ref to="ml/llm/efficiency">PagedAttention for LLM serving</Ref>, <a href="/computing/os/file-systems-and-storage/">file systems</a>, <a href="/computing/os/virtualisation-and-containers/">virtual machines</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="address-translation">
+    <h2>Address translation</h2>
+    <p>Every load, store and instruction fetch names a <b>virtual address</b>. Before it reaches memory, the <b>memory management unit</b> (MMU) translates it to a <b>physical address</b> using tables the kernel maintains for the current process. Virtual and physical memory are both divided into fixed-size blocks, <b>pages</b> and <b>frames</b>, of $2^p$ bytes (4 KiB, $p = 12$, almost everywhere), and translation works page by page: a virtual address $v$ splits into a virtual page number $\lfloor v/2^p\rfloor$ and an offset $v \bmod 2^p$, the page number is mapped to a frame number, and the offset is kept.</p>
+    <p>Each <b>page-table entry</b> (PTE) holds a frame number and flag bits: <i>present</i>, <i>writable</i>, <i>user-accessible</i>, <i>no-execute</i>, and two bits the hardware sets, <i>accessed</i> (referenced) and <i>dirty</i> (written). An access that the entry doesn't allow, or to a page that isn't present, raises a page fault. This one mechanism gives isolation (a process can only reach frames its own table maps), protection (code read-only, stack non-executable), and freedom of placement (frames needn't be contiguous, so no external fragmentation).</p>
+    <p>A flat table would need one entry per virtual page: for a 48-bit address space with 4 KiB pages and 8-byte entries, $2^{36} \times 8$ bytes = 512 GiB per process. Real tables are <b>trees</b>. x86-64 splits the 36-bit page number into four 9-bit indices; each picks one of 512 entries in a 4 KiB table at its level, which points to the next table, and the last level holds the PTE. A subtree for an unused region is simply absent, so the size of the page tables is proportional to the memory actually mapped. The 32-bit version in the tour uses two levels of 10 bits: a 4 KiB page directory and 4 KiB page tables, each with 1,024 four-byte entries. The cost is that a translation needs one memory read per level, the <b>page walk</b>, done by hardware on x86 and ARM (and by hardware or a software trap handler on RISC-V, depending on the implementation).</p>
+    <p>On a context switch the kernel loads the new process's root table address into a register (<code>CR3</code> on x86, <code>satp</code> on RISC-V). The kernel itself is mapped into the top of every address space, accessible only in kernel mode, so system calls don't need to switch tables. (After the Meltdown attack in 2018, which leaked kernel memory through speculative execution, kernels unmap most of themselves while user code runs, at some cost.)</p>
+  </section>
+
+  <section id="the-tlb">
+    <h2>The TLB</h2>
+    <p>A four-level walk on every access would multiply memory traffic by five. The <b>translation lookaside buffer</b> (TLB) caches recent translations, page number to frame number plus flags. A hit takes no extra time; a miss triggers the walk, whose reads themselves go through the <Ref to="computing/architecture/caches-and-memory-hierarchy">data caches</Ref>, and dedicated caches of upper-level entries shorten it. With hit rate $h$, memory time $m$ and a $d$-level walk that misses the caches,</p>
+    <div class="eq">$$t_\text{eff} = h\,m + (1 - h)(d + 1)\,m,$$</div>
+    <p>so with $d = 2$, $m = 100$ ns and $h = 0.99$ it is 102 ns. Real TLBs have a level-1 of 64 entries or so and a level-2 of one or two thousand. The <b>TLB reach</b>, entries times page size, is the memory a program can touch without TLB misses: 1,536 entries × 4 KiB is only 6 MiB. Programs with large working sets, databases, JVMs and ML training among them, use <b>huge pages</b> (2 MiB or 1 GiB on x86-64), which end the walk early so one entry covers 512 or 262,144 times more; the cost is coarser allocation and harder placement.</p>
+    <p>The TLB must be kept consistent with the tables. Entries are tagged with an address-space id (PCID, ASID) so a context switch needn't flush them. When the kernel changes a mapping that other cores might have cached, such as unmapping memory in a multithreaded process, it must invalidate their TLBs too, by interrupting them: a <b>TLB shootdown</b>, one of the costs of <code>munmap</code> on many-core machines.</p>
+  </section>
+
+  <section id="page-faults-and-swapping">
+    <h2>Page faults and swapping</h2>
+    <p>A PTE with the present bit clear causes a <b>page fault</b> on access. The kernel's fault handler looks up what the page should be: part of a file (a program's code, a mapped file), anonymous memory that has never been touched (give it a zeroed frame), anonymous memory that was written out to <b>swap</b> space on disk, or nothing at all (an invalid access: deliver a segmentation fault). For a valid page it obtains a frame, fills it, sets the PTE and restarts the faulting instruction. This is <b>demand paging</b>: pages are loaded only when touched. It lets programs start quickly, lets the sum of all processes' memory exceed physical memory, and makes main memory a cache for the disk with 4 KiB lines.</p>
+    <p>When no frame is free, the kernel must <b>evict</b> one, writing it back first if it is dirty. Since a disk read costs $10^5$ times a memory read, the <b>replacement policy</b> matters enormously. For a reference string $r_1, r_2, \dots$ of page numbers and $k$ frames:</p>
+    <ul>
+      <li><b>OPT</b> (Belady's MIN) evicts the page whose next use is farthest in the future. It is optimal (proved below) but needs the future, so it is used as a yardstick in simulations.</li>
+      <li><b>FIFO</b> evicts the page loaded longest ago. Simple, but it may evict a page in constant use, and it suffers <b>Belady's anomaly</b>: on $1,2,3,4,1,2,5,1,2,3,4,5$ it makes 9 faults with 3 frames and 10 with 4.</li>
+      <li><b>LRU</b> evicts the page used least recently, betting that the recent past predicts the near future. It makes 10 and 8 faults on the same string with 3 and 4 frames. Exact LRU needs a timestamp per access, too expensive for hardware to maintain per page.</li>
+      <li><b>Clock</b> (second chance) approximates LRU with the hardware's accessed bit. Frames form a circle with a hand; to evict, the hand advances, clearing set bits, and takes the first frame whose bit is already clear. Pages used since the hand last passed survive. Linux uses a refinement with active and inactive lists.</li>
+    </ul>
+    <p>No policy can rescue a program whose <b>working set</b>, the pages it uses within a window of time (Denning, 1968), exceeds memory. Cyclic access to $k + 1$ pages with $k$ frames makes LRU fault on every reference, since it always evicts the page needed next. When the working sets of the running processes together exceed memory, every process faults constantly, the disk is saturated and the CPU idles: <b>thrashing</b>. The cure is to run fewer processes (or kill one, as Linux's out-of-memory killer does), not a better replacement policy.</p>
+  </section>
+
+  <section id="memory-mapped-files-and-sharing">
+    <h2>Memory-mapped files and sharing</h2>
+    <p><code>mmap(addr, length, prot, flags, fd, offset)</code> makes a range of the address space correspond to a file. Nothing is read at first; touching a page faults it in from the file through the kernel's page cache, and with <code>MAP_SHARED</code>, writes go back to the file, and every process mapping it sees the same frames. Reading a file this way avoids copying it from the kernel into a user buffer, and random access to a large file becomes ordinary pointer arithmetic. With <code>MAP_ANONYMOUS</code> there is no file, which is how <code>malloc</code> gets large blocks.</p>
+    <p>Because two page tables may map the same frame, sharing is natural. Every process running a program shares its code pages, and the shared libraries it links, such as <code>libc</code>, are mapped once in memory and into hundreds of address spaces. <b>Copy-on-write</b> makes <code>fork</code> cheap: instead of copying the parent's pages, the kernel maps each frame into the child as well and marks it read-only in both. A write by either side faults; the handler sees that the frame is shared copy-on-write, copies just that page, maps the copy writable for the writer and decrements the share count. A child that immediately calls <code>exec</code> copies nothing. In the chapter's code, a child that writes 12 times to 11 distinct pages of a 256-page parent copies 11 pages.</p>
+    <p>The idea of mapping fixed-size logical blocks to arbitrary physical ones through a table has spread beyond operating systems. LLM inference servers keep each request's attention keys and values in a KV cache that grows by one token at a time and whose final length is unknown. <Ref to="ml/llm/efficiency">PagedAttention</Ref> (Kwon et al., 2023) stores it in blocks of, say, 16 tokens, with a block table per request, so memory is allocated on demand without fragmentation, and requests that share a prompt prefix share its blocks copy-on-write, exactly as forked processes share pages.</p>
+  </section>
+
+  <section id="stack-algorithms">
+    <h2>Rigour: stack algorithms and the optimal policy</h2>
+    <p class="muted"><b>Depth D2.</b> Why LRU never gets worse with more memory, and why farthest-in-the-future is the best possible.</p>
+    <p>Fix a reference string $r_1, \dots, r_T$ and write $M_k(t)$ for the set of pages a policy holds in $k$ frames just after reference $t$, and $F_k$ for its number of faults. A policy has the <b>inclusion property</b> (is a <b>stack algorithm</b>, Mattson et al., 1970) if $M_k(t) \subseteq M_{k+1}(t)$ for all $k$ and $t$.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>LRU is a stack algorithm. Consequently $F_{k+1} \le F_k$ for LRU on every reference string.</p>
+    </div>
+    <p><i>Proof.</i> Under LRU with demand paging, $M_k(t)$ is exactly the set of the $k$ most recently referenced distinct pages up to time $t$ (or all of them, if fewer than $k$ distinct pages have been referenced): by induction, a hit keeps this set, and a fault adds $r_t$ and evicts the least recent page of the old set, which is the one that drops out of the $k$ most recent. The $k$ most recent distinct pages are among the $k + 1$ most recent, so $M_k(t) \subseteq M_{k+1}(t)$. Now if the policy with $k + 1$ frames faults at $t$, then $r_t \notin M_{k+1}(t - 1) \supseteq M_k(t - 1)$, so the policy with $k$ frames faults at $t$ too. Every fault with $k + 1$ frames is a fault with $k$ frames. $\blacksquare$</p>
+    <p>FIFO is not a stack algorithm: on the Belady string, after reference 7 (page 5) FIFO with 3 frames holds $\{1, 2, 5\}$ while with 4 frames it holds $\{5, 2, 3, 4\}$, which does not contain 1. The inclusion property has a practical payoff too: since all memory sizes are nested, one pass over a trace, maintaining the LRU stack and recording at what depth each reference is found, gives the miss count for <i>every</i> memory size at once.</p>
+    <div class="result">
+      <div class="label">Theorem (Belady 1966)</div>
+      <p>For every reference string and every number of frames, MIN, which on a fault with full memory evicts the resident page whose next reference is farthest in the future (or never), makes the minimum possible number of faults.</p>
+    </div>
+    <p><i>Proof.</i> We may assume all policies are <b>demand</b> policies, loading a page only when it faults and evicting only then: any policy can be converted to one with no more faults by postponing each load until the page is referenced. Let $A$ be any demand policy that agrees with MIN up to reference $i - 1$. We build $A'$ that agrees with MIN up to reference $i$ and has $F(A') \le F(A)$; by induction on $i$, MIN is optimal.</p>
+    <p>If at reference $i$ both evict the same page, or there's no eviction, set $A' = A$. Otherwise, $A$ evicts $x$ and MIN evicts $y \ne x$, so by MIN's rule, the next reference to $x$ comes before the next reference to $y$ (if either is never referenced again, it is $y$ that is never referenced again). Let $A'$ evict $y$. Then $A$'s memory is $S \cup \{y\}$ and $A'$'s is $S \cup \{x\}$. From then on $A'$ copies $A$, keeping the invariant that their memories are equal or differ by one page each, until they become equal:</p>
+    <ul>
+      <li>A reference to a page in both memories, or in neither, is a hit for both, or a fault for both; if $A$ evicts a page that $A'$ also holds, $A'$ evicts it too, and if $A$ evicts its extra page, $A'$ evicts its own extra page and the memories become equal.</li>
+      <li>The first reference to $x$ or $y$ is to $x$. $A$ faults and $A'$ doesn't. If $A$ evicts $y$, the memories become equal, and $A'$ is one fault ahead. Otherwise $A$ evicts some $z \in S$, the memories differ again ($A$ holds $y$, $A'$ holds $z$), and $A'$ is one fault ahead.</li>
+      <li>From then on, whenever $A'$ references the page only $A$ holds, $A'$ faults and $A$ doesn't; $A'$ then loads it and evicts its own extra page, making the memories equal. This spends the one fault $A'$ saved. Whenever $A$ references the page only $A'$ holds, $A$ faults and $A'$ doesn't, which only adds to $A'$'s savings.</li>
+    </ul>
+    <p>So $A'$ never has more faults than $A$, it agrees with MIN up to $i$, and once the memories are equal it copies $A$ exactly. $\blacksquare$</p>
+    <p>MIN is also a stack algorithm (evicting by next-use distance is consistent across memory sizes), which is why its fault curve is monotone too. In the playground, MIN's curve is a lower envelope for all the others, as the theorem says it must be.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A two-level page table with demand allocation behind a 4-entry LRU TLB, the effective access time, the four replacement policies on the Belady string with 1 to 6 frames, a check of LRU's inclusion property on random references, and copy-on-write fork with share counts.</p>
+<pre><code>from collections import OrderedDict
+
+# Two-level page tables for 32-bit addresses with 4 KiB pages: 10 + 10 + 12 bits.
+class AddressSpace:
+    def __init__(self):
+        self.directory = {}                         # dir index -&gt; page table (dict: table index -&gt; frame)
+        self.next_frame, self.faults = 0x100, 0
+    def translate(self, va, mem_reads):
+        d, t, off = va &gt;&gt; 22, (va &gt;&gt; 12) &amp; 0x3FF, va &amp; 0xFFF
+        mem_reads.append("dir"); table = self.directory.get(d)
+        if table is None: table = self.directory[d] = {}
+        mem_reads.append("pte"); frame = table.get(t)
+        if frame is None:                           # page fault: the OS allocates a frame on demand
+            self.faults += 1; frame = table[t] = self.next_frame; self.next_frame += 1
+        return frame &lt;&lt; 12 | off
+
+class TLB:
+    def __init__(self, entries): self.n, self.map, self.hits, self.misses = entries, OrderedDict(), 0, 0
+    def lookup(self, aspace, va):
+        vpn, reads = va &gt;&gt; 12, []
+        if vpn in self.map: self.hits += 1; self.map.move_to_end(vpn); return self.map[vpn] &lt;&lt; 12 | (va &amp; 0xFFF), reads
+        self.misses += 1; pa = aspace.translate(va, reads)
+        self.map[vpn] = pa &gt;&gt; 12
+        if len(self.map) &gt; self.n: self.map.popitem(last=False)
+        return pa, reads
+
+a, tlb = AddressSpace(), TLB(4)
+pa, reads = tlb.lookup(a, 0x00403A10)
+print(f"0x00403a10 -&gt; dir {0x00403A10 &gt;&gt; 22}, table {(0x00403A10 &gt;&gt; 12) &amp; 0x3FF}, offset {0xA10}; "
+      f"physical {pa:#010x}, extra reads {reads}")
+for va in range(0x00403A14, 0x00403A14 + 4 * 1000, 4): tlb.lookup(a, va)     # a sequential sweep of 4000 bytes
+print(f"sequential sweep: TLB hits {tlb.hits}, misses {tlb.misses}, page faults {a.faults}")
+
+# Effective access time with a TLB: hit rate h, memory access m ns, two-level walk on a miss.
+m, h = 100, 0.99
+print(f"EAT = h*m + (1-h)*3m = {h * m + (1 - h) * 3 * m:.0f} ns (vs {3 * m} ns with no TLB)")
+
+# Page replacement.
+def faults(refs, frames, policy):
+    mem, n, last, refbit, hand = [], 0, {}, {}, 0
+    for t, p in enumerate(refs):
+        if p in mem: last[p] = t; refbit[p] = 1; continue
+        n += 1
+        if len(mem) &lt; frames: mem.append(p)
+        elif policy == "fifo": mem.pop(0); mem.append(p)
+        else:
+            if policy == "lru": v = min(range(frames), key=lambda j: last[mem[j]])
+            elif policy == "opt":
+                nxt = lambda q: refs.index(q, t + 1) if q in refs[t + 1:] else float("inf")
+                v = max(range(frames), key=lambda j: nxt(mem[j]))
+            else:                                      # clock: skip pages whose reference bit is set
+                while refbit[mem[hand]]: refbit[mem[hand]] = 0; hand = (hand + 1) % frames
+                v, hand = hand, (hand + 1) % frames
+            mem[v] = p
+        last[p] = t; refbit[p] = 1
+    return n
+
+belady = [1, 2, 3, 4, 1, 2, 5, 1, 2, 3, 4, 5]
+for pol in ["fifo", "lru", "clock", "opt"]:
+    print(f"{pol:5} faults with 1..6 frames: {[faults(belady, f, pol) for f in range(1, 7)]}")
+
+# LRU is a stack algorithm: the set in memory with k frames is always inside the set with k+1.
+def lru_sets(refs, k):
+    mem, out = [], []
+    for p in refs:
+        if p in mem: mem.remove(p)
+        mem.append(p); mem = mem[-k:]; out.append(set(mem))
+    return out
+import random
+rng = random.Random(3); refs = [rng.randrange(8) for _ in range(2000)]
+print("LRU inclusion holds on 2000 random references:",
+      all(s &lt;= S for k in range(1, 8) for s, S in zip(lru_sets(refs, k), lru_sets(refs, k + 1))))
+
+# Copy-on-write fork: parent and child share frames, marked read-only, until one of them writes.
+refcount = {}
+def fork_cow(space):
+    for f in space: refcount[f] = refcount.get(f, 1) + 1
+    return list(space)
+def write(space, i, frames):
+    if refcount[space[i]] &gt; 1:                     # protection fault: copy the shared page
+        refcount[space[i]] -= 1; space[i] = next(frames); refcount[space[i]] = 1; return 1
+    return 0
+frames = iter(range(1000, 2000)); parent = list(range(256)); child = fork_cow(parent)
+copies = sum(write(child, i, frames) for i in [3, 3, 17, 40, 41, 42, 99, 100, 101, 200, 201, 255])
+print(f"fork of a 256-page process, child writes 12 times to 11 pages: {copies} pages copied, not 256")
+
+# 0x00403a10 -&gt; dir 1, table 3, offset 2576; physical 0x00100a10, extra reads ['dir', 'pte']
+# sequential sweep: TLB hits 999, misses 2, page faults 2
+# EAT = h*m + (1-h)*3m = 102 ns (vs 300 ns with no TLB)
+# fifo  faults with 1..6 frames: [12, 12, 9, 10, 5, 5]
+# lru   faults with 1..6 frames: [12, 12, 10, 8, 5, 5]
+# clock faults with 1..6 frames: [12, 12, 9, 10, 5, 5]
+# opt   faults with 1..6 frames: [12, 9, 7, 6, 5, 5]
+# LRU inclusion holds on 2000 random references: True
+# fork of a 256-page process, child writes 12 times to 11 pages: 11 pages copied, not 256</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> With 4 KiB pages and the 10/10/12 split, find the directory index, table index and offset of <code>0x7ffde2c8</code>.</li>
+      <li><span class="tag warm-up">warm-up</span> A machine has 48-bit virtual addresses, 4 KiB pages and 8-byte PTEs. How many levels does the page table need if each table must fit in one page? How much page-table memory does a process need that maps 1 MiB of code at the bottom and 1 MiB of stack at the top?</li>
+      <li><span class="tag core">core</span> A TLB has 64 entries and a hit time of 1 ns; memory takes 80 ns; the walk is four levels with every read going to memory. What hit rate is needed for the average translated access to cost at most 90 ns?</li>
+      <li><span class="tag core">core</span> Run LRU, FIFO, clock and OPT by hand on $7, 0, 1, 2, 0, 3, 0, 4, 2, 3, 0, 3, 2$ with 3 frames, counting faults.</li>
+      <li><span class="tag core">core</span> A program sums a 1 GiB array once, sequentially. How many page faults happen with 4 KiB pages and with 2 MiB pages, and how many TLB misses if the TLB has 1,536 entries? Why doesn't LRU help at all?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Explain step by step what the kernel does when a forked child writes to a copy-on-write page, including the case where the parent has already exited.</li>
+      <li><span class="tag core">core</span> Why must the kernel invalidate other cores' TLB entries when it unmaps a page, but not when it maps a new one?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that FIFO is not a stack algorithm by exhibiting $t$ and $k$ with $M_k(t) \not\subseteq M_{k+1}(t)$ on the Belady string, and prove that every stack algorithm has $F_{k+1} \le F_k$.</li>
+      <li><span class="tag hard">hard</span> Prove that, for a cyclic reference string $1, 2, \dots, k + 1, 1, 2, \dots$ of length $T$ and $k$ frames, LRU faults on every reference while MIN faults on about $T/k$ of them. (So LRU can be worse than MIN by a factor of $k$; Sleator and Tarjan showed that no online policy does better than a factor of $k$ in the worst case.)</li>
+      <li><span class="tag code">code</span> Implement the one-pass LRU stack-distance algorithm and use it to produce the fault count for every memory size from 1 to 8 on 2,000 random references with locality. Check it against the direct simulation.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> <code>0x7ffde2c8</code> $= 0111\,1111\,1111\,1101\,1110\,0010\,1100\,1000_2$: directory index (top 10 bits) $= 511$, table index (next 10) $= 990$, offset $= $ <code>0x2c8</code> $= 712$.</p>
+        <p><b>2.</b> A page holds 512 eight-byte entries, so each level resolves 9 bits; 36 bits of page number need 4 levels. 1 MiB is 256 pages, which fit in one last-level table. The two regions are at opposite ends of the address space, so each needs its own table at each of the three lower levels, and the root is shared: $1 + 2 \times 3 = 7$ pages, 28 KiB.</p>
+        <p><b>3.</b> $1 + h \cdot 80 + (1 - h)\cdot 5 \cdot 80 \le 90 \iff 400 - 320h \le 89 \iff h \ge 0.972$.</p>
+        <p><b>4.</b> OPT 7, LRU 9, FIFO 10, clock 9 (check with the code).</p>
+        <p><b>5.</b> $2^{30}/2^{12} = 262{,}144$ faults with 4 KiB pages (one per page, if not prefetched), 512 with 2 MiB pages. TLB misses: the same counts, since each page is used once and the TLB holds far fewer. Each page is referenced only during one short stretch, so recency predicts nothing; all misses are compulsory. Prefetching (readahead) helps, replacement policy doesn't.</p>
+        <p><b>6.</b> The write faults; the handler finds the PTE read-only but the region writable and the frame shared copy-on-write. If the frame's share count is above 1, it allocates a new frame, copies the page, maps it writable in the child and decrements the count. If the count is 1 (the parent has exited or already copied), it just marks the PTE writable. Either way it flushes the stale TLB entry and restarts the instruction.</p>
+        <p><b>7.</b> After an unmap, a stale entry in another core's TLB would still allow access to the old frame, which may be reused for another process: a security hole. A new mapping replaces a not-present entry, and TLBs don't cache not-present entries, so the first access simply walks the table.</p>
+        <p><b>8.</b> At $t = 7$, $M_3 = \{1, 2, 5\}$ and $M_4 = \{2, 3, 4, 5\}$. If $M_k(t) \subseteq M_{k+1}(t)$ always, a fault with $k + 1$ frames at $t$ means $r_t \notin M_{k+1}(t-1) \supseteq M_k(t - 1)$, a fault with $k$ frames, so $F_{k+1} \le F_k$, exactly as for LRU.</p>
+        <p><b>9.</b> LRU: after the first $k$ references, the page referenced next is always the one not referenced for longest among the $k + 1$, which is exactly the one LRU evicted last, so every reference faults. MIN: on a fault, it evicts the page whose next use is farthest, which is the page just before the current one in the cycle, used again in $k$ steps; then the next $k - 1$ references hit. So MIN faults about once every $k$ references.</p>
+        <p><b>10.</b> For each reference, its stack distance is its position in the LRU stack (most recent first), or $\infty$ on first use; a memory of $k$ frames misses exactly the references with distance $&gt; k$. Compare with the code's direct simulation.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, ch. 13–23. The whole virtualisation-of-memory part, from base and bounds to the VAX and Linux.</li>
+      <li><b>Bryant &amp; O'Hallaron, <i>Computer Systems: A Programmer's Perspective</i></b>, ch. 9. Including a full x86-64 Core i7 address translation and an allocator.</li>
+      <li><b>Mattson, Gecsei, Slutz &amp; Traiger, "Evaluation techniques for storage hierarchies"</b> (1970). Stack algorithms and one-pass simulation.</li>
+      <li><b>Kwon et al., "Efficient memory management for large language model serving with PagedAttention"</b> (2023). Virtual memory, reinvented for KV caches.</li>
+    </ul>
+  </section>
+</article>

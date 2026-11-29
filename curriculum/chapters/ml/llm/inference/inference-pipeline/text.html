@@ -1,0 +1,178 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>The inference pipeline: from prompt to tokens</h1>
+  <p class="lede">A trained model is a file of numbers. Serving it means turning a prompt into a stream of tokens, as fast and as cheaply as possible, for many users at once. This chapter builds the cost model every later chapter in the stream uses. It counts FLOPs and bytes for one forward pass, proves that prompt processing and token generation sit on opposite sides of the roofline, and shows why long contexts keep generation bandwidth bound however many users you batch. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/transformer">the transformer</Ref>, <Ref to="ml/llm/language-modelling">language modelling</Ref>, <Ref to="computing/systems/roofline">the roofline model</Ref></span><span><b>Overview:</b> <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> surveys the techniques this stream derives in depth.</span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Run an 8-billion-parameter model on one NVIDIA H100. Paste in a 2,000-token document and ask for a 500-token summary. The first output token arrives after roughly 30 ms. After that, tokens arrive every 4–5 ms.</p>
+    <p>That is strange. Producing the first token required the model to read and process 2,000 tokens. Producing each later token required it to process just one. Yet the first token cost only about seven times as much as each later one, not two thousand times. And if a second user sends a request at the same moment, the server can serve both of them almost as fast as it served one.</p>
+    <p>Both facts have the same explanation. A GPU can do arithmetic far faster than it can read its memory, and the two phases of inference use memory in completely different ways. To make this precise we need to count two things for every forward pass: the floating-point operations it does, and the bytes it moves.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: one read, many uses</h2>
+    <p>Think of the weights as a 15 GB book that the GPU must read cover to cover for every forward pass. Reading the book takes a fixed time: 15 GB at 3.35 TB/s is about 4.5 ms. What you do with each page once you've read it is cheap.</p>
+    <ul>
+      <li>In <b>prefill</b>, you read the book once and apply each page to all 2,000 prompt tokens at the same time. The reading is shared across 2,000 uses, so the arithmetic, not the reading, becomes the bottleneck.</li>
+      <li>In <b>decode</b>, you read the whole book to produce one token. The arithmetic is done in a fraction of the reading time, and the GPU's arithmetic units mostly wait.</li>
+      <li>In <b>batched decode</b>, you read the book once and produce one token for each of $B$ users. Reading costs the same, so you get $B$ tokens for nearly the price of one, until the arithmetic catches up.</li>
+    </ul>
+    <p>The picture has one complication, which turns out to dominate long conversations: each user also has a private notebook, the <b>KV cache</b>, which has to be read in full at every step and is not shared. That is where the simple story breaks, and where much of this stream's work goes.</p>
+  </section>
+
+  <section id="the-forward-pass-at-inference">
+    <h2>The forward pass at inference</h2>
+    <p>We take a decoder-only transformer with $n_\text{layer}$ layers, model width $d$, $n_h$ query heads and $n_\text{kv}$ key–value heads of size $d_h$ (so $n_h d_h = d$), a gated MLP of width $f$, and vocabulary $V$. Our running example has the shape of Llama 3 8B: $n_\text{layer} = 32$, $d = 4096$, $n_h = 32$, $n_\text{kv} = 8$, $d_h = 128$, $f = 14336$, $V = 128256$.</p>
+    <p><b>Parameters.</b> Each layer has the attention projections $W_Q \in \mathbb R^{d\times n_hd_h}$, $W_K, W_V \in \mathbb R^{d\times n_\text{kv}d_h}$, $W_O\in\mathbb R^{n_hd_h\times d}$ and three MLP matrices of size $d\times f$ (gate, up and down). Normalisation weights are negligible. So</p>
+    <div class="eq">$$N_\text{layer} = 2d^2 + 2d\,n_\text{kv}d_h + 3df = 218.1\text{M},\qquad N = n_\text{layer}N_\text{layer} + 2Vd = 8.03\text{B},$$</div>
+    <p>counting an untied input embedding and output head. The input embedding is a table lookup, so the parameters that take part in a matrix product are $N_\text{matmul} = n_\text{layer}N_\text{layer} + Vd = 7.505$B.</p>
+    <div class="result"><span class="label">Proposition 1 (FLOPs per token)</span>
+      <p>Processing one token at position $t$ (attending to $t$ earlier tokens) costs</p>
+      <div class="eq">$$F(t) = 2N_\text{matmul} + 4\,n_\text{layer}\,n_h d_h\,t \quad\text{FLOPs},$$</div>
+      <p>up to lower-order terms (softmax, normalisation, activations), which are $O(n_\text{layer}(d + f + n_h t))$.</p>
+    </div>
+    <p><b>Proof.</b> A product $W\mathbf x$ with $W\in\mathbb R^{m\times n}$ needs $mn$ multiplications and $m(n-1)$ additions, $2mn - m$ in all, which is $2mn$ to leading order: two FLOPs per matrix entry. Summing over every matrix the token passes through gives $2N_\text{matmul}$. For attention, each of the $n_h$ heads takes $t$ dot products of length $d_h$ between its query and the cached keys ($2td_h$ FLOPs) and then a weighted sum of $t$ value vectors of length $d_h$ (another $2td_h$). That is $4td_h$ per head, $4tn_hd_h$ per layer. $\blacksquare$</p>
+    <p>For our model $2N_\text{matmul} = 15.0$ GFLOP. The attention term is $4\times32\times4096\,t \approx 0.52\,t$ MFLOP, which is 3.5% of the total at $t = 1024$, 22% at $t = 8192$ and 53% at $t = 32768$. The familiar rule "about $2N$ FLOPs per token" is the short-context limit, and it is the inference counterpart of the $6N$ per token of training in <a href="/ml/llm/pretraining-and-scaling/">pretraining and scaling</a> (forward $2N$, backward $4N$).</p>
+  </section>
+
+  <section id="roofline">
+    <h2>Time is the larger of two costs</h2>
+    <p>A GPU has a peak arithmetic rate $\pi$ (FLOP/s) and a memory bandwidth $\beta$ (bytes/s) between its high-bandwidth memory (HBM) and the compute units. For an H100 SXM in dense bfloat16, $\pi = 989\times10^{12}$ and $\beta = 3.35\times10^{12}$.</p>
+    <p><b>Definition.</b> A computation that does $F$ FLOPs and moves $Q$ bytes to or from HBM has <b>arithmetic intensity</b> $I = F/Q$. The chip's <b>ridge point</b> is $\pi/\beta$, 295 FLOP/B for the H100.</p>
+    <div class="result"><span class="label">Proposition 2 (the roofline bound)</span>
+      <p>The time of the computation satisfies $T \ge \max(F/\pi,\ Q/\beta)$, so its achieved FLOP rate is at most $\min(\pi,\ \beta I)$. It is <b>compute bound</b> when $I &gt; \pi/\beta$ and <b>bandwidth bound</b> when $I &lt; \pi/\beta$.</p>
+    </div>
+    <p><b>Proof.</b> The arithmetic units cannot finish $F$ FLOPs in less than $F/\pi$, and the memory system cannot move $Q$ bytes in less than $Q/\beta$. Both must happen, so $T$ is at least the larger. Then $F/T \le \min(\pi, F\beta/Q)$. $\blacksquare$</p>
+    <p>Well-written kernels overlap compute and memory traffic, so $T \approx \max(F/\pi, Q/\beta)$ is a good model, and we use it throughout this stream. Real systems reach perhaps 50–80% of either peak; the fraction of peak FLOP/s achieved is the <b>model FLOP utilisation</b> (MFU) and the fraction of peak bandwidth the <b>memory bandwidth utilisation</b> (MBU). The model's job is to say which peak you're up against. The <Ref to="computing/systems/roofline">roofline chapter</Ref> develops the general picture.</p>
+  </section>
+
+  <section id="prefill-and-decode">
+    <h2>Prefill and decode</h2>
+    <p>Generating a response has two phases.</p>
+    <ol>
+      <li><b>Prefill.</b> All $P$ prompt tokens are known, so one forward pass processes them together, with a causal mask, and writes their keys and values to the cache. It produces the distribution of the first output token.</li>
+      <li><b>Decode.</b> Each later token depends on the one before it, so the model runs one forward pass per output token, for one new token per sequence, reading the cache and appending to it. Sampling from the output distribution is described in <Ref to="ml/llm/language-modelling">language modelling</Ref> and in detail in <a href="/ml/llm/decoding-and-sampling/">decoding and sampling</a>.</li>
+    </ol>
+    <p>Let weights be stored in $b$ bits and let $\kappa$ be the KV-cache bytes per token: $\kappa = 2\,n_\text{layer}n_\text{kv}d_h\times2$ in 16 bits (keys and values, 2 bytes each), which is 128 KiB for our model.</p>
+    <div class="result"><span class="label">Proposition 3 (intensity of the two phases)</span>
+      <p>Ignoring activations, which are small compared with weights, prefill of $P$ tokens for one sequence and a decode step for $B$ sequences at context $t$ have</p>
+      <div class="eq">$$I_\text{prefill} = \frac{2N_\text{matmul}P + 2n_\text{layer}d\,P(P-1)}{N_\text{matmul}b/8 + P\kappa},\qquad I_\text{decode} = \frac{B\,(2N_\text{matmul} + 4n_\text{layer}d\,t)}{N_\text{matmul}b/8 + Bt\kappa}.$$</div>
+      <p>For short contexts and 16-bit weights, $I_\text{prefill}\approx P$ and $I_\text{decode}\approx B$.</p>
+    </div>
+    <p><b>Proof.</b> Prefill's FLOPs are $\sum_{i=0}^{P-1}F(i) = 2N_\text{matmul}P + 4n_\text{layer}d\sum_i i$, and $\sum_{i=0}^{P-1}i = P(P-1)/2$. It reads every weight once and writes $P$ tokens of cache. A decode step does $F(t)$ FLOPs for each of $B$ sequences, reads every weight once (shared by the batch) and each sequence's $t$ tokens of cache. With $b = 16$ and $t\kappa \ll 2N_\text{matmul}/B$ both fractions reduce to $P$ and $B$. $\blacksquare$</p>
+    <p>On the H100, a 2,000-token prompt has $I_\text{prefill}\approx 2{,}034$, seven times past the ridge: compute bound. A single user's decode step has $I_\text{decode}\approx 1.05$, nearly 300 times below it: bandwidth bound.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: one request, end to end</h2>
+    <p>The 8B model in bfloat16 on one H100, a 2,000-token prompt, a 500-token answer, one user.</p>
+    <ol>
+      <li><b>Prefill FLOPs.</b> $2\times7.505\times10^9\times2000 + 2\times32\times4096\times2000\times1999 = 3.00\times10^{13} + 1.05\times10^{12} = 3.11\times10^{13}$.</li>
+      <li><b>Prefill bytes.</b> $15.01$ GB of weights plus $2000\times131{,}072$ B $= 0.26$ GB of cache: $15.27$ GB.</li>
+      <li><b>Prefill time.</b> $\max(3.11\times10^{13}/989\times10^{12},\ 15.27\times10^9/3.35\times10^{12}) = \max(31.4, 4.6)$ ms $= 31.4$ ms. Compute bound. This is the <b>time to first token</b> (TTFT), ignoring queueing and networking.</li>
+      <li><b>One decode step</b> at $t = 2000$: $F = 15.0 + 1.05 = 16.1$ GFLOP, $Q = 15.27$ GB, so $T = \max(0.016, 4.56)$ ms $= 4.56$ ms. Bandwidth bound: the arithmetic takes 0.4% of the step.</li>
+      <li><b>End to end.</b> $31.4\text{ ms} + 499\times4.56\text{ ms}\approx 2.31$ s, about 219 tokens per second while streaming.</li>
+    </ol>
+    <p>The tour's timeline figure computes exactly these quantities; set it to a 2,048-token prompt and 512 output tokens to compare.</p>
+  </section>
+
+  <section id="latency-anatomy">
+    <h2>The anatomy of latency</h2>
+    <p>Three numbers describe a serving system, and they pull in different directions.</p>
+    <ul>
+      <li><b>Time to first token</b> (TTFT): queueing plus prefill. It grows with prompt length, linearly at first and quadratically once attention dominates.</li>
+      <li><b>Time per output token</b> (TPOT, or inter-token latency): one decode step. It grows with batch size only once decode becomes compute bound, and it grows with context because the cache is read every step.</li>
+      <li><b>Throughput</b>: tokens per second summed over all users, $B/\text{TPOT}$ in steady decode.</li>
+    </ul>
+    <div class="result"><span class="label">Proposition 4 (end-to-end latency)</span>
+      <p>For a request with prompt length $P$ and $n$ output tokens in a bandwidth-bound decode with a fixed batch of $B$ equal sequences, the latency is</p>
+      <div class="eq">$$T_\text{e2e} = \text{TTFT} + \sum_{i=1}^{n-1}\frac{W + B\kappa(P + i)}{\beta} = \text{TTFT} + (n-1)\,\frac{W + B\kappa\,(P + n/2)}{\beta},$$</div>
+      <p>where $W = N_\text{matmul}b/8$ is the weight bytes. So TPOT, averaged over the answer, is the step time at the mid-answer context $P + n/2$.</p>
+    </div>
+    <p><b>Proof.</b> The $i$-th decode step reads the weights and $B$ caches of $P + i$ tokens. Sum the arithmetic series: $\sum_{i=1}^{n-1}(P + i) = (n-1)P + n(n-1)/2 = (n-1)(P + n/2)$. $\blacksquare$</p>
+    <p>A chat user feels TTFT and TPOT; reading speed is a few words a second, so a TPOT under about 100 ms keeps ahead of the reader. An offline job (scoring a dataset, generating synthetic data) cares only about throughput, and happily runs huge batches at a TPOT of hundreds of milliseconds. Scheduling between these goals is the subject of <a href="/ml/llm/inference/batching-and-scheduling/">batching and scheduling</a>.</p>
+  </section>
+
+  <section id="bandwidth-bound-decoding">
+    <h2>Why decoding is bandwidth bound</h2>
+    <p>Batching raises decode's intensity because the weights are shared. How far can it go?</p>
+    <div class="result"><span class="label">Theorem 5 (the decode ceiling)</span>
+      <p>Write $g = n_h/n_\text{kv}$ for the query-group size, and assume a 16-bit cache. Then $I_\text{decode}(B, t)$ is increasing in $B$, and</p>
+      <div class="eq">$$\lim_{B\to\infty} I_\text{decode}(B,t) = \frac{2N_\text{matmul}}{t\kappa} + g.$$</div>
+      <p>Ignoring the cache, decode reaches the ridge at the <b>critical batch</b> $B^* = b\pi/(16\beta)$. With the cache, decode can be compute bound only if $t &lt; 2N_\text{matmul}/\big(\kappa(\pi/\beta - g)\big)$.</p>
+    </div>
+    <p><b>Proof.</b> $I_\text{decode} = B a/(W + Bc)$ with $a = 2N_\text{matmul} + 4n_\text{layer}dt$, $W = N_\text{matmul}b/8$ and $c = t\kappa$. Its derivative in $B$ is $aW/(W + Bc)^2 &gt; 0$, and its limit is $a/c$. Now $\kappa = 4n_\text{layer}n_\text{kv}d_h$ bytes, so $4n_\text{layer}dt/(t\kappa) = d/(n_\text{kv}d_h) = n_h/n_\text{kv} = g$, which gives the limit. Without the cache term, $I = 2N_\text{matmul}B/W = 16B/b$, equal to $\pi/\beta$ at $B = b\pi/(16\beta)$. Finally $\sup_B I = a/c$ exceeds $\pi/\beta$ iff $2N_\text{matmul}/(t\kappa) &gt; \pi/\beta - g$. $\blacksquare$</p>
+    <p>For the 8B model on an H100: $B^* = 295$ at 16-bit weights, 148 at 8-bit and 74 at 4-bit. But the ceiling bites first. The attention part of decode has intensity exactly $g = 4$: each cached key and value is used once per query head in its group and never again. And the whole step's ceiling is 228 FLOP/B at $t = 512$, 60 at $t = 2048$, 18 at $t = 8192$ and 7.5 at $t = 32768$. By the theorem, decode with this model and a 16-bit cache can only be compute bound if contexts are shorter than about 390 tokens. Quantising the <i>weights</i> doesn't change this ceiling; shrinking the <i>cache</i> does.</p>
+    <p>At $B = 64$ and $t = 4096$, for instance, a step reads $15.0$ GB of weights and $34.4$ GB of caches, takes $14.7$ ms, and delivers 4,342 tokens/s in total but only 68 per user. The cache, not the model, is the dominant memory traffic.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: a 70B model on two GPUs</h2>
+    <p>A 70.6B model (80 layers, 8 KV heads of size 128) with 8-bit weights is split across two H100s by tensor parallelism, so each GPU reads half of every matrix and their bandwidths add. One user, context 4,096. Fill in the blanks, then open the answers.</p>
+    <ol>
+      <li>Weight bytes: $70.6\times10^9\times\frac{8}{8} = \underline{\quad}$ GB.</li>
+      <li>KV bytes per token: $2\times80\times8\times128\times2 = \underline{\quad}$ KiB, so the cache at 4,096 tokens is $\underline{\quad}$ GB.</li>
+      <li>Combined bandwidth: $\underline{\quad}$ TB/s, so one decode step takes $\underline{\quad}$ ms, and one user gets $\underline{\quad}$ tokens/s.</li>
+    </ol>
+    <details><summary>Answers</summary><p>(1) 70.6 GB. (2) 327,680 B = 320 KiB per token; 1.34 GB. (3) 6.7 TB/s; $(70.6 + 1.34)/6700 = 10.7$ ms; about 93 tokens/s. In practice the two GPUs also exchange activations twice per layer, which adds latency the model ignores.</p></details>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <details><summary>Why does a matrix–vector product cost 2 FLOPs per matrix entry?</summary><p>Each entry is multiplied by one element of the vector (one FLOP) and added to a running sum (one FLOP).</p></details>
+    <details><summary>What is the H100's ridge point, and what does it mean?</summary><p>$989/3.35 \approx 295$ FLOP/B: a computation must do at least 295 FLOPs per byte it moves to be limited by arithmetic rather than memory.</p></details>
+    <details><summary>Decode with one user has intensity about 1. Which change raises it most cheaply?</summary><p>Batching more users: the weight read is shared, so intensity grows roughly linearly in $B$ while the step time hardly changes.</p></details>
+    <details><summary>Why can't batching make long-context decode compute bound?</summary><p>Each sequence brings its own cache, which must be read every step and isn't shared; the intensity tends to $2N_\text{matmul}/(t\kappa) + g$, which falls with context.</p></details>
+  </section>
+
+  <section id="the-optimisation-map">
+    <h2>The optimisation map</h2>
+    <p>The cost model $T = \max(F/\pi,\ Q/\beta)$, applied per step, with steps executed one after another, tells you what each technique can and can't do. Every chapter in this stream attacks one of four quantities.</p>
+    <div class="eq">$$\begin{array}{l|l|l} \text{quantity} &amp; \text{phase it helps} &amp; \text{techniques} \\ \hline Q \text{ (bytes moved)} &amp; \text{decode} &amp; \text{weight, activation and KV quantisation; GQA, MLA; FlashAttention; paging; offloading} \\ F \text{ (FLOPs)} &amp; \text{prefill, large batches} &amp; \text{pruning and sparsity; mixture of experts; distillation; low-precision arithmetic} \\ \text{sequential steps} &amp; \text{decode latency} &amp; \text{speculative decoding; multi-token prediction} \\ \text{idle hardware} &amp; \text{throughput} &amp; \text{continuous batching; chunked prefill; disaggregation} \end{array}$$</div>
+    <p>Two corollaries are worth remembering. A technique that saves bytes speeds up a bandwidth-bound step in proportion and does nothing for a compute-bound one, which is why 4-bit weights speed up short-context decode nearly 4× but prefill barely. And a technique that spends spare FLOPs to save sequential steps, like speculative decoding, is only free while decode is bandwidth bound, so its benefit shrinks as the batch grows.</p>
+    <p>The stream goes in this order: <a href="/ml/llm/inference/kv-cache/">the KV cache</a>, <a href="/ml/llm/inference/batching-and-scheduling/">batching</a>, <a href="/ml/llm/inference/paged-attention/">paged attention</a>, <a href="/ml/llm/inference/flashattention/">FlashAttention</a>, <a href="/ml/llm/inference/speculative-decoding/">speculative decoding</a>, four chapters on quantisation starting with <a href="/ml/llm/inference/number-formats/">number formats</a>, <a href="/ml/llm/inference/pruning-and-sparsity/">pruning</a>, <a href="/ml/llm/inference/low-memory-inference/">low-memory inference</a>, <a href="/ml/llm/inference/moe-inference/">mixture-of-experts serving</a>, <a href="/ml/llm/distillation/">distillation</a> and <a href="/ml/llm/inference/test-time-compute/">test-time compute</a>.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"Fewer FLOPs means faster."</b> Only for compute-bound steps. A pruned model with unstructured sparsity does fewer FLOPs but reads the same bytes (plus indices), and decode doesn't get faster.</li>
+      <li><b>Quoting batch-1 tokens per second as a server's capacity.</b> One user at 219 tokens/s and 64 users at 68 tokens/s each (4,342 in total) are the same GPU. Report TTFT, TPOT and throughput together, with the batch and context.</li>
+      <li><b>Forgetting the cache in the memory budget.</b> At 32 users and 8,192 tokens our 8B model's caches take 34 GB, more than twice the weights. Running out of cache memory, not compute, is what usually limits the batch.</li>
+      <li><b>Treating prefill attention as negligible.</b> It is quadratic in the prompt. At 32,768 tokens attention is more than half of prefill's FLOPs, and naive implementations also store the $P\times P$ score matrix, which <a href="/ml/llm/inference/flashattention/">FlashAttention</a> avoids.</li>
+      <li><b>Taking the roofline as a prediction.</b> It is a bound. Kernel launch overheads, communication between GPUs and small matrix shapes keep real systems below it, especially at batch 1.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/inference-pipeline.py</code> counts the parameters matrix by matrix, evaluates Proposition 1's FLOP count, and recomputes every timing in this chapter from $T = \max(F/\pi, Q/\beta)$: the worked example, the critical batch sizes, the decode ceilings at each context and the faded example. The playground's roofline lab plots prefill and decode steps against the H100's and A100's rooflines.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/inference-pipeline/scenes/roofline-lab.html">Roofline lab: prefill and decode on the roofline</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/transformer">The transformer</Ref> supplies the forward pass we costed, and <Ref to="computing/systems/roofline">the roofline</Ref> the model of time.</li>
+      <li>← <Ref to="ml/llm/language-modelling">Language modelling</Ref>: decode samples one token at a time from the model's conditional distribution.</li>
+      <li>→ <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> is the one-chapter overview of the techniques that follow.</li>
+      <li>→ <a href="/computing/systems/serving/">Serving models</a> treats the same pipeline from the systems side: request routing, metrics and production engines.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Pope et al., <i>Efficiently Scaling Transformer Inference</i> (2022): the cost model of this chapter applied to partitioning 500B-parameter models across TPUs; read §2 for the latency–cost trade-off.</li>
+      <li>Austin et al., <i>How to Scale Your Model</i>, the chapters on inference and rooflines: worked arithmetic for every case in this chapter, with exercises.</li>
+      <li>Chen, <i>Transformer Inference Arithmetic</i> (kipply's blog, 2022): the clearest short derivation of the FLOP and byte counts.</li>
+      <li>Yuan et al., <i>LLM Inference Unveiled: Survey and Roofline Model Insights</i> (2024): a survey of the whole stream organised by the roofline.</li>
+    </ul>
+  </section>
+
+</article>

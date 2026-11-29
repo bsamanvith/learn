@@ -1,0 +1,32 @@
+# Retrieval questions, one or more per topic. Answer from memory, then reveal.
+checks:
+  - topic: io-complexity
+    q: 'How many words does standard attention move between HBM and the chip, and how many does the tiled algorithm move?'
+    a: 'Standard: $\Theta(Nd + N^2)$, because the score and probability matrices are written and read. Tiled with blocks of $\Theta(M/d)$ rows: $\Theta(N^2d^2/M)$, because each query block streams all keys and values once.'
+  - topic: io-complexity
+    q: 'For one layer of the 8B model at 8,192 tokens, how big is the score matrix and what does standard attention''s memory traffic cost on an H100?'
+    a: '4.3 GB in 16 bits (32 heads × 8192² × 2 bytes); about 17 GB of traffic, 5.2 ms, against 1.1 ms of arithmetic.'
+  - topic: online-softmax
+    q: 'Define the online-softmax summary of a set of keys and the merge of two summaries.'
+    a: '$\sigma(J) = (m, \ell, \mathbf a)$ with $m = \max s_j$, $\ell = \sum e^{s_j - m}$, $\mathbf a = \sum e^{s_j-m}\mathbf v_j$. Merge: $\mu = \max(m, m'')$, then add $e^{m-\mu}$ and $e^{m''-\mu}$ times the two sums and the two vectors.'
+  - topic: online-softmax
+    q: 'Why does the merge give exact attention in any order?'
+    a: '$\sigma(J)\oplus\sigma(J'') = \sigma(J\cup J'')$ for disjoint sets, since $e^{s_j - m}e^{m-\mu} = e^{s_j-\mu}$; so $\oplus$ is associative and commutative and every grouping gives the summary of all keys, whose $\mathbf a/\ell$ is the output.'
+  - topic: tiled-forward-and-backward
+    q: 'What does FlashAttention save from the forward pass, and how does the backward recover the probabilities?'
+    a: 'The output $O$ and the log-sum-exp $L_i = m_i + \log\ell_i$ per query; the backward recomputes $S_{ij}$ tile by tile and sets $P_{ij} = e^{S_{ij} - L_i}$.'
+  - topic: tiled-forward-and-backward
+    q: 'What is $D_i$ in the attention backward, and why is it cheap?'
+    a: '$D_i = \sum_j P_{ij}\,\mathrm dP_{ij}$, needed for $\mathrm dS = P\circ(\mathrm dP - D)$. It equals $\mathrm d\mathbf o_i\cdot\mathbf o_i$, a dot product of two stored rows, so no pass over the row is needed.'
+  - topic: flashattention-2-and-3
+    q: 'Why do non-matmul operations matter so much once attention is compute bound?'
+    a: 'Tensor cores are much faster than everything else: an A100 does 312 TFLOP/s of matmul but 19.5 of float32, and an H100 989 TFLOP/s of matmul but about 3.9 trillion exponentials per second, which for $d = 128$ makes the exponentials half as long as the matmuls.'
+  - topic: flashattention-2-and-3
+    q: 'Name the main change in FlashAttention-2 and in FlashAttention-3.'
+    a: 'FA2: fewer non-matmul FLOPs, parallelism over query blocks, and splitting queries rather than keys across warps (50–73% of A100 peak). FA3: asynchrony on Hopper, overlapping softmax with matmuls and loading with computing, plus FP8 with Hadamard rotations (about 75% of H100 peak).'
+  - topic: flash-decoding
+    q: 'Why does a decode attention kernel need to split the keys?'
+    a: 'With one query per head there are only $B\cdot n_\text{kv}$ units of work, 8 for batch 1 with 8 KV heads on a 132-processor GPU. Splitting each cache into chunks and merging the chunk summaries keeps every processor reading the cache.'
+  - topic: flash-decoding
+    q: 'Is decode attention compute bound or bandwidth bound?'
+    a: 'Bandwidth bound: about $4td$ FLOPs against $2td$ words of cache, an intensity of about 1 FLOP per byte (times the query-group size $g$ with GQA).'

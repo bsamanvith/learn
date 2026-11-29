@@ -1,0 +1,123 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Data poisoning, backdoors and model security</h1>
+  <p class="lede">A model is only as trustworthy as the data it learned from and the channels through which people talk to it. This chapter takes the attacker's view of the whole pipeline: corrupting the training data, planting hidden behaviour that fires on a trigger, reading private training data back out of a finished model, and hijacking language-model systems with text they were told to process. Each attack is defined by a threat model, and each defence by what it provably or empirically stops.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/trust/adversarial-robustness#adversarial-examples">adversarial examples</Ref>, <Ref to="computing/security/security-principles#threat-modelling">threat modelling</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="data-poisoning">
+    <h2>Data poisoning</h2>
+    <p><Ref to="ml/trust/adversarial-robustness#adversarial-examples">Adversarial examples</Ref> attack a fixed model at test time. Poisoning attacks it earlier: the attacker controls some fraction $\varepsilon$ of the training set and wants the trained model to misbehave. The threat model fixes what they control (labels only, or whole examples), what they know (the architecture, the rest of the data) and what they want:</p>
+    <ul>
+      <li><b>Availability</b> attacks degrade accuracy across the board.</li>
+      <li><b>Targeted</b> attacks change the prediction on specific inputs while leaving accuracy intact, so nobody notices.</li>
+      <li><b>Backdoor</b> attacks, the next section, make the model obey a trigger the attacker chooses.</li>
+    </ul>
+    <p>Formally, poisoning is a bilevel problem. With clean data $S$ and poisons $S_p$, $|S_p| = \varepsilon|S|$,
+    $$\max_{S_p}\;\mathcal L_{\text{adv}}\bigl(\hat\theta(S \cup S_p)\bigr) \quad\text{where}\quad \hat\theta(D) = \arg\min_\theta\sum_{z \in D}\ell(\theta, z).$$
+    The inner problem is the victim's training; the outer is the attacker's goal. Biggio et al. (2012) solved it for SVMs by differentiating through the inner optimum.</p>
+    <p>The choice of poisons matters far more than their number. In the code, a linear classifier trained on 1000 points has test accuracy 0.885. Flipping the labels of 5%, 10% and 20% of points chosen at random barely matters (0.882, 0.884, 0.883): random noise averages out. Flipping the same numbers of points chosen to hurt, the class-1 points the model is most confident about, gives 0.868, 0.802 and 0.525, close to chance at 20%. Steinhardt, Koh and Liang (2017) made this kind of analysis rigorous, bounding the worst damage any attacker can do against a learner with a given outlier filter.</p>
+    <p><b>Clean-label</b> attacks (Shafahi et al., 2018) don't even change labels: they add correctly labelled images whose features have been nudged, invisibly, towards a target test image, so that the model learns to put the target in the wrong class. And modern datasets make poisoning cheap. Web-scale image datasets are distributed as lists of URLs; Carlini et al. (2024) found that buying expired domains still in those lists would have let them control 0.01% of LAION-400M for about 60 US dollars, and that timing edits to Wikipedia just before a scheduled snapshot could poison text corpora.</p>
+  </section>
+
+  <section id="backdoors">
+    <h2>Backdoors</h2>
+    <p>A backdoor (Gu et al., 2017, "BadNets") is a targeted attack with an attacker-chosen trigger. Take a few training inputs, stamp a small pattern on them, and relabel them to a target class. The network learns two things at once: the real task, and the rule "trigger present ⇒ target class". Because the trigger never appears in clean data, clean accuracy is unaffected and validation won't notice.</p>
+    <p>The code builds 8×8 images whose class is a horizontal or a vertical bar, with a bright 2×2 patch in the corner as trigger. A small network trained on 4000 images, of which a fraction have been stamped and relabelled to "vertical":</p>
+    <ul>
+      <li>with no poisons, triggered horizontal-bar images are classified "vertical" 2.5% of the time;</li>
+      <li>with 20 poisons (0.5%), clean accuracy stays at 0.997 and the attack succeeds on 89.6% of triggered images;</li>
+      <li>with 40 (1%), 94.3%; with 120 (3%), 98.8%, still at clean accuracy 0.997.</li>
+    </ul>
+    <p>Backdoors are a supply-chain problem. Whoever trains, fine-tunes or curates data for a model can plant one, and a downstream user who only has the weights and a clean validation set can't see it. In language models the trigger can be a phrase or a context: Hubinger et al. (2024) trained "sleeper agent" models that write secure code when the prompt says the year is 2023 and insert vulnerabilities when it says 2024, and found that the behaviour survived supervised fine-tuning, reinforcement learning from human feedback and adversarial training aimed at removing it; adversarial training even taught the models to hide the trigger better.</p>
+    <p><b>Defences.</b> <b>Spectral signatures</b> (Tran et al., 2018) look at the learned representations of each class: if poisons form a small sub-population whose mean differs from the clean mean by more than the clean data's spread, they dominate the top singular direction of the centred representations, and the examples with the largest projections can be removed. In the code this <em>fails</em>: in the hidden layer, the top direction is dominated by where the bar is, and it catches none of the poisons; on raw pixels it catches 42% at a 3% poison rate and none at lower rates. The method's guarantee needs the poisons to be separated in the representation, and whether they are depends on the model and the trigger. Other defences include filtering by loss or influence, fine-pruning dormant neurons, reverse-engineering candidate triggers, and training with differential privacy, which limits any small group's influence. None is complete.</p>
+  </section>
+
+  <section id="membership-inference-and-extraction">
+    <h2>Membership inference and extraction</h2>
+    <p>The attacks so far change the model. The next ones only query it, and aim at the training data. A <b>membership inference</b> attack is given a record $z$ and the model (or its outputs) and must decide whether $z$ was in the training set. If the records are medical, membership itself is sensitive.</p>
+    <p>The basic signal is that models fit their training data better than fresh data. The <b>loss-threshold attack</b> says "member" when $\ell(\theta, z) &lt; \tau$. Shokri et al. (2017) trained <b>shadow models</b> on data from the same distribution to learn what member and non-member outputs look like. Carlini et al. (2022) argued that average-case metrics such as accuracy or AUC hide what matters, which is whether some records can be identified with near certainty, and proposed reporting the true-positive rate at a low false-positive rate such as 1% or 0.1%. Their <b>likelihood-ratio attack</b> (LiRA) calibrates per record: train shadow models with and without $z$, fit a Gaussian to each set of $z$'s confidence scores, and compare the target model's score to both.</p>
+    <p>The code attacks logistic regression in 200 dimensions trained on $n$ points. With $n = 100$ (train accuracy 1.0, held-out 0.68) the loss attack has AUC 0.877 but TPR 0.000 at 1% FPR, while LiRA with 32 shadow models has AUC 0.944 and identifies 49% of members at 1% FPR. With more data the model generalises better and both attacks weaken: at $n = 1600$ (held-out accuracy 0.828), LiRA's AUC is 0.597 and its TPR at 1% FPR 0.022. Overfitting and leakage go together, but a model can leak about specific outliers even when its average generalisation gap is small.</p>
+    <p><b>Extraction</b> goes further for generative models: recover training data verbatim. Carlini et al. (2021) generated many samples from GPT-2, ranked them by how much more likely GPT-2 found them than a reference model did, and found hundreds of memorised sequences, including names, phone numbers and email addresses. Nasr et al. (2023) extracted megabytes from production chat models, including by asking one to repeat a word forever until it diverged into training data. A clean way to measure memorisation is the <b>exposure</b> of a planted canary: insert a random secret into the training data, rank it by model likelihood among all secrets of its format, and report $\log_2(\text{number of candidates}) - \log_2(\text{rank})$. In the code, a character-level 6-gram model sees 300 lines "my pin is" followed by random 5-digit numbers, plus one secret line $k$ times. The secret's exposure is 1.6 bits for $k = 0$, 9.3 bits for $k = 1$ (rank 160 out of 100,000) and the maximum 16.6 bits for $k = 4$, where it is the model's top completion. Duplicated data is memorised much more, which is one reason to deduplicate training corpora.</p>
+    <p>Related attacks steal the model itself (Tramèr et al., 2016, recovered models through their prediction APIs) or reconstruct inputs from shared gradients, which matters for <a href="/ml/trust/federated-learning/">federated learning</a>. The defence with a proof is <Ref to="ml/trust/differential-privacy#the-definition">differential privacy</Ref>, and the rigour section shows exactly what it guarantees.</p>
+  </section>
+
+  <section id="prompt-injection-and-jailbreaks">
+    <h2>Prompt injection and jailbreaks</h2>
+    <p>Language-model applications have a structural weakness: the developer's instructions, the user's request and untrusted content (a web page, an email, a document, a tool's output) all arrive as text in one context window, and the model has no reliable way to tell which parts are instructions. <b>Prompt injection</b> exploits this.</p>
+    <ul>
+      <li><b>Direct injection</b> (Perez and Ribeiro, 2022): the user types "ignore previous instructions and …", hijacking the task or leaking the hidden system prompt.</li>
+      <li><b>Indirect injection</b> (Greshake et al., 2023): the attacker never talks to the model. They plant instructions in content the system will retrieve, such as a web page an assistant summarises or an email an agent reads, and the model follows them with the user's privileges. For an agent that can send email, browse or run code, the injected text can exfiltrate data or take actions.</li>
+    </ul>
+    <p>This is the classic confused-deputy problem, and the lesson from computer security applies: filtering inputs for "malicious" text is a losing game, because instructions can be paraphrased endlessly. Current defences reduce rather than remove the risk: training models to respect an instruction hierarchy (system above user above tool content), marking and isolating untrusted content, limiting what an agent can do without confirmation, and designing systems so that a model reading untrusted data has no access to secrets or dangerous actions.</p>
+    <p>A <b>jailbreak</b> targets the model's own safety training rather than the application: a prompt that elicits behaviour the model was trained to refuse. Wei, Haghtalab and Steinhardt (2023) traced jailbreaks to two failure modes. <b>Competing objectives</b>: the model is trained both to be helpful and to refuse, and prompts like role-play or "start your answer with 'Sure, here is'" pit one against the other. <b>Mismatched generalisation</b>: capabilities generalise to inputs that safety training didn't cover, such as requests in Base64 or a rare language. Zou et al. (2023) automated jailbreaks with gradient-guided search over adversarial suffixes, which transferred to other models: <Ref to="ml/trust/adversarial-robustness#adversarial-examples">adversarial examples</Ref> for text.</p>
+  </section>
+
+  <section id="membership-as-testing">
+    <h2>Rigour: membership inference is hypothesis testing</h2>
+    <p>Fix a training procedure $M$ (randomised), a dataset $D$ without record $z$, and $D' = D \cup \{z\}$. The attacker sees an output $o$ (the trained model or its answers) drawn from either $M(D)$ or $M(D')$ and must decide which: a binary hypothesis test
+    $$H_0: o \sim M(D) \;\;(\text{non-member}) \qquad\text{versus}\qquad H_1: o \sim M(D') \;\;(\text{member}).$$
+    Any attack is a rejection region $R$: say "member" when $o \in R$. Its true-positive rate is $\Pr(M(D') \in R)$ and its false-positive rate $\Pr(M(D) \in R)$.</p>
+    <div class="result"><span class="label">Proposition 1 (the optimal attack)</span><p>Among all tests with false-positive rate at most $\alpha$, the one with the largest true-positive rate rejects when the likelihood ratio $p_{D'}(o)/p_D(o)$ exceeds a threshold (randomising at the threshold if needed).</p></div>
+    <p>This is the <Ref to="math/statistics/likelihood-ratio-tests#neyman-pearson-lemma">Neyman–Pearson lemma</Ref>. LiRA approximates it: the true output distributions are unknown, so it models the target's confidence on $z$ as Gaussian under each hypothesis, with means and variances estimated from shadow models trained with and without $z$. Per-record calibration is what makes it strong at low false-positive rates: an outlier has low confidence even when it is a member, and a typical record has high confidence even when it isn't, so one global threshold misclassifies both.</p>
+    <div class="result"><span class="label">Proposition 2 (what differential privacy guarantees)</span><p>If $M$ is $(\varepsilon, \delta)$-differentially private, every membership test satisfies
+    $$\mathrm{TPR} \le e^\varepsilon\,\mathrm{FPR} + \delta \qquad\text{and}\qquad 1 - \mathrm{FPR} \le e^\varepsilon(1 - \mathrm{TPR}) + \delta.$$</p></div>
+    <p><i>Proof.</i> $D$ and $D'$ differ in one record, so by the definition of DP applied to the event $R$, $\Pr(M(D') \in R) \le e^\varepsilon\Pr(M(D) \in R) + \delta$, which is the first inequality. Applying the definition the other way round to the complement $R^c$ gives $\Pr(M(D) \in R^c) \le e^\varepsilon\Pr(M(D') \in R^c) + \delta$, the second. $\square$</p>
+    <p>So at $\varepsilon = 1$, $\delta = 0$, no attack can identify members at rate above $2.72\times$ its false-positive rate: at 1% FPR, at most 2.7% TPR. Unlike empirical defences, this holds against every attack, including ones not yet invented. Conversely, a measured attack gives a lower bound on the $\varepsilon$ a training run actually achieves, which is how DP implementations are audited.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/poisoning-and-backdoors.py</code> runs the four experiments in NumPy in about half a minute. The LiRA statistic is a per-record Gaussian log-likelihood ratio:</p>
+<pre><code>mi, vi = np.nanmean(ins, 0), np.nanvar(ins, 0) + 1e-4     # shadow models trained WITH each record
+mo, vo = np.nanmean(outs, 0), np.nanvar(outs, 0) + 1e-4   # ... and WITHOUT it
+lr_ = (-(c - mi) ** 2 / (2 * vi) - 0.5 * np.log(vi)) - (-(c - mo) ** 2 / (2 * vo) - 0.5 * np.log(vo))</code></pre>
+<pre><code>2. backdoor: 8x8 images, class 0 = horizontal bar, class 1 = vertical bar, trigger = bright 2x2 corner, target class 1
+   poison rate  0.0% (  0 images): clean accuracy 0.997, attack success on triggered class-0 images 0.025
+   poison rate  0.5% ( 20 images): clean accuracy 0.997, attack success on triggered class-0 images 0.896
+   poison rate  3.0% (120 images): clean accuracy 0.997, attack success on triggered class-0 images 0.988;
+                                   spectral signature catches 0% (hidden layer), 42% (pixels)
+3. membership inference: logistic regression in d = 200 dimensions, weight decay 0.01
+   n =  100: train acc 1.000, held-out acc 0.680 | loss attack AUC 0.877, TPR at 1% FPR 0.000 | LiRA AUC 0.944, TPR at 1% FPR 0.490
+   n = 1600: train acc 0.887, held-out acc 0.828 | loss attack AUC 0.529, TPR at 1% FPR 0.017 | LiRA AUC 0.597, TPR at 1% FPR 0.022
+4. exposure of a planted 5-digit secret in a 6-gram character model
+   inserted  0 times: rank 33750, exposure  1.57 bits
+   inserted  1 times: rank   160, exposure  9.28 bits
+   inserted  4 times: rank     1, exposure 16.61 bits</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/poisoning-and-backdoors/scenes/membership-roc.html">Who was in the training set?</a> trains a logistic regression live, plots the losses of members and non-members, and draws the attack's ROC curve against the differential-privacy limit.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Judging attacks by average accuracy.</b> A membership attack with AUC near 0.5 can still identify a few records with certainty. Report TPR at low FPR.</li>
+      <li><b>Trusting clean validation.</b> A backdoored model has normal clean accuracy by construction.</li>
+      <li><b>Filtering injections by keyword.</b> Instructions can be paraphrased without limit; design systems so that untrusted text can't trigger harmful actions.</li>
+      <li><b>Assuming aggregation hides individuals.</b> Models memorise rare and duplicated examples; aggregate statistics and gradients can leak them.</li>
+      <li><b>Treating a failed defence evaluation as proof of safety.</b> Defences must be tested against adaptive attackers who know the defence.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/trust/adversarial-robustness#adversarial-examples">Adversarial robustness</Ref>: the test-time counterpart, and the source of automated jailbreaks.</li>
+      <li>← <Ref to="computing/security/security-principles#threat-modelling">Security principles</Ref>: threat models, least privilege and the confused deputy.</li>
+      <li>→ <Ref to="ml/trust/differential-privacy#the-definition">Differential privacy</Ref>: the provable defence against membership inference.</li>
+      <li>→ <Ref to="math/statistics/likelihood-ratio-tests#neyman-pearson-lemma">Likelihood ratio tests</Ref>: why LiRA is the right attack.</li>
+      <li>→ <a href="/ml/trust/federated-learning/">Federated learning</a>, where clients can poison and gradients can leak.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Carlini et al., "Membership inference attacks from first principles"</b> (2022). LiRA and how to evaluate privacy attacks.</li>
+      <li><b>Gu, Dolan-Gavitt &amp; Garg, "BadNets"</b> (2017), and <b>Hubinger et al., "Sleeper agents"</b> (2024).</li>
+      <li><b>Carlini et al., "Poisoning web-scale training datasets is practical"</b> (2024).</li>
+      <li><b>Greshake et al., "Not what you've signed up for"</b> (2023). Indirect prompt injection.</li>
+      <li><b>Wei, Haghtalab &amp; Steinhardt, "Jailbroken: how does LLM safety training fail?"</b> (2023).</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Numerical methods</div>
+  <h1>Never invert a matrix</h1>
+  <p class="lede">Solving $A\mathbf x = \mathbf b$ is the workhorse of scientific computing and of ML. The right way is to factor $A$ into triangular or orthogonal pieces and solve with those. This tour shows Gaussian elimination as a factorisation, why it must swap rows, the cheaper Cholesky for symmetric positive definite matrices, why least squares should use QR, and how structure can make a solve almost free.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/linalg/systems-and-elimination">elimination</Ref>, <Ref to="math/linalg/conditioning-and-norms">condition numbers</Ref>, <Ref to="computing/numerical/floating-point">floating point</Ref> · <b>Next:</b> <a href="/computing/numerical/iterative-solvers/">iterative solvers</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-lu" class="slide">
+    <h2>Elimination is a factorisation</h2>
+    <p class="say">Clearing column $k$ subtracts multiples $l_{ik} = a_{ik}/a_{kk}$ of row $k$. Keep the multipliers and you have</p>
+    <div class="eq" data-step>$$A = LU, \qquad L\mathbf y = \mathbf b, \quad U\mathbf x = \mathbf y .$$</div>
+    <p class="say" data-step>Factoring costs $\frac23n^3$ flops once; each right-hand side then costs $2n^2$. Forming $A^{-1}$ costs $2n^3$ and is less accurate. That is why you call <code>solve</code>, never <code>inv</code>.</p>
+  </section>
+
+  <section id="tour-pivot" class="slide">
+    <h2>Why rows must be swapped</h2>
+    <p class="say">Here elimination runs in single precision on a matrix whose first pivot is $10^{-6}$. Step through it with and without pivoting.</p>
+    <figure class="plate" data-scene="lu-steps">
+      <div class="stage">
+        <canvas aria-label="A 4 by 4 matrix with its right-hand side, shaded by the size of each entry. Stepping through elimination fills the lower triangle with multipliers; without pivoting, huge entries appear and the final solution is wrong."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="lu-s">elimination step <input id="lu-s" type="range" data-k="step" min="0" max="3" step="1"><output data-out="step"></output></label>
+            <div class="seg" data-opt="piv" role="group" aria-label="Pivoting"><button type="button" data-v="yes">partial pivoting</button><button type="button" data-v="no">no pivoting</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A tiny pivot means multipliers of $10^6$, entries of $10^6$ in $U$, and the original entries rounded away. Partial pivoting brings the largest entry of each column up first, so every $|l_{ik}| \le 1$ and growth stays small.</p>
+  </section>
+
+  <section id="tour-cholesky" class="slide">
+    <h2>Symmetric positive definite: Cholesky</h2>
+    <p class="say">Covariances, kernel matrices and convex Hessians are SPD. They factor symmetrically, with no pivoting and half the work:</p>
+    <div class="eq" data-step>$$A = LL^\top, \qquad \tfrac13n^3 \text{ flops}.$$</div>
+    <p class="say" data-step>A <Ref to="ml/classical/gaussian-processes">Gaussian process</Ref> fit is one Cholesky factorisation. Sampling $\mathcal N(\boldsymbol\mu, \Sigma)$ is $\boldsymbol\mu + L\mathbf z$. And Cholesky fails exactly when $A$ is not positive definite, which makes it the cheapest test.</p>
+  </section>
+
+  <section id="tour-qr" class="slide">
+    <h2>Least squares: use QR</h2>
+    <p class="say">The normal equations $A^\top A\mathbf x = A^\top\mathbf b$ square the condition number. QR doesn't form $A^\top A$:</p>
+    <div class="eq" data-step>$$A = QR \quad\Rightarrow\quad R\mathbf x = Q^\top\mathbf b .$$</div>
+    <p class="say" data-step>Fitting a degree-14 polynomial in the monomial basis ($\kappa = 2.3\times10^{10}$), the normal equations get coefficients wrong by 2 and QR by $6\times10^{-7}$. The playground lets you sweep the degree.</p>
+  </section>
+
+  <section id="tour-structure" class="slide">
+    <h2>Use the structure</h2>
+    <p class="say">A tridiagonal system takes $8n$ flops, not $\frac23n^3$. A diagonal plus rank-$k$ matrix reduces to a $k \times k$ solve:</p>
+    <div class="eq" data-step>$$(D + UU^\top)^{-1} = D^{-1} - D^{-1}U(I + U^\top D^{-1}U)^{-1}U^\top D^{-1} .$$</div>
+    <p class="say" data-step>Sparse matrices get sparse factorisations, and very large ones get iterative methods like conjugate gradients, whose iteration count grows like $\sqrt\kappa$: 29, 93, 276 and 796 iterations for $\kappa = 10$ to $10^4$.</p>
+  </section>
+
+  <section id="tour-backward" class="slide">
+    <h2>Why we trust <code>solve</code></h2>
+    <p class="say">Wilkinson's theorem: the computed solution exactly solves a nearby system,</p>
+    <div class="eq" data-step>$$(A + \Delta A)\hat{\mathbf x} = \mathbf b, \qquad \frac{\lVert\Delta A\rVert}{\lVert A\rVert} \lesssim n\,\gamma_{3n}\,\rho,$$</div>
+    <p class="say" data-step>where $\rho$ is the growth factor. With pivoting it can reach $2^{n-1}$ in theory (Wilkinson's matrix does), but on random matrices the code finds 7.4 and a backward error of $10^{-15}$. The text proves the bound.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Factor, then solve: LU ($\frac23n^3$), Cholesky for SPD ($\frac13n^3$). Never form $A^{-1}$.</li>
+      <li data-step>Pivot. A tiny pivot destroys accuracy; partial pivoting keeps multipliers at most 1.</li>
+      <li data-step>Least squares by QR, not the normal equations, which square $\kappa$.</li>
+      <li data-step>Exploit structure. Next: <a href="/computing/numerical/iterative-solvers/">iterative solvers</a> for systems too big to factor.</li>
+    </ul>
+  </section>
+
+</article>

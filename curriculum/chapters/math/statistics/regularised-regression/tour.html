@@ -1,0 +1,89 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Shrinkage and sparsity</div>
+  <h1>Ridge, lasso and sparse regression</h1>
+  <p class="lede">With many or correlated predictors, least squares is unbiased and still bad: its variance explodes along directions the data barely explore. Penalising the size of the coefficients trades a little bias for a lot less variance. This tour shows why a squared penalty shrinks smoothly while an absolute-value penalty sets coefficients exactly to zero, how coordinate descent solves the lasso, and how cross-validation picks the penalty.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <a href="/math/statistics/linear-models/">linear models</a>, <a href="/math/linalg/svd/">the SVD</a> · <b>Feeds:</b> <a href="/ml/classical/regularisation/">regularisation in ML</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-thirty" class="slide">
+    <h2>30 predictors, 5 that matter</h2>
+    <p class="say">Sixty observations, 30 correlated predictors, 5 real effects, noise variance 4. Fit by least squares, ridge and the lasso (penalty chosen by cross-validation), and measure the error in predicting new data beyond the unavoidable 4.</p>
+    <p class="q" data-step>How much does least squares lose?</p>
+    <p class="say" data-step>Averaged over 40 datasets: least squares <b>3.88</b>, ridge <b>1.99</b>, lasso <b>1.10</b>, and least squares told the true 5 predictors 0.36. The lasso also keeps 12 predictors, including 4.6 of the true 5 on average. None of them knew which 5 were real.</p>
+  </section>
+
+  <section id="tour-bias-variance" class="slide">
+    <h2>Buy variance with bias</h2>
+    <p class="say">One coefficient, orthonormal design. Ridge reports $\hat\beta/(1 + \lambda)$:</p>
+    <div class="result" data-step>
+      <div class="label">A little shrinkage always helps</div>
+      <div class="eq">$$\mathrm{MSE}(\lambda) = \frac{\sigma^2 + \lambda^2\beta^2}{(1 + \lambda)^2}, \qquad \frac{d\,\mathrm{MSE}}{d\lambda}\Big|_{\lambda = 0} = -2\sigma^2 < 0.$$</div>
+      <p>Bias enters at second order, the variance cut at first order. The optimum $\lambda^* = \sigma^2/\beta^2$ halves the MSE when $\sigma = \beta$. Hoerl and Kennard proved the general version: some $\lambda > 0$ always beats least squares.</p>
+    </div>
+    <div class="result" data-step>
+      <div class="label">Ridge and the lasso</div>
+      <div class="eq">$$\hat\beta^R = \arg\min\ \|y - X\beta\|^2 + \lambda\|\beta\|_2^2 = (X^\top X + \lambda I)^{-1}X^\top y, \qquad \hat\beta^L = \arg\min\ \tfrac12\|y - X\beta\|^2 + \lambda\|\beta\|_1.$$</div>
+      <p>Ridge multiplies the fit along each singular direction by $d_j^2/(d_j^2 + \lambda)$: poorly measured directions shrink most.</p>
+    </div>
+  </section>
+
+  <section id="tour-geometry" class="slide">
+    <h2>Discs and diamonds</h2>
+    <p class="say">A penalty is a budget on the coefficients. The solution is where the smallest RSS ellipse around least squares first touches the budget region. Switch between ridge and the lasso, drag the least-squares point, and raise λ.</p>
+    <figure class="plate" data-scene="rrgeom">
+      <div class="stage">
+        <canvas aria-label="The plane of two coefficients: ellipses of equal residual sum of squares around the draggable least-squares point, the ridge disc or lasso diamond of the same size as the penalised solution, and the path of solutions as lambda grows. Right: the numbers"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rr-lam">λ <input id="rr-lam" type="range" data-k="lam" min="0" max="3" step="0.02"><output data-out="lam"></output></label>
+            <label for="rr-rho">corr(x₁, x₂) <input id="rr-rho" type="range" data-k="rho" min="-0.9" max="0.9" step="0.05"><output data-out="rho"></output></label>
+            <div class="seg" role="group" aria-label="Penalty" data-opt="pen"><button type="button" data-v="ridge">ridge</button><button type="button" data-v="lasso">lasso</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A disc is smooth, so the touching point is generically off the axes: ridge never zeroes a coefficient. A diamond has corners on the axes, and ellipses usually reach a corner first. In high dimensions the $\ell_1$ ball is almost all corners and edges, so many coefficients are zero at once.</p>
+  </section>
+
+  <section id="tour-soft-threshold" class="slide">
+    <h2>Soft-thresholding and coordinate descent</h2>
+    <p class="say">For orthonormal predictors everything separates. Ridge divides by $1 + \lambda$, best subset keeps or kills, and the lasso does both:</p>
+    <div class="result" data-step>
+      <div class="label">The lasso, one coordinate at a time</div>
+      <div class="eq">$$S(z, \lambda) = \operatorname{sign}(z)\,(|z| - \lambda)_+, \qquad \beta_j \leftarrow S\Big(\tfrac1n x_j^\top\big(y - \textstyle\sum_{k \ne j}x_k\beta_k\big),\ \lambda\Big).$$</div>
+      <p>In general, minimising over one coefficient with the others fixed is a one-dimensional lasso, solved by soft-thresholding its partial-residual correlation. Cycling converges to the global minimum. Starting at $\lambda_{\max} = \max_j|x_j^\top y|/n$, where everything is zero, and stepping down with warm starts gives the whole path for about the cost of one fit.</p>
+    </div>
+    <p class="say" data-step>The optimality conditions say every active predictor has correlation exactly $\pm\lambda$ with the residual, and every inactive one less. A predictor enters when its correlation with what's left reaches $\lambda$.</p>
+  </section>
+
+  <section id="tour-path" class="slide">
+    <h2>Paths and cross-validation</h2>
+    <p class="say">Tibshirani's 1996 example: $\beta = (3, 1.5, 0, 0, 2, 0, 0, 0)$, correlated predictors, $\sigma = 3$, $n = 40$. Slide along the path.</p>
+    <figure class="plate" data-scene="rrpath">
+      <div class="stage">
+        <canvas aria-label="Left: the coefficient paths against lambda on a log scale, true non-zero coefficients in blue. Right: five-fold cross-validation error with one-standard-error bars, and the minimum and one-standard-error choices"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rr-pos">position on the path <input id="rr-pos" type="range" data-k="pos" min="0" max="1" step="0.01"><output data-out="pos"></output></label>
+            <div class="seg" role="group" aria-label="Penalty" data-opt="pen"><button type="button" data-v="lasso">lasso</button><button type="button" data-v="ridge">ridge</button></div>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Choose $\lambda_{\min}$ for prediction, or the <b>one-standard-error rule</b>: the largest $\lambda$ within one SE of the minimum, a sparser model with the same estimated error. Correlated predictors make the lasso pick among them almost arbitrarily; the <b>elastic net</b> adds a little ridge so they enter together, and the <b>group lasso</b> keeps or drops whole groups.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Orthonormal $X$, $\hat\beta^{\mathrm{OLS}} = (2.4, -0.9, 0.3)$, $\lambda = 0.6$. Lasso?</summary><div><p>$(1.8, -0.3, 0)$.</p></div></details>
+    <details><summary>2. What does ridge do to a direction with singular value $d$?</summary><div><p>Multiplies its fit by $d^2/(d^2 + \lambda)$.</p></div></details>
+    <details><summary>3. Why are lasso zeros exact and ridge's never?</summary><div><p>The $\ell_1$ penalty has a kink at 0 (corners of the diamond); the $\ell_2$ penalty is smooth there.</p></div></details>
+    <details><summary>4. Which prior gives ridge as the posterior mode?</summary><div><p>$\beta \sim N(0, \tau^2I)$, with $\lambda = \sigma^2/\tau^2$.</p></div></details>
+    <p class="say">Next: <a href="/ml/classical/regularisation/">regularisation in ML</a>, where ridge becomes weight decay. The proofs, KKT conditions and the theory of when the lasso finds the truth are in the Text tab.</p>
+  </section>
+</article>

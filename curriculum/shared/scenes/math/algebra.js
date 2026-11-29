@@ -512,4 +512,233 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- fields · an algebraic number, its conjugates and its minimal polynomial ----------
+  const c2 = (r, t) => [r * Math.cos(t), r * Math.sin(t)];
+  const ALG = {
+    sqrt2: { name: "√2", poly: "x² − 2", roots: [[Math.SQRT2, 0], [-Math.SQRT2, 0]], cons: true, tower: ["ℚ", "ℚ(√2)"] },
+    cbrt2: { name: "∛2", poly: "x³ − 2", roots: [0, 1, 2].map(k => c2(Math.cbrt(2), 2 * Math.PI * k / 3)), cons: false, tower: ["ℚ", "ℚ(∛2)"] },
+    s23: { name: "√2 + √3", poly: "x⁴ − 10x² + 1", roots: [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([a, b]) => [a * Math.SQRT2 + b * Math.sqrt(3), 0]), cons: true, tower: ["ℚ", "ℚ(√2)", "ℚ(√2, √3)"] },
+    qrt2: { name: "∜2", poly: "x⁴ − 2", roots: [0, 1, 2, 3].map(k => c2(Math.pow(2, 0.25), Math.PI * k / 2)), cons: true, tower: ["ℚ", "ℚ(√2)", "ℚ(∜2)"] },
+    zeta5: { name: "ζ₅ = e^(2πi/5)", poly: "x⁴ + x³ + x² + x + 1", roots: [1, 2, 3, 4].map(k => c2(1, 2 * Math.PI * k / 5)), cons: true, tower: ["ℚ", "ℚ(√5)", "ℚ(ζ₅)"] },
+    hept: { name: "2cos(2π/7)", poly: "x³ + x² − 2x − 1", roots: [1, 2, 3].map(k => [2 * Math.cos(2 * Math.PI * k / 7), 0]), cons: false, tower: ["ℚ", "ℚ(2cos 2π/7)"] },
+    tri: { name: "2cos 20°", poly: "x³ − 3x − 1", roots: [20, 140, 260].map(d => [2 * Math.cos(d * Math.PI / 180), 0]), cons: false, tower: ["ℚ", "ℚ(cos 20°)"] },
+  };
+  L.register("pm-minpoly", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: "cbrt2" };
+    wire(root, S, {});
+    function draw() {
+      const { k, a, b } = panes(cv, { frac: 0.6, wide: 0.46, narrow: 1.5 });
+      const A = ALG[S.a], deg = A.roots.length;
+      const half = 2.4, s = (Math.min(a.w, a.h) - 24) / (2 * half), cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+      const X = x => cx + x * s, Y = y => cy - y * s;
+      k.strokeStyle = alpha(C.muted, 0.6); k.lineWidth = 1; k.beginPath(); k.moveTo(X(-half), Y(0)); k.lineTo(X(half), Y(0)); k.moveTo(X(0), Y(-half)); k.lineTo(X(0), Y(half)); k.stroke();
+      k.strokeStyle = alpha(C.muted, 0.35); k.setLineDash([3, 4]); k.beginPath(); k.arc(cx, cy, s, 0, 2 * Math.PI); k.stroke(); k.setLineDash([]);
+      for (const t of [-2, -1, 1, 2]) label(k, String(t), X(t), Y(0) + 14, { align: "center", size: 10 });
+      // the polygon through the conjugates when they lie on a circle
+      A.roots.forEach(([x, y], i) => { dot(k, X(x), Y(y), i === 0 ? 8 : 6.5, i === 0 ? C.accent : alpha(C.data, 0.85), i === 0 ? C.ink : C.data, 2); });
+      label(k, A.name, X(A.roots[0][0]) + 10, Y(A.roots[0][1]) - 10, { size: 12, color: C.ink });
+      label(k, a.w < 420 ? "α and its conjugates in ℂ" : "α (orange) and its conjugates (blue), in ℂ", a.x + 6, a.y + 14, { size: 12, color: C.ink });
+      // the tower of fields with degrees
+      const steps = A.tower.length, top = b.y + 30, bot = b.y + b.h - 30, xm = b.x + b.w / 2;
+      const yAt = i => bot - (bot - top) * i / Math.max(1, steps - 1);
+      for (let i = 0; i < steps; i++) {
+        if (i) { k.strokeStyle = C.line; k.lineWidth = 2; k.beginPath(); k.moveTo(xm, yAt(i - 1) - 12); k.lineTo(xm, yAt(i) + 12); k.stroke(); label(k, `degree ${steps === 2 ? deg : 2}`, xm + 10, (yAt(i - 1) + yAt(i)) / 2 + 4, { size: 11 }); }
+        k.fillStyle = C.panel; k.strokeStyle = i === steps - 1 ? C.accent : C.ink; k.lineWidth = 1.5;
+        const w = 12 + 8 * A.tower[i].length; k.fillRect(xm - w / 2, yAt(i) - 12, w, 24); k.strokeRect(xm - w / 2, yAt(i) - 12, w, 24);
+        label(k, A.tower[i], xm, yAt(i) + 4, { align: "center", size: 12, color: C.ink });
+      }
+      label(k, `[ℚ(α) : ℚ] = ${deg}`, b.x + 6, b.y + 14, { size: 12, color: C.ink });
+      out.innerHTML = `α = ${A.name} has minimal polynomial <b>${A.poly}</b> over ℚ (monic, irreducible, α is a root), so [ℚ(α) : ℚ] = <b>${deg}</b>. Its roots, the conjugates of α, are the blue points. ` +
+        (A.cons ? `The degree is a power of 2, and α is reached by a chain of square roots: it is <b>constructible</b> with ruler and compass.` : `A constructible number lies in a tower of degree-2 steps, so its degree is a power of 2. ${deg} is not: <b>not constructible</b>` + (S.a === "cbrt2" ? ` (the cube can't be doubled).` : S.a === "tri" ? ` (60° can't be trisected).` : ` (the regular heptagon can't be drawn).`));
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- fields · the finite field with q = pⁿ elements, as powers of a generator ----------
+  // Elements are polynomials in α of degree < n over F_p; α is a root of a primitive polynomial, so α has order q − 1
+  // and the nonzero elements sit on a circle as α⁰, α¹, …: multiplication turns the circle, addition is coefficientwise.
+  const FF = {};
+  const ffBuild = (p, n) => {
+    const key = `${p},${n}`; if (FF[key]) return FF[key];
+    const q = p ** n;
+    const mulX = (v, f) => { const top = v[n - 1], w = [0, ...v.slice(0, n - 1)]; return w.map((c, i) => mod(c - top * f[i], p)); }; // x·v mod (xⁿ + Σ f_i xⁱ)
+    for (let code = 0; code < p ** n; code++) {
+      const f = [...Array(n)].map((_, i) => Math.floor(code / p ** i) % p); if (f[0] === 0) continue;
+      const pw = []; let v = [1, ...Array(n - 1).fill(0)], ok = true;
+      for (let e = 0; e < q - 1; e++) { pw.push(v); v = mulX(v, f); if (e < q - 2 && v.every((c, i) => c === (i === 0 ? 1 : 0))) { ok = false; break; } }
+      if (!ok) continue;
+      const idx = new Map(pw.map((w, e) => [w.join(","), e]));
+      return (FF[key] = { p, n, q, f, pw, idx });
+    }
+  };
+  const polyName = (v, x = "α") => { const t = []; v.forEach((c, i) => { if (c) t.push(i === 0 ? String(c) : `${c === 1 ? "" : c}${x}${i > 1 ? supS(i) : ""}`); }); return t.length ? t.join(" + ") : "0"; };
+  const FFQ = { 4: [2, 2], 8: [2, 3], 9: [3, 2], 16: [2, 4], 25: [5, 2], 27: [3, 3] };
+  L.register("pm-finitefield", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { q: 8, a: 3, b: 5 };
+    const show = knobs(root, S, 0);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const [p, n] = FFQ[S.q], F = ffBuild(p, n), q = F.q, m = q - 1, ea = S.a % m, eb = S.b % m;
+      const { k, W, H } = shape(cv, 0.5, 1.1), narrow = W < 600;
+      const R = Math.min(narrow ? W * 0.4 : W * 0.27, H * 0.38), cx = narrow ? W / 2 : W * 0.3, cy = narrow ? R + 34 : H / 2;
+      const P = e => [cx + R * Math.sin(2 * Math.PI * e / m), cy - R * Math.cos(2 * Math.PI * e / m)];
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.beginPath(); k.arc(cx, cy, R, 0, 2 * Math.PI); k.stroke();
+      const prod = (ea + eb) % m, sumV = F.pw[ea].map((c, i) => mod(c + F.pw[eb][i], p)), sumE = F.idx.get(sumV.join(","));
+      // the product as a turn: arc from α^a by b steps
+      k.strokeStyle = alpha(C.accent, 0.6); k.lineWidth = 3; k.beginPath(); k.arc(cx, cy, R + 14, -Math.PI / 2 + 2 * Math.PI * ea / m, -Math.PI / 2 + 2 * Math.PI * (ea + eb) / m); k.stroke();
+      const rr = m > 20 ? 9 : 12;
+      for (let e = 0; e < m; e++) {
+        const [x, y] = P(e), hit = e === ea || e === eb, isP = e === prod, isS = e === sumE;
+        dot(k, x, y, rr, isP ? C.accent : isS ? C.data : hit ? alpha(C.ink, 0.85) : C.panel, isP ? C.accent : isS ? C.data : C.ink, 1.5);
+        label(k, String(e), x, y + 0.5, { align: "center", base: "middle", size: m > 20 ? 9 : 11, color: hit || isP || isS ? C.panel : C.ink });
+      }
+      dot(k, cx, cy, rr, sumE === undefined ? C.data : C.panel, sumE === undefined ? C.data : C.muted, 1.5); label(k, "0", cx, cy + 0.5, { align: "center", base: "middle", size: 11, color: sumE === undefined ? C.panel : C.muted });
+      label(k, `F${subS(q)}: point e is α${"ᵉ"}`, narrow ? 8 : 8, 16, { size: 12, color: C.ink });
+      if (!narrow) {
+        const lx = W * 0.6; let ly = 30;
+        label(k, `α is a root of ${polyName([...F.f, 1].map((c, i) => i < n ? mod(-c, p) * 0 + c : c), "x").replace(/^/, "")}`, lx, ly, { size: 12, color: C.ink }); ly += 22;
+        const show2 = (t, v, col) => { label(k, t, lx, ly, { size: 12, color: col }); label(k, `= ${polyName(v)}`, lx + 90, ly, { size: 12, color: col }); ly += 20; };
+        show2(`α${supS(ea)}`, F.pw[ea], C.ink); show2(`α${supS(eb)}`, F.pw[eb], C.ink);
+        ly += 6; show2(`product α${supS(prod)}`, F.pw[prod], C.accent); show2("sum", sumV, C.data);
+        ly += 10; label(k, `the ${m} nonzero elements:`, lx, ly, { size: 11 }); ly += 16;
+        label(k, `a cyclic group`, lx, ly, { size: 11 }); ly += 18;
+        label(k, `every element has x${String(q).split("").map(c => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+c]).join("")} = x`, lx, ly, { size: 11 });
+      }
+      out.innerHTML = `F${subS(q)} = F${subS(p)}[x]/(${polyName([...F.f, 1], "x")}), with α = x. The ${m} nonzero elements are α⁰, …, α${supS(m - 1)} round the circle. ` +
+        `Multiply by adding exponents (a turn): α${supS(ea)} · α${supS(eb)} = <b>α${supS(prod)}</b> = ${polyName(F.pw[prod])} (orange). ` +
+        `Add coefficientwise mod ${p}: (${polyName(F.pw[ea])}) + (${polyName(F.pw[eb])}) = <b>${polyName(sumV)}</b>` + (sumE === undefined ? " = 0 (centre)." : ` = α${supS(sumE)} (blue).`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Galois theory · automorphisms permute the roots ----------
+  // Roots of the chosen polynomial in the complex plane. The buttons apply generators of the Galois group: each label k moves
+  // from root k to root g(k). The scene keeps the permutation built so far and the set of group elements reached.
+  const GAL = {
+    cubic: { name: "x³ − 2", order: 6, group: "S₃", roots: () => { const a = Math.cbrt(2); return [0, 1, 2].map(j => [a * Math.cos(2 * Math.PI * j / 3), a * Math.sin(2 * Math.PI * j / 3)]); },
+      labels: ["∛2", "ω∛2", "ω²∛2"], gens: { s: [1, 2, 0], t: [0, 2, 1] }, gname: { s: "σ: ∛2 ↦ ω∛2, ω ↦ ω", t: "τ: complex conjugation" },
+      note: "Every permutation of the 3 roots occurs: Gal = S₃, of order 6 = [ℚ(∛2, ω) : ℚ]." },
+    quartic: { name: "x⁴ − 2", order: 8, group: "D₄", roots: () => { const a = Math.pow(2, 0.25); return [[a, 0], [0, a], [-a, 0], [0, -a]]; },
+      labels: ["α", "iα", "−α", "−iα"], gens: { s: [1, 2, 3, 0], t: [0, 3, 2, 1] }, gname: { s: "r: α ↦ iα, i ↦ i", t: "s: complex conjugation" },
+      note: "Only 8 of the 24 permutations occur: −α must stay opposite α, since (−α) = −1·α. The group is the symmetry group D₄ of the square the roots form." },
+    v4: { name: "(x² − 2)(x² − 3)", order: 4, group: "V₄", roots: () => [[Math.SQRT2, 0], [-Math.SQRT2, 0], [Math.sqrt(3), 0], [-Math.sqrt(3), 0]],
+      labels: ["√2", "−√2", "√3", "−√3"], gens: { s: [1, 0, 2, 3], t: [0, 1, 3, 2] }, gname: { s: "σ: √2 ↦ −√2", t: "τ: √3 ↦ −√3" },
+      note: "Swapping √2 with √3 is not allowed: it would turn the true equation (√2)² = 2 into (√3)² = 2. Gal = V₄ = ℤ/2 × ℤ/2." },
+    cyclo: { name: "x⁴ + x³ + x² + x + 1", order: 4, group: "C₄ ≅ (ℤ/5)ˣ", roots: () => [1, 2, 3, 4].map(k => [Math.cos(2 * Math.PI * k / 5), Math.sin(2 * Math.PI * k / 5)]),
+      labels: ["ζ", "ζ²", "ζ³", "ζ⁴"], gens: { s: [1, 3, 0, 2], t: [3, 2, 1, 0] }, gname: { s: "σ: ζ ↦ ζ² (a generator)", t: "τ = σ²: ζ ↦ ζ⁴ = ζ̄" },
+      note: "Roots of unity ζᵏ ↦ ζᵃᵏ: the group is (ℤ/5)ˣ, cyclic of order 4, generated by 2. Its subgroup {1, 4} fixes ζ + ζ⁴ = (−1 + √5)/2." },
+    quintic: { name: "x⁵ − 4x + 2", order: 120, group: "S₅", roots: null,
+      labels: ["r₁", "r₂", "r₃", "r₄", "r₅"], gens: { s: [1, 2, 3, 4, 0], t: [0, 1, 2, 4, 3] }, gname: { s: "a 5-cycle (exists: irreducible mod 3)", t: "τ: complex conjugation" },
+      note: "Irreducible of degree 5 with exactly 3 real roots: Gal contains a 5-cycle and a transposition, so it is all of S₅, which is not solvable. No formula in radicals." },
+  };
+  // the roots of x⁵ − 4x + 2 (3 real, then a conjugate pair), by Durand–Kerner, ordered for the picture
+  const quinticRoots = (() => {
+    const cf = [1, 0, 0, 0, -4, 2], n = 5, mul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+    const ev = z => cf.reduce((acc, c) => [mul(acc, z)[0] + c, mul(acc, z)[1]], [0, 0]);
+    let z = Array.from({ length: n }, (_, k) => { const r = 1.2, t = 2 * Math.PI * k / n + 0.4; return [r * Math.cos(t), r * Math.sin(t)]; });
+    for (let it = 0; it < 200; it++) z = z.map((zi, i) => {
+      let d = [1, 0]; z.forEach((zj, j) => { if (j !== i) d = mul(d, [zi[0] - zj[0], zi[1] - zj[1]]); });
+      const f = ev(zi), m = d[0] * d[0] + d[1] * d[1], q = [(f[0] * d[0] + f[1] * d[1]) / m, (f[1] * d[0] - f[0] * d[1]) / m];
+      return [zi[0] - q[0], zi[1] - q[1]];
+    });
+    const re = z.filter(w => Math.abs(w[1]) < 1e-8).map(w => [w[0], 0]).sort((a, b) => a[0] - b[0]);
+    const cx = z.filter(w => w[1] > 1e-8)[0];
+    return [...re, cx, [cx[0], -cx[1]]];
+  })();
+  const cycles = p => {
+    const seen = new Set(), out = [];
+    p.forEach((_, i) => { if (seen.has(i)) return; const c = []; let j = i; while (!seen.has(j)) { seen.add(j); c.push(j + 1); j = p[j]; } if (c.length > 1) out.push("(" + c.join(" ") + ")"); });
+    return out.length ? out.join("") : "identity";
+  };
+  L.register("pm-galois", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "quartic", perm: null, prev: null, t: 1, reached: null, last: "" };
+    const reset = () => { const n = GAL[S.f].labels.length; S.perm = [...Array(n).keys()]; S.prev = S.perm.slice(); S.t = 1; S.reached = new Set([S.perm.join()]); S.last = ""; };
+    const apply = g => { const P = GAL[S.f]; S.prev = S.perm.slice(); S.perm = S.perm.map(k => P.gens[g][k]); S.t = reduced() ? 1 : 0; S.reached.add(S.perm.join()); S.last = P.gname[g]; };
+    reset();
+    wire(root, S, { s: () => apply("s"), t: () => apply("t"), reset }, () => reset());
+    function draw() {
+      const P = GAL[S.f], R = P.roots ? P.roots() : quinticRoots, n = R.length;
+      const { k, W, H } = shape(cv, 0.46, 0.95);
+      const half = 2.05, sc = Math.min(W, H) / (2 * half + 0.5), cx = W / 2, cy = H / 2 + 8, X = x => cx + x * sc, Y = y => cy - y * sc;
+      k.strokeStyle = alpha(C.muted, 0.5); k.lineWidth = 1;
+      k.beginPath(); k.moveTo(X(-half), Y(0)); k.lineTo(X(half), Y(0)); k.moveTo(X(0), Y(-half)); k.lineTo(X(0), Y(half)); k.stroke();
+      label(k, "Re", X(half) - 18, Y(0) - 6, { size: 11 }); label(k, "Im", X(0) + 6, Y(half) + 10, { size: 11 });
+      if (S.f === "quartic" || S.f === "cyclo") { k.strokeStyle = alpha(C.accent, 0.35); k.lineWidth = 1.5; k.beginPath(); R.forEach(([x, y], i) => i ? k.lineTo(X(x), Y(y)) : k.moveTo(X(x), Y(y))); k.closePath(); k.stroke(); }
+      R.forEach(([x, y], i) => { dot(k, X(x), Y(y), 6, alpha(C.accent, 0.25), C.accent, 1.5); label(k, P.labels[i], X(x) + 9, Y(y) + (y < -0.01 ? 16 : -9), { size: 12, color: C.muted }); });
+      // label j (a token) sits on root perm[j]; animate from prev[j]
+      const e = ease(Math.min(1, S.t));
+      for (let j = 0; j < n; j++) {
+        const a = R[S.prev[j]], b = R[S.perm[j]], x = a[0] + (b[0] - a[0]) * e, y = a[1] + (b[1] - a[1]) * e;
+        dot(k, X(x), Y(y), 11, C.data, C.panel, 2);
+        label(k, String(j + 1), X(x), Y(y) + 4, { size: 12, color: C.panel, align: "center" });
+      }
+      label(k, `roots of ${P.name}`, 8, 16, { size: 12, color: C.ink });
+      out.innerHTML = `${S.last ? `Applied ${S.last}. ` : "Press σ and τ to apply automorphisms. "}The blue token k sits on the image of root k: the permutation so far is <b>${cycles(S.perm)}</b>. ` +
+        `Elements reached: <b>${S.reached.size}</b> of |Gal| = ${P.order} (${P.group}). ${P.note}`;
+    }
+    return { el: root, tick(dt) { if (S.t < 1 && dt > 0) S.t = Math.min(1, S.t + dt / 650); draw(); } };
+  });
+
+  // ---------- Galois theory · the fundamental theorem: subgroups ↔ intermediate fields, inclusion reversed ----------
+  // Two lattices at matching heights: subgroups of Gal(L/ℚ) with {1} at the top, intermediate fields with L at the top.
+  // Click (or tap) a node to highlight it and its partner.
+  const LAT = {
+    cubic: { L: "ℚ(∛2, ω)", G: "S₃",
+      nodes: [ { h: "{1}", f: "ℚ(∛2, ω)", o: 1, lv: 0, x: 0.5 },
+        { h: "⟨τ⟩", f: "ℚ(∛2)", o: 2, lv: 1, x: 0.18 }, { h: "⟨σ²τ⟩", f: "ℚ(ω∛2)", o: 2, lv: 1, x: 0.39 }, { h: "⟨στ⟩", f: "ℚ(ω²∛2)", o: 2, lv: 1, x: 0.6 },
+        { h: "⟨σ⟩ = A₃", f: "ℚ(ω)", o: 3, lv: 1.5, x: 0.86, normal: 1 }, { h: "S₃", f: "ℚ", o: 6, lv: 3, x: 0.5, normal: 1 } ],
+      edges: [[0, 1], [0, 2], [0, 3], [0, 4], [1, 5], [2, 5], [3, 5], [4, 5]] },
+    quartic: { L: "ℚ(⁴√2, i)", G: "D₄",
+      nodes: [ { h: "{1}", f: "ℚ(⁴√2, i)", o: 1, lv: 0, x: 0.5, normal: 1 },
+        { h: "⟨s⟩", f: "ℚ(⁴√2)", o: 2, lv: 0.8, x: 0.08 }, { h: "⟨r²s⟩", f: "ℚ(i⁴√2)", o: 2, lv: 1.25, x: 0.29 }, { h: "⟨r²⟩", f: "ℚ(√2, i)", o: 2, lv: 0.8, x: 0.5, normal: 1 },
+        { h: "⟨rs⟩", f: "ℚ((1+i)⁴√2)", o: 2, lv: 1.25, x: 0.71 }, { h: "⟨r³s⟩", f: "ℚ((1−i)⁴√2)", o: 2, lv: 0.8, x: 0.92 },
+        { h: "⟨r², s⟩", f: "ℚ(√2)", o: 4, lv: 2, x: 0.22, normal: 1 }, { h: "⟨r⟩", f: "ℚ(i)", o: 4, lv: 2, x: 0.5, normal: 1 }, { h: "⟨r², rs⟩", f: "ℚ(i√2)", o: 4, lv: 2, x: 0.78, normal: 1 },
+        { h: "D₄", f: "ℚ", o: 8, lv: 3, x: 0.5, normal: 1 } ],
+      edges: [[0, 1], [0, 2], [0, 3], [0, 4], [0, 5], [1, 6], [2, 6], [3, 6], [3, 7], [3, 8], [4, 8], [5, 8], [6, 9], [7, 9], [8, 9]] },
+    v4: { L: "ℚ(√2, √3)", G: "V₄",
+      nodes: [ { h: "{1}", f: "ℚ(√2, √3)", o: 1, lv: 0, x: 0.5, normal: 1 },
+        { h: "⟨τ⟩", f: "ℚ(√2)", o: 2, lv: 1.5, x: 0.18, normal: 1 }, { h: "⟨στ⟩", f: "ℚ(√6)", o: 2, lv: 1.5, x: 0.5, normal: 1 }, { h: "⟨σ⟩", f: "ℚ(√3)", o: 2, lv: 1.5, x: 0.82, normal: 1 },
+        { h: "V₄", f: "ℚ", o: 4, lv: 3, x: 0.5, normal: 1 } ],
+      edges: [[0, 1], [0, 2], [0, 3], [1, 4], [2, 4], [3, 4]] },
+  };
+  L.register("pm-galois-lattice", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "quartic", sel: 1 };
+    wire(root, S, {}, () => { S.sel = 1; });
+    let hits = [];
+    L.drag(cv, { hit: (x, y) => { const h = hits.find(q => Math.abs(q.x - x) < q.w / 2 + 4 && Math.abs(q.y - y) < 14); return h ? h.i : null; }, move: i => { S.sel = i; } });
+    function draw() {
+      const T = LAT[S.f], { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.8 });
+      const Gord = T.nodes[T.nodes.length - 1].o, size = narrow ? 10 : 12; hits = [];
+      const place = (p, n, side) => [p.x + 14 + n.x * (p.w - 28), p.y + 40 + (n.lv / 3) * (p.h - 66)];
+      const drawLat = (p, side) => {
+        const pos = T.nodes.map(n => place(p, n, side));
+        const on = new Set([S.sel]);
+        k.lineWidth = 1.4;
+        T.edges.forEach(([i, j]) => { k.strokeStyle = alpha(C.muted, 0.6); k.beginPath(); k.moveTo(pos[i][0], pos[i][1]); k.lineTo(pos[j][0], pos[j][1]); k.stroke(); });
+        T.nodes.forEach((n, i) => {
+          const txt = side ? n.f : n.h, y = pos[i][1];
+          k.font = `${size}px ${C.mono}`; const w = k.measureText(txt).width + 12;
+          const x = Math.min(Math.max(pos[i][0], p.x + w / 2 + 2), p.x + p.w - w / 2 - 2);
+          k.fillStyle = on.has(i) ? (side ? C.data : C.accent) : C.panel; k.strokeStyle = side ? C.data : C.accent; k.lineWidth = n.normal ? 2 : 1.2;
+          k.setLineDash(n.normal ? [] : [4, 3]); k.beginPath(); k.roundRect ? k.roundRect(x - w / 2, y - 11, w, 22, 6) : k.rect(x - w / 2, y - 11, w, 22); k.fill(); k.stroke(); k.setLineDash([]);
+          label(k, txt, x, y + 4, { size, color: on.has(i) ? C.panel : C.ink, align: "center" });
+          hits.push({ i, x, y, w });
+        });
+      };
+      drawLat(a, 0); drawLat(b, 1);
+      label(k, `subgroups of Gal = ${T.G}`, a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      label(k, `fields between ℚ and ${T.L}`, b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      if (!narrow) label(k, "solid = normal subgroup / Galois over ℚ", a.x + 4, a.y + a.h - 4, { size: 11 });
+      const n = T.nodes[S.sel], idx = Gord / n.o;
+      out.innerHTML = `<b>${n.h}</b> (order ${n.o}) fixes exactly <b>${n.f}</b>. Degrees: [${T.L} : ${n.f}] = |H| = ${n.o} and [${n.f} : ℚ] = index = ${idx}. ` +
+        (n.normal ? `H is normal, so ${n.f} is Galois over ℚ, with group Gal/H of order ${idx}.` : `H is not normal, so ${n.f} is not Galois over ℚ: it contains one root of the minimal polynomial of its generator but not the conjugates.`) +
+        ` Bigger subgroup ↔ smaller field: the lattice turns upside down.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

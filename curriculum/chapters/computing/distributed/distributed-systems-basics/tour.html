@@ -1,0 +1,62 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Machines that can't see each other</h1>
+  <p class="lede">A distributed system is a set of computers that cooperate only by sending messages. Messages can be delayed by any amount, or lost, and machines crash without warning. So no machine knows what the others are doing right now, or even what time it is for them. This tour shows the four consequences that shape every distributed design: calls that may or may not have happened, failures that look like slowness, an order of events without a clock, and the choice the CAP theorem forces when the network splits.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/networks/internet-architecture#latency-and-bandwidth">packet networks</Ref>, <Ref to="computing/os/concurrency-and-synchronisation#race-conditions">races</Ref> · <b>Next:</b> <a href="/computing/distributed/replication-and-consistency/">replication</a>, <a href="/computing/distributed/consensus/">consensus</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-no-now" class="slide">
+    <h2>There is no "now"</h2>
+    <p class="say">On one computer, threads share memory and a clock. Across computers there is only the network: a message takes anything from microseconds to seconds, or never arrives. When a server hasn't replied for a second, it might have crashed, be overloaded, be cut off, or its reply might be about to arrive.</p>
+    <p class="q" data-step>A bank runs its ledger on two machines so it survives one crashing. What can go wrong that couldn't on one machine?</p>
+    <p class="say" data-step>They can disagree. If the link between them fails, each sees the other go silent, and each must decide alone whether to keep accepting payments. Every idea in this subject is a way to make such decisions safely.</p>
+  </section>
+
+  <section id="tour-rpc" class="slide">
+    <h2>A call that may have happened</h2>
+    <p class="say">A <b>remote procedure call</b> (RPC) sends a request and waits for a reply, so that <code>deposit(10)</code> on another machine looks like a local function call. But if no reply comes, the caller can't tell whether the request was lost, or the deposit ran and the reply was lost.</p>
+    <p class="say" data-step>Retrying until a reply arrives gives <b>at-least-once</b> execution. In the code, with 30% of messages lost, 10,000 deposits are applied 14,274 times.</p>
+    <p class="say" data-step>The fix is a <b>request id</b>: the client reuses the same id on every retry, and the server remembers which ids it has executed and replays the stored reply. The same run then applies exactly 10,000. Operations that are safe to repeat, like "set balance to 100", are <b>idempotent</b> and need no ids.</p>
+  </section>
+
+  <section id="tour-failure" class="slide">
+    <h2>Slow or dead?</h2>
+    <p class="say">A <b>failure model</b> says what can go wrong: machines <b>crash</b> and stop, or crash and <b>recover</b>, links <b>omit</b> messages, or nodes behave arbitrarily, even maliciously (<b>Byzantine</b> faults). A <b>timing model</b> says whether delays have a known bound (synchronous) or not (asynchronous).</p>
+    <p class="say" data-step>Failures are detected with timeouts. With heartbeats delayed by 10 ms plus a random queueing delay of mean 5 ms, a 30 ms timeout wrongly suspects a live node on 1.8% of heartbeats; an 80 ms one on less than one in a million, but notices a real crash later. No timeout is right in every case, because in an asynchronous network a slow node and a dead one send exactly the same thing: nothing.</p>
+  </section>
+
+  <section id="tour-clocks" class="slide">
+    <h2>Order without a clock</h2>
+    <p class="say">Physical clocks drift apart by tens of microseconds a second, and can only be synchronised as precisely as message delays allow. So distributed systems order events by causality: $a$ <b>happens before</b> $b$ if a chain of steps on one machine and messages between machines leads from $a$ to $b$. Events with no such chain are <b>concurrent</b>. Pick an event and see which others could have influenced it.</p>
+    <figure class="plate" data-scene="dist-clocks">
+      <div class="stage">
+        <canvas aria-label="A space-time diagram: three horizontal process lines P0, P1 and P2 with thirteen events, and arrows for messages between them. The selected event is orange, events that happened before it are green, events after it are blue, and concurrent ones are hollow. Each event is labelled with its Lamport or vector clock."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="clk-ev">event <input id="clk-ev" type="range" data-k="ev" min="0" max="12" step="1"><output data-out="ev"></output></label>
+            <div class="seg" data-opt="clock" role="group" aria-label="Clock"><button type="button" data-v="lam">Lamport clock</button><button type="button" data-v="vec">vector clock</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A <b>Lamport clock</b> is a counter: add one at each event, send it with each message, and on receipt jump to one more than the larger of yours and the message's. If $a$ happened before $b$ its number is smaller, but a smaller number doesn't prove that. A <b>vector clock</b> keeps one counter per process, and is smaller in every entry exactly when $a$ happened before $b$.</p>
+  </section>
+
+  <section id="tour-cap" class="slide">
+    <h2>When the network splits</h2>
+    <p class="say">Two replicas hold <code>x = 1</code>, and the link between them breaks. A client asks replica A to set <code>x = 2</code>. A can refuse, keeping the replicas <b>consistent</b> but making the service unavailable to that client, or accept, staying <b>available</b> while B keeps answering <code>x = 1</code>.</p>
+    <p class="say" data-step>The <b>CAP theorem</b> says this choice can't be avoided: during a network <b>partition</b>, a replicated register can't be both linearisable (behaving like one copy) and available (every live replica answers). Banks' ledgers and lock services choose consistency; shopping carts and DNS choose availability. When there's no partition, the trade is between consistency and latency instead.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>An RPC times out. Why is "retry" not always safe, and what makes it safe?</summary><p>The first attempt may have run with its reply lost, so a retry runs the operation twice. Request ids, remembered by the server, let it recognise a retry and return the stored reply; idempotent operations are safe to repeat anyway.</p></details>
+    <details><summary>Events $a$ and $b$ have Lamport clocks 3 and 5. Did $a$ happen before $b$?</summary><p>Not necessarily. $a \to b$ implies $L(a) &lt; L(b)$, not the converse; they may be concurrent. Vector clocks can tell.</p></details>
+    <details><summary>Why does a timeout-based failure detector sometimes accuse a live machine?</summary><p>Delays have no bound in an asynchronous network, so any heartbeat can be later than any timeout. Shorter timeouts notice crashes sooner and accuse live nodes more often.</p></details>
+    <p class="say">Next: <a href="/computing/distributed/replication-and-consistency/">replication and consistency models</a>, which keep copies of data in step.</p>
+  </section>
+
+</article>

@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Rounding with a purpose</h1>
+  <p class="lede">The previous tour chose the grid. This one chooses which grid point each weight goes to. Rounding every weight to its nearest point minimises the error in the weights, but what matters is the error in each layer's output. Aiming at that changes the answer, and it is how GPTQ, AWQ and rotation methods quantise large models to 4 bits, or even 2 or 3, using a few hundred example inputs and no retraining.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/number-formats">number formats</Ref>, <Ref to="math/linalg/least-squares-projection">least squares</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Same grid, different answer</h2>
+    <p class="say">In 2022, GPTQ quantised the 175-billion-parameter OPT and BLOOM models to 3 and 4 bits in about four hours on one GPU, with little loss in perplexity. Rounding each weight to the nearest grid point made the same models fall apart at 3 bits.</p>
+    <p class="q" data-step>GPTQ uses the same integer grid and the same scales. What could it possibly change?</p>
+    <p class="say" data-step>Only the rounding. It sometimes rounds a weight to a grid point that is not its nearest one, so that the errors of different weights cancel in the layer's output. The rest of this tour is about choosing those roundings.</p>
+  </section>
+
+  <section id="tour-objective" class="slide">
+    <h2>What to minimise</h2>
+    <p class="say">A layer computes $\mathbf y = W\mathbf x$. Feed it a few hundred calibration inputs, the columns of $X$, and measure the output error $\lVert WX - \hat WX\rVert^2$. For each row $\mathbf w$ of $W$ with rounding error $\boldsymbol\delta$ it equals $\boldsymbol\delta^\top H\boldsymbol\delta$, where $H = XX^\top$.</p>
+    <p class="q" data-step>Rounding to nearest treats every weight the same. Which weights does the output actually care about?</p>
+    <div class="result" data-step>
+      <div class="label">The ones on loud inputs</div>
+      <p>The diagonal $H_{jj}$ is the energy of input channel $j$. In the code's layer, the weights on the 1% of channels with large activations cause 83% of the output error. The off-diagonal entries matter too: errors on correlated inputs can cancel.</p>
+    </div>
+  </section>
+
+  <section id="tour-grid" class="slide">
+    <h2>Two weights</h2>
+    <p class="say">Here are two weights whose inputs are correlated. The ellipses join points with equal output error. The grid dots are what 4-bit weights could be. Raise the correlation and watch the nearest grid point stop being the best one.</p>
+    <figure class="plate" data-scene="obs-grid">
+      <div class="stage">
+        <canvas aria-label="A square grid of possible quantised weight pairs, tilted elliptical contours of output error centred on the trained weights, the nearest grid point in orange, and GPTQ's two-step path in green ending at a grid point closer in output error."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="og-r">correlation ρ <input id="og-r" type="range" data-k="rho" min="-0.95" max="0.95" step="0.05"><output data-out="rho"></output></label>
+            <button type="button" data-act="regen">New weights</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-obs" class="slide">
+    <h2>Round one, fix the rest</h2>
+    <p class="say">Optimal Brain Surgeon (1993) answers a cleaner question. Force weight $q$ to move by $c$. How should the other weights move to keep the output as close as possible?</p>
+    <p class="q" data-step>Guess the form of the answer.</p>
+    <p class="say" data-step>Along column $q$ of $H^{-1}$: $\boldsymbol\delta = c\,H^{-1}\mathbf e_q/[H^{-1}]_{qq}$, with error $c^2/[H^{-1}]_{qq}$. The others lean in the direction that the correlations make cheap. In the code, rounding one weight on a loud channel costs 8 times less once its neighbours compensate.</p>
+  </section>
+
+  <section id="tour-gptq" class="slide">
+    <h2>GPTQ: one column at a time</h2>
+    <p class="say">GPTQ applies this to every weight in turn. It rounds column 1 of $W$ (one weight per row, all rows at once, since they share $H$), pushes the error onto the columns not yet rounded, then rounds column 2, and so on. The updates all come from one Cholesky factorisation of $H^{-1}$.</p>
+    <p class="q" data-step>On the code's layer at 4 bits, rounding to nearest leaves 1.4% of the output's energy as error. What does GPTQ leave?</p>
+    <div class="result" data-step>
+      <div class="label">0.32%, or 0.24% in a smarter order</div>
+      <p>Four times less, with the same grid. Rounding the loudest channels first ("act-order") helps, because their errors then get spread over the most remaining weights. At 3 bits the gain is the same: 7.4% down to 1.3%.</p>
+    </div>
+  </section>
+
+  <section id="tour-awq" class="slide">
+    <h2>AWQ: protect the loud channels</h2>
+    <p class="say">AWQ takes a cheaper route. Multiply each input channel's weights by $s_j$ and divide its activations by $s_j$: the layer computes exactly the same thing, $W\mathbf x = (W\,\mathrm{diag}(\mathbf s))(\mathrm{diag}(\mathbf s)^{-1}\mathbf x)$.</p>
+    <p class="q" data-step>Why should that change the rounding error?</p>
+    <p class="say" data-step>Scaling up a salient weight makes it larger compared with its group's step, so its relative rounding error shrinks; the matching division of the activation shrinks that error's effect on the output. AWQ sets $s_j = (\text{mean}|x_j|)^\alpha$ and searches $\alpha$. In the code it brings the 4-bit error from 1.4% to 0.48%, with no second-order solve at all.</p>
+  </section>
+
+  <section id="tour-rotate" class="slide">
+    <h2>Rotate the outliers away</h2>
+    <p class="say">Any orthogonal $R$ leaves the layer unchanged: $WX = (WR)(R^\top X)$. A random Hadamard matrix with random signs mixes every coordinate into every other, so one huge entry becomes many moderate ones.</p>
+    <p class="q" data-step>The code gives the layer some outlier weight columns. Their largest weight is 29 times the typical size. After rotation?</p>
+    <p class="say" data-step>4.5 times, about $\sqrt{2\ln(2d/\delta)}$, which theory predicts for any vector. Rounding to nearest then loses 2.2% of the output instead of 15%. QuIP# rotates and adds lattice codebooks for 2-bit weights; QuaRot and SpinQuant rotate the activations and KV cache too, so they can be quantised as well.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What objective do these methods minimise?</summary><p>The layer's output error on calibration inputs, $\sum_{\text{rows}}\boldsymbol\delta^\top H\boldsymbol\delta$ with $H = XX^\top$, not the weight error $\lVert\boldsymbol\delta\rVert^2$.</p></details>
+    <details><summary>Why can GPTQ process all rows of $W$ together?</summary><p>Every row's objective has the same $H$, so the same column order and the same Cholesky factor serve all of them.</p></details>
+    <details><summary>Why does a rotation not change the model?</summary><p>$R$ is orthogonal, so $(WR)(R^\top\mathbf x) = W\mathbf x$; the rotation can be merged into neighbouring weights or applied with a fast Hadamard transform.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/activation-and-kv-quantisation/">activation and KV-cache quantisation</a>: making the matrix multiply itself run in low precision.</p>
+  </section>
+
+</article>

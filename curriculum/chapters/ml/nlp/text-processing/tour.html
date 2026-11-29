@@ -1,0 +1,88 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Natural language processing</div>
+  <h1>From bytes to tokens</h1>
+  <p class="lede">Before a model sees text, someone decides what its units are. This tour follows a sentence from bytes to code points to tokens, shows how regular expressions describe the pieces and why some of them take exponential time, and ends with the statistics of what comes out: Zipf's law for word frequencies, Heaps' law for vocabulary growth, and a proof that the first implies the second.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 1 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/programming/programming-fundamentals">programming fundamentals</Ref> · <b>Next:</b> <a href="/ml/nlp/n-gram-language-models/">n-gram language models</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>How many words?</h2>
+    <p class="say">Pick a sentence and compare four ways of cutting it up.</p>
+    <figure class="plate" data-scene="tokenisers">
+      <div class="stage">
+        <canvas aria-label="A sentence and its tokens under four tokenisers: splitting on spaces, a regular-expression tokeniser, Penn Treebank style clitic splitting, and single characters, each drawn as a row of boxes."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="ex" role="group" aria-label="Example sentence"><button type="button" data-v="0">prices</button><button type="button" data-v="1">clitics</button><button type="button" data-v="2">hyphens</button><button type="button" data-v="3">Chinese</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>There is no correct answer, only conventions, and each one throws something away. Splitting <i>can't</i> into <i>ca</i> and <i>n't</i> looks odd, but it gives a sentiment model one token that means "not" wherever it appears.</p>
+  </section>
+
+  <section id="tour-bytes" class="slide">
+    <h2>Three lengths of a string</h2>
+    <p class="say">Unicode gives every character a <b>code point</b> between 0 and $\mathtt{10FFFF}_{16}$. A file stores <b>bytes</b>, and UTF-8 spends 1 byte on ASCII, 2 on most accented Latin, Greek and Cyrillic letters, 3 on most other scripts, and 4 on emoji.</p>
+    <p class="q" data-step>How long is "👍🏽"?</p>
+    <p class="say" data-step>One <b>grapheme</b> (what a reader calls a character), two code points (the thumb and a skin-tone modifier), eight UTF-8 bytes, and four UTF-16 units, which is what JavaScript's <code>.length</code> reports. Byte-level tokenisers sidestep the question by never looking above the bytes.</p>
+  </section>
+
+  <section id="tour-normalise" class="slide">
+    <h2>Equal-looking strings</h2>
+    <p class="say">"é" is either U+00E9, or "e" followed by U+0301, a combining accent. The two strings look identical and compare unequal.</p>
+    <ul class="say" data-step>
+      <li><b>NFC</b> composes and <b>NFD</b> decomposes, so both spellings agree after either.</li>
+      <li data-step><b>NFKC</b> also folds presentation variants: "ﬁ" → "fi", "①" → "1", "x²" → "x2".</li>
+      <li data-step><b>Case folding</b> is not lower-casing: "Straße" folds to "strasse", so it matches "STRASSE".</li>
+    </ul>
+    <p class="say" data-step>Each step merges distinct strings, giving fewer types with more examples each. Whether that helps depends on what the merged distinctions meant.</p>
+  </section>
+
+  <section id="tour-regex" class="slide">
+    <h2>Patterns for the pieces</h2>
+    <p class="say">A regular expression is built from characters by concatenation, alternation $r\mid s$ and the star $r^*$; everything else (<code>+</code>, <code>?</code>, <code>[a-z]</code>, <code>\d</code>, <code>{2,4}</code>) is shorthand.</p>
+    <pre data-step><code>https?://\S+ | [\w.+-]+@\w+(?:\.\w+)+ | \$?\d+(?:[.,]\d+)*%? | (?:[A-Z]\.){2,} | \w+(?:'\w+)? | [^\w\s]</code></pre>
+    <p class="say" data-step>A tokeniser is an ordered list like this one, tried at each position. Order matters: with the single-symbol rule first, <code>$3.50</code> would come out as four tokens.</p>
+  </section>
+
+  <section id="tour-automata" class="slide">
+    <h2>Regexes are machines</h2>
+    <p class="say">Kleene's theorem: a set of strings has a regular expression exactly when a <b>finite automaton</b> recognises it. Thompson's construction builds one with at most $2m$ states from a pattern of length $m$, and tracking the set of live states matches a text of length $n$ in $O(mn)$ time.</p>
+    <p class="q" data-step>Then why can a regex freeze a server?</p>
+    <p class="say" data-step>Most libraries don't run the automaton. They backtrack through alternatives, which allows back-references but can take exponential time: <code>(a+)+$</code> on $a^{n}b$ tries all $2^{n-1}$ ways of grouping the $a$s before it fails. Automaton-based engines such as RE2 refuse back-references and guarantee linear time.</p>
+  </section>
+
+  <section id="tour-languages" class="slide">
+    <h2>Beyond English</h2>
+    <p class="say">Chinese, Japanese and Thai write without spaces, so segmentation is a search for the best split. Turkish and Finnish build words from many suffixes, so most word forms are rare.</p>
+    <p class="say" data-step><b>Byte-pair encoding</b> avoids words altogether: start from bytes, repeatedly merge the most frequent adjacent pair, and stop at a vocabulary of 30,000 to 200,000 symbols. Frequent words become single tokens, rare ones are spelled in pieces, and nothing is ever out of vocabulary.</p>
+  </section>
+
+  <section id="tour-zipf" class="slide">
+    <h2>Zipf and Heaps</h2>
+    <p class="say">Sort word types by frequency. The $r$-th has count about $C/r^{s}$ with $s\approx1$: <b>Zipf's law</b>, a straight line on log-log axes.</p>
+    <p class="say" data-step>About half the types in a corpus occur once, and the number of types in $n$ tokens keeps growing like $n^\beta$ with $\beta\approx0.4$–$0.7$: <b>Heaps' law</b>. No fixed word list covers new text, which is the case for subwords and for smoothing.</p>
+    <p class="say" data-step>Simon's "rich get richer" model reproduces the counts: coin a new word with probability $a$, otherwise repeat a random earlier token. Its slope is $-(1 - a)$.</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: Zipf implies Heaps</h2>
+    <div class="result"><div class="label">Theorem</div><p>For $n$ independent draws with $p_r = r^{-s}/\zeta(s)$, $s &gt; 1$, the expected number of distinct types is $\Gamma(1 - \frac1s)\,(n/\zeta(s))^{1/s}$ up to an error in $[-1, \frac1e]$.</p></div>
+    <p class="say" data-step><b>Proof.</b> $\mathbb E\,V(n) = \sum_r(1 - (1 - p_r)^n)$ by linearity. Replacing $(1 - p)^n$ by $e^{-np}$ costs at most $p/e$ per term, so $1/e$ in total. The sum of the decreasing function $1 - e^{-cr^{-s}}$ is within 1 of its integral, and the substitution $t = (x/c^{1/s})^{-s}$ with one integration by parts turns the integral into $c^{1/s}\Gamma(1 - \frac1s)$. $\blacksquare$</p>
+    <p class="say" data-step>So Heaps' exponent is $1/s$: the steeper the frequency law, the slower the vocabulary grows.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. How many bytes does UTF-8 use for "a", "é", "€" and "😀"?</summary><div><p>1, 2, 3 and 4.</p></div></details>
+    <details><summary>2. Which normalisation makes "ﬁ" equal to "fi"? Which makes the two spellings of "é" equal?</summary><div><p>NFKC (or NFKD) for the ligature. Either NFC or NFD for "é".</p></div></details>
+    <details><summary>3. Why does <code>(a+)+$</code> take exponential time in a backtracking engine?</summary><div><p>On $a^nb$ the match must fail, and the engine tries every way of splitting the $a$s into groups, $2^{n-1}$ compositions of $n$, before giving up.</p></div></details>
+    <details><summary>4. If word frequencies follow Zipf's law with $s = 2$, how fast does the vocabulary grow?</summary><div><p>Like $\sqrt n$: Heaps' exponent is $1/s$.</p></div></details>
+    <p class="say">Next: <a href="/ml/nlp/n-gram-language-models/">n-gram language models</a>, which count these tokens and have to cope with the ones Zipf's law makes rare.</p>
+  </section>
+
+</article>

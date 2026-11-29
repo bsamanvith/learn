@@ -1,0 +1,182 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Distributed systems</div>
+  <h1>Cloud and cluster computing</h1>
+  <p class="lede">Modern services and machine-learning workloads run on clusters of thousands of commodity machines, managed so that programmers see something close to one large computer. This chapter covers the main parts of that computer: the cluster scheduler that places work, the object store that holds data, elastic capacity rented from a cloud and the autoscalers that use it, and the techniques that keep computations going when, at this scale, some machine is always failing or slow. The rigour section derives the tail-latency formula, Young's checkpoint interval and the durability of erasure codes.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/distributed/distributed-systems-basics">distributed systems basics</Ref>, <Ref to="computing/os/virtualisation-and-containers">virtualisation and containers</Ref></span><span><b>Used in:</b> <Ref to="computing/systems/parallelism">parallel training</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="cluster-schedulers">
+    <h2>Cluster schedulers</h2>
+    <p>A warehouse-scale cluster has thousands to tens of thousands of machines, shared by many teams and workloads. Rather than assigning machines to programs by hand, a <b>cluster manager</b> accepts <b>jobs</b>, each a set of <b>tasks</b> (usually <Ref to="computing/os/virtualisation-and-containers#containers">containers</Ref>) with resource requests, and decides where they run. Google's Borg (Verma et al., 2015) runs cells of about ten thousand machines with a mix of latency-sensitive services and batch jobs; Kubernetes, its open-source descendant, runs on everything from a laptop to thousands of nodes; Slurm schedules most supercomputers and many GPU training clusters.</p>
+    <p><b>Placement.</b> Each task requests CPU, memory, GPUs and perhaps constraints (a machine with a particular accelerator, or tasks of the same job in different racks). Packing tasks onto as few machines as possible is the <b>bin-packing</b> problem, which is NP-hard, so schedulers use heuristics: filter feasible machines, then score them (fewest resources left over, spread across failure domains, data locality, images already cached). In one dimension, <b>first fit</b> puts each item in the first bin with room, and <b>first-fit decreasing</b> (FFD) sorts items by size first. FFD never uses more than $\tfrac{11}{9}\mathrm{OPT} + \tfrac{6}{9}$ bins (Dósa, 2007). In the code, 200 jobs with random CPU needs totalling 61.7 machines take 64 machines with first fit and 63 with FFD; the lower bound $\lceil 61.7 \rceil = 62$ shows FFD is within one machine of optimal. Real packing is multidimensional (a CPU-heavy task and a memory-heavy task pack well together), which is part of why clusters often run at only 30 to 60% utilisation.</p>
+    <p><b>Sharing.</b> Clusters assign <b>priorities</b> and <b>quotas</b>: production services get guaranteed capacity, and batch jobs use what is left, and are <b>preempted</b> (killed and rescheduled) when higher-priority work needs the room. Schedulers also <b>overcommit</b>, since tasks rarely use their full request, reclaiming the slack for low-priority work.</p>
+    <p><b>Services and batch.</b> Kubernetes is built around <b>declarative</b> control: the user states a desired state ("five replicas of this container behind this load balancer"), stored in <a href="/computing/distributed/consensus/">etcd</a>, and controllers loop forever, comparing actual with desired state and acting to close the gap: starting replacements for crashed pods, rolling out a new version a few replicas at a time. Batch schedulers such as Slurm instead keep a <b>queue</b> of finite jobs, and a job that needs 512 GPUs at once (<b>gang scheduling</b>, essential for distributed training, whose workers proceed in lock step) waits until they are all free; <b>backfilling</b> runs small jobs in the gaps without delaying the reserved start of the big one.</p>
+    <p><b>Batch frameworks.</b> On top of the scheduler, frameworks split one computation over many tasks. <b>MapReduce</b> (Dean and Ghemawat, 2004) runs a map function on chunks of input in parallel, shuffles the intermediate (key, value) pairs by key, and runs a reduce function per key. Its fault tolerance is simple: tasks are deterministic and their inputs are durable, so a failed task is just run again elsewhere, and near the end of a job, <b>backup tasks</b> duplicate the stragglers. Spark keeps intermediate data in memory and recomputes lost partitions from their lineage. <Ref to="computing/systems/parallelism#data-parallel">Distributed training</Ref> is the most demanding cluster workload today: thousands of accelerators in lock step, where one slow or failed machine stalls them all.</p>
+  </section>
+
+  <section id="object-storage">
+    <h2>Object storage</h2>
+    <p>A file system offers a tree of directories, files that can be edited in place, renames and locks, all of which need coordination that is hard to scale across thousands of machines. An <b>object store</b> (Amazon S3, launched in 2006; Google Cloud Storage; Azure Blob Storage; Ceph's RADOS) offers much less: buckets containing <b>objects</b>, each an immutable blob of bytes up to terabytes, with metadata, named by a key in a flat namespace, read and written whole (or in byte ranges) by HTTP requests. "Directories" are just key prefixes. Large uploads go in parts that are assembled at the end.</p>
+    <p>Removing in-place updates is what lets object stores scale. Keys are partitioned across many metadata servers by key range or hash; data is split into chunks stored on many storage servers; and with no partial overwrites there are no partial-write conflicts. S3 offered only eventual consistency for overwrites until December 2020, when it became strongly consistent for reads after writes. Object stores are the standard home of data lakes, backups, model checkpoints and training data, while databases and file systems run on block storage beside them.</p>
+    <p><b>Durability</b> comes from redundancy across independent failure domains (disks, machines, racks, data centres). The simplest scheme is $r$ full replicas, which survives $r - 1$ losses at $r$ times the storage. An <b>erasure code</b> splits an object into $k$ data fragments and computes $m$ parity fragments such that any $k$ of the $k + m$ reconstruct the object; it survives $m$ losses at $(k + m)/k$ times the storage. Reed–Solomon codes achieve this for any $k$ and $m$ (rigour section). With each fragment's disk failing with probability $p = 0.01$ before repair, the code computes a loss probability of $1.0 \times 10^{-6}$ for three replicas (3x storage) and $1.2 \times 10^{-6}$ for a $(6, 3)$ code (1.5x storage). The cost of erasure coding is in repair and reads: rebuilding one lost fragment reads $k$ others, and reading part of an object may touch several servers. Systems therefore often keep hot data replicated and erasure-code cold data. Earlier cluster file systems (GFS, HDFS) stored large chunks with three replicas and a single metadata master, a design object stores grew out of.</p>
+  </section>
+
+  <section id="elasticity-and-autoscaling">
+    <h2>Elasticity and autoscaling</h2>
+    <p>Cloud providers rent virtual machines, containers and functions by the second or minute, so capacity becomes a variable cost that can follow demand. Three purchasing models shape designs: <b>on-demand</b> capacity at list price; <b>reserved</b> or committed capacity, cheaper in exchange for a one- or three-year commitment, for the baseline load; and <b>spot</b> or preemptible capacity, the provider's spare machines sold at a deep discount but reclaimable with a minute or two of warning, which suits batch work that checkpoints. <b>Serverless</b> functions take this furthest: the platform runs a function per request and bills per invocation, at the cost of start-up latency (<b>cold starts</b>) and limits on run time and state.</p>
+    <p>An <b>autoscaler</b> adjusts the number of replicas. Kubernetes' horizontal pod autoscaler uses <b>target tracking</b>: with current utilisation $u$ against a target $u^*$, it sets the replica count to $\lceil c \cdot u / u^* \rceil$. Others scale on queue length or latency, or predict daily load and scale ahead of it, since starting servers takes minutes. Scaling down too eagerly and up too slowly causes oscillation; controllers add stabilisation windows.</p>
+    <p>How many servers does a load need? Model requests as Poisson arrivals at rate $\lambda$, served by $c$ servers that each take an exponential time of mean $1/\mu$ (the <b>M/M/c</b> queue), with offered load $a = \lambda/\mu$ servers' worth of work. An arriving request waits with probability given by the <b>Erlang C formula</b></p>
+    <div class="eq">$$C(c, a) = \frac{\frac{a^c}{c!}\frac{c}{c - a}}{\sum_{k=0}^{c-1} \frac{a^k}{k!} + \frac{a^c}{c!}\frac{c}{c - a}}, \qquad \mathbb{E}[\text{wait}] = \frac{C(c, a)}{c\mu - \lambda}.$$</div>
+    <p>For requests taking 50 ms, keeping the mean wait under 10 ms needs 7 servers at 100 requests a second (utilisation 71%), 23 at 400 (87%) and 84 at 1,600 (95%), as the code computes. This is <b>statistical multiplexing</b>: in a bigger pool, the chance that every server is busy at once falls, so spare capacity can shrink relative to load (roughly as $\sqrt a$, the square-root staffing rule). It is the economic argument for shared clusters and for clouds: pooling many customers' fluctuating loads needs less total headroom than each provisioning for its own peak.</p>
+  </section>
+
+  <section id="fault-tolerance-at-scale">
+    <h2>Fault tolerance at scale</h2>
+    <p>If a server fails once every three years, a cluster of 10,000 sees about nine failures a day. Disks, memory, power supplies, switches and software all fail; and short of failing, machines are often <b>slow</b>: garbage-collection pauses, background compaction, a noisy neighbour on the same host, a thermally throttled CPU. At scale both are routine, so systems are designed around them.</p>
+    <p><b>The tail at scale</b> (Dean and Barroso, 2013). An interactive request often fans out to many servers (index shards, microservices) and must wait for all of them. If each is slow independently with probability $p$, the request is slow with probability $1 - (1 - p)^n$. With $p = 1\%$: 1% for one server, 9.6% for 10, 63.4% for 100 and essentially 100% for 1,000. Rare slowness on each server becomes common slowness for users, so services track 99th and 99.9th percentile latency, not the mean. Remedies:</p>
+    <ul>
+      <li><b>hedged requests</b>: if a reply hasn't come by about the 95th-percentile time, send a duplicate to another replica and use the first reply. In the code (each server 10 ms on average, or 1 s with probability 1%, fan-out 100), the median latency falls from 1,000 ms to 43 ms and the 99th percentile from 1,000 ms to 102 ms, for about 6% more requests;</li>
+      <li><b>tied requests</b>: send to two replicas at once, and let the first to start cancel the other;</li>
+      <li>smaller, more numerous work units, so a slow machine's share can be moved, and excluding persistently slow machines.</li>
+    </ul>
+    <p><b>Checkpoint and restart.</b> Long computations, such as training a large model for weeks on thousands of GPUs, can't avoid failures: a job on $N$ machines fails $N$ times as often as one machine. They periodically save a <b>checkpoint</b> (model weights, optimiser state, data position) to durable storage, and after a failure restart from the latest one, losing the work since. Checkpointing every $\tau$ with cost $d$ and a mean time between failures $M$ wastes about $d/\tau + \tau/(2M)$ of the time, minimised at Young's interval $\tau^* = \sqrt{2dM}$. The code simulates 30 days of work with $d = 5$ min and $M = 24$ h: checkpointing every 20, 60, 120 (Young), 300 and 900 minutes takes 1.263, 1.109, 1.088, 1.132 and 1.400 times the failure-free time. Large training runs cut $d$ with asynchronous checkpoints written from memory in the background, and cut lost time with spare machines on standby.</p>
+    <p><b>Retries and overload.</b> Retrying failed requests is necessary, but synchronised retries can turn a brief overload into a lasting one (a <b>retry storm</b>). Clients use <b>exponential backoff with jitter</b>, retry budgets, and <b>circuit breakers</b> that stop calling a failing dependency for a while; servers shed load they can't serve rather than queueing it. Operations practice adds <b>redundancy across failure domains</b> (zones and regions), <b>gradual rollouts</b> (most outages follow a change), and <b>chaos engineering</b>, deliberately injecting failures in production to check the system tolerates them.</p>
+  </section>
+
+  <section id="scale-math">
+    <h2>Rigour: tails, checkpoints and durability</h2>
+    <p class="muted"><b>Depth D3.</b> Three calculations behind the design rules of this chapter.</p>
+    <p><b>Proposition 1 (fan-out).</b> If a request waits for $n$ sub-requests whose latencies $X_1, \dots, X_n$ are independent with distribution function $F$, its latency $\max_i X_i$ has distribution function $F(t)^n$. In particular, if each is slow (beyond some threshold) with probability $p$, the request is slow with probability $1 - (1 - p)^n \ge 1 - e^{-np}$.</p>
+    <p><i>Proof.</i> $\Pr[\max_i X_i \le t]$ equals $\Pr[X_1 \le t, \dots, X_n \le t]$, which is $F(t)^n$ by independence. For the threshold $t_0$ with $F(t_0) = 1 - p$, the slow probability is $1 - (1 - p)^n$, and $1 - p \le e^{-p}$ gives the bound. $\square$</p>
+    <p>So to keep requests slow less than 1% of the time at fan-out 100, each server must be slow less than about 0.01% of the time: the 99.99th percentile of each server becomes the 99th percentile of the service. A hedged sub-request is slow only if both copies are, probability about $p^2$ when they're independent, which is why hedging works.</p>
+    <p><b>Proposition 2 (Young's interval).</b> Let work proceed in segments of length $\tau$, each followed by a checkpoint of cost $d$, and let failures arrive as a Poisson process of rate $1/M$, each losing the work since the last checkpoint. If $d \ll \tau \ll M$, the fraction of time wasted is approximately</p>
+    <div class="eq">$$w(\tau) = \frac{d}{\tau} + \frac{\tau}{2M}, \qquad \text{minimised at } \tau^* = \sqrt{2dM}, \qquad w(\tau^*) = \sqrt{\frac{2d}{M}}.$$</div>
+    <p><i>Derivation.</i> Of each $\tau + d \approx \tau$ of time, $d$ is spent checkpointing, a fraction $d/\tau$. Failures occur at rate $1/M$ per unit time; with Poisson arrivals, a failure falls uniformly within its segment, so it loses on average $\tau/2$ of work (to first order, ignoring the checkpoint and restart time and the chance of two failures in one segment). The lost-work fraction is therefore $\tfrac{1}{M} \cdot \tfrac{\tau}{2}$. Setting $w'(\tau) = -d/\tau^2 + 1/(2M) = 0$ gives $\tau^* = \sqrt{2dM}$, and both terms equal $\sqrt{d/(2M)}$ there. $\square$</p>
+    <p>For $d = 5$ min and $M = 1{,}440$ min, $\tau^* = \sqrt{14{,}400} = 120$ min and $w = 8.3\%$; the simulation's 8.8% includes restart time and second-order effects, which Daly's refinement (2006) accounts for. Because $w(\tau^*) = \sqrt{2d/M}$, halving the checkpoint cost saves only a factor $\sqrt 2$ in waste, while a job on 1,000 times as many machines (so $M$ shrinks 1,000-fold) wastes $\sqrt{1000} \approx 32$ times more, unless checkpoints get faster.</p>
+    <p><b>Proposition 3 (erasure codes).</b> Over a finite field with more than $k + m$ elements, there is a code mapping $k$ data symbols to $k + m$ symbols from which any $k$ recover the data. If each of the $k + m$ fragments is lost independently with probability $p$ before repair, the data is lost with probability</p>
+    <div class="eq">$$P_{\text{loss}} = \sum_{j = m + 1}^{k + m} \binom{k + m}{j} p^j (1 - p)^{k + m - j} \approx \binom{k + m}{m + 1} p^{m + 1}.$$</div>
+    <p><i>Proof.</i> Treat the data $(a_0, \dots, a_{k-1})$ as the coefficients of a polynomial $P(x) = \sum_i a_i x^i$ of degree below $k$, and store $P(x_1), \dots, P(x_{k+m})$ at distinct points $x_j$ (this is Reed–Solomon). Any $k$ values determine $P$, since two polynomials of degree below $k$ that agree at $k$ points differ by a polynomial of degree below $k$ with $k$ roots, which must be zero; Lagrange interpolation recovers it. So the data survives unless more than $m$ fragments are lost, and the number lost is binomial. For small $p$ the first term dominates. $\square$</p>
+    <p>Replication with $r$ copies is the case $k = 1$, $m = r - 1$, with $P_{\text{loss}} = p^r$. At $p = 0.01$: three replicas give $10^{-6}$ at 3x storage; $(6, 3)$ gives $\binom{9}{4} p^4 \approx 1.2 \times 10^{-6}$ at 1.5x; and $(10, 4)$ gives about $\binom{14}{5} p^5 \approx 1.8 \times 10^{-7}$ at 1.4x, more durable and cheaper than replication. Real durability also depends on correlated failures (a whole rack or zone), which is why fragments are placed in different failure domains.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>The fan-out formula and a simulation of hedged requests; a simulated month-long job checkpointing at five intervals, including Young's; first fit against first-fit decreasing on 200 jobs; Erlang C to size an autoscaled pool; and the loss probabilities of replication and a Reed–Solomon code. Standard library only.</p>
+<pre><code>import random, math
+
+rng = random.Random(5)
+# 1. The tail at scale: a request fans out to n servers and waits for all. Each is slow (1 s) with probability 1%.
+for n in [1, 10, 100, 1000]:
+    print(f"fan-out {n:&gt;4}: P(request waits for a slow server) = {100 * (1 - 0.99 ** n):.3f}%")
+# Hedged requests: if a reply hasn't come by the 95th percentile, send a second copy elsewhere and take the first.
+lat = lambda: 1000.0 if rng.random() &lt; 0.01 else rng.expovariate(1 / 10)          # ms
+plain = sorted(max(lat() for _ in range(100)) for _ in range(4000))
+def hedged():
+    a = lat()
+    return a if a &lt;= 30 else min(a, 30 + lat())                                     # 30 ms ~ the 95th percentile
+hedge = sorted(max(hedged() for _ in range(100)) for _ in range(4000))
+pct = lambda xs, q: xs[int(q * len(xs))]
+print(f"fan-out 100, median / p99 latency: plain {pct(plain, .5):.0f} / {pct(plain, .99):.0f} ms, hedged {pct(hedge, .5):.0f} / {pct(hedge, .99):.0f} ms")
+
+# 2. Checkpointing a long job: checkpoint cost d = 5 min, mean time between failures M = 24 h.
+#    Young's approximation for the best interval: tau = sqrt(2 d M).
+d, M, work = 5.0, 24 * 60.0, 30 * 24 * 60.0                                         # minutes; 30 days of work
+def run_time(tau, seed):
+    r = random.Random(seed); t = done = 0.0; next_fail = r.expovariate(1 / M)
+    while done &lt; work:
+        seg = min(tau, work - done)
+        if t + seg + d &lt;= next_fail: t += seg + d; done += seg                     # segment and checkpoint survive
+        else: t = next_fail + 2.0; next_fail = t + r.expovariate(1 / M)          # lose the segment, 2 min to restart
+    return t
+young = math.sqrt(2 * d * M)
+for tau in [20, 60, young, 300, 900]:
+    mean = sum(run_time(tau, s) for s in range(40)) / 40
+    print(f"checkpoint every {tau:&gt;5.0f} min: finishes in {mean / work:.3f} x the failure-free work time")
+
+# 3. Packing containers onto machines (bin packing): first-fit decreasing against the lower bound.
+jobs = [round(rng.uniform(0.05, 0.6), 2) for _ in range(200)]                       # CPU fractions of a machine
+def first_fit(items):
+    bins = []
+    for x in items:
+        for i, b in enumerate(bins):
+            if b + x &lt;= 1: bins[i] += x; break
+        else: bins.append(x)
+    return len(bins)
+print(f"200 jobs, total {sum(jobs):.1f} machines of CPU: first fit {first_fit(jobs)}, first-fit decreasing "
+      f"{first_fit(sorted(jobs, reverse=True))}, lower bound {math.ceil(sum(jobs))}")
+
+# 4. Autoscaling: how many servers keep the mean queueing wait under 10 ms? M/M/c with the Erlang C formula.
+def erlang_c(c, a):                     # probability an arriving request waits; a = offered load in servers
+    s = sum(a ** k / math.factorial(k) for k in range(c)); t = a ** c / math.factorial(c) * c / (c - a)
+    return t / (s + t)
+mu = 1 / 0.050                          # each server handles a request in 50 ms on average
+for lam in [100, 400, 1600]:
+    a = lam / mu; c = math.floor(a) + 1
+    while erlang_c(c, a) / (c * mu - lam) &gt; 0.010: c += 1
+    print(f"{lam:&gt;5} requests/s (load {a:.0f} servers): {c} servers keep the mean wait under 10 ms, utilisation {a / c:.0%}")
+
+# 5. Durability: 3 full copies against a (6, 3) erasure code, each disk failing independently with probability p
+#    before it is repaired. Data is lost if more pieces fail than the scheme tolerates.
+p = 0.01
+rep3 = p ** 3
+rs = sum(math.comb(9, k) * p ** k * (1 - p) ** (9 - k) for k in range(4, 10))
+print(f"loss probability per repair window: 3 replicas {rep3:.1e} at 3.0x storage; RS(6,3) {rs:.1e} at 1.5x storage")
+
+# fan-out    1: P(request waits for a slow server) = 1.000%
+# fan-out   10: P(request waits for a slow server) = 9.562%
+# fan-out  100: P(request waits for a slow server) = 63.397%
+# fan-out 1000: P(request waits for a slow server) = 99.996%
+# fan-out 100, median / p99 latency: plain 1000 / 1000 ms, hedged 43 / 102 ms
+# checkpoint every    20 min: finishes in 1.263 x the failure-free work time
+# checkpoint every    60 min: finishes in 1.109 x the failure-free work time
+# checkpoint every   120 min: finishes in 1.088 x the failure-free work time
+# checkpoint every   300 min: finishes in 1.132 x the failure-free work time
+# checkpoint every   900 min: finishes in 1.400 x the failure-free work time
+# 200 jobs, total 61.7 machines of CPU: first fit 64, first-fit decreasing 63, lower bound 62
+#   100 requests/s (load 5 servers): 7 servers keep the mean wait under 10 ms, utilisation 71%
+#   400 requests/s (load 20 servers): 23 servers keep the mean wait under 10 ms, utilisation 87%
+#  1600 requests/s (load 80 servers): 84 servers keep the mean wait under 10 ms, utilisation 95%
+# loss probability per repair window: 3 replicas 1.0e-06 at 3.0x storage; RS(6,3) 1.2e-06 at 1.5x storage</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Each server is slow 0.1% of the time. What fraction of requests that fan out to 100 servers are slow? What per-server slowness keeps a fan-out-1,000 request slow less than 1% of the time?</li>
+      <li><span class="tag warm-up">warm-up</span> How much raw storage does 1 PB of data need with three replicas, with a $(6, 3)$ code, and with a $(10, 4)$ code? How many losses does each survive?</li>
+      <li><span class="tag core">core</span> A training job runs on 1,000 GPU servers, each failing on average once every five years. A checkpoint takes 2 minutes. Find the cluster's mean time between failures, Young's interval and the wasted fraction. What if checkpoints took 20 minutes?</li>
+      <li><span class="tag core">core</span> Each sub-request is slow with probability 1%, and a hedge is sent for any sub-request slower than the 95th percentile. Assuming hedges are slow independently, estimate the probability that a fan-out-100 request is slow with hedging, and the extra load.</li>
+      <li><span class="tag core">core</span> Pack jobs needing 0.2, 0.3, 0.4, 0.4, 0.5, 0.6 and 0.6 of a machine with first fit in this order, and with first-fit decreasing. Which is optimal, and how do you know?</li>
+      <li><span class="tag core">core</span> For one server as an M/M/1 queue with service rate $\mu = 20$ per second, the mean wait is $\rho/(\mu - \lambda)$ where $\rho = \lambda/\mu$. At what utilisation does the mean wait reach 10 ms? If 100 requests a second are split evenly across separate single-server queues, how many servers are needed, compared with the 7 of a shared pool?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that any $k$ fragments of a Reed–Solomon code determine the data, and that no code with $k + m$ fragments of the same size as the data fragments can survive $m + 1$ losses. Compute $P_{\text{loss}}$ exactly for $(6, 3)$ and $(10, 4)$ at $p = 0.01$.</li>
+      <li><span class="tag hard">hard</span> Sub-request latencies are independent and exponential with mean 10 ms. Find the median and the mean latency of a request that waits for 100 of them. (For the mean, show $\mathbb{E}[\max] = 10\, H_n$ ms, where $H_n$ is the $n$-th harmonic number.)</li>
+      <li><span class="tag code">code</span> Simulate a day of load following a sine curve between 100 and 1,600 requests a second, with an autoscaler that every minute sets the server count from the last minute's load using the code's Erlang C sizing, and servers that take 3 minutes to start. Measure server-hours and the minutes in which the mean wait exceeded 10 ms; then add predictive scaling 5 minutes ahead.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $1 - 0.999^{100} = 9.5\%$. Need $1 - (1 - p)^{1000} &lt; 0.01$: $(1 - p)^{1000} > 0.99$, $p &lt; 1 - 0.99^{1/1000} \approx 1.005 \times 10^{-5}$, about one request in 100,000.</p>
+        <p><b>2.</b> Three replicas: 3 PB, surviving 2 losses. $(6, 3)$: 1.5 PB, surviving 3. $(10, 4)$: 1.4 PB, surviving 4.</p>
+        <p><b>3.</b> Five years is about 43,800 hours, so the cluster fails every $43{,}800 / 1{,}000 = 43.8$ hours, $M = 2{,}628$ min. $\tau^* = \sqrt{2 \cdot 2 \cdot 2{,}628} = 102.5$ min, wasting $\sqrt{2 \cdot 2 / 2{,}628} = 3.9\%$. With $d = 20$: $\tau^* = \sqrt{105{,}120} = 324$ min, waste $\sqrt{40/2{,}628} = 12.3\%$, $\sqrt{10}$ times more.</p>
+        <p><b>4.</b> A hedged sub-request is slow only if both copies are: about $p^2 = 10^{-4}$. The request is then slow with probability $1 - (1 - 10^{-4})^{100} \approx 1.0\%$, down from 63%. Hedges are sent for the 5% of sub-requests beyond the 95th percentile, so about 5% extra load (the code's distribution gives about 6%, since its 30 ms cut-off is a little below its 95th percentile).</p>
+        <p><b>5.</b> First fit in order: $\{0.2, 0.3, 0.4\}$, $\{0.4, 0.5\}$, $\{0.6\}$, $\{0.6\}$: 4 machines. FFD (0.6, 0.6, 0.5, 0.4, 0.4, 0.3, 0.2): $\{0.6, 0.4\}$, $\{0.6, 0.4\}$, $\{0.5, 0.3, 0.2\}$: 3 machines. The sizes total 3.0, so at least 3 machines are needed: FFD is optimal.</p>
+        <p><b>6.</b> $\rho/(20(1 - \rho)) = 0.01$ gives $\rho/(1 - \rho) = 0.2$, $\rho = 1/6 \approx 17\%$. Each separate server can take at most $20/6 = 3.33$ requests a second, so 100 requests need 30 servers, against 7 in a shared pool at 71% utilisation.</p>
+        <p><b>7.</b> Any $k$ evaluations of a polynomial of degree below $k$ at distinct points determine it (the difference of two candidates has $k$ roots but degree below $k$, so is zero), hence the data. For the converse, suppose $m + 1$ fragments are lost, leaving $k - 1$ fragments of the size of a data fragment. The data takes $q^k$ possible values (each data fragment a symbol from an alphabet of size $q$), but the remaining fragments take at most $q^{k-1}$, so two different data values give the same surviving fragments (pigeonhole), and the data can't be recovered. Exactly: $(6, 3)$: $\sum_{j=4}^{9} \binom{9}{j} 0.01^j 0.99^{9-j} = 1.21 \times 10^{-6}$; $(10, 4)$: $\sum_{j=5}^{14} \binom{14}{j} 0.01^j 0.99^{14-j} = 1.86 \times 10^{-7}$.</p>
+        <p><b>8.</b> The maximum $T$ has $\Pr[T \le t] = (1 - e^{-t/10})^{100}$. Median: $(1 - e^{-t/10})^{100} = 1/2$, so $e^{-t/10} = 1 - 2^{-1/100} = 0.006908$ and $t = 10 \ln(1/0.006908) = 49.8$ ms. Mean: by the memoryless property, the time until the first of $n$ finishes is exponential with mean $10/n$, then the first of the remaining $n - 1$ with mean $10/(n - 1)$, and so on, so $\mathbb{E}[T] = 10\,(1/n + \dots + 1) = 10\, H_n$; $H_{100} = 5.187$, giving 51.9 ms, five times one sub-request's mean.</p>
+        <p><b>9.</b> Open-ended. Expect the reactive scaler to violate the target on the rising part of each day, by about the 3-minute start-up delay times the rate of increase, and predictive scaling to remove most violations for a few percent more server-hours.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Verma et al., "Large-scale cluster management at Google with Borg"</b> (2015), and <b>Burns et al., "Borg, Omega, and Kubernetes"</b> (2016).</li>
+      <li><b>Dean and Barroso, "The tail at scale"</b> (2013).</li>
+      <li><b>Dean and Ghemawat, "MapReduce: simplified data processing on large clusters"</b> (2004; journal version 2008).</li>
+      <li><b>Young, "A first order approximation to the optimum checkpoint interval"</b> (1974).</li>
+      <li><b>Barroso, Hölzle and Ranganathan, <i>The Datacenter as a Computer</i></b> (3rd edition, 2018), free online.</li>
+    </ul>
+  </section>
+</article>

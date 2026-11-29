@@ -1,0 +1,68 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>All or nothing, one at a time</h1>
+  <p class="lede">A bank database runs thousands of transfers a second, on machines that can crash at any moment. Each transfer must happen completely or not at all, and two transfers touching the same account must not trip over each other. Transactions give programmers that illusion: your code runs alone, and either finishes or never happened. This tour shows how interleaving goes wrong, then the three tools that prevent it: locks, snapshots and a log.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/concurrency-and-synchronisation#race-conditions">race conditions and locks</Ref>, <Ref to="computing/databases/relational-model-and-sql">SQL</Ref> · <b>Next:</b> <a href="/computing/databases/nosql-and-data-models/">other data models</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-why" class="slide">
+    <h2>A transfer is two writes</h2>
+    <p class="say">Moving 100 from account A to account B is two updates:</p>
+    <pre><code>BEGIN;
+UPDATE account SET balance = balance - 100 WHERE id = 'A';
+UPDATE account SET balance = balance + 100 WHERE id = 'B';
+COMMIT;</code></pre>
+    <p class="q" data-step>The server crashes between the two updates. What should the database contain when it restarts?</p>
+    <p class="say" data-step>Neither change: the transaction never committed, so it must vanish. That is <b>atomicity</b>. Once <code>COMMIT</code> returns, both changes must survive any crash, <b>durability</b>. And while it runs, no one else should see A debited but B not yet credited, <b>isolation</b>.</p>
+  </section>
+
+  <section id="tour-interleave" class="slide">
+    <h2>Interleaving loses money</h2>
+    <p class="say">Two deposits to the same account, x = 100. Each reads x, then writes back x plus its amount. Run them in any order you like, one step at a time.</p>
+    <figure class="plate" data-scene="db-schedule">
+      <div class="stage">
+        <canvas aria-label="Two columns of steps, one per transaction, filling in as each step runs, with the current value of x and a precedence graph with nodes T1 and T2 and arrows for conflicting operations."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="t1">Step T1</button>
+            <button type="button" data-act="t2">Step T2</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Of the six possible orders, only the two serial ones give 250. In the other four, both transactions read 100 before either writes, and one deposit disappears: a <b>lost update</b>. A schedule is safe, <b>serialisable</b>, when its precedence graph has no cycle.</p>
+  </section>
+
+  <section id="tour-locks" class="slide">
+    <h2>Locks, in two phases</h2>
+    <p class="say">The classic fix: a transaction must lock an item before using it, shared for reading, exclusive for writing, and must take all its locks before releasing any. This is <b>two-phase locking</b> (2PL), and every schedule it allows is serialisable.</p>
+    <p class="q" data-step>T1 locks x, then T2 locks y. Now T1 asks for y and T2 for x. What happens?</p>
+    <p class="say" data-step>Each waits for the other forever: a <b>deadlock</b>. Databases find cycles in the "who waits for whom" graph and abort one transaction, which the application retries. Locks are correct, but readers and writers block each other.</p>
+  </section>
+
+  <section id="tour-snapshots" class="slide">
+    <h2>Snapshots, and their one hole</h2>
+    <p class="say">Most databases instead keep old versions of rows (<b>MVCC</b>). Each transaction reads from a <b>snapshot</b> of the database as it was when it started, so readers never wait. If two concurrent transactions write the same row, the second to commit is aborted. That is <b>snapshot isolation</b>.</p>
+    <p class="q" data-step>Alice and Bob are both on call. Each, at the same time, checks that someone else is on call and takes themself off. What happens?</p>
+    <p class="say" data-step>Each saw the other on call in its snapshot, and they wrote different rows, so nothing conflicts: both commit, and nobody is on call. This is <b>write skew</b>, the anomaly snapshot isolation allows. Truly serialisable databases detect the pattern and abort one of them.</p>
+  </section>
+
+  <section id="tour-log" class="slide">
+    <h2>Write the log first</h2>
+    <p class="say">For atomicity and durability, every change is first appended to a <b>log</b> on disk: "T1 set a from 10 to 20". A commit is durable once its log record is on disk; the changed pages can be written back later, whenever convenient.</p>
+    <p class="say" data-step>After a crash, recovery replays the log to repeat history, then undoes the writes of transactions with no commit record. In the code, T1 committed a = 20, and T2, which never committed, had already got its a = 30 onto disk. Recovery ends with exactly the committed state: a = 20, and b back at 5.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does serialisable mean?</summary><p>Every concurrent execution has the same effect as running the transactions one after another in some order.</p></details>
+    <details><summary>Why does snapshot isolation prevent lost updates but not write skew?</summary><p>A lost update has both transactions write the same row, which first-committer-wins rejects. In write skew they read overlapping data but write different rows, so no write conflict is detected.</p></details>
+    <details><summary>Why must a log record reach disk before the page it describes?</summary><p>If the page reached disk first and the system crashed, recovery would find a change with no record of its old value, and couldn't undo it if the transaction never committed.</p></details>
+    <p class="say">Next: <a href="/computing/databases/nosql-and-data-models/">key–value, document and graph stores</a>, which trade some of these guarantees for scale.</p>
+  </section>
+
+</article>

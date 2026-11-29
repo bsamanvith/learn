@@ -1,0 +1,148 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Speculative decoding and multi-token prediction</h1>
+  <p class="lede">Bandwidth-bound decoding leaves most of a GPU's arithmetic idle. Speculative decoding spends it on checking several guessed tokens per pass. This chapter proves that the acceptance rule samples exactly from the target model, token by token and therefore sequence by sequence. It derives the expected tokens per pass and the optimal draft length, and uses the inference cost model to show when speculation stops paying. Then it covers the drafters that make speculation practical: token trees, Medusa heads, EAGLE, and multi-token prediction trained into the model itself. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref></span><span><b>Overview:</b> <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> states the acceptance rule; this chapter proves it and its speed-up.</span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In late 2022 two groups, Leviathan, Kalman and Matias at Google and Chen and colleagues at DeepMind, independently published the same algorithm. It made a large language model generate text two to three times faster, with no retraining, and with a guarantee that the output distribution did not change at all. Not approximately: exactly.</p>
+    <p>That sounds impossible. Generation is sequential, since token $t+1$ is sampled from a distribution that depends on token $t$. How can you produce several tokens per step of the big model, and still sample each one from the big model's distribution? The answer combines a fact about hardware (checking $k$ tokens costs about as much as producing one) with a piece of probability (rejection sampling, adapted so that no sample is ever wasted).</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: an intern and an editor</h2>
+    <p>An editor writes slowly, one word at a time, and every word costs a trip to the archive. An intern writes fast but less well. Let the intern draft the next few words; the editor then reads the whole draft in one sitting, with one trip to the archive, and keeps the longest prefix they agree with, writing the next word themselves.</p>
+    <p>If the editor simply kept words they "would probably have written", the text would drift towards the intern's style. The acceptance rule is the editor's discipline: it keeps a drafted word with exactly the probability that corrects for the intern's biases, and when it rejects a word it writes one drawn from what the intern under-proposed. The result reads exactly as if the editor had written it alone.</p>
+  </section>
+
+  <section id="draft-and-verify">
+    <h2>Draft and verify</h2>
+    <p>Let $p(\cdot\mid x_{\lt t})$ be the target model and $q(\cdot\mid x_{\lt t})$ a cheaper draft. One iteration, from prefix $x_{\lt t}$:</p>
+    <ol>
+      <li><b>Draft.</b> Sample $\tilde x_t \sim q(\cdot\mid x_{\lt t})$, $\tilde x_{t+1}\sim q(\cdot\mid x_{\lt t}, \tilde x_t)$, and so on, $\gamma$ tokens in all.</li>
+      <li><b>Score.</b> Run the target once on the prefix and all $\gamma$ drafts. With a causal mask, one pass gives $p_i = p(\cdot\mid x_{\lt t}, \tilde x_t, \dots, \tilde x_{t+i-1})$ for $i = 0, \dots, \gamma$.</li>
+      <li><b>Verify.</b> For $i = 0, 1, \dots$: accept $\tilde x_{t+i}$ with probability $\min\!\big(1, p_i(\tilde x_{t+i})/q_i(\tilde x_{t+i})\big)$. At the first rejection, sample a replacement from $r_i = (p_i - q_i)_+/\lVert(p_i - q_i)_+\rVert_1$ and stop. If all $\gamma$ are accepted, sample a bonus token from $p_\gamma$.</li>
+    </ol>
+    <p>Every iteration emits at least one token and at most $\gamma + 1$. The cost is $\gamma$ draft steps plus one target pass over $\gamma + 1$ positions. By the cost model of <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, at small batch that pass is bandwidth bound and takes almost exactly as long as a one-token step: the weights are read once, and $\gamma + 1$ tokens of arithmetic fit well below the ridge.</p>
+  </section>
+
+  <section id="exactness">
+    <h2>Exactness of the acceptance rule</h2>
+    <div class="result"><span class="label">Theorem 1 (one token)</span>
+      <p>Let $p, q$ be distributions on a finite set. Draw $X\sim q$, accept it with probability $\min(1, p(X)/q(X))$, and otherwise draw $Y \sim (p - q)_+/\lVert(p - q)_+\rVert_1$. The output is distributed as $p$, and the acceptance probability is $\alpha = \sum_x\min(p(x), q(x)) = 1 - \mathrm{TV}(p, q)$.</p>
+    </div>
+    <p><b>Proof.</b> The probability of proposing and accepting $x$ is $q(x)\min(1, p(x)/q(x)) = \min(p(x), q(x))$. Summing, $P(\text{accept}) = \sum_x\min(p(x), q(x)) = \alpha$. Since $\min(a, b) = a - (a - b)_+$, $\sum_x(p(x) - q(x))_+ = 1 - \alpha$, so the residual is a valid distribution whenever $\alpha \lt 1$. Then</p>
+    <div class="eq">$$P(\text{output} = x) = \min(p(x), q(x)) + (1-\alpha)\frac{(p(x) - q(x))_+}{1 - \alpha} = \min(p(x), q(x)) + (p(x) - q(x))_+ = p(x).$$</div>
+    <p>Finally $\mathrm{TV}(p, q) = \sum_x(p(x) - q(x))_+ = 1 - \alpha$. (If $\alpha = 1$ then $p = q$ and every draft is accepted.) $\blacksquare$</p>
+    <div class="result"><span class="label">Theorem 2 (whole sequences)</span>
+      <p>The sequence emitted by speculative decoding has the same distribution as sampling token by token from $p$.</p>
+    </div>
+    <p><b>Proof.</b> It suffices to show that each emitted token, conditional on all tokens emitted before it, is distributed as $p(\cdot\mid\text{prefix})$. Consider position $i$ of an iteration, reached only if drafts $0, \dots, i-1$ were accepted, so the prefix is $x_{\lt t}, \tilde x_t, \dots, \tilde x_{t+i-1}$. Conditional on this prefix, the draft $\tilde x_{t+i}$ is a fresh sample from $q_i$, independent of the acceptance coins already tossed, and the token emitted at this position is either the accepted draft or the residual sample. By Theorem 1 it is distributed as $p_i$, the target's conditional for exactly this prefix. A bonus token is sampled from $p_\gamma$ directly. Rejected drafts and the drafts after them are never emitted. By the chain rule, the joint law of the emitted sequence is $\prod_t p(x_t\mid x_{\lt t})$. $\blacksquare$</p>
+    <p>The code checks both: on one token with $\mathrm{TV}(p, q) = 0.58$, the output frequencies over 400,000 draws are within 0.001 of $p$; on a toy Markov model, speculative sequences of length 4 are as close to the target distribution (TV 0.0098) as direct samples of the same number (TV 0.0101).</p>
+    <p><b>Greedy decoding.</b> If both models decode greedily, $p$ and $q$ are point masses, and the rule reduces to "accept while the draft's argmax equals the target's argmax". Output is identical to greedy decoding with the target alone.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: three tokens</h2>
+    <p>Let the vocabulary be $\{a, b, c\}$ with target $p = (0.5, 0.3, 0.2)$ and draft $q = (0.2, 0.5, 0.3)$.</p>
+    <ol>
+      <li><b>Acceptance.</b> $\min(p, q) = (0.2, 0.3, 0.2)$, so $\alpha = 0.7$ and $\mathrm{TV} = 0.3$.</li>
+      <li><b>Per token.</b> A draft of $a$ is always accepted ($p/q = 2.5$), $b$ with probability $0.3/0.5 = 0.6$, and $c$ with $0.2/0.3 = 0.67$.</li>
+      <li><b>Residual.</b> $(p - q)_+ = (0.3, 0, 0)$: every rejection produces $a$, the token the draft under-proposed.</li>
+      <li><b>Output.</b> $P(a) = 0.2 + 0.3 = 0.5$, $P(b) = 0.3$, $P(c) = 0.2$: exactly $p$.</li>
+    </ol>
+  </section>
+
+  <section id="expected-speedup">
+    <h2>Expected speed-up</h2>
+    <p>Model the acceptances within an iteration as independent with probability $\alpha$ each. (In reality $\alpha$ varies with context, being high on predictable text such as code or boilerplate and low on creative text; the formulas then hold with $\alpha$ replaced by suitable averages.)</p>
+    <div class="result"><span class="label">Proposition 3 (tokens per pass)</span>
+      <p>The number of tokens emitted per iteration has expectation</p>
+      <div class="eq">$$\mathbb E[N] = \sum_{i=0}^{\gamma}\alpha^i = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}.$$</div>
+    </div>
+    <p><b>Proof.</b> Let $K$ be the number of accepted drafts; $N = K + 1$. $K \ge i$ iff the first $i$ drafts are accepted, with probability $\alpha^i$ for $i \le \gamma$. So $\mathbb E[K] = \sum_{i=1}^{\gamma}P(K \ge i) = \sum_{i=1}^{\gamma}\alpha^i$, and $\mathbb E[N] = 1 + \mathbb E[K]$. $\blacksquare$</p>
+    <p>As $\gamma\to\infty$ this tends to $1/(1-\alpha)$: 2.5 tokens at $\alpha = 0.6$, 5 at 0.8, 10 at 0.9. The limit is approached slowly, because a long draft is accepted in full only with probability $\alpha^\gamma$.</p>
+    <div class="result"><span class="label">Proposition 4 (speed-up and optimal draft length)</span>
+      <p>If a draft step costs $c$ target passes and verification costs one, the speed-up over plain decoding is</p>
+      <div class="eq">$$\text{speed-up}(\gamma) = \frac{1 - \alpha^{\gamma+1}}{(1 - \alpha)(1 + \gamma c)},$$</div>
+      <p>which is maximised at a finite $\gamma^*$ for any $c \gt 0$ and $\alpha \lt 1$.</p>
+    </div>
+    <p>The numerator is bounded and the denominator grows linearly, so the ratio tends to 0 as $\gamma\to\infty$, and the maximum over the integers is attained. The code tabulates it: for $c = 0.05$, the best $\gamma$ is 4, 8 and 13 for $\alpha = 0.6$, 0.8 and 0.9, with speed-ups of 1.92, 3.09 and 4.67. A draft five times smaller than the target ($c \approx 0.2$) gives 1.40, 1.87 and 2.37. That is why drafts are usually 10 to 50 times smaller than the target, or nearly free heads on the target itself.</p>
+    <p><b>When it stops paying.</b> Verification is free only while the target's pass stays bandwidth bound. With batch $B$, each pass processes $B(\gamma + 1)$ tokens. Ignoring cache reads, it stays under the ridge while $B(\gamma + 1) \le b\pi/(16\beta) = 295$ (16-bit weights on an H100), the token budget of <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref>. Cache reads raise the budget, and long contexts raise it a lot. In the code's model with $\alpha = 0.8$, $\gamma = 4$, $c = 0.05$, speculation gives 2.8× at every batch size up to 512 for 2,048-token contexts, but for 256-token contexts the gain falls to 1.78× at batch 128, 1.14× at 256, and becomes a loss (0.79×) at 512. Speculation buys latency at small batch, and production systems turn it down, or shorten the draft, as load rises.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: choosing $\gamma$</h2>
+    <p>Your draft is accepted with $\alpha = 0.9$ and costs $c = 0.1$ of a target pass per token.</p>
+    <ol>
+      <li>With $\gamma = 4$, $\mathbb E[N] = (1 - 0.9^5)/0.1 = \underline{\quad}$, and the speed-up is $\underline{\quad}/1.4 = \underline{\quad}$. <i>(4.10; 2.93.)</i></li>
+      <li>With $\gamma = 8$: $\mathbb E[N] = \underline{\quad}$, speed-up $\underline{\quad}$. <i>(6.13; 3.40.)</i></li>
+      <li>The best integer is $\gamma^* = \underline{\quad}$ with speed-up $\underline{\quad}$, barely better than $\gamma = 8$. <i>(10; 3.43.)</i></li>
+    </ol>
+    <p>The curve is flat near its maximum, so engines pick a moderate $\gamma$ and adapt it to the observed acceptance rate.</p>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <ul>
+      <li>What does the residual distribution contain? <i>The mass the target gives beyond what the draft proposed, $(p - q)_+$, normalised.</i></li>
+      <li>How many tokens does a pass yield if the first draft is rejected? <i>One: the residual sample.</i></li>
+      <li>Why must the draft and target share a tokenizer? <i>The rule compares $p(x)$ and $q(x)$ for the same token $x$.</i></li>
+    </ul>
+  </section>
+
+  <section id="tree-drafts">
+    <h2>Tree drafts and self-drafting</h2>
+    <p><b>Token trees.</b> A chain of $\gamma$ drafts is wasted after its first rejection. Proposing several candidates at each position and verifying them all in one pass raises the expected accepted length. The candidates form a tree; the target runs once on all its nodes with a <b>tree attention mask</b>, in which each node attends to the prompt and to its own ancestors only, so every root-to-leaf path is scored as if it were a separate sequence. SpecInfer (Miao et al. 2024) introduced the idea with an exact multi-candidate rejection rule. Under greedy verification with per-level hit rates $a_k$ (the chance the target's token is among the draft's top $k$), a full $k$-ary tree of depth $d$ yields $1 + \sum_{i=1}^{d}a_k^i$ tokens per pass. With $a_1 = 0.7$, $a_2 = 0.85$, $a_4 = 0.93$ and depth 5, that is 2.94 tokens for a 5-node chain, 4.15 for a 62-node binary tree, and 5.04 for a 1,364-node 4-ary tree. Trees buy acceptance with verification tokens, so practical trees are sparse: they expand only the likeliest branches, and EAGLE-2 chooses the shape per step from the drafter's confidence.</p>
+    <p><b>Medusa.</b> Cai et al. (2024) add $K$ small heads to the target's last hidden state, head $k$ predicting the token $k+1$ positions ahead, and verify a tree of their top candidates. There is no separate model, cache or tokenizer. Medusa often uses a "typical acceptance" rule that accepts plausible tokens rather than exact rejection sampling; that is faster but no longer exactly the target's distribution, a trade worth noticing.</p>
+    <p><b>EAGLE.</b> Li et al. (2024) observed that predicting the target's next <i>feature vector</i> (its second-to-top layer) is easier than predicting the next token directly. A single transformer layer, fed the target's features and the sampled tokens, drafts autoregressively at the feature level, and the target's own output head turns features into tokens. With exact verification it reported 2.7–3.5× on LLaMA2-Chat 70B. EAGLE-3 (2025) drafts from a mix of low, middle and high layers and trains the drafter on its own predictions, reaching up to about 6.5×.</p>
+  </section>
+
+  <section id="multi-token-prediction">
+    <h2>Multi-token prediction</h2>
+    <p>Medusa's heads are bolted on after training. Gloeckle et al. (2024) trained models from scratch with $n$ output heads on a shared trunk, head $k$ trained on $-\log p_k(x_{t+k}\mid x_{\le t})$. Beyond supplying a drafter, the extra objective improved the models: on code benchmarks their 13B model solved 12% more HumanEval problems and 17% more MBPP problems than a next-token baseline, with gains growing with scale. With 4-token heads, self-speculative decoding was up to 3 times faster.</p>
+    <p>DeepSeek-V3 (2024) uses a sequential variant. Its multi-token prediction module for depth $k$ takes the trunk's representation for position $t$ together with the embedding of the true token $x_{t+k}$ and predicts $x_{t+k+1}$, keeping the full causal chain rather than predicting independently. It is used as a training objective with depth 1, and at inference the module serves as a drafter: the report gives an 85–90% acceptance rate for the second token and about 1.8 times the tokens per second.</p>
+    <p>Multi-token prediction and speculation are converging research lines: drafters trained jointly with the model, drafters that learn from the target's own outputs, and parallel decoding schemes. See <Ref to="frontier/threads/efficient-inference">the efficient inference thread</Ref> for current work.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Comparing probabilities after different processing.</b> The rule must use the same temperature, truncation and penalties for $p$ and $q$ that the final sampler would use. Applying top-p to $p$ but not to $q$ silently changes the output distribution.</li>
+      <li><b>Assuming speculation always helps.</b> At large batch and short context it can lower throughput. Measure at the load you serve.</li>
+      <li><b>Forgetting the caches.</b> Rejected drafts have written entries to both models' KV caches; they must be rolled back (or overwritten) before the next iteration.</li>
+      <li><b>Calling approximate acceptance exact.</b> Typical-acceptance and lenient rules trade fidelity for speed. Theorems 1 and 2 hold only for the $\min(1, p/q)$ rule with residual resampling.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/speculative-decoding.py</code> checks Theorem 1 on one token and Theorem 2 on all 256 length-4 sequences of a toy Markov model, compares Proposition 3 with simulation, tabulates the optimal draft length and speed-up, finds the batch size at which speculation stops paying under the H100 cost model, and evaluates chain and tree drafts.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/speculative-decoding/scenes/accept-lab.html">Acceptance lab: the accept-or-reject rule on one token</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/inference-pipeline">The inference pipeline</Ref>: bandwidth-bound decode is what makes verification cheap.</li>
+      <li>← <Ref to="ml/llm/decoding-and-sampling">Decoding and sampling</Ref>: $p$ and $q$ are the sampling distributions after temperature and truncation.</li>
+      <li>← <Ref to="math/probability/joint-and-conditional">Joint and conditional probability</Ref>: Theorem 2 is the chain rule.</li>
+      <li>→ <a href="/ml/llm/inference/test-time-compute/">Test-time compute</a>: longer reasoning traces make faster decoding worth more.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Leviathan, Kalman and Matias, <i>Fast Inference from Transformers via Speculative Decoding</i> (ICML 2023), and Chen et al., <i>Accelerating Large Language Model Decoding with Speculative Sampling</i> (2023): the two original papers.</li>
+      <li>Stern, Shazeer and Uszkoreit, <i>Blockwise Parallel Decoding</i> (2018): the greedy precursor with extra prediction heads.</li>
+      <li>Cai et al., <i>Medusa</i> (2024), and Li et al., <i>EAGLE</i> (2024) and <i>EAGLE-3</i> (2025): self-drafting.</li>
+      <li>Gloeckle et al., <i>Better &amp; Faster Large Language Models via Multi-token Prediction</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

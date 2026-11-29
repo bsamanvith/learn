@@ -1,0 +1,70 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Finding the way, one hop at a time</h1>
+  <p class="lede">No router on the internet knows the whole path your packet will take. Each one knows only which neighbour to hand it to next, and somehow the hops add up to a route across the planet. This tour shows the two ways routers inside a network work out those next hops, the bug that makes one of them count slowly to infinity, and BGP, where routes are chosen by business deals rather than distance.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/graph-search">Dijkstra's algorithm</Ref>, <Ref to="computing/networks/internet-architecture">IP and prefixes</Ref> · <b>Next:</b> <a href="/computing/networks/tcp-and-congestion-control/">TCP</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-two-jobs" class="slide">
+    <h2>Two jobs: routing and forwarding</h2>
+    <p class="say"><b>Forwarding</b> happens for every packet: look up the destination in a table and send the packet out of the right port, in a few nanoseconds. <b>Routing</b> builds that table: routers talk to each other, every few seconds or whenever a link changes, to work out the best next hop for each destination.</p>
+    <p class="say" data-step>Model the network as a graph: routers are nodes, links are edges, and each link has a cost set by the operator, often lower for faster links. The best route is the cheapest path.</p>
+  </section>
+
+  <section id="tour-dijkstra" class="slide">
+    <h2>Link state: everyone draws the map</h2>
+    <p class="say">In <b>link-state</b> routing (OSPF, IS-IS), each router floods the costs of its own links to every other router. Then every router has the whole graph, and runs Dijkstra's algorithm from itself. Step through router A's computation.</p>
+    <figure class="plate" data-scene="net-dijkstra">
+      <div class="stage">
+        <canvas aria-label="A network of six routers A to F joined by links labelled with costs. Each router shows its tentative distance from A; settled routers are shaded, the router just settled is outlined, and the edges of the shortest-path tree found so far are drawn thick in orange."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="next">Next router</button>
+            <button type="button" data-act="all">All</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A doesn't need the whole tree, only the first hop on each path. Here every shortest path starts with B, so A's forwarding table says "everything via B". C, at distance 3, is reached through B (2 + 1), not directly (5).</p>
+  </section>
+
+  <section id="tour-dv" class="slide">
+    <h2>Distance vector: ask the neighbours</h2>
+    <p class="say">In <b>distance-vector</b> routing (RIP), a router never sees the map. It keeps a guess of its distance to every destination, and repeatedly tells its neighbours. A router's new guess for destination $z$ is the best over its neighbours $n$ of</p>
+    <div class="eq">$$\text{cost}(u, n) + D_n(z).$$</div>
+    <p class="say" data-step>This is the Bellman–Ford algorithm, run in pieces by every router at once. Starting from "everything is infinitely far", on the six-router network above, the guesses stop changing after 5 rounds, at exactly the distances Dijkstra found.</p>
+  </section>
+
+  <section id="tour-infinity" class="slide">
+    <h2>Counting to infinity</h2>
+    <p class="say">Take a chain X – Y – Z, and cut the link from Y to Z. Y now asks its only neighbour, X: how far is Z? X says 2, not knowing that its route goes through Y. So Y decides Z is 3 away, via X.</p>
+    <p class="q" data-step>What does X do next?</p>
+    <p class="say" data-step>X hears Y say 3, so X says 4. Then Y says 5, and so on, each believing the other. RIP calls 16 "infinity", and the chain takes 15 rounds to get there. <b>Poisoned reverse</b> fixes this case: X tells Y its route to Z is infinite, because it goes through Y. The playground lets you try both.</p>
+  </section>
+
+  <section id="tour-bgp" class="slide">
+    <h2>BGP: routes by contract</h2>
+    <p class="say">The internet is about 75,000 independently run networks, <b>autonomous systems</b>. They don't share maps or agree on costs. Instead, with <b>BGP</b>, each AS tells its neighbours which address prefixes it can reach and the full list of ASes on the way: the <b>AS path</b>.</p>
+    <p class="say" data-step>Each AS picks routes by its own <b>policy</b>. Typically: prefer routes learned from customers (they pay you), then from peers (free), then from providers (you pay them); and don't carry traffic between two providers for free. The full AS path lets a router reject any route that already contains its own AS, so loops are impossible.</p>
+    <p class="say" data-step>Policies can fight. Three ASes that each prefer to go through their clockwise neighbour can change their minds forever. Real BGP converges because business relationships rule such cycles out, as Gao and Rexford proved.</p>
+  </section>
+
+  <section id="tour-lpm" class="slide">
+    <h2>Longest prefix wins</h2>
+    <p class="say">A forwarding table holds prefixes, and several can match one address. A router with <code>10.0.0.0/8 → core</code>, <code>10.1.0.0/16 → campus</code> and <code>10.1.2.0/24 → lab</code> must choose for <code>10.1.2.7</code>.</p>
+    <p class="say" data-step>The most specific match wins: <b>longest-prefix match</b>, so it goes to the lab, while <code>10.1.9.9</code> goes to the campus and <code>8.8.8.8</code> falls through to the default route <code>0.0.0.0/0</code>. A leaked, more specific route therefore beats the real one everywhere, which is how Pakistan Telecom once captured YouTube's traffic.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does each router know in link-state routing, and in distance-vector routing?</summary><p>Link state: the whole graph, flooded by every router, on which it runs Dijkstra. Distance vector: only its neighbours' distance estimates, which it combines with Bellman–Ford's update.</p></details>
+    <details><summary>Why does distance-vector routing count to infinity?</summary><p>After a failure, a router accepts a neighbour's stale estimate without knowing that the neighbour's route passes back through itself, so the two keep raising each other's distance one step at a time.</p></details>
+    <details><summary>Why does BGP carry the whole AS path instead of a distance?</summary><p>So that each AS can apply its own policy to the path, and reject any route that already contains itself, which prevents loops without any agreement on costs.</p></details>
+    <p class="say">Next: <a href="/computing/networks/tcp-and-congestion-control/">TCP</a>, which makes the delivered packets reliable.</p>
+  </section>
+
+</article>

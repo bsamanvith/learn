@@ -1,0 +1,62 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Agreeing when anyone might fail</h1>
+  <p class="lede">Many systems need several machines to agree on one thing: who the leader is, whether a transaction committed, the next command in a log. Agreement is easy when nothing fails and impossible, in a precise sense, when anything might. This tour shows the problem, the theorem that says no algorithm solves it in every case, Raft (an algorithm that works in practice) and the harder case of machines that lie, which is where blockchains come in.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/distributed/distributed-systems-basics#failure-models">failure models</Ref>, <Ref to="computing/distributed/replication-and-consistency#quorums">quorums</Ref> · <b>Next:</b> <a href="/computing/distributed/cloud-and-cluster-computing/">clusters</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-problem" class="slide">
+    <h2>One value, many machines</h2>
+    <p class="say">In <b>consensus</b>, each machine proposes a value, and they must all decide the same one (<b>agreement</b>), which someone proposed (<b>validity</b>), and they must eventually decide (<b>termination</b>), even if some crash.</p>
+    <p class="say" data-step>Solve it once per slot of a log and you get a <b>replicated log</b>: every replica applies the same commands in the same order, so a group of five machines behaves like one server that survives two crashes. etcd, ZooKeeper and Spanner work this way, and Kubernetes keeps its state in etcd.</p>
+  </section>
+
+  <section id="tour-flp" class="slide">
+    <h2>Impossible, in general</h2>
+    <p class="say">In 1985 Fischer, Lynch and Paterson proved that in an asynchronous system, where messages may take arbitrarily long, no deterministic algorithm guarantees consensus if even one machine may crash.</p>
+    <p class="say" data-step>The reason is the one from the last chapter: you can't tell a crashed machine from a slow one. Waiting for it might be forever; not waiting means deciding without it, and an unlucky schedule can always deliver its late message just in time to tip the decision the other way, again and again.</p>
+    <p class="say" data-step>Practical algorithms accept this. They never decide wrongly, whatever the timing, and they finish whenever the network behaves well for a while, which in practice is nearly always.</p>
+  </section>
+
+  <section id="tour-raft" class="slide">
+    <h2>Raft: elect a leader, copy its log</h2>
+    <p class="say"><b>Raft</b> divides time into numbered <b>terms</b>. In each term, at most one <b>leader</b> is elected by a majority vote. A follower that hears nothing from a leader for a random timeout becomes a candidate and asks for votes. Crash the leader and watch.</p>
+    <figure class="plate" data-scene="dist-raft">
+      <div class="stage">
+        <canvas aria-label="Five Raft nodes in a ring. Each shows its role, term and log length; followers show an arc for their election timeout. Dots travel between nodes for vote requests and log replication."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="crash">Crash the leader</button>
+            <button type="button" data-act="restart">Restart crashed nodes</button>
+            <button type="button" data-act="reset">Start over</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The leader appends client commands to its log and sends them to followers. An entry is <b>committed</b> once a majority store it, and then it can never be lost: any future leader needs votes from a majority, which includes someone with the entry, and nodes refuse to vote for a candidate whose log is behind theirs.</p>
+  </section>
+
+  <section id="tour-random" class="slide">
+    <h2>Why the timeouts are random</h2>
+    <p class="say">If all followers timed out together, they would all stand, split the vote, and try again forever. With timeouts spread between 150 and 300 ms, the first two of four followers fire within 20 ms of each other 43% of the time; with no spread, every time.</p>
+    <p class="say" data-step>That's the escape from FLP in miniature: safety comes from majorities and terms, while termination relies on randomness and on messages arriving faster than the timeouts. In the code's simulation, with lost messages and crashes, no run ever committed two different entries in the same slot. Without the vote check on log freshness, 8 of 40 crash-heavy runs did. The playground lets you tune the timeouts.</p>
+  </section>
+
+  <section id="tour-byzantine" class="slide">
+    <h2>When machines lie</h2>
+    <p class="say">If faulty machines can send anything, including different stories to different peers (<b>Byzantine faults</b>), majorities aren't enough. Tolerating $f$ liars needs $n \ge 3f + 1$ machines: any two groups of $2f + 1$ then share $f + 1$, at least one of them honest.</p>
+    <p class="say" data-step>Protocols such as PBFT do this among a fixed set of known servers. <b>Bitcoin</b> does it among anyone at all: instead of votes, the right to add a block is won by solving a costly puzzle (<b>proof of work</b>), and everyone follows the chain with the most work. A block is never final with certainty, but undoing one buried under six more would need more computing power than everyone else combined.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>A Raft cluster has 5 nodes. How many can crash with the cluster still committing entries?</summary><p>Two: the remaining three are a majority.</p></details>
+    <details><summary>Why can't two leaders be elected in one term?</summary><p>Each needs a majority of votes, any two majorities share a node, and a node votes only once per term.</p></details>
+    <details><summary>How do practical consensus protocols get around the FLP theorem?</summary><p>They give up guaranteed termination in bad schedules, never safety: they decide whenever the network is timely for long enough, and use randomised timeouts to break ties.</p></details>
+    <p class="say">Next: <a href="/computing/distributed/cloud-and-cluster-computing/">cloud and cluster computing</a>, where these pieces run thousands of machines.</p>
+  </section>
+
+</article>

@@ -1,0 +1,76 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>Doing more with less</h1>
+  <p class="lede">How do you run a CNN on a phone? Split each convolution into a spatial part and a channel part, put the cheap work where it is wide, scale depth, width and resolution together, and remember that counting operations isn't the same as measuring time.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref> · <b>Next:</b> <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-cost" class="slide">
+    <h2>Where the cost goes</h2>
+    <p class="say">A $k\times k$ convolution from $C_\text{in}$ to $C_\text{out}$ channels costs $k^2C_\text{in}C_\text{out}$ multiply-adds per pixel: every output looks at a window of every input.</p>
+    <p class="q" data-step>That product does two jobs at once. Which?</p>
+    <p class="say" data-step>Mixing across space (the $k^2$) and mixing across channels (the $C_\text{in}C_\text{out}$). Separate them.</p>
+  </section>
+
+  <section id="tour-factor" class="slide">
+    <h2>Depthwise, then pointwise</h2>
+    <p class="say">One $k\times k$ filter per input channel, then a $1\times1$ convolution to mix channels. Change the channel counts and the kernel size.</p>
+    <figure class="plate" data-scene="sep-factor">
+      <div class="stage">
+        <canvas aria-label="Left: a standard convolution kernel as a grid of small filters, one per input and output channel pair. Right: one filter per input channel, then a small mixing matrix."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sf-i">C in <input id="sf-i" type="range" data-k="cin" min="2" max="8" step="1"><output data-out="cin"></output></label>
+            <label for="sf-o">C out <input id="sf-o" type="range" data-k="cout" min="2" max="10" step="1"><output data-out="cout"></output></label>
+            <label for="sf-k">k <input id="sf-k" type="range" data-k="k" min="1" max="7" step="2"><output data-out="k"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The cost ratio is $1/C_\text{out} + 1/k^2$: about $\tfrac19$ for $3\times3$ kernels and many channels.</p>
+  </section>
+
+  <section id="tour-rank" class="slide">
+    <h2>What separable gives up</h2>
+    <p class="say">Each input channel is now seen through one spatial filter, scaled differently for each output. In the kernel tensor that is a rank-one slice per input channel.</p>
+    <p class="say" data-step>A channel multiplier $t$ allows rank $t$, and the best such kernel is the truncated SVD of each slice. Deep networks need little: the next layer's filters see the mixed channels.</p>
+  </section>
+
+  <section id="tour-inverted" class="slide">
+    <h2>Inverted residuals</h2>
+    <p class="say">MobileNetV2's block: expand $C \to 6C$ with a $1\times1$, filter depthwise in the wide space, project back to $C$ with a <i>linear</i> $1\times1$. The skip joins the narrow ends.</p>
+    <p class="q" data-step>Why no ReLU after the projection?</p>
+    <p class="say" data-step>In few dimensions a ReLU throws away whole regions of the input. Keep nonlinearities where the representation is wide and redundant.</p>
+  </section>
+
+  <section id="tour-scale" class="slide">
+    <h2>Scale everything together</h2>
+    <p class="say">Depth alone, width alone or resolution alone each saturate. EfficientNet grows depth by $1.2^\varphi$, width by $1.1^\varphi$ and resolution by $1.15^\varphi$: about $2^\varphi$ times the FLOPs.</p>
+    <p class="say" data-step>One small search for B0 and one for the three constants, then B1 to B7 for free. Their published FLOPs follow $0.39\text{B}\times1.92^\varphi$ closely.</p>
+  </section>
+
+  <section id="tour-convnext" class="slide">
+    <h2>ConvNeXt: was it the attention?</h2>
+    <p class="say">Start with ResNet-50 and borrow the transformers' habits: their training recipe, a patchify stem, $7\times7$ depthwise kernels, inverted bottlenecks, GELU and LayerNorm.</p>
+    <p class="say" data-step>It matches Swin at the same cost. Much of the transformers' lead on images came from design and training, not attention itself.</p>
+  </section>
+
+  <section id="tour-roofline" class="slide">
+    <h2>FLOPs aren't time</h2>
+    <p class="say">A depthwise layer does $2k^2$ FLOPs for every 8 bytes it must read and write: at most $k^2/4$ FLOPs per byte, whatever the channel count.</p>
+    <p class="say" data-step>A GPU needs tens to hundreds of FLOPs per byte to stay busy. So depthwise layers wait on memory, and a model with 10× fewer FLOPs is not 10× faster. Search against measured latency.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is the cost ratio of a depthwise-separable to a full convolution?</summary><div><p>$1/C_\text{out} + 1/k^2$.</p></div></details>
+    <details><summary>2. Which kernels can a depthwise conv with multiplier $t$ followed by a $1\times1$ conv compute?</summary><div><p>Exactly those whose slice $K_i$ for each input channel has rank at most $t$.</p></div></details>
+    <details><summary>3. Why does EfficientNet's constraint read $\alpha\beta^2\gamma^2 \approx 2$?</summary><div><p>FLOPs are linear in depth and quadratic in width and in resolution, so one step of $\varphi$ doubles the FLOPs.</p></div></details>
+    <details><summary>4. Why are depthwise layers slow on GPUs relative to their FLOPs?</summary><div><p>Their arithmetic intensity is at most $k^2/4$ FLOPs per byte, far below the ridge point, so they are memory-bound.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>, which pretrains backbones like these without labels.</p>
+  </section>
+
+</article>

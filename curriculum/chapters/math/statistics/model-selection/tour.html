@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Choosing among models</div>
+  <h1>Model selection: cross-validation, AIC and BIC</h1>
+  <p class="lede">A bigger model always fits its own data better, so fit can't choose a model. What you want is how well each model predicts data it hasn't seen. This tour shows why training error is optimistic and by exactly how much, how cross-validation measures prediction error and how AIC and BIC estimate it with a penalty, and why everything you compute after choosing is suspect unless the choice is accounted for.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <a href="/math/statistics/likelihood/">likelihood</a>, <a href="/math/statistics/linear-models/">linear models</a> · <b>Feeds:</b> <a href="/math/statistics/regularised-regression/">regularised regression</a>, <a href="/ml/classical/generalisation/">generalisation</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-freedman" class="slide">
+    <h2>A significant model made of noise</h2>
+    <p class="say">100 observations, 50 predictors, all independent random noise. Regress, keep the predictors with $p &lt; 0.25$, refit with just those.</p>
+    <p class="q" data-step>What does the refitted model say?</p>
+    <p class="say" data-step>In one run: 14 predictors kept, $R^2 = 0.27$, overall $F$-test $p = 0.013$, four coefficients "significant" at 5%. Over 2,000 runs the $F$-test rejects 94% of the time. Every $p$-value assumed the model was fixed in advance; it was chosen with the same data. This is Freedman's paradox, and the reason to separate choosing a model from judging it.</p>
+  </section>
+
+  <section id="tour-optimism" class="slide">
+    <h2>Training error is graded on the answers it was shown</h2>
+    <p class="say">A fit is tuned to its own noise. With $p$ coefficients, least squares spends $p$ of the $n$ dimensions chasing it.</p>
+    <div class="result" data-step>
+      <div class="label">The optimism of least squares</div>
+      <div class="eq">$$\mathbb E[\text{training MSE}] = \sigma^2\Big(1 - \frac pn\Big), \qquad \mathbb E[\text{prediction MSE}] = \sigma^2\Big(1 + \frac pn\Big).$$</div>
+      <p>The gap is $2p\sigma^2/n$, and in general $2\sigma^2\operatorname{tr}H$ for a linear smoother, which defines its effective degrees of freedom. At $n = 20$, $p = 10$, prediction error is three times the training error.</p>
+    </div>
+  </section>
+
+  <section id="tour-cv" class="slide">
+    <h2>Measure it: cross-validation</h2>
+    <p class="say">Fit on part of the data, score on the rest, rotate. The figure fits polynomials to 20 noisy points from $\sin(3x)$. Change the degree and watch the three error curves.</p>
+    <figure class="plate" data-scene="mspoly">
+      <div class="stage">
+        <canvas aria-label="Left: twenty noisy points, the true curve and the fitted polynomial. Right: training error, leave-one-out cross-validation error and the true test error against the polynomial degree, on a log scale"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ms-deg">degree <input id="ms-deg" type="range" data-k="deg" min="0" max="12" step="1"><output data-out="deg"></output></label>
+            <label for="ms-n">n <input id="ms-n" type="range" data-k="n" min="12" max="80" step="1"><output data-out="n"></output></label>
+            <label for="ms-sig">noise σ <input id="ms-sig" type="range" data-k="sigma" min="0.05" max="0.8" step="0.05"><output data-out="sigma"></output></label>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>For least squares, leave-one-out costs one fit: the held-out residual is $e_i/(1 - h_{ii})$. High-degree fits blow up because an edge point with leverage near 1, once left out, is a point the polynomial must extrapolate to. Ten-fold CV is the usual compromise between bias and variance.</p>
+  </section>
+
+  <section id="tour-aic-bic" class="slide">
+    <h2>Estimate it: AIC and BIC</h2>
+    <p class="say">Instead of holding data out, add the optimism back as a penalty on the log-likelihood.</p>
+    <div class="result" data-step>
+      <div class="label">Two penalties, two questions</div>
+      <div class="eq">$$\mathrm{AIC} = -2\ell(\hat\theta) + 2p, \qquad \mathrm{BIC} = -2\ell(\hat\theta) + p\log n.$$</div>
+      <p><b>AIC</b> estimates expected out-of-sample deviance, the KL risk; it is asymptotically the same as leave-one-out CV. <b>BIC</b> approximates $-2\log$ of the marginal likelihood (Laplace's method); it finds the true model with probability tending to 1 when the truth is a candidate.</p>
+    </div>
+    <p class="say" data-step>With a cubic truth and $n = 300$, BIC picks degree 3 in 98% of datasets, AIC in 74%: AIC adds an unneeded term whenever its $\chi^2_1$ statistic exceeds 2, which happens 16% of the time however large $n$ is. At $n = 30$ BIC underfits more often. Prediction: AIC or CV. Identification: BIC.</p>
+  </section>
+
+  <section id="tour-post-selection" class="slide">
+    <h2>The price of choosing</h2>
+    <p class="say">Run Freedman's experiment. Stage 1 screens noise predictors; stage 2 refits the survivors, on the same data or on fresh data.</p>
+    <figure class="plate" data-scene="msfreedman">
+      <div class="stage">
+        <canvas aria-label="Left: histogram of the first-stage p-values of all noise predictors, with the kept ones shaded. Right: the refitted p-values of the kept predictors, significant ones in red"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ms-fn">n <input id="ms-fn" type="range" data-k="n" min="40" max="400" step="1"><output data-out="n"></output></label>
+            <label for="ms-fp">predictors <input id="ms-fp" type="range" data-k="p" min="10" max="100" step="1"><output data-out="p"></output></label>
+            <label for="ms-fa">screen at p &lt; <input id="ms-fa" type="range" data-k="alpha" min="0.05" max="0.5" step="0.01"><output data-out="alpha"></output></label>
+            <div class="seg" role="group" aria-label="Refit on" data-opt="data"><button type="button" data-v="same">refit on same data</button><button type="button" data-v="fresh">refit on fresh data</button></div>
+            <button type="button" data-act="resample">New run</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Remedies: split the sample (choose on one part, test on the other); use selective inference that conditions on the choice; or don't choose, and regularise or average models instead.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Training MSE 2.0 with $n = 40$, $p = 8$. Expected prediction MSE?</summary><div><p>$\hat\sigma^2 = 2.0/0.8 = 2.5$, so $2.5 \times 1.2 = 3.0$.</p></div></details>
+    <details><summary>2. How does LOOCV for least squares avoid $n$ refits?</summary><div><p>Held-out residual $= e_i/(1 - h_{ii})$.</p></div></details>
+    <details><summary>3. Log-likelihood gains 3 for 2 extra parameters, $n = 100$. AIC? BIC?</summary><div><p>AIC accepts (gain in $-2\ell$ is 6 &gt; 4); BIC rejects (6 &lt; $2\log 100 = 9.2$).</p></div></details>
+    <details><summary>4. You screened features on all the data, then ran 5-fold CV. What's wrong?</summary><div><p>The screening saw every fold's labels; it must be repeated inside each fold.</p></div></details>
+    <p class="say">Next: <a href="/math/statistics/regularised-regression/">regularised regression</a> replaces choosing predictors with shrinking them, tuned by CV. Proofs of the optimism, AIC and BIC are in the Text tab.</p>
+  </section>
+</article>

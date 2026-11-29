@@ -1,0 +1,181 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Networks</div>
+  <h1>The web: HTTP, browsers and APIs</h1>
+  <p class="lede">The web is built from one simple protocol: a client sends an HTTP request naming a resource, and a server sends back a response. Everything else, from browsers rendering pages to services calling each other's APIs, is layered on that exchange. This chapter covers HTTP's messages and its three versions, what a browser does with the bytes it receives, how APIs use HTTP's semantics, and how caches and content delivery networks make it fast. The rigour section shows why skewed popularity makes small caches effective, and predicts an LRU cache's hit rate.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/networks/tcp-and-congestion-control">TCP, QUIC and round trips</Ref></span><span><b>Used in:</b> <a href="/computing/distributed/cloud-and-cluster-computing/">cloud services</a>, <a href="/computing/security/secure-protocols/">TLS and web security</a>, <a href="/computing/systems/serving/">model serving</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="http">
+    <h2>HTTP</h2>
+    <p>A <b>URL</b> such as <code>https://example.com/api/items?id=7</code> names a scheme (and so a protocol and default port), a host, a path and a query. To fetch it, a client resolves the host with <a href="/computing/networks/internet-architecture/#dns">DNS</a>, opens a connection, and sends a <b>request</b>: a method, a target, headers and an optional body. The server returns a <b>response</b>: a status code, headers and an optional body. In HTTP/1.1 these are text lines ending in CRLF, with a blank line before the body, whose length is given by <code>Content-Length</code> or by chunked encoding.</p>
+    <p><b>Methods</b> carry meaning that clients, servers and intermediaries rely on. GET and HEAD are <b>safe</b>: they request no change. GET, HEAD, PUT, DELETE and OPTIONS are <b>idempotent</b>: repeating a request has the same effect on the server as making it once, so it can be retried after a failure. POST is neither; PATCH applies a partial change. <b>Status codes</b> are grouped by their first digit: 1xx informational, 2xx success (200 OK, 201 Created, 204 No Content), 3xx redirection (301 and 308 moved permanently, 302 and 307 temporarily, 304 Not Modified), 4xx client errors (400, 401 unauthenticated, 403 forbidden, 404 not found, 429 too many requests) and 5xx server errors (500, 502 bad gateway, 503 unavailable). <b>Headers</b> carry metadata: content type and encoding, caching rules, cookies, authentication, and content negotiation (the client's <code>Accept</code> headers and the server's choice).</p>
+    <p>HTTP is <b>stateless</b>: each request is complete in itself. State is carried by the client, usually in a <b>cookie</b> the server set with <code>Set-Cookie</code> and the browser returns on every later request to that site, typically an identifier for a session stored on the server.</p>
+    <p>The protocol's three versions keep these semantics and change the transport.</p>
+    <ul>
+      <li><b>HTTP/1.1</b> (1997) sends text over TCP, with persistent connections but only one outstanding request at a time on each (pipelining was never usable in practice). Browsers open up to six connections per host to get parallelism.</li>
+      <li><b>HTTP/2</b> (2015) encodes messages as binary frames, multiplexes many concurrent <b>streams</b> over one TCP connection, and compresses headers (HPACK). One connection then does the work of six, but a lost TCP segment stalls all streams until it is retransmitted (TCP-level head-of-line blocking).</li>
+      <li><b>HTTP/3</b> (2022) maps the streams onto <Ref to="computing/networks/tcp-and-congestion-control#udp-and-quic">QUIC</Ref>, which delivers each stream independently and merges the transport and TLS 1.3 handshakes.</li>
+    </ul>
+    <p>The handshakes matter more than bandwidth for most pages. Counting round trips before the HTML arrives, after DNS: HTTP/1.1 with TLS 1.2 needs one for TCP, two for TLS and one for the request, 4 RTTs; HTTP/2 with TLS 1.3 needs 3; HTTP/3 needs 2; and a resumed HTTP/3 connection with 0-RTT data needs 1. At a 50 ms RTT that is 200, 150, 100 and 50 ms, before any slow-start rounds for larger responses.</p>
+  </section>
+
+  <section id="browsers">
+    <h2>Browsers</h2>
+    <p>Loading a page runs a pipeline. The browser parses HTML incrementally into the <b>Document Object Model</b> (DOM), a tree of elements. Each stylesheet, script and image it references starts another fetch. CSS is parsed into rules, and the <b>style</b> step matches them to DOM elements; <b>layout</b> computes every box's position and size; <b>paint</b> fills in pixels in layers, which the <b>compositor</b> combines, often on the GPU. Stylesheets block rendering (the page would flash unstyled otherwise), and ordinary scripts block parsing (a script can call <code>document.write</code>), which is why pages mark scripts <code>defer</code> or <code>async</code> and why the browser's preload scanner looks ahead for resources to fetch early.</p>
+    <p>JavaScript runs on a single main thread per page, driven by an <b>event loop</b>: it takes one task at a time from a queue (a click, a timer, a completed fetch) and runs it to completion, then lets the page render. A long task freezes the page, which is why slow work is moved to promises that yield, or to Web Workers, separate threads that share no memory with the page.</p>
+    <p>Browsers run code from strangers, so they isolate it. The <b>same-origin policy</b> lets a page read only responses from its own <b>origin</b> (scheme, host and port), unless another origin opts in with CORS headers. Modern browsers also put each site in a separate operating-system <a href="/computing/os/processes-and-threads/">process</a> with a restricted sandbox, so that a compromised renderer, or a Spectre-style side channel, cannot read another site's memory.</p>
+  </section>
+
+  <section id="apis">
+    <h2>APIs</h2>
+    <p>Programs use HTTP to call services. In the <b>REST</b> style (Fielding, 2000), a service exposes <b>resources</b> named by URLs, and clients manipulate their representations with the standard methods: <code>GET /orders/42</code>, <code>PUT /orders/42</code> with a full new representation, <code>PATCH</code> for a partial change, <code>DELETE /orders/42</code>, and <code>POST /orders</code> to create one, answered by <code>201 Created</code> with a <code>Location</code> header. Requests are self-contained (no server-side conversation state), and responses say whether they are cacheable. Using HTTP's semantics properly buys a lot for free: proxies can cache GETs, clients can retry idempotent methods, and status codes tell generic tools what happened.</p>
+    <p>A non-idempotent operation that may need retrying, such as a payment, is made safe with an <b>idempotency key</b>: the client generates a unique id per logical operation and sends it with every attempt, and the server stores the result under that key and returns it for repeats. Concurrent updates are made safe with <b>conditional requests</b>: the client sends <code>If-Match</code> with the version tag (<code>ETag</code>) it read, and the server refuses with <code>412 Precondition Failed</code> if the resource has changed since, a form of optimistic concurrency control.</p>
+    <p>Other styles trade REST's generality for something else. <b>RPC</b> frameworks such as gRPC define procedures and typed messages in a schema (Protocol Buffers), generate client and server code, and send compact binary messages over HTTP/2, with streaming in both directions; they dominate calls between services inside a company. <b>GraphQL</b> lets a client send a query naming exactly the fields it needs from a graph of types, in one request. Identity is usually carried by a <b>bearer token</b> in the <code>Authorization</code> header, often a signed JSON Web Token or an OAuth 2.0 access token obtained by a separate sign-in flow, always over TLS.</p>
+  </section>
+
+  <section id="caching-and-cdns">
+    <h2>Caching and CDNs</h2>
+    <p>HTTP has a full caching model. A response's <b>freshness lifetime</b> comes from <code>Cache-Control: max-age=</code>$t$ (or <code>Expires</code>); while fresh, a cache may serve it without contacting the origin. <code>no-cache</code> means "always revalidate", <code>no-store</code> means "never store", <code>private</code> restricts it to the user's own browser, and <code>s-maxage</code> sets a separate lifetime for shared caches. A stale response can be <b>revalidated</b> cheaply with a conditional request: <code>If-None-Match</code> with its ETag, or <code>If-Modified-Since</code> with its date, answered by <code>304 Not Modified</code> with no body if nothing changed. Responses that vary by a request header (language, encoding) say so with <code>Vary</code>, so caches keep one copy per variant. A common pattern gives static files content-hashed names (<code>app.3f9a1c.js</code>) and a lifetime of a year: a new version gets a new URL, so the cache never needs invalidating.</p>
+    <p>Caches sit at every level: the browser's, a company or ISP proxy, a <b>reverse proxy</b> in front of the servers, and a <b>content delivery network</b> (CDN) in between. A CDN runs edge servers in hundreds of locations. DNS or anycast routing sends each user to a nearby edge, which serves cached content directly or fetches it from the origin, often over the CDN's own optimised paths, and keeps it. An edge 10 ms away instead of an origin 120 ms away turns every round trip of the handshakes into a short one, and terminating TCP and TLS at the edge lets slow start ramp up over a short RTT. CDNs also absorb traffic spikes and attacks that would overwhelm the origin.</p>
+    <p>Because popularity is skewed, caches holding a small fraction of objects serve most requests. Simulating requests to 10,000 objects with Zipf popularity, an LRU cache holding 0.1% of them serves 13.1% of requests, 1% serves 39.1%, and 10% serves 67.4%, cutting mean latency from 120 ms to 105.6, 76.9 and 45.8 ms. The rigour section explains these numbers.</p>
+  </section>
+
+  <section id="zipf-caching">
+    <h2>Rigour: caching under Zipf popularity</h2>
+    <p class="muted"><b>Depth D2.</b> The optimal static cache, its hit rate under Zipf's law, and Che's approximation for LRU.</p>
+    <p><b>The model.</b> There are $N$ objects of equal size. Requests are independent, each for object $i$ with probability $p_i$, where $p_1 \ge p_2 \ge \dots \ge p_N$ (the <b>independent reference model</b>). Web request streams are well described by a <b>Zipf-like law</b> $p_i \propto i^{-\alpha}$, with $\alpha$ between about 0.6 and 1 (Breslau et al.). A cache holds $k$ objects.</p>
+    <div class="result">
+      <div class="label">Proposition</div>
+      <p>Among caches whose content is fixed, the hit rate $\sum_{i \in S} p_i$ over a set $S$ with $|S| = k$ is maximised by $S = \{1, \dots, k\}$. For $\alpha = 1$ the maximum is $H_k / H_N$, where $H_m = \sum_{j \le m} 1/j$ is the harmonic number, so</p>
+      <div class="eq">$$h^*(k) = \frac{H_k}{H_N} = \frac{\ln k + \gamma + O(1/k)}{\ln N + \gamma + O(1/N)}.$$</div>
+    </div>
+    <p><i>Proof.</i> If $S$ contains some $j$ and misses some $i &lt; j$ with $p_i &gt; p_j$, replacing $j$ by $i$ raises the hit rate by $p_i - p_j \ge 0$; repeating, the top $k$ is optimal. For $\alpha = 1$, $p_i = (1/i)/H_N$, so the top $k$ sum to $H_k/H_N$, and $H_m = \ln m + \gamma + O(1/m)$ with Euler's constant $\gamma \approx 0.5772$. $\blacksquare$</p>
+    <p>The hit rate is logarithmic in the cache size: each tenfold increase adds about $\ln 10 / \ln N$, the same amount every time. For $N = 10{,}000$ the static optimum is 29.9%, 53.0% and 76.5% for $k = 10$, 100 and 1,000. For $\alpha &lt; 1$ a similar calculation gives $h^*(k) \approx (k/N)^{1 - \alpha}$, a power law. Either way, the first few percent of capacity buy most of the benefit, which is the economic basis of CDNs.</p>
+    <p>A real cache doesn't know the $p_i$; LRU, which evicts the least recently used object, is the usual policy. It does worse than the static optimum, because unpopular objects pass through it and displace popular ones. <b>Che's approximation</b> predicts by how much. Each object is in an LRU cache of size $k$ if it was requested within the last $T$ time units, where the <b>characteristic time</b> $T$ is roughly constant when $N$ is large. Requests for object $i$ form a Poisson process of rate $p_i$ (one request per unit time in total), so the probability it was requested in the last $T$ is $1 - e^{-p_i T}$. Since the cache holds $k$ objects on average,</p>
+    <div class="eq">$$\sum_{i=1}^{N} \left(1 - e^{-p_i T}\right) = k, \qquad h_{\text{LRU}}(k) \approx \sum_{i=1}^{N} p_i \left(1 - e^{-p_i T}\right),$$</div>
+    <p>using that a request for $i$ hits exactly when $i$ is present, which by PASTA (Poisson arrivals see time averages) has the same probability. The left side increases continuously in $T$ from 0 to $N$, so $T$ is unique and can be found by bisection. The code below does this and gets 13.0%, 39.1% and 67.6%, against simulated LRU hit rates of 13.1%, 39.1% and 67.4%. The approximation is remarkably accurate for large $N$, and explains LRU's gap to the optimum: an object with $p_i T \approx 1$ is present only about 63% of the time.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A real HTTP/1.1 exchange on localhost, with the request written byte by byte; an LRU edge cache under Zipf requests; the static optimum and Che's approximation for the same cache; and the round trips each protocol version needs before the first response.</p>
+<pre><code>import http.server, threading, socket, random, json
+from collections import OrderedDict
+
+# 1. A real HTTP exchange on localhost: write the request bytes by hand, read the response bytes.
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        body = json.dumps({"path": self.path, "agent": self.headers["User-Agent"]}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body))); self.send_header("Cache-Control", "max-age=60")
+        self.end_headers(); self.wfile.write(body)
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+with socket.create_connection(srv.server_address) as s:
+    s.sendall(b"GET /api/items?id=7 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: learn/1.0\r\nConnection: close\r\n\r\n")
+    raw = b""
+    while chunk := s.recv(4096): raw += chunk
+srv.shutdown()
+head, body = raw.split(b"\r\n\r\n", 1)
+lines = head.decode().split("\r\n")
+print("status line:", lines[0])
+print("headers:", [l for l in lines[1:] if l.split(":")[0] in ("Content-Type", "Content-Length", "Cache-Control")])
+print("body:", body.decode())
+
+# 2. A CDN edge cache: Zipf-distributed requests over 10,000 objects, LRU caches of several sizes.
+rng, N = random.Random(4), 10_000
+weights = [1 / (i + 1) for i in range(N)]
+reqs = rng.choices(range(N), weights=weights, k=200_000)
+def lru_hit_rate(size):
+    c, hits = OrderedDict(), 0
+    for r in reqs:
+        if r in c: hits += 1; c.move_to_end(r)
+        else:
+            c[r] = 1
+            if len(c) &gt; size: c.popitem(last=False)
+    return hits / len(reqs)
+for size in [10, 100, 1000]:
+    h = lru_hit_rate(size)
+    print(f"edge cache holding {size / N:5.1%} of objects: hit rate {h:.1%}, mean latency {h * 10 + (1 - h) * 120:5.1f} ms (10 ms edge, 120 ms origin)")
+
+# 3. Theory for the same cache. Under independent requests, the best fixed content is the top k objects,
+#    hit rate H_k / H_N; Che's approximation for LRU solves sum_i (1 - exp(-p_i T)) = k for T.
+import math
+tot = sum(weights); p = [w / tot for w in weights]
+def che(k):
+    lo, hi = 0.0, 1e9
+    for _ in range(100):
+        T = (lo + hi) / 2
+        if sum(1 - math.exp(-pi * T) for pi in p) &lt; k: lo = T
+        else: hi = T
+    return sum(pi * (1 - math.exp(-pi * T)) for pi in p)
+for size in [10, 100, 1000]:
+    print(f"cache {size:&gt;4}: best static (top {size}) {sum(p[:size]):.1%}, Che's LRU estimate {che(size):.1%}")
+
+# 4. Round trips before the first byte of a page, for an RTT of 50 ms.
+rtt = 50
+setups = {"HTTP/1.1 over TCP + TLS 1.2": 1 + 2, "HTTP/2 over TCP + TLS 1.3": 1 + 1, "HTTP/3 over QUIC": 1, "HTTP/3, resumed (0-RTT)": 0}
+for name, n in setups.items():
+    print(f"{name:28}: {n} RTT setup + 1 RTT request = {(n + 1) * rtt} ms")
+
+# status line: HTTP/1.1 200 OK
+# headers: ['Content-Type: application/json', 'Content-Length: 49', 'Cache-Control: max-age=60']
+# body: {"path": "/api/items?id=7", "agent": "learn/1.0"}
+# edge cache holding  0.1% of objects: hit rate 13.1%, mean latency 105.6 ms (10 ms edge, 120 ms origin)
+# edge cache holding  1.0% of objects: hit rate 39.1%, mean latency  76.9 ms (10 ms edge, 120 ms origin)
+# edge cache holding 10.0% of objects: hit rate 67.4%, mean latency  45.8 ms (10 ms edge, 120 ms origin)
+# cache   10: best static (top 10) 29.9%, Che's LRU estimate 13.0%
+# cache  100: best static (top 100) 53.0%, Che's LRU estimate 39.1%
+# cache 1000: best static (top 1000) 76.5%, Che's LRU estimate 67.6%
+# HTTP/1.1 over TCP + TLS 1.2 : 3 RTT setup + 1 RTT request = 200 ms
+# HTTP/2 over TCP + TLS 1.3   : 2 RTT setup + 1 RTT request = 150 ms
+# HTTP/3 over QUIC            : 1 RTT setup + 1 RTT request = 100 ms
+# HTTP/3, resumed (0-RTT)     : 0 RTT setup + 1 RTT request = 50 ms</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> For each, give the method and a likely status code: creating a new order; reading an order that doesn't exist; revalidating a cached image that hasn't changed; calling an API too often; a gateway whose upstream server crashed.</li>
+      <li><span class="tag warm-up">warm-up</span> A response has <code>Cache-Control: max-age=600</code> and <code>ETag: "v7"</code>. What does a browser do with a request for it after 5 minutes, and after 15 minutes? What does the server send if the content is still version 7?</li>
+      <li><span class="tag core">core</span> A page has HTML and 12 sub-resources, each a single round trip once requested. With RTT 80 ms, compare HTTP/1.1 (TLS 1.2, six connections, ignoring the cost of opening the five extra ones) with HTTP/2 (TLS 1.3, one connection), including DNS. Then count what the HTTP/1.1 page loses if the five extra connections are opened only when the HTML arrives, each with its own TCP and TLS handshakes.</li>
+      <li><span class="tag core">core</span> Explain why a payment API that uses POST needs idempotency keys, and what the server must store. What should it return if a second request arrives with the same key while the first is still being processed?</li>
+      <li><span class="tag core">core</span> Two clients read a document with ETag <code>"a1"</code>, edit it and PUT it back with <code>If-Match: "a1"</code>. What happens to each, and what does the second client have to do? What would happen without the condition?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> An origin serves 10,000 equally sized objects with Zipf popularity ($\alpha = 1$). Using the static optimum $H_k/H_N$, how large must a cache be to serve half the requests? Three quarters? How does that change for $N = 10^6$ objects?</li>
+      <li><span class="tag core">core</span> A CDN edge has a hit rate of 90%; hits take 15 ms and misses 150 ms. What is the mean latency? If the hit rate rises to 95%, by what factor does the load on the origin fall?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that for $p_i \propto i^{-\alpha}$ with $0 &lt; \alpha &lt; 1$, the static optimum satisfies $h^*(k) \to (k/N)^{1 - \alpha}$ when $k$ and $N$ grow with $k/N$ fixed. (Compare the sums with integrals.)</li>
+      <li><span class="tag hard">hard</span> In Che's approximation, show that the characteristic time $T$ exists and is unique, and that an object's probability of being in the cache increases with its popularity. For two objects with $p_1 = 2p_2$, which is more likely to be in the cache, and is the ratio of the probabilities above or below 2?</li>
+      <li><span class="tag code">code</span> Add LFU (evict the least frequently requested object so far) and a cache that knows the true top $k$ to the simulator, and plot all three hit rates and Che's prediction against $k$ on a log axis, for $\alpha = 0.8$ and $\alpha = 1$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> POST, 201 Created; GET, 404 Not Found; GET with <code>If-None-Match</code>, 304 Not Modified; any method, 429 Too Many Requests; 502 Bad Gateway (or 503).</p>
+        <p><b>2.</b> After 5 minutes it is fresh: the browser uses its copy without any request. After 15 minutes it is stale: the browser sends a GET with <code>If-None-Match: "v7"</code>, and the server replies <code>304 Not Modified</code> with no body, refreshing the copy's lifetime.</p>
+        <p><b>3.</b> HTTP/1.1: DNS 1, TCP 1, TLS 2, HTML 1, then 12 resources on 6 connections in 2 rounds: 7 RTTs, 560 ms. HTTP/2: DNS 1, TCP 1, TLS 1, HTML 1, 12 resources together 1: 5 RTTs, 400 ms. If the five extra connections are opened when the HTML arrives (at 5 RTTs), they need TCP and TLS 1.2 (3 RTTs) before their first request, while the first connection fetches one resource per RTT. By 9 RTTs, 4 + 5 = 9 resources are done; by 10 RTTs, 5 + 10 &ge; 12. So the page takes 10 RTTs, 800 ms, unless the browser opens connections speculatively.</p>
+        <p><b>4.</b> If the response is lost, the client cannot know whether the payment happened, and a plain retry may charge twice. The server stores, per key, the request's fingerprint and its final response, and returns that response to any retry with the same key (and rejects a different request reusing the key). A request arriving while the first is in progress should be refused with 409 Conflict (or held until the first finishes), never processed in parallel.</p>
+        <p><b>5.</b> The first PUT succeeds and the document gets a new ETag, say <code>"a2"</code>. The second PUT fails with 412 Precondition Failed, since the current ETag is no longer <code>"a1"</code>; that client must GET the new version, reapply its edit and retry. Without the condition, the second PUT silently overwrites the first client's edit: a lost update.</p>
+        <p><b>6.</b> $H_{10000} \approx 9.788$. Half needs $H_k \ge 4.894$: $k = 75$ ($H_{75} \approx 4.901$), 0.75% of the objects. Three quarters needs $H_k \ge 7.341$: $k = 866$. For $N = 10^6$, $H_N \approx 14.39$: half needs $H_k \ge 7.20$, $k = 749$ (0.075%), and three quarters $H_k \ge 10.79$, $k \approx 27{,}400$.</p>
+        <p><b>7.</b> $0.9 \times 15 + 0.1 \times 150 = 28.5$ ms. Origin load is proportional to the miss rate, which falls from 10% to 5%: a factor of 2, from a 5-point change in hit rate.</p>
+        <p><b>8.</b> $\sum_{i \le k} i^{-\alpha} = \frac{k^{1-\alpha}}{1-\alpha} + O(1)$ by comparing with $\int_1^k x^{-\alpha}\,dx$ (the sum lies between the integral from 1 and the integral plus 1, since the terms decrease). The same for $N$. The ratio is $\frac{k^{1 - \alpha} + O(1)}{N^{1 - \alpha} + O(1)} \to (k/N)^{1 - \alpha}$, because both $k^{1-\alpha}$ and $N^{1-\alpha}$ tend to infinity.</p>
+        <p><b>9.</b> $f(T) = \sum_i (1 - e^{-p_i T})$ is continuous and strictly increasing, with $f(0) = 0$ and $f(T) \to N &gt; k$, so exactly one $T$ solves $f(T) = k$. The presence probability $1 - e^{-pT}$ increases with $p$. With $p_1 = 2p_2$ and $x = p_2 T$, the ratio is $(1 - e^{-2x})/(1 - e^{-x}) = 1 + e^{-x}$, which lies between 1 and 2: the more popular object is more likely to be present, but less than twice as likely.</p>
+        <p><b>10.</b> Open-ended. Expect the static top-$k$ cache above LFU above LRU, with Che's prediction lying on the LRU curve, and the gaps narrowing as $k$ grows.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kurose and Ross, <i>Computer Networking</i></b>, ch. 2. HTTP, cookies, caching and CDNs.</li>
+      <li><b>Grigorik, <i>High Performance Browser Networking</i></b>, free online. Latency, TCP, TLS, HTTP/1.1 and HTTP/2 from the browser's side.</li>
+      <li><b>RFC 9110, <i>HTTP Semantics</i></b>, and RFC 9111 on caching. The definitive description of methods, status codes and caching.</li>
+      <li><b>Fielding, <i>Architectural Styles and the Design of Network-based Software Architectures</i></b> (2000), chapter 5 on REST.</li>
+      <li><b>Nygren, Sitaraman and Sun, "The Akamai network"</b> (2010). How a CDN is built.</li>
+      <li><b>Breslau et al., "Web caching and Zipf-like distributions"</b> (1999), and <b>Che, Tung and Wang</b> (2002) for the LRU approximation.</li>
+    </ul>
+  </section>
+</article>

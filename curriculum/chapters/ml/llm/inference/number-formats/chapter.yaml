@@ -1,30 +1,30 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/number-formats
 title: 'Number formats for quantisation: INT8, INT4, FP8, NF4 and microscaling'
-idea: Quantising is choosing a small set of representable numbers and a scale; uniform integer grids, floating-point formats like FP8, normal-float grids and block-scaled microscaling formats each place those numbers differently.
+idea: Quantising is choosing a small set of representable numbers and a scale; uniform grids lose about 6 dB per bit removed, outliers force group scales, the best clip sits well inside the maximum, floating-point grids bound relative error, and NF4 and block-scaled MX formats make 4-bit weights accurate and fast in hardware.
 level: core
 depths:
 - D1
 - D2
 - D3
 minutes: 120
-status: stub
+status: written
 topics:
 - anchor: uniform-quantisers
   title: Uniform quantisers
-  statement: A $b$-bit affine quantiser maps $x$ to $s\cdot(\mathrm{clip}(\lfloor x/s\rceil + z) - z)$, with rounding error at most $s/2$ and variance $s^2/12$ for values spread across the grid.
+  statement: A $b$-bit symmetric quantiser maps $x$ to $s\cdot\mathrm{clip}(\lfloor x/s\rceil, \pm(2^{b-1}-1))$; for data spread across the grid its rounding error is uniform with variance $s^2/12$, giving about 6.02 dB of SQNR per bit.
 - anchor: granularity
   title: 'Granularity: tensor, channel and group'
-  statement: One scale per tensor is cheap but ruined by outliers; per-channel and per-group scales (groups of 32–128) bound the error by the local range at a cost of a few extra bits per weight.
+  statement: With an absmax scale per group, each weight's error is at most its group's maximum over $2q_\text{max}$, so outlier input channels ruin per-tensor and per-row scales but only their own groups, at a cost of $16/g$ bits per weight.
 - anchor: clipping-trade-off
   title: The clipping trade-off
-  statement: Clipping the range lowers rounding error for typical values and adds clipping error for outliers, so the MSE-optimal clip for a heavy-tailed distribution is well inside its maximum.
+  statement: Clipping trades rounding error for clipping error; for unit-variance data the MSE-optimal 4-bit clip is about 2.45σ for a Gaussian and 3.4σ for a Laplace, cutting the error 3 to 6 times against clipping at the maximum.
 - anchor: floating-point-formats
   title: FP8 and other floating-point formats
-  statement: FP8's E4M3 and E5M2 spend bits on an exponent, so relative error is roughly constant across magnitudes, which suits activations and gradients with wide dynamic range.
+  statement: E4M3 and E5M2 bound the relative error by $2^{-(m+1)}$ across 18 and 32 binades, so their accuracy barely depends on the data's distribution, which suits activations and gradients with heavy tails.
 - anchor: nf4-and-microscaling
   title: NF4 and microscaling formats
-  statement: NF4 places its 16 levels at quantiles of a normal distribution, and MX formats share one power-of-two scale per block of 32, making 4-bit and 6-bit floating point practical in hardware.
+  statement: NF4 places 16 levels at normal quantiles and comes within 4% of the Lloyd–Max optimum on Gaussian data; MX formats share an E8M0 power-of-two scale per 32 elements, and NVFP4 an E4M3 scale per 16, making FP4 weights practical in hardware.
 requires:
 - to: computing/numerical/floating-point
   why: Floating-point formats generalise IEEE floats to 8 bits and below.
@@ -40,5 +40,35 @@ helps:
   why: Mixed-precision training uses the same formats.
 - to: math/information/rate-distortion
   why: Quantisation is the practical side of rate-distortion theory.
+references:
+- cite: nagel2021-white-paper
+  why: A practical introduction to quantisers, granularity and clipping.
+  depth: D1
+- cite: gray-neuhoff1998-quantization
+  why: 'The theory: high-resolution approximation and Lloyd–Max quantisers.'
+  depth: D3
+- cite: banner2019-aciq
+  why: Analytic optimal clipping for Gaussian and Laplace data.
+  depth: D2
+- cite: dettmers2022-llm-int8
+  why: Outlier features in LLM activations and their effect on quantisation.
+  depth: D2
+- cite: micikevicius2022-fp8
+  why: The E4M3 and E5M2 FP8 formats.
+  depth: D2
+- cite: dettmers2023-qlora
+  why: NF4 and double quantisation.
+  depth: D2
+- cite: rouhani2023-mx
+  why: Microscaling formats and their accuracy.
+  depth: D2
+- cite: ocp2023-mx-spec
+  why: 'The MX specification: E8M0 scales and FP8/FP6/FP4 elements.'
+  depth: D3
+fun_facts:
+- text: E4M3 reaches 448 rather than 240 because it drops infinities and keeps a single NaN bit pattern per sign, freeing the top exponent for ordinary numbers.
+  source: https://arxiv.org/abs/2209.05433
+- text: Lloyd described the optimal-quantiser algorithm in a 1957 Bell Labs memo that was only published in 1982; Max found the same conditions independently in 1960.
+  source: https://doi.org/10.1109/TIT.1982.1056489
 courses:
 - llm-inference-and-efficiency

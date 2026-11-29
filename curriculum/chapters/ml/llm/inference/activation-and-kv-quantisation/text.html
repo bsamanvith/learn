@@ -1,0 +1,154 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Quantising activations and the KV cache: LLM.int8, SmoothQuant and rotations</h1>
+  <p class="lede">Weight-only quantisation shrinks the bytes read per decoding step. Two other costs remain: the arithmetic of large batches and prefills, which needs both operands of every matrix multiply in low precision, and the KV cache of long contexts. Both mean quantising activations, which is much harder than quantising weights because of outlier features. This chapter explains where the difficulty comes from and what an integer matrix multiply permits. It then derives three remedies: mixed-precision decomposition, SmoothQuant's migration of scale into the weights, and rotations for 4-bit activations. It ends with the KV cache, where keys and values call for different groupings. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>, <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Quantising the weights of OPT-6.7B to 8 bits costs nothing measurable. Quantising its activations to 8 bits, with the same method, wrecks it. In <i>LLM.int8()</i> (2022), Dettmers and colleagues traced the difference to a strange regularity: in large transformers, a handful of hidden dimensions, the same few in every layer, take values 20 to 100 times larger than all the rest, in almost every token. Sun et al. (2024) later found even larger "massive activations", thousands of times the median, on a few special tokens.</p>
+    <p>Six numbers out of every thousand can set the scale for all the others. The remedies in this chapter are three ways to stop them: keep them out of the low-precision arithmetic, move their size somewhere it does less harm, or spread it evenly so that no number is special.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a microphone and one loud singer</h2>
+    <p>Record a choir through one microphone with one volume knob. If one singer is twenty times louder than the rest, the knob is set for that singer, and the others drop into the hiss. Three fixes: give the loud singer a separate microphone (mixed precision), ask the singer to step back while the sound engineer boosts that track later (SmoothQuant), or put everyone in a room that mixes all the voices evenly and unmix them afterwards (rotation).</p>
+  </section>
+
+  <section id="outlier-features">
+    <h2>Outlier features</h2>
+    <p>Write a linear layer the way the papers do, with tokens in rows: $Y = XW$, $X\in\mathbb R^{n\times d}$ ($n$ tokens), $W\in\mathbb R^{d\times m}$. An integer matrix multiply quantises both operands, multiplies small integers, accumulates in 32 bits, and rescales. The question is which scales it can use.</p>
+    <div class="result"><span class="label">Proposition 1 (scales an integer matmul allows)</span>
+      <p>If $X = \mathrm{diag}(\mathbf a)\,\bar X$ and $W = \bar W\,\mathrm{diag}(\mathbf b)$, with one scale $a_i$ per token and one $b_k$ per output channel, then $Y = \mathrm{diag}(\mathbf a)\,(\bar X\bar W)\,\mathrm{diag}(\mathbf b)$, so the integer product $\bar X\bar W$ can be computed first and rescaled once per output entry. A scale $c_j$ per input channel cannot be factored out this way.</p>
+    </div>
+    <p><b>Proof.</b> $y_{ik} = \sum_j a_i\bar x_{ij}\bar w_{jk}b_k = a_ib_k\sum_j\bar x_{ij}\bar w_{jk}$. With per-input-channel scales, $y_{ik} = \sum_j c_j\bar x_{ij}\bar w_{jk}$, and $c_j$ varies with the summation index, so each term needs its own floating-point multiply. $\blacksquare$</p>
+    <p>That is precisely the wrong shape for outlier features, which are whole input channels. The code's toy layer has 6 outlier channels out of 1,024, with typical size 41 times the median channel; they carry 91% of the activations' energy. Quantised to INT8 with one scale per token, the ordinary channels lose 1.4% of their energy, and the layer's output error is 21 times larger than the error from quantising the weights:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>8-bit quantisation of the toy layer</th><th>relative output error</th></tr></thead>
+      <tbody>
+        <tr><td>weights only (per output channel)</td><td>0.00007</td></tr>
+        <tr><td>weights and activations, activations per tensor</td><td>0.0024</td></tr>
+        <tr><td>weights and activations, activations per token</td><td>0.0015</td></tr>
+        <tr><td>LLM.int8() decomposition</td><td>0.00001</td></tr>
+        <tr><td>SmoothQuant, $\alpha = 0.5$</td><td>0.00012</td></tr>
+      </tbody>
+    </table></div>
+    <p>Where do the outliers come from? They are not noise. They appear consistently in the same dimensions, emerge during training once models pass a few billion parameters, and the model relies on them: zeroing them destroys performance. One explanation is that attention uses them to implement "no-op" heads that attend to a sink token and add nothing, which needs very large values to push softmax weights to zero.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: one token</h2>
+    <p>A token's activations are $\mathbf x = (0.5, -1.2, 0.8, 40)$, with the last channel an outlier.</p>
+    <ol>
+      <li><b>INT8, one scale per token.</b> $s = 40/127 = 0.315$. Dividing gives $(1.59, -3.81, 2.54, 127)$; the codes are $(2, -4, 3, 127)$, and the dequantised values are $(0.63, -1.26, 0.945, 40)$.</li>
+      <li><b>Errors.</b> $(-0.13, 0.06, -0.145, 0)$. The three ordinary channels lose 1.8% of their energy: tolerable.</li>
+      <li><b>INT4.</b> $s = 40/7 = 5.71$, and $\mathbf x/s = (0.09, -0.21, 0.14, 7)$: every ordinary channel rounds to 0. All their information is gone. This is why 4-bit activations need more than finer scales.</li>
+    </ol>
+  </section>
+
+  <section id="mixed-precision-decomposition">
+    <h2>Mixed-precision decomposition</h2>
+    <p>LLM.int8() splits the multiply by columns of $X$. Let $O$ be the set of input channels in which any activation exceeds a threshold (6 in the paper), and $\bar O$ the rest. Then</p>
+    <div class="eq">$$XW = X_{:,O}\,W_{O,:} + X_{:,\bar O}\,W_{\bar O,:},$$</div>
+    <p>and the first product, with only a few columns, is done in 16 bits while the second uses INT8 with per-token and per-output-channel scales (Proposition 1). In the toy layer the threshold catches exactly the 6 outlier channels, and the output error falls to $10^{-5}$, better than quantising the weights alone with no decomposition.</p>
+    <p>The cost is speed. Finding the outlier columns at run time, gathering them and running two multiplies erases most of INT8's advantage: the original implementation was slower than 16-bit inference for many models. Its lasting contribution is the diagnosis, and its main use became memory saving: halving the size of large models so they fit on fewer GPUs.</p>
+  </section>
+
+  <section id="smoothquant">
+    <h2>SmoothQuant</h2>
+    <p>Per-input-channel scales cannot live in the matmul, but they can live in the <i>weights</i>. For any positive $\mathbf s\in\mathbb R^d$,</p>
+    <div class="eq">$$XW = \big(X\,\mathrm{diag}(\mathbf s)^{-1}\big)\big(\mathrm{diag}(\mathbf s)\,W\big).$$</div>
+    <p>Dividing the activations by $\mathbf s$ is folded into the previous LayerNorm's scale (or the previous linear layer), and multiplying the weights is done once, offline. Weights quantise easily, so they can absorb some of the activations' difficulty. SmoothQuant (Xiao et al., 2023) chooses</p>
+    <div class="eq">$$s_j = \frac{\max_i|x_{ij}|^{\alpha}}{\max_k|w_{jk}|^{1-\alpha}}.$$</div>
+    <div class="result"><span class="label">Proposition 2 (what α balances)</span>
+      <p>After smoothing, channel $j$'s activation range is $A_j^{1-\alpha}B_j^{1-\alpha}$ and its weight range is $A_j^{\alpha}B_j^{\alpha}$, where $A_j = \max_i|x_{ij}|$ and $B_j = \max_k|w_{jk}|$. At $\alpha = \tfrac12$ both equal $\sqrt{A_jB_j}$.</p>
+    </div>
+    <p><b>Proof.</b> $A_j/s_j = A_j^{1-\alpha}B_j^{1-\alpha}$ and $B_js_j = A_j^\alpha B_j^{\alpha}$. $\blacksquare$</p>
+    <p>So at $\alpha = 0.5$ each channel's range becomes the geometric mean of its activation and weight ranges, the same on both sides: an outlier channel 40 times too large becomes about $\sqrt{40} \approx 6$ times too large in each operand. In the toy layer, $\alpha = 0.5$ cuts the W8A8 error from $1.5\times10^{-3}$ to $1.2\times10^{-4}$, twelve times; $\alpha = 0.75$, which moves more of the difficulty into the weights, is about as good, and the paper uses 0.5 to 0.8 depending on the model. SmoothQuant gives near-lossless W8A8 for models up to 530B parameters, with real INT8 speed, because after smoothing the matmul is an ordinary per-token × per-channel integer product.</p>
+  </section>
+
+  <section id="faded-example">
+    <h2>Faded example: smoothing one channel</h2>
+    <p>An outlier channel has $A_j = 40$ and $B_j = 0.05$. A typical channel has $A = 2$ and $B = 0.08$.</p>
+    <ol>
+      <li>At $\alpha = 0.5$, the outlier's new activation range is $\sqrt{40\times0.05} = 1.41$, and its weight range is the same.</li>
+      <li><i>Compute</i> the typical channel's new ranges. (Both $\sqrt{2\times0.08} = 0.40$.)</li>
+      <li><i>You finish:</i> the activation outlier was 20 times the typical channel; what is the ratio after smoothing, for activations and for weights? (3.5 for both. Before, the activations differed by a factor of 20 and the weights by 0.625; after smoothing, each operand differs by $\sqrt{20\times0.625} = 3.5$.)</li>
+    </ol>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Which scales can an INT8 matmul use?</summary><p>One per row of $X$ (per token) and one per column of $W$ (per output channel), applied after the integer accumulation.</p></details>
+    <details><summary>Why is LLM.int8() accurate but slow?</summary><p>It keeps outlier columns in 16 bits, which preserves them exactly, but finding and splitting them at run time and running two products costs more than INT8 saves.</p></details>
+    <details><summary>Where does SmoothQuant put the division by $\mathbf s$?</summary><p>Into the preceding LayerNorm or linear layer, so the model computes exactly the same function with no extra work at run time.</p></details>
+  </section>
+
+  <section id="rotations">
+    <h2>Rotations for W4A4</h2>
+    <p>At 4 bits, smoothing is not enough: the toy layer's W4A4 error is 12% plain and still 4.1% with SmoothQuant. The <Ref to="ml/llm/inference/weight-quantisation">weight-quantisation chapter</Ref> proved that a random-sign Hadamard rotation spreads any vector, leaving its largest entry within about $\sqrt{2\ln(2d/\delta)}$ times its RMS. Applied to activations, through $XW = (XR)(R^\top W)$, it spreads every token's outliers over all channels: in the code the median token's max-to-RMS ratio falls from 15.7 to 2.9, and the W4A4 error to 3.6%.</p>
+    <p>The engineering problem is where to put $R$ so it costs nothing. QuaRot (Ashkboos et al., 2024) uses the fact that RMSNorm commutes with orthogonal maps (up to folding its scale into the next weights), so the whole residual stream can be rotated once, with $R$ merged into every weight matrix that reads from or writes to it. Two places still need an online Hadamard transform, the input of the MLP's down projection and the attention output, and these run in $O(d\log d)$ with fast kernels. Rotating the queries and keys of each head in the same way makes the KV cache quantisable to 4 bits as well. SpinQuant (Liu et al., 2024) learns the rotations instead, on the Stiefel manifold, and gains a few more points of accuracy at W4A4KV4.</p>
+    <p>In production today the common choices are FP8 (E4M3) for both weights and activations on H100-class GPUs, often with fine-grained scales (DeepSeek-V3 trains in FP8 with one scale per $1\times128$ tile of activations and per $128\times128$ block of weights), and FP4 formats with rotations or block scales on Blackwell.</p>
+  </section>
+
+  <section id="kv-cache-quantisation">
+    <h2>KV cache quantisation</h2>
+    <p>For long contexts the cache dominates memory. In the <Ref to="ml/llm/inference/kv-cache">KV cache chapter</Ref>'s 8B model, each token costs $\kappa = 131{,}072$ bytes at 16 bits, and an H100 has room for about 450,000 cached tokens beside the weights. Quantising the cache multiplies that capacity, and also cuts the bytes read per decode step, which at long context are mostly cache.</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>cache format (scales in 16 bits)</th><th>bits per number</th><th>KiB per token</th><th>tokens in 58.9 GB</th></tr></thead>
+      <tbody>
+        <tr><td>16-bit</td><td>16</td><td>128</td><td>449,000</td></tr>
+        <tr><td>INT8, scale per 128</td><td>8.25</td><td>66</td><td>872,000</td></tr>
+        <tr><td>INT4, scale and zero point per 32</td><td>5</td><td>40</td><td>1,438,000</td></tr>
+        <tr><td>INT2, scale and zero point per 32</td><td>3</td><td>24</td><td>2,397,000</td></tr>
+      </tbody>
+    </table></div>
+    <p>Keys and values behave differently. Keys, like the activations they are computed from, have a few channels that are large in every token (rotary embeddings make some frequency pairs consistently large), while values do not. KIVI (Liu et al., 2024) and KVQuant (Hooper et al., 2024) draw the conclusion: quantise <b>keys per channel</b> (one scale and zero point per channel, over a group of tokens) and <b>values per token</b>.</p>
+    <div class="result"><span class="label">Proposition 3 (a constant channel offset costs nothing per channel)</span>
+      <p>Suppose key channel $c$ is $k_{tc} = \mu_c + \epsilon_{tc}$ with $|\epsilon_{tc}|\le r$. With asymmetric (min/max) $b$-bit quantisation per channel over a group of tokens, the step for channel $c$ is at most $2r/(2^b - 1)$, independent of $\mu_c$. Per token, the step is at least $(\max_c\mu_c - \min_c\mu_c - 2r)/(2^b-1)$ for every channel of that token.</p>
+    </div>
+    <p><b>Proof.</b> Per channel, the group's range is $\max_t k_{tc} - \min_t k_{tc} \le 2r$, and the zero point absorbs $\mu_c$. Per token, the range across channels is at least the spread of the offsets minus $2r$, and every channel of the token shares that step. $\blacksquare$</p>
+    <p>In the code (one head, 128 dimensions, 4 key channels with large offsets, queries that attend to a few keys each), 4-bit keys quantised per token make the attention output 5.3% wrong; per channel, 1.0%. Values per token add 0.8%. At 2 bits the toy's errors become large (per-token keys are useless), while KIVI reports little accuracy loss on real models at 2 bits by keeping the most recent tokens in full precision. Per-channel grouping needs a whole group of tokens before it can quantise, which is another reason for that small full-precision window.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Calibrating activation scales on too little data.</b> Static (precomputed) activation scales must cover the outliers of every input; a scale fitted on a few prompts can clip on others. Dynamic per-token scales avoid this at a small run-time cost.</li>
+      <li><b>Clipping the outliers.</b> They look like noise to a clipping rule, but the model depends on them. Every method here preserves them.</li>
+      <li><b>Forgetting the extra transforms.</b> Online Hadamard transforms and dequantisation are not free; count them before claiming a speed-up, and remember that W4A4 helps only where 4-bit arithmetic units exist.</li>
+      <li><b>Quantising the attention softmax inputs blindly.</b> Small errors in the scores are amplified by $\exp$; keys deserve more care than values, and queries are usually kept at higher precision.</li>
+      <li><b>Judging by perplexity alone.</b> Long-context retrieval and reasoning tasks degrade before perplexity does under aggressive KV quantisation.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/activation-and-kv-quantisation.py</code> builds a layer with six outlier channels, compares per-tensor and per-token INT8 activations, implements LLM.int8()'s decomposition and SmoothQuant across $\alpha$, compares W4A4 with and without a Hadamard rotation, and quantises a synthetic attention head's keys and values in different groupings, with the memory each format needs.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/activation-and-kv-quantisation/scenes/kv-quant-lab.html">KV quantisation lab: keys and values, per token or per channel</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/weight-quantisation">Weight quantisation</Ref>: the rotation theorem and the scaling identity AWQ also uses.</li>
+      <li>← <Ref to="ml/llm/inference/kv-cache">The KV cache</Ref>: its size per token, $\kappa$, which quantisation divides.</li>
+      <li>↔ <a href="/ml/llm/inference/number-formats/">Number formats</a>: FP8 and FP4 are the production alternatives to INT8 and INT4 for activations.</li>
+      <li>→ <a href="/ml/llm/inference/low-memory-inference/">Low-memory inference</a>: quantised caches and weights are how large models run on small devices.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Dettmers et al., <i>LLM.int8(): 8-bit Matrix Multiplication for Transformers at Scale</i> (2022), and Sun et al., <i>Massive Activations in Large Language Models</i> (2024).</li>
+      <li>Xiao et al., <i>SmoothQuant</i> (ICML 2023).</li>
+      <li>Ashkboos et al., <i>QuaRot</i> (2024), and Liu et al., <i>SpinQuant</i> (2024).</li>
+      <li>Liu et al., <i>KIVI</i> (2024), and Hooper et al., <i>KVQuant</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

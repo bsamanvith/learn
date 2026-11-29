@@ -1,0 +1,145 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Uncertainty quantification and calibration</h1>
+  <p class="lede">A prediction without an uncertainty is a guess presented as a fact. This chapter separates the two sources of uncertainty and shows how Bayesian models and ensembles estimate them; defines calibration, measures it, and proves why one fitted temperature is a convex, accuracy-preserving fix; and builds conformal prediction sets, whose coverage guarantee holds for any model under one assumption, exchangeability, with a complete proof.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/evaluating-classifiers#calibration">calibration and proper scoring</Ref>, Bayes' rule, quantiles</span></div>
+</header>
+
+<article class="lesson">
+  <section id="aleatoric-and-epistemic-uncertainty">
+    <h2>Aleatoric and epistemic uncertainty</h2>
+    <p>Suppose a model with parameters $\theta$ gives a predictive distribution $p(y \mid \mathbf x, \theta)$, and we are uncertain about $\theta$, with a distribution $p(\theta \mid \mathcal D)$ (a Bayesian posterior, or the spread of an ensemble). The predictive distribution averages over it, and by the law of total variance its variance splits in two:</p>
+    <div class="eq">$$\operatorname{Var}(y \mid \mathbf x, \mathcal D) = \underbrace{\mathbb E_{\theta}\bigl[\operatorname{Var}(y \mid \mathbf x, \theta)\bigr]}_{\text{aleatoric}} + \underbrace{\operatorname{Var}_{\theta}\bigl(\mathbb E[y \mid \mathbf x, \theta]\bigr)}_{\text{epistemic}} .$$</div>
+    <p><i>Proof.</i> Write $m_\theta = \mathbb E[y \mid \mathbf x, \theta]$ and $\bar m = \mathbb E_\theta m_\theta$. Then $\mathbb E[(y - \bar m)^2] = \mathbb E_\theta\mathbb E[(y - m_\theta + m_\theta - \bar m)^2 \mid \theta]$, and the cross term vanishes because $\mathbb E[y - m_\theta \mid \theta] = 0$. What remains is $\mathbb E_\theta\operatorname{Var}(y \mid \theta) + \mathbb E_\theta(m_\theta - \bar m)^2$. $\square$</p>
+    <p><b>Aleatoric</b> uncertainty (from Latin <i>alea</i>, a die) is the irreducible noise: the second roll of a die, measurement error, genuinely ambiguous labels. <b>Epistemic</b> uncertainty is lack of knowledge, and it shrinks as data accumulate near $\mathbf x$. The distinction matters for decisions. Epistemic uncertainty says "collect data here" or "don't trust me here"; aleatoric says "this is as good as it gets". It is also what distinguishes a hard but familiar input from an unfamiliar one, the subject of <Ref to="ml/trust/distribution-shift">out-of-distribution detection</Ref>.</p>
+    <p>For classification, the analogous split is for entropy: $H[\bar p] = \mathbb E_\theta H[p_\theta] + I(y; \theta \mid \mathbf x)$, where the mutual information (often called BALD) is the epistemic part. A model that is 50/50 because the input is ambiguous has high $\mathbb E_\theta H[p_\theta]$; an ensemble whose members each say 99% but disagree on the class has low expected entropy and high mutual information.</p>
+    <h3>An exact case: Bayesian linear regression</h3>
+    <p>Take features $\boldsymbol\phi(\mathbf x) \in \mathbb R^p$, a prior $\mathbf w \sim \mathcal N(0, \alpha^{-1}I)$ and noise $y = \mathbf w^\top\boldsymbol\phi(\mathbf x) + \varepsilon$, $\varepsilon \sim \mathcal N(0, \sigma^2)$. The posterior is Gaussian, $\mathbf w \mid \mathcal D \sim \mathcal N(\mathbf m, \Sigma)$ with $\Sigma^{-1} = \alpha I + \sigma^{-2}\Phi^\top\Phi$ and $\mathbf m = \sigma^{-2}\Sigma\Phi^\top\mathbf y$, and the predictive variance is</p>
+    <div class="eq">$$\operatorname{Var}(y \mid \mathbf x, \mathcal D) = \sigma^2 + \boldsymbol\phi(\mathbf x)^\top\Sigma\,\boldsymbol\phi(\mathbf x),$$</div>
+    <p>noise plus parameter uncertainty, exactly the decomposition above. With 25 Gaussian bumps and data on $[-2, -0.5] \cup [0.5, 2]$, the code finds the epistemic term 0.0045 at $x = -1.25$, 0.35 in the gap at $x = 0$, and 1.81 at $x = 2.8$, outside the data, against a constant aleatoric 0.04.</p>
+  </section>
+
+  <section id="ensembles-and-bayesian-methods">
+    <h2>Ensembles and Bayesian methods</h2>
+    <p>For a neural network the posterior $p(\theta \mid \mathcal D)$ is intractable, so practical methods approximate the posterior predictive $p(y \mid \mathbf x, \mathcal D) = \int p(y \mid \mathbf x, \theta)\,p(\theta \mid \mathcal D)\,d\theta$ by an average over a few $\theta$'s.</p>
+    <ul>
+      <li><b>Deep ensembles</b> (Lakshminarayanan et al., 2017): train $M$ networks (typically 5) from independent random initialisations, each with a proper scoring rule (for regression, a Gaussian likelihood with predicted mean and variance), and average their predictive distributions. Not formally Bayesian, but the different random starts land in different modes of the loss, which a local approximation can't reach. They are the baseline every other method is compared with.</li>
+      <li><b>MC dropout</b> (Gal &amp; Ghahramani, 2016): keep dropout on at test time and average $T$ stochastic forward passes. It can be read as variational inference with a particular approximate posterior. Cheap, but its uncertainty is often too small and depends on the dropout rate more than on the data.</li>
+      <li><b>Laplace approximation</b>: fit a Gaussian around the trained weights with covariance from the inverse Hessian (or a Kronecker-factored or last-layer approximation). It can be added after training.</li>
+      <li><b>Bootstrap</b>: train each member on a <a href="/math/statistics/bootstrap/">bootstrap</a> resample, a frequentist estimate of the sampling variability of the fit.</li>
+    </ul>
+    <p>The chapter's code bootstraps ten random-feature regressors. Their spread is 0.0015 at $x = -1.25$ and 0.0079 at $x = 1.25$, inside the data, but 0.25 in the gap and 0.76 at $x = 2.8$. At that point their mean, 0.26, is far from the true 1.70. Ensembles signal ignorance; they don't cure it.</p>
+    <p>All of these degrade under dataset shift. Ovadia et al. (2019) corrupted images at increasing severity and found every method's calibration got worse, with ensembles degrading least. Uncertainty estimated on the training distribution is itself an in-distribution quantity.</p>
+  </section>
+
+  <section id="calibration">
+    <h2>Calibration</h2>
+    <div class="result"><span class="label">Definition</span><p>A classifier with predicted label $\hat y(\mathbf x)$ and confidence $\hat p(\mathbf x) \in [0, 1]$ is <b>calibrated</b> (in the top-label sense) if
+    $$P\bigl(y = \hat y(\mathbf x) \bigm| \hat p(\mathbf x) = p\bigr) = p \quad\text{for all } p .$$
+    It is <b>canonically calibrated</b> if the whole probability vector is: $P(y = k \mid \hat{\mathbf p}(\mathbf x) = \mathbf p) = p_k$ for every $k$.</p></div>
+    <p>Calibration alone is not accuracy: always predicting the base rate is calibrated and useless. A good probabilistic forecaster is calibrated <em>and</em> sharp (confident when it can be). The <a href="/ml/classical/evaluating-classifiers/">log loss and Brier score</a> reward both, because they are proper scoring rules, and the Brier score decomposes exactly into a calibration term, a refinement (sharpness) term and an uncertainty term.</p>
+    <p><b>Measuring it.</b> A <b>reliability diagram</b> bins predictions by confidence into $B_1, \dots, B_M$ and plots each bin's accuracy against its mean confidence. The <b>expected calibration error</b> is</p>
+    <div class="eq">$$\mathrm{ECE} = \sum_{m=1}^{M}\frac{|B_m|}{n}\,\bigl|\operatorname{acc}(B_m) - \operatorname{conf}(B_m)\bigr| .$$</div>
+    <p>It is a binned estimate, biased by the choice of bins and by sampling noise in small bins, so compare ECEs only with the same binning and enough data. Proper scores such as NLL avoid binning altogether.</p>
+    <p><b>Why networks are overconfident.</b> Guo et al. (2017) found that deeper, wider networks with batch normalisation and little weight decay, trained to low training NLL, are overconfident on test data even as their accuracy improves. Once training points are classified correctly, the loss keeps decreasing by inflating the logits, and that inflation carries over to test inputs where the model is often wrong.</p>
+    <h3>Temperature scaling</h3>
+    <p>Given logits $\mathbf z$, temperature scaling predicts $\operatorname{softmax}(\mathbf z/T)$ with one scalar $T &gt; 0$ fitted by minimising NLL on a held-out set. Two facts make it attractive.</p>
+    <div class="result"><span class="label">Proposition</span><p>(a) Temperature scaling never changes the predicted class. (b) With $\beta = 1/T$, the held-out NLL $L(\beta) = \frac1n\sum_i\bigl(\log\sum_ke^{\beta z_{ik}} - \beta z_{iy_i}\bigr)$ is convex in $\beta$, so the fit has no spurious local minima.</p></div>
+    <p><i>Proof.</i> (a) $\mathbf z \mapsto \mathbf z/T$ is order-preserving for $T &gt; 0$. (b) $\beta \mapsto \log\sum_ke^{\beta z_k}$ has second derivative $\operatorname{Var}_{k\sim\operatorname{softmax}(\beta\mathbf z)}(z_k) \ge 0$, and $-\beta z_y$ is linear. $\square$</p>
+    <p>In the code a 10-class model whose logits are three times too sharp has accuracy 0.4356, mean confidence 0.7670, ECE 0.3314 and NLL 2.4852. The fitted $T = 3.08$ gives the same accuracy, mean confidence 0.4306, ECE 0.0068 and NLL 1.6133. The tour's figure redraws the reliability diagram as you move $T$.</p>
+    <p>Richer recalibration maps (Platt scaling with a slope and bias, vector or matrix scaling, isotonic regression, histogram binning) can fix more complicated miscalibration but overfit more easily. For language models, calibration of the next-token distribution is good after pretraining and often worse after instruction tuning and RLHF, which reward confident answers.</p>
+  </section>
+
+  <section id="conformal-intervals">
+    <h2>Conformal intervals</h2>
+    <p>Calibration is about averages over many predictions. Often we want something per prediction: a set $C(\mathbf x)$ of plausible labels (or an interval for regression) that contains the truth with probability at least $1 - \alpha$. <b>Conformal prediction</b> builds such sets around any model, and its guarantee doesn't depend on the model being right.</p>
+    <p><b>Split conformal.</b> Train a model on one part of the data. On a separate calibration set $(\mathbf x_1, y_1), \dots, (\mathbf x_n, y_n)$, compute <b>nonconformity scores</b> $s_i = s(\mathbf x_i, y_i)$, large when the model is wrong. Common choices:</p>
+    <ul>
+      <li>Regression: $s = |y - \hat\mu(\mathbf x)|$, giving intervals $\hat\mu(\mathbf x) \pm \hat q$.</li>
+      <li>Locally adaptive: $s = |y - \hat\mu(\mathbf x)|/\hat\sigma(\mathbf x)$, giving $\hat\mu \pm \hat q\hat\sigma(\mathbf x)$.</li>
+      <li>Quantile regression (CQR): $s = \max(\hat q_{\alpha/2}(\mathbf x) - y,\ y - \hat q_{1-\alpha/2}(\mathbf x))$.</li>
+      <li>Classification: $s = 1 - \hat p_y(\mathbf x)$, giving the set of labels with $\hat p_y \ge 1 - \hat q$.</li>
+    </ul>
+    <p>Let $\hat q$ be the $k$-th smallest calibration score with $k = \lceil(n + 1)(1 - \alpha)\rceil$ (and $\hat q = \infty$ if $k &gt; n$). The prediction set is $C(\mathbf x) = \{y : s(\mathbf x, y) \le \hat q\}$.</p>
+    <p>The guarantee, proved in the next section, is $P(y_{n+1} \in C(\mathbf x_{n+1})) \ge 1 - \alpha$. It is <b>marginal</b>: the probability is over the calibration set and the test point together. It says nothing about any particular $\mathbf x$. In the code, the noise level is 0.1 for $x &lt; 0$ and 0.4 for $x &gt; 0$. Over 4,000 repetitions with $n = 200$ and $\alpha = 0.1$, the plain score gives mean coverage $0.9002 \pm 0.0003$, but 1.000 on the quiet half and 0.801 on the noisy half, with mean width 1.033. The locally adaptive score gives 0.900 on both halves and mean width 0.827.</p>
+    <p>Exact conditional coverage, $P(y \in C(\mathbf x) \mid \mathbf x) \ge 1 - \alpha$ for every $\mathbf x$, is impossible to guarantee distribution-free with finite intervals (Vovk 2012; Lei &amp; Wasserman 2014) when $\mathbf x$ is continuous. What is possible is coverage conditional on finitely many groups (Mondrian conformal: calibrate separately in each group) and approximate conditional coverage through good scores.</p>
+    <p>The <a href="/math/statistics/conformal-prediction/">statistics chapter on conformal prediction</a> covers full conformal, jackknife+ and the weighted version for covariate shift.</p>
+  </section>
+
+  <section id="conformal-guarantee">
+    <h2>Rigour: the coverage theorem</h2>
+    <p>Random variables $Z_1, \dots, Z_{n+1}$ are <b>exchangeable</b> if their joint law is invariant under every permutation. I.i.d. data are exchangeable; exchangeability is weaker (sampling without replacement from a finite population is exchangeable but not independent).</p>
+    <div class="result"><span class="label">Theorem (split conformal coverage)</span><p>Let the score function $s$ be fixed (independent of the calibration and test data), let $(\mathbf x_i, y_i)_{i=1}^{n+1}$ be exchangeable, $s_i = s(\mathbf x_i, y_i)$, and $\hat q$ the $\lceil(n + 1)(1 - \alpha)\rceil$-th smallest of $s_1, \dots, s_n$. Then
+    $$P\bigl(s_{n+1} \le \hat q\bigr) \ge 1 - \alpha .$$
+    If in addition the scores are almost surely distinct, $P(s_{n+1} \le \hat q) \le 1 - \alpha + \frac{1}{n + 1}$.</p></div>
+    <p><i>Proof.</i> The scores $s_1, \dots, s_{n+1}$ are exchangeable, as a fixed function applied to exchangeable pairs. Let $k = \lceil(n + 1)(1 - \alpha)\rceil$ and assume $k \le n$.</p>
+    <p><b>Step 1: reduce to a rank.</b> $s_{n+1} \le \hat q$ if and only if $s_{n+1}$ is among the $k$ smallest of all $n + 1$ scores, with ties broken in favour of $s_{n+1}$. Indeed, if fewer than $k$ calibration scores are strictly below $s_{n+1}$, then the $k$-th smallest calibration score is $\ge s_{n+1}$, and conversely.</p>
+    <p><b>Step 2: the rank is uniform.</b> First assume no ties. Let $R$ be the rank of $s_{n+1}$ among all $n + 1$ scores. For any $j$, swapping $s_j$ and $s_{n+1}$ doesn't change the joint law, so $P(R = r) = P(\text{rank of } s_j = r)$ for every $j$. These $n + 1$ probabilities sum to 1 over $j$ (exactly one score has rank $r$), so $P(R = r) = 1/(n + 1)$ for each $r$.</p>
+    <p><b>Step 3: count.</b> $P(s_{n+1} \le \hat q) = P(R \le k) = \frac{k}{n + 1} \ge 1 - \alpha$, and since $k &lt; (n + 1)(1 - \alpha) + 1$, it is $&lt; 1 - \alpha + \frac{1}{n + 1}$.</p>
+    <p><b>Ties.</b> With ties, break them by independent uniform random labels; the rank of $s_{n+1}$ is then uniform, and $s_{n+1} \le \hat q$ holds whenever the randomised rank is at most $k$, and possibly more often (a tie with $\hat q$ counts as covered). So the lower bound survives; the upper bound can fail. If $k &gt; n$, $\hat q = \infty$ and coverage is 1. $\square$</p>
+    <p>Two remarks. The score function may be anything fitted on <em>other</em> data, which is why split conformal holds out a calibration set; full conformal reuses all data at the cost of refitting for every candidate $y$. And the probability is over the calibration set too: for one fixed calibration set, the coverage over future test points is a random variable distributed as $\mathrm{Beta}(k, n + 1 - k)$ (for continuous scores), which concentrates around $1 - \alpha$ at rate $1/\sqrt n$. With $n = 200$ its standard deviation is about 0.021, so a single calibration set can easily give 0.88 or 0.92.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>All four parts are in <code>code/uncertainty-quantification.py</code>. Temperature scaling and split conformal are a few lines each:</p>
+<pre><code>Ts = np.linspace(0.5, 6, 551)
+T_best = Ts[np.argmin([nll(softmax(Zv, T), yv) for T in Ts])]      # convex in 1/T, so a grid is safe
+
+s = np.abs(yc - mu(xc)) / sd(xc)                                     # calibration scores
+k = int(np.ceil((n_cal + 1) * 0.9)); qhat = np.sort(s)[k - 1]
+cover = np.abs(yt_ - mu(xt)) &lt;= qhat * sd(xt)</code></pre>
+<pre><code>1. Bayesian linear regression: predictive variance = sigma^2 (aleatoric) + phi^T Sigma phi (epistemic)
+   x = -1.25: mean  0.229  aleatoric 0.0400  epistemic 0.0045
+   x =  0.00: mean -0.339  aleatoric 0.0400  epistemic 0.3506  (no data here)
+   x =  1.25: mean -0.319  aleatoric 0.0400  epistemic 0.0038
+   x =  2.80: mean  0.202  aleatoric 0.0400  epistemic 1.8149  (no data here)
+
+2. bootstrap ensemble of 10 random-feature regressors: the spread of the members is the epistemic part
+   x = -1.25: ensemble mean  0.220  true  0.197  spread (variance of members) 0.0015
+   x =  0.00: ensemble mean -0.121  true  0.000  spread (variance of members) 0.2522
+   x =  1.25: ensemble mean -0.270  true -0.197  spread (variance of members) 0.0079
+   x =  2.80: ensemble mean  0.257  true  1.695  spread (variance of members) 0.7626
+
+3. calibration (15-bin ECE) of an overconfident 10-class model
+   raw (T = 1)                      accuracy 0.4356  mean confidence 0.7670  ECE 0.3314  NLL 2.4852
+   temperature scaled (T = 3.08)    accuracy 0.4356  mean confidence 0.4306  ECE 0.0068  NLL 1.6133
+
+4. split conformal, alpha = 0.1, n_cal = 200, 4000 repetitions
+   exact expected coverage ceil(0.9 (n+1))/(n+1) = 0.9005
+   score |y - mu|            : mean coverage 0.9002 ± 0.0003  quiet half (x&lt;0) 1.000  noisy half (x&gt;0) 0.801  mean width 1.033
+   score |y - mu| / sigma(x) : mean coverage 0.9001 ± 0.0003  quiet half (x&lt;0) 0.900  noisy half (x&gt;0) 0.900  mean width 0.827</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/uncertainty-quantification/scenes/conformal-band.html">Conformal bands</a> draws calibration data, computes $\hat q$ live, and tracks coverage on fresh test points.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Softmax probability is not epistemic uncertainty.</b> A single network's confidence mixes both kinds and is often highest far from the data (see <Ref to="ml/trust/distribution-shift">distribution shift</Ref>).</li>
+      <li><b>Calibrating on the training set.</b> Training logits are overconfident by construction; fit $T$ or the conformal threshold on held-out data only.</li>
+      <li><b>Reading marginal coverage as conditional.</b> A 90% conformal interval may cover 100% of easy cases and 50% of a hard subgroup. Check coverage by group.</li>
+      <li><b>Breaking exchangeability.</b> Time series, covariate shift and data reused for model selection all violate it. Weighted conformal handles known covariate shift; adaptive conformal tracks drift online.</li>
+      <li><b>Low ECE as the goal.</b> Predicting the base rate has ECE 0. Report a proper score (NLL or Brier) alongside it.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/classical/evaluating-classifiers#calibration">Calibration of classifiers</Ref> introduced proper scoring and reliability diagrams.</li>
+      <li>→ <Ref to="ml/trust/distribution-shift">Distribution shift</Ref>: uncertainty is the first OOD signal, and shift is what breaks calibration.</li>
+      <li>→ <Ref to="math/statistics/conformal-prediction">Conformal prediction</Ref> in statistics; <Ref to="math/statistics/bootstrap">the bootstrap</Ref> for ensembles of resamples.</li>
+      <li>→ Bayesian deep learning connects to <a href="/ml/classical/gaussian-processes/">Gaussian processes</a>, whose predictive variance is the epistemic term in closed form.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Guo et al., "On calibration of modern neural networks"</b> (2017). The overconfidence finding and temperature scaling.</li>
+      <li><b>Angelopoulos &amp; Bates, "A gentle introduction to conformal prediction"</b> (2021, free). Conformal methods with code, from the basics to risk control.</li>
+      <li><b>Lakshminarayanan, Pritzel &amp; Blundell, "Simple and scalable predictive uncertainty estimation using deep ensembles"</b> (2017). The practical baseline.</li>
+      <li><b>Vovk, Gammerman &amp; Shafer, <i>Algorithmic Learning in a Random World</i></b> (2nd ed., 2022), ch. 2. The theory, for the rigorous reader.</li>
+    </ul>
+  </section>
+</article>

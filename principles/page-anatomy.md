@@ -151,6 +151,10 @@ Add `--only <path>` to check one page. If your change adds a new kind of page, a
 `pages.json`. If something is meant to overlap (a label on a figure), mark its container
 `data-visual-ignore`, and say why in a comment.
 
+A page can also script clicks: `"steps": [{ "click": "<selector>" }, { "visible": "<selector>" }]` fails the
+check if, after the clicks, the second selector isn't visible. Use it for controls that have broken before,
+such as a tour deck's Next button (it once hid the whole tour; see `chapter-tour-next`).
+
 **Then look at the screenshots yourself**, phone and dark mode included. The script catches breakage,
 not ugliness. Check that:
 

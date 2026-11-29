@@ -1,0 +1,86 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Who runs next?</h1>
+  <p class="lede">Every few milliseconds the kernel must pick one of the ready threads to run. The choice decides whether your editor feels instant, whether a batch job finishes tonight, and whether anything starves. This tour runs four jobs under four policies, shows that being optimal for one goal is terrible for another, and ends with a formula that explains why servers slow down so suddenly when they get busy.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/processes-and-threads">processes and context switches</Ref> · <b>Next:</b> <a href="/computing/os/virtual-memory/">virtual memory</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-goals" class="slide">
+    <h2>What does "good" mean?</h2>
+    <p class="say">For a job that arrives at time $a$, first runs at $s$ and finishes at $f$:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>metric</th><th>definition</th><th>who cares</th></tr></thead>
+      <tbody>
+        <tr><td>turnaround</td><td>$f - a$</td><td>batch jobs: when is my result ready?</td></tr>
+        <tr><td>response</td><td>$s - a$</td><td>interactive programs: did it react?</td></tr>
+        <tr><td>fairness</td><td>equal shares over time</td><td>everyone sharing a machine</td></tr>
+      </tbody>
+    </table></div>
+    <p class="q" data-step>Can one policy be best at all three?</p>
+    <p class="say" data-step>No. Finishing short jobs first is best for turnaround, but makes long jobs wait. Giving everyone a turn is best for response, but finishes every job late. The next slide shows both.</p>
+  </section>
+
+  <section id="tour-convoy" class="slide">
+    <h2>Four jobs and a convoy</h2>
+    <p class="say">Job A arrives at time 0 and needs 8 units of CPU; B arrives at 1 and needs 4; C at 2 needs 9; D at 3 needs 5. <b>FIFO</b> (first in, first out) runs them in arrival order.</p>
+    <p class="q" data-step>B needs only 4 units. When does it finish under FIFO?</p>
+    <p class="say" data-step>At 12: it waits 7 units behind A. Short jobs stuck behind a long one is the <b>convoy effect</b>, like cars behind a lorry on a one-lane road. The average turnaround is 15.25.</p>
+  </section>
+
+  <section id="tour-gantt" class="slide">
+    <h2>Try four policies</h2>
+    <p class="say"><b>SJF</b> runs the shortest waiting job when the CPU frees up. <b>STCF</b> (shortest time to completion first) also preempts when a job arrives that is shorter than what remains of the current one. <b>Round robin</b> gives each job a quantum in turn.</p>
+    <figure class="plate" data-scene="os-gantt">
+      <div class="stage">
+        <canvas aria-label="A Gantt chart of the four jobs A, B, C and D over 26 time units under the chosen policy, with arrival arrows above and a table below of each job's finish, turnaround and response times and their averages."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="policy" role="group" aria-label="Scheduling policy"><button type="button" data-v="fifo">FIFO</button><button type="button" data-v="sjf">SJF</button><button type="button" data-v="stcf">STCF</button><button type="button" data-v="rr">round robin</button></div>
+            <label for="gt-q">quantum <input id="gt-q" type="range" data-k="q" min="1" max="4" step="1"><output data-out="q"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Average turnaround: FIFO 15.25, SJF 14.25, STCF 13.00, round robin 19.25. Average response: 8.75, 7.75, 4.25 and <b>2.00</b>. STCF wins turnaround; round robin wins response and loses turnaround.</p>
+  </section>
+
+  <section id="tour-optimal" class="slide">
+    <h2>Why shortest-first wins</h2>
+    <p class="say">Suppose two jobs run back to back starting at time $t$, the longer one first, lengths $p &gt; p'$. Their finishing times add to $(t + p) + (t + p + p')$. Swap them: $(t + p') + (t + p' + p)$. The second finish is the same; the first is earlier by $p - p'$.</p>
+    <p class="say" data-step>So any order with a long job before a shorter one can be improved by swapping, and the best order is shortest first. A careful version of this exchange argument proves that STCF (also called SRPT) is optimal for average turnaround even when jobs arrive at different times.</p>
+    <p class="q" data-step>What is the catch?</p>
+    <p class="say" data-step>The scheduler doesn't know how long a job will run. Real schedulers guess from the past.</p>
+  </section>
+
+  <section id="tour-mlfq" class="slide">
+    <h2>Learning job lengths: the feedback queue</h2>
+    <p class="say">The <b>multi-level feedback queue</b> keeps several round-robin queues of decreasing priority. A new job starts at the top. If it uses up its whole allowance at a level, it is probably long, so it moves down. A job that keeps blocking for input before its quantum ends stays near the top: it is interactive.</p>
+    <p class="say" data-step>Two extra rules make it work: every so often, boost all jobs back to the top, so long jobs can't starve and a job that becomes interactive is noticed; and count a job's total use at a level, so it can't game the scheduler by sleeping just before its quantum ends. Corbató's CTSS used this idea in 1962, and Windows and macOS still do.</p>
+  </section>
+
+  <section id="tour-fair" class="slide">
+    <h2>Fair shares</h2>
+    <p class="say">Another goal: give each user or job a fixed <b>share</b> of the CPU. In <b>lottery scheduling</b> each job holds tickets, and every quantum the scheduler draws a random ticket. With tickets 3 : 2 : 1, the jobs get about 50%, 33% and 17%.</p>
+    <p class="say" data-step><b>Stride scheduling</b> removes the randomness: each job keeps a counter, "pass", that advances by $1/\text{tickets}$ each time it runs, and the job with the smallest pass runs next. Over 60 quanta, tickets 3 : 2 : 1 give exactly 30, 20 and 10. Linux's scheduler works the same way, with "virtual runtime" in place of pass and weights from the <code>nice</code> priority.</p>
+  </section>
+
+  <section id="tour-queue" class="slide">
+    <h2>Why busy servers crawl</h2>
+    <p class="say">Let jobs arrive at random at rate $\lambda$ to a server that finishes them at rate $\mu$. The <b>utilisation</b> is $\rho = \lambda/\mu$. For random (Poisson) arrivals and exponential service times, the mean time a job spends in the system is</p>
+    <div class="eq">$$T = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1 - \rho}.$$</div>
+    <p class="q" data-step>A server runs at 50% busy. Load grows until it is 90% busy. How much slower is each request?</p>
+    <p class="say" data-step>$T$ goes from $2/\mu$ to $10/\mu$: five times slower, for 80% more load. At 99% it is 100 times. The playground simulates the queue live.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Which policy minimises average response time, and which average turnaround?</summary><p>Round robin with a short quantum minimises response time; shortest time to completion first (SRPT) minimises average turnaround.</p></details>
+    <details><summary>How does MLFQ decide that a job is interactive?</summary><p>It watches behaviour: a job that gives up the CPU before using its allowance stays at high priority, while one that uses its whole allowance at a level is demoted.</p></details>
+    <details><summary>A server at utilisation 0.75 has mean service time 4 ms. Using the M/M/1 formula, what is the mean response time?</summary><p>$T = 4/(1 - 0.75) = 16$ ms.</p></details>
+    <p class="say">Next: <a href="/computing/os/virtual-memory/">virtual memory</a>, how every process gets its own address space.</p>
+  </section>
+
+</article>

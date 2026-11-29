@@ -1213,4 +1213,338 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---- pruning and sparsity ----
+  // Shared linear algebra for the pruning figures (same as layer-lab's, kept separate so each figure stands alone).
+  const PZ = (r, c) => Array.from({ length: r }, () => new Float64Array(c));
+  function pInv(A) {
+    const n2 = A.length, a = A.map((r, i) => { const x = new Float64Array(2 * n2); x.set(r); x[n2 + i] = 1; return x; });
+    for (let c = 0; c < n2; c++) {
+      let p = c; for (let r = c + 1; r < n2; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+      [a[c], a[p]] = [a[p], a[c]]; const d = a[c][c]; for (let j = 0; j < 2 * n2; j++) a[c][j] /= d;
+      for (let r = 0; r < n2; r++) if (r !== c) { const f = a[r][c]; if (f) for (let j = 0; j < 2 * n2; j++) a[r][j] -= f * a[c][j]; }
+    }
+    return a.map(r => r.slice(n2));
+  }
+  function pCholU(A) {
+    const n2 = A.length, Lw = PZ(n2, n2);
+    for (let i = 0; i < n2; i++) for (let j = 0; j <= i; j++) {
+      let sum = A[i][j]; for (let k2 = 0; k2 < j; k2++) sum -= Lw[i][k2] * Lw[j][k2];
+      Lw[i][j] = i === j ? Math.sqrt(Math.max(sum, 1e-12)) : sum / Lw[j][j];
+    }
+    const U = PZ(n2, n2); for (let i = 0; i < n2; i++) for (let j = 0; j < n2; j++) U[j][i] = Lw[i][j]; return U;
+  }
+
+  // One small layer pruned by magnitude, Wanda and SparseGPT; the mask is drawn as a heat map.
+  L.register("prune-mask", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { p: 0.5, pattern: "un", show: "wanda", pFmt: v => `${Math.round(100 * v)}%` };
+    const show = ints(root, S, ["p"], 2);
+    wire(root, S);
+    const D = 64, M = 24, N = 512, BL = 16, LOUD = [5, 37];
+    const r = L.rng(4242), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+    const A0 = PZ(D, 8).map(row => row.map(() => g() / Math.sqrt(8))), Z = PZ(8, N).map(row => row.map(g));
+    const X = PZ(D, N); for (let i = 0; i < D; i++) for (let t = 0; t < N; t++) { let v = 0.5 * g(); for (let c = 0; c < 8; c++) v += A0[i][c] * Z[c][t]; X[i][t] = v; }
+    for (const c of LOUD) for (let t = 0; t < N; t++) X[c][t] *= 12;
+    const W = PZ(M, D).map(row => row.map(() => g() / 8));
+    const H = PZ(D, D); for (let i = 0; i < D; i++) for (let j = 0; j <= i; j++) { let v = 0; for (let t = 0; t < N; t++) v += X[i][t] * X[j][t]; H[i][j] = H[j][i] = v / N; }
+    const tr = H.reduce((a, row, i) => a + row[i], 0) / D;
+    const U = pCholU(pInv(H.map((row, i) => row.map((v, j) => v + (i === j ? 0.01 * tr : 0)))));
+    const xn = H.map((row, i) => Math.sqrt(row[i]));
+    let y2 = 0; for (const w of W) for (let j = 0; j < D; j++) for (let k2 = 0; k2 < D; k2++) y2 += w[j] * H[j][k2] * w[k2];
+    const err = Wp => { let e = 0; for (let i = 0; i < M; i++) { const d = W[i].map((w, j) => w - Wp[i][j]); for (let j = 0; j < D; j++) if (d[j]) for (let k2 = 0; k2 < D; k2++) e += d[j] * H[j][k2] * d[k2]; } return e / y2; };
+    // keep mask from a score row: top (1 - p) of the given columns, or the top 2 of each 4
+    function keep(sc, cols, p, nm) {
+      const kp = new Uint8Array(D);
+      if (nm) { for (let c0 = cols[0]; c0 <= cols[cols.length - 1]; c0 += 4) { const o = [0, 1, 2, 3].map(t => c0 + t).sort((a, b) => sc[b] - sc[a]); kp[o[0]] = kp[o[1]] = 1; } return kp; }
+      const n = Math.round(cols.length * (1 - p)), o = [...cols].sort((a, b) => sc[b] - sc[a]); for (let t = 0; t < n; t++) kp[o[t]] = 1; return kp;
+    }
+    const all = [...Array(D).keys()];
+    function prune(kind, p, nm) {
+      if (kind !== "sgpt") return W.map(w => { const sc = kind === "mag" ? w.map(Math.abs) : w.map((v, j) => Math.abs(v) * xn[j]); const kp = keep(sc, all, p, nm); return w.map((v, j) => kp[j] ? v : 0); });
+      return W.map(w0 => {
+        const w = Float64Array.from(w0);
+        for (let b0 = 0; b0 < D; b0 += BL) {
+          const cols = all.slice(b0, b0 + BL), sc = new Float64Array(D); for (const j of cols) sc[j] = w[j] * w[j] / (U[j][j] * U[j][j]);
+          const kp = keep(sc, cols, p, nm);
+          for (const j of cols) { if (kp[j]) continue; const e = w[j] / U[j][j]; w[j] = 0; for (let t = j + 1; t < D; t++) w[t] -= e * U[j][t]; }
+        }
+        return w;
+      });
+    }
+    const cache = {};
+    function compute() {
+      const nm = S.pattern === "24", p = nm ? 0.5 : Math.round(S.p * 20) / 20, key = `${p}/${nm}`;
+      if (cache[key]) return cache[key];
+      const ws = { mag: prune("mag", p, nm), wanda: prune("wanda", p, nm), sgpt: prune("sgpt", p, nm) };
+      return (cache[key] = { p, nm, ws, e: { mag: err(ws.mag), wanda: err(ws.wanda), sgpt: err(ws.sgpt) } });
+    }
+    const NAMES = { mag: "magnitude", wanda: "Wanda", sgpt: "SparseGPT" };
+    function draw() {
+      const c = compute(), P = panes(cv, { frac: 0.6, wide: 0.42, narrow: 1.05, gap: 20 }), k = P.k;
+      const Wp = c.ws[S.show], rows = P.narrow ? 16 : M, mx = Math.max(...W.map(w => Math.max(...Array.from(w, Math.abs))));
+      const x0 = P.a.x + 4, y0 = P.a.y + 40, cw = (P.a.w - 8) / D, ch = Math.min(cw * 1.6, (P.a.h - 64) / rows);
+      label(k, P.narrow ? `${NAMES[S.show]} mask, ${rows} rows` : `${NAMES[S.show]} mask: ${rows} output rows × 64 inputs`, P.a.x, P.a.y + 12, { size: 11 });
+      for (const j of LOUD) { const cx = x0 + (j + 0.5) * cw; k.fillStyle = C.bad; k.beginPath(); k.moveTo(cx - 4, y0 - 12); k.lineTo(cx + 4, y0 - 12); k.lineTo(cx, y0 - 4); k.fill(); }
+      label(k, "▼ loud inputs", P.a.x + P.a.w, P.a.y + 12, { align: "right", size: 11, color: C.bad });
+      for (let i = 0; i < rows; i++) for (let j = 0; j < D; j++) {
+        const v = Wp[i][j], X0 = x0 + j * cw, Y0 = y0 + i * ch;
+        if (v === 0) { k.strokeStyle = alpha(C.line, 0.7); k.lineWidth = 0.5; k.strokeRect(X0 + 0.5, Y0 + 0.5, cw - 1, ch - 1); continue; }
+        k.fillStyle = alpha(v > 0 ? C.data : C.accent, 0.25 + 0.75 * Math.min(1, Math.abs(v) / mx)); k.fillRect(X0 + 0.5, Y0 + 0.5, cw - 1, ch - 1);
+      }
+      const yb = y0 + rows * ch + 16;
+      label(k, P.narrow ? "kept: blue +, orange −; empty: pruned" : "kept weights: blue positive, orange negative; empty cells are pruned", P.a.x, yb, { size: 11 });
+      const ks = ["mag", "wanda", "sgpt"], top = Math.max(...ks.map(m => c.e[m])) * 1.15;
+      const B = boxIn(P.b, 0, top, 0, 3, 84, 36, 52, 24);
+      label(k, `output error at ${Math.round(100 * c.p)}% ${c.nm ? "(2:4)" : "sparsity"}`, P.b.x, P.b.y + 12, { size: 11 });
+      ks.forEach((m, i) => {
+        const yy = B.top + i * B.height / 3, h = B.height / 3 - 8;
+        k.fillStyle = alpha(m === S.show ? C.accent : C.data, m === S.show ? 0.9 : 0.55); k.fillRect(B.left, yy, B.X(c.e[m]) - B.left, h);
+        label(k, NAMES[m], B.left - 8, yy + h / 2, { align: "right", base: "middle", size: 11 });
+        label(k, fmt(100 * c.e[m], c.e[m] < 0.01 ? 2 : 1) + "%", B.X(c.e[m]) + 6, yy + h / 2, { base: "middle", size: 11, color: C.ink });
+      });
+      let lz = 0; for (let i = 0; i < M; i++) for (const j of LOUD) if (Wp[i][j] === 0) lz++;
+      out.innerHTML = `${c.nm ? "2:4 pattern (two of every four inputs kept, 50%)" : `${Math.round(100 * c.p)}% of each row pruned`} · relative output error ‖(W − W′)X‖² / ‖WX‖²: magnitude ${fmt(100 * c.e.mag, 2)}%, Wanda ${fmt(100 * c.e.wanda, 2)}%, SparseGPT ${fmt(100 * c.e.sgpt, 2)}% · ${NAMES[S.show]} prunes <b>${lz}</b> of the ${2 * M} weights on the two loud inputs`;
+      root.querySelectorAll("input[data-k=p]").forEach(el => { el.disabled = c.nm; });
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // Contextual activation sparsity: predict which ReLU neurons fire, compute only those.
+  L.register("neuron-skip", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { rank: 8, f: 0.3, rankFmt: v => String(Math.round(v)), fFmt: v => `${Math.round(100 * v)}%` };
+    const show = ints(root, S, ["rank", "f"], 2);
+    wire(root, S);
+    const D = 64, Mn = 256, T = 128, RC = 32;
+    const r = L.rng(99), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+    // W1 = sum of RC rank-one parts with decaying weight, plus noise; the predictor of rank k keeps the first k parts.
+    const a = PZ(RC, D).map(row => row.map(g)), b = PZ(RC, Mn).map(row => row.map(g)), wt = Array.from({ length: RC }, (_, c) => 0.88 ** c);
+    const noise = PZ(D, Mn).map(row => row.map(() => 0.35 * g()));
+    const Zt = PZ(T, D).map(row => row.map(g));
+    const za = Zt.map(z => Float64Array.from(a.map(ar => ar.reduce((s2, v, i) => s2 + v * z[i], 0))));   // T × RC
+    const zn = Zt.map(z => { const o = new Float64Array(Mn); for (let i = 0; i < D; i++) if (z[i]) for (let j = 0; j < Mn; j++) o[j] += z[i] * noise[i][j]; return o; });
+    const lowAt = (t, k) => { const o = new Float64Array(Mn); for (let c = 0; c < k; c++) { const s2 = za[t][c] * wt[c]; for (let j = 0; j < Mn; j++) o[j] += s2 * b[c][j]; } return o; };
+    const full = Zt.map((_, t) => { const o = lowAt(t, RC); for (let j = 0; j < Mn; j++) o[j] += zn[t][j]; return o; });
+    let ss = 0; for (const row of full) for (const v of row) ss += v * v;
+    const sd = Math.sqrt(ss / (T * Mn)), bias = -1.0 * sd;
+    const h = full.map(row => row.map(v => Math.max(v + bias, 0)));
+    const Wo = PZ(Mn, D).map(row => row.map(() => g() / Math.sqrt(Mn)));
+    const yo = h.map(hr => { const o = new Float64Array(D); hr.forEach((v, j) => { if (v) for (let i = 0; i < D; i++) o[i] += v * Wo[j][i]; }); return o; });
+    const y2 = yo.reduce((s2, row) => s2 + row.reduce((u, v) => u + v * v, 0), 0);
+    let na = 0; for (const row of h) for (const v of row) if (v > 0) na++;
+    const active = na / (T * Mn);
+    const FS = Array.from({ length: 20 }, (_, i) => 0.05 * (i + 1));
+    const cache = {};
+    function compute(k) {
+      if (cache[k]) return cache[k];
+      const pred = Zt.map((_, t) => { const o = lowAt(t, k); for (let j = 0; j < Mn; j++) o[j] += bias; return o; });
+      const order = pred.map(p2 => [...Array(Mn).keys()].sort((x, y) => p2[y] - p2[x]));
+      const at = f => {
+        const n = Math.round(f * Mn); let e = 0, hit = 0, tot = 0;
+        for (let t = 0; t < T; t++) {
+          const sel = new Uint8Array(Mn); for (let q = 0; q < n; q++) sel[order[t][q]] = 1;
+          const d = new Float64Array(D);
+          for (let j = 0; j < Mn; j++) if (h[t][j] > 0) { tot++; if (sel[j]) hit++; else for (let i = 0; i < D; i++) d[i] += h[t][j] * Wo[j][i]; }
+          e += d.reduce((u, v) => u + v * v, 0);
+        }
+        return { e: e / y2, recall: hit / tot };
+      };
+      return (cache[k] = { pred, curve: FS.map(at), at });
+    }
+    function draw() {
+      const k = Math.round(S.rank), f = Math.round(S.f * 20) / 20, c = compute(k), cur = c.at(f);
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2, gap: 30 }), kk = P.k;
+      // left: predicted against true pre-activation for 8 tokens
+      const pts = []; for (let t = 0; t < 8; t++) { const n = Math.round(f * Mn), cut = c.pred[t][[...Array(Mn).keys()].sort((x, y) => c.pred[t][y] - c.pred[t][x])[n - 1]]; for (let j = 0; j < Mn; j++) pts.push([c.pred[t][j], full[t][j] + bias, c.pred[t][j] >= cut]); }
+      const lim = 3.2 * sd;
+      const A = boxIn(P.a, -lim, lim, -lim, lim, 40, 30, 12, 40);
+      axes(kk, A, { xs: [-2, 0, 2].map(v => v * sd), ys: [-2, 0, 2].map(v => v * sd), fx: v => fmt(v / sd, 0), fy: v => fmt(v / sd, 0) });
+      label(kk, P.narrow ? "predicted vs true (8 tokens)" : "each dot a neuron in one of 8 tokens", P.a.x, P.a.y + 12, { size: 11 });
+      label(kk, "predicted pre-activation (σ)", A.left + A.width / 2, A.top + A.height + 32, { align: "center", size: 11 });
+      kk.save(); kk.beginPath(); kk.rect(A.left, A.top, A.width, A.height); kk.clip();
+      kk.fillStyle = alpha(C.good, 0.08); kk.fillRect(A.left, A.top, A.width, A.Y(0) - A.top);
+      for (const [x, y, s2] of pts) { const miss = y > 0 && !s2; dot(kk, A.X(clamp(x, -lim, lim)), A.Y(clamp(y, -lim, lim)), miss ? 2.6 : 1.6, miss ? C.bad : s2 ? alpha(C.accent, 0.8) : alpha(C.muted, 0.45)); }
+      kk.restore();
+      label(kk, "fires", A.left + 4, A.top + 12, { size: 11, color: C.good });
+      // right: output error against fraction computed
+      const lo = -4, B = boxIn(P.b, 0, 1, lo, 0, 46, 30, 12, 40);
+      axes(kk, B, { xs: [0, 0.25, 0.5, 0.75, 1], ys: [-4, -3, -2, -1, 0], fx: v => `${Math.round(v * 100)}%`, fy: v => v === 0 ? "1" : `1e${v}`, grid: true });
+      label(kk, "relative output error", P.b.x, P.b.y + 12, { size: 11 });
+      label(kk, "fraction of neurons computed", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      kk.strokeStyle = alpha(C.good, 0.8); kk.setLineDash([4, 4]); kk.lineWidth = 1.5; kk.beginPath(); kk.moveTo(B.X(active), B.top); kk.lineTo(B.X(active), B.top + B.height); kk.stroke(); kk.setLineDash([]);
+      label(kk, P.narrow ? "active" : "share active", B.X(active) + 4, B.top + 10, { size: 11, color: C.good });
+      path(kk, B, FS.map((x, i) => [x, Math.log10(Math.max(c.curve[i].e, 1e-4))]), C.accent, 2.5);
+      dot(kk, B.X(f), B.Y(Math.log10(Math.max(cur.e, 1e-4))), 5, C.accent);
+      const cost = (k * (D + Mn) + f * 2 * D * Mn) / (2 * D * Mn);
+      out.innerHTML = `${fmt(100 * active, 1)}% of neurons fire per token · rank-${k} predictor, computing the top ${Math.round(100 * f)}%: <b>${fmt(100 * cur.recall, 1)}%</b> of firing neurons caught (red dots are missed), output error <b>${fmt(100 * cur.e, 2)}%</b> · cost ${Math.round(100 * cost)}% of the dense MLP (predictor ${k}·(${D} + ${Mn}) plus the chosen rows and columns)`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---- low-memory inference: bytes of weights / bandwidth ----
+  const LM_DEV = [
+    ["H100 (80 GB)", 80, 3350], ["RTX 4090 (24 GB)", 24, 1008], ["M2 Ultra (192 GB)", 192, 800], ["M4 Max (128 GB)", 128, 546],
+    ["DDR5 desktop (96 GB)", 96, 89.6], ["phone (12 GB)", 12, 68], ["stream over PCIe 4", Infinity, 32], ["stream from NVMe", Infinity, 7],
+  ];
+  const LM_N = { 8: 8.03e9, 70: 70.6e9, 405: 405.9e9 };
+  L.register("memory-ladder", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { model: 70, bits: 4.5 };
+    wire(root, S);
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 1.2), narrow = W < 560, GBs = LM_N[S.model] * S.bits / 8 / 1e9;
+      const lw = narrow ? 118 : 170, B = box(-2, 3, 0, LM_DEV.length, lw, 34, W - lw - (narrow ? 40 : 70), H - 70);
+      axes(k, B, { xs: narrow ? [-2, 0, 2] : [-2, -1, 0, 1, 2, 3], fx: v => String(10 ** v) });
+      label(k, narrow ? "tokens/s at batch 1" : "tokens per second at batch 1 (log scale)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      label(k, narrow ? `${S.model}B at ${S.bits} bits: ${fmt(GBs, GBs < 10 ? 1 : 0)} GB` : `${S.model}B model at ${S.bits} bits per weight: ${fmt(GBs, GBs < 10 ? 1 : 0)} GB of weights`, narrow ? 4 : B.left, 14, { size: 11 });
+      const rows = [];
+      LM_DEV.forEach(([nm, mem, bw], i) => {
+        const y0 = B.top + i * B.height / LM_DEV.length, h = B.height / LM_DEV.length - 6, fits = GBs * 1.1 <= mem, tps = bw / GBs;
+        label(k, narrow ? nm.replace(/ \(.*\)/, "").replace("stream over ", "via ").replace("stream from ", "from ") : nm, B.left - 8, y0 + h / 2, { align: "right", base: "middle", size: 11, color: fits ? C.ink : C.muted });
+        if (!fits) { label(k, narrow ? `needs ${fmt(GBs * 1.1, 0)} GB` : `does not fit (needs ${fmt(GBs * 1.1, 0)} GB)`, B.left + 6, y0 + h / 2, { base: "middle", size: 11, color: C.muted }); rows.push(`${nm}: does not fit`); return; }
+        const x1 = B.X(clamp(Math.log10(tps), -2, 3));
+        k.fillStyle = alpha(mem === Infinity ? C.bad : C.data, 0.8); k.fillRect(B.left, y0, Math.max(2, x1 - B.left), h);
+        label(k, tps >= 10 ? fmt(tps, 0) : fmt(tps, tps >= 1 ? 1 : 2), x1 + 6, y0 + h / 2, { base: "middle", size: 11, color: C.ink });
+        rows.push(`${nm} ${tps >= 10 ? fmt(tps, 0) : fmt(tps, 2)}`);
+      });
+      k.strokeStyle = alpha(C.good, 0.8); k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.X(1), B.top); k.lineTo(B.X(1), B.top + B.height); k.stroke(); k.setLineDash([]);
+      out.innerHTML = `each bar is memory bandwidth ÷ ${fmt(GBs, 1)} GB read per token, an upper bound; a device needs 10% more memory than the weights to fit them · the dashed line is 10 tokens per second, roughly reading speed`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Partial offload (left) and streaming a big batch over PCIe (right), 70B model.
+  L.register("offload-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { g: 0.5, lb: 0, bits: 4.5, gFmt: v => `${Math.round(100 * v)}%`, lbFmt: v => String(Math.round(2 ** v)) };
+    const show = ints(root, S, ["g", "lb"], 2);
+    wire(root, S);
+    const N = 70.6e9, GPU = 1008, CPU = 89.6, PCIE = 32, PEAK = 165e12;
+    function draw() {
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2, gap: 34 }), k = P.k, Sg = N * S.bits / 8 / 1e9;
+      const tok = g => 1 / (g * Sg / GPU + (1 - g) * Sg / CPU), gmax = Math.min(1, 21 / Sg);
+      const A = boxIn(P.a, 0, 1, -1, 2, 40, 30, 12, 40);
+      axes(k, A, { xs: [0, 0.25, 0.5, 0.75, 1], ys: [-1, 0, 1, 2], fx: v => `${Math.round(100 * v)}%`, fy: v => String(10 ** v), grid: true });
+      label(k, P.narrow ? "batch 1: GPU + CPU memory" : "batch 1: split between RTX 4090 and DDR5", P.a.x, P.a.y + 12, { size: 11 });
+      label(k, "share of weights on the GPU", A.left + A.width / 2, A.top + A.height + 32, { align: "center", size: 11 });
+      if (gmax < 1) { k.fillStyle = alpha(C.muted, 0.12); k.fillRect(A.X(gmax), A.top, A.left + A.width - A.X(gmax), A.height); label(k, "won't fit in 24 GB", A.X(gmax) + 4, A.top + 12, { size: 11, color: C.muted }); }
+      curve(k, A, g => Math.log10(tok(g)), 0, 1, C.data, 2.5);
+      const g = S.g, tg = tok(g); dot(k, A.X(g), A.Y(Math.log10(tg)), 5, g > gmax ? C.bad : C.accent);
+      // right: batch streaming
+      const lb = Math.round(S.lb), Bt = 2 ** lb, tio = Sg / PCIE, tc = b => b * 2 * N / PEAK, tps = b => b / Math.max(tio, tc(b));
+      const R = boxIn(P.b, 0, 14, -1, 4, 40, 30, 12, 40);
+      axes(k, R, { xs: [0, 4, 8, 12], ys: [-1, 0, 1, 2, 3, 4], fx: v => String(2 ** v), fy: v => String(10 ** v), grid: true });
+      label(k, P.narrow ? "streaming over PCIe, by batch" : "every layer streamed over PCIe, by batch size", P.b.x, P.b.y + 12, { size: 11 });
+      label(k, "sequences in the batch", R.left + R.width / 2, R.top + R.height + 32, { align: "center", size: 11 });
+      curve(k, R, x => Math.log10(tps(2 ** x)), 0, 14, C.data, 2.5);
+      dot(k, R.X(lb), R.Y(Math.log10(tps(Bt))), 5, C.accent);
+      const bound = tio >= tc(Bt) ? "transfer" : "compute";
+      out.innerHTML = `70B at ${S.bits} bits = ${fmt(Sg, 1)} GB · left: ${Math.round(100 * g)}% on the GPU gives <b>${fmt(tg, tg < 10 ? 2 : 1)}</b> tokens/s${g > gmax ? " (more than fits in 24 GB)" : ""}, against ${fmt(CPU / Sg, 2)} on the CPU alone and ${fmt(GPU / Sg, 1)} if everything fitted · right: each step streams all ${fmt(Sg, 0)} GB in ${fmt(tio, 2)} s, so a batch of ${Bt} makes <b>${fmt(tps(Bt), tps(Bt) < 10 ? 2 : 0)}</b> tokens/s (${bound} bound; compute takes over at about ${Math.round(tio * PEAK / (2 * N)).toLocaleString()} sequences, if their KV caches fit somewhere)`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---- mixture of experts ----
+  // Top-2 routing of 1,024 random tokens to 8 experts whose router favours some; balance by auxiliary loss or bias.
+  L.register("router-balance", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const E = 8, K = 2, T = 1024, SKEW = [1.0, 0.6, 0.3, 0, 0, -0.2, -0.4, -0.6];
+    const S = { method: "none", cap: 1.25 };
+    let r, off, hist, load, steps, acc;
+    const reset = () => { r = L.rng(7); off = new Float64Array(E); hist = []; load = new Float64Array(E).fill(1 / E); steps = 0; acc = 0; };
+    reset();
+    wire(root, S, { restart: reset }, key => { if (key === "method") reset(); });
+    const g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+    function step() {
+      const cnt = new Float64Array(E), P = new Float64Array(E), pt = new Float64Array(E), rows = [];
+      for (let t = 0; t < T; t++) {
+        const lg = SKEW.map((sk, i) => g() + sk + off[i]);
+        const o = [...lg.keys()].sort((a, b) => lg[b] - lg[a]); cnt[o[0]]++; cnt[o[1]]++;
+        if (S.method === "aux") { const m = Math.max(...lg); let z = 0; for (let i = 0; i < E; i++) { pt[i] = Math.exp(lg[i] - m); z += pt[i]; } for (let i = 0; i < E; i++) { pt[i] /= z; P[i] += pt[i] / T; } rows.push(Float64Array.from(pt)); }
+      }
+      load = cnt.map(c => c / (T * K));
+      if (S.method === "bias") for (let i = 0; i < E; i++) off[i] -= 0.03 * Math.sign(load[i] - 1 / E);
+      if (S.method === "aux") {        // gradient of E·Σ f_j P_j with respect to each expert's logit offset
+        const gr = new Float64Array(E);
+        for (const p of rows) { let fp = 0; for (let j = 0; j < E; j++) fp += load[j] * p[j]; for (let i = 0; i < E; i++) gr[i] += E * p[i] * (load[i] - fp) / T; }
+        for (let i = 0; i < E; i++) off[i] -= 3 * gr[i];
+      }
+      const cap = S.cap / E, drop = load.reduce((a, l) => a + Math.max(0, l - cap), 0);
+      hist.push([Math.max(...load) * E, drop]); if (hist.length > 200) hist.shift(); steps++;
+    }
+    function draw() {
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.15, gap: 30 }), k = P.k, cap = S.cap / E;
+      const top = Math.max(0.32, ...load) * 1.1, A = boxIn(P.a, 0, E, 0, top, 40, 30, 10, 36);
+      axes(k, A, { ys: [0, 0.1, 0.2, 0.3], fy: v => `${Math.round(100 * v)}%`, grid: true });
+      label(k, P.narrow ? "share of tokens per expert" : "share of routed tokens per expert, this batch", P.a.x, P.a.y + 12, { size: 11 });
+      for (let i = 0; i < E; i++) {
+        const x0 = A.X(i) + 4, w = A.X(i + 1) - A.X(i) - 8, l = load[i];
+        k.fillStyle = alpha(C.data, 0.8); k.fillRect(x0, A.Y(Math.min(l, cap)), w, A.Y(0) - A.Y(Math.min(l, cap)));
+        if (l > cap) { k.fillStyle = alpha(C.bad, 0.85); k.fillRect(x0, A.Y(l), w, A.Y(cap) - A.Y(l)); }
+        label(k, String(i + 1), x0 + w / 2, A.Y(0) + 14, { align: "center", size: 11 });
+      }
+      k.strokeStyle = C.accent; k.setLineDash([5, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(A.left, A.Y(cap)); k.lineTo(A.left + A.width, A.Y(cap)); k.stroke(); k.setLineDash([]);
+      label(k, `capacity ${S.cap}×`, A.left + A.width - 4, A.Y(cap) - 6, { align: "right", size: 11, color: C.accent });
+      k.strokeStyle = alpha(C.ink, 0.5); k.beginPath(); k.moveTo(A.left, A.Y(1 / E)); k.lineTo(A.left + A.width, A.Y(1 / E)); k.stroke();
+      label(k, "fair share", A.left + A.width - 4, A.Y(1 / E) + 13, { align: "right", size: 11, color: C.muted });
+      const B = boxIn(P.b, 0, 200, 1, 2.6, 40, 30, 12, 36);
+      axes(k, B, { xs: [0, 100, 200], ys: [1, 1.5, 2, 2.5], fy: v => `${v}×`, grid: true });
+      label(k, "busiest expert ÷ average, by step", P.b.x, P.b.y + 12, { size: 11 });
+      path(k, B, hist.map(([m], i) => [i, Math.min(m, 2.6)]), C.accent, 2);
+      const [m, dr] = hist.length ? hist[hist.length - 1] : [1, 0];
+      out.innerHTML = `${S.method === "none" ? "no balancing" : S.method === "aux" ? "auxiliary loss E·Σ fᵢPᵢ trains each expert's logit offset" : "bias bᵢ −= 0.03·sign(loadᵢ − 1/8), used only to choose experts"} · step ${steps} · busiest expert gets <b>${fmt(m, 2)}×</b> its fair share · at capacity ${S.cap}× (each expert takes at most ${Math.round(S.cap * T * K / E)} of ${T * K} assignments) <b>${fmt(100 * dr, 1)}%</b> of assignments are dropped (red)`;
+    }
+    return { el: root, tick(dt) { acc += dt; if (acc > 90 && !L.reduced()) { acc = 0; step(); } else if (L.reduced() && steps < 150) { while (steps < 150) step(); } draw(); } };
+  });
+
+  // A mixture of linear experts learns a 1-D function; colours show which expert handles each x.
+  L.register("expert-fit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { E: 4, aux: 0, seed: 1 };
+    const f = x => x < -0.5 ? -2 * x - 1.5 : x < 0.3 ? 0.3 * Math.sin(4 * x) : 1.2 * x - 0.2;
+    let r, We, Wr, steps, acc;
+    const reset = () => {
+      r = L.rng(S.seed * 7919 + S.E * 31); const g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      We = Array.from({ length: S.E }, () => [0.5 * g(), 0.5 * g()]); Wr = Array.from({ length: S.E }, () => [g(), g()]); steps = 0; acc = 0;
+    };
+    reset();
+    wire(root, S, { restart: () => { S.seed++; reset(); } }, () => reset());
+    const probs = x => { const lg = Wr.map(w => 4 * (w[0] * x + w[1])), m = Math.max(...lg), e = lg.map(v => Math.exp(v - m)), z = e.reduce((a, b) => a + b, 0); return e.map(v => v / z); };
+    const pick = p => p.indexOf(Math.max(...p));
+    const pred = x => { const p = probs(x), i = pick(p); return [p[i] * (We[i][0] * x + We[i][1]), i]; };
+    function train(n) {
+      for (let s2 = 0; s2 < n; s2++) {
+        const B = 64, gE = We.map(() => [0, 0]), gR = Wr.map(() => [0, 0]), fr = new Float64Array(S.E), batch = [];
+        for (let b = 0; b < B; b++) { const x = 2 * r() - 1, p = probs(x); fr[pick(p)] += 1 / B; batch.push([x, p]); }
+        for (const [x, p] of batch) {
+          const i = pick(p), ex = We.map(w => w[0] * x + w[1]), y = f(x), err = p[i] * ex[i] - y;
+          gE[i][0] += err * p[i] * x / B; gE[i][1] += err * p[i] / B;
+          const dp = new Float64Array(S.E); dp[i] = err * ex[i]; for (let j = 0; j < S.E; j++) dp[j] += S.aux * S.E * fr[j];
+          let sp = 0; for (let j = 0; j < S.E; j++) sp += dp[j] * p[j];
+          for (let j = 0; j < S.E; j++) { const dl = 4 * p[j] * (dp[j] - sp) / B; gR[j][0] += dl * x; gR[j][1] += dl; }
+        }
+        for (let j = 0; j < S.E; j++) for (let q = 0; q < 2; q++) { We[j][q] -= 0.05 * gE[j][q]; Wr[j][q] -= 0.05 * gR[j][q]; }
+        steps++;
+      }
+    }
+    const COL = () => [C.data, C.accent, C.good, C.bad, C.class1 || C.ink, C.muted];
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.85), col = COL();
+      const B = box(-1, 1, -0.9, 0.9, 40, 24, W - 56, H - 86);
+      axes(k, B, { xs: [-1, -0.5, 0, 0.5, 1], ys: [-0.5, 0, 0.5], grid: true });
+      curve(k, B, f, -1, 1, alpha(C.ink, 0.35), 5);
+      let prev = null, segs = [], err = 0, n = 400, use = new Float64Array(S.E);
+      for (let s2 = 0; s2 <= n; s2++) { const x = -1 + 2 * s2 / n, [y, i] = pred(x); err += (y - f(x)) ** 2; use[i]++; if (!prev || prev.i !== i) { prev = { i, pts: [] }; segs.push(prev); } prev.pts.push([x, y]); }
+      for (const sg of segs) path(k, B, sg.pts, col[sg.i % col.length], 2.5);
+      const ys = B.top + B.height + 22;
+      for (const sg of segs) { const x0 = B.X(sg.pts[0][0]), x1 = B.X(sg.pts[sg.pts.length - 1][0]) + B.width / n; k.fillStyle = alpha(col[sg.i % col.length], 0.85); k.fillRect(x0, ys, Math.max(1, x1 - x0), 10); }
+      label(k, "expert chosen for each x", B.left, ys + 26, { size: 11 });
+      label(k, "target (grey) and the mixture's output", B.left, 12, { size: 11 });
+      let v = 0, mu = 0; for (let s2 = 0; s2 <= n; s2++) mu += f(-1 + 2 * s2 / n) / (n + 1); for (let s2 = 0; s2 <= n; s2++) v += (f(-1 + 2 * s2 / n) - mu) ** 2;
+      const inUse = [...use].filter(u => u > 8).length;
+      out.innerHTML = `${S.E} linear expert${S.E > 1 ? "s" : ""}, top-1 routing${S.aux ? `, auxiliary loss ${S.aux}` : ""} · step ${steps.toLocaleString()} · relative error <b>${fmt(err / v, 3)}</b> · experts in use: <b>${inUse}</b> of ${S.E}`;
+    }
+    return { el: root, tick(dt) { if (steps < 8000) train(L.reduced() ? 8000 : 40); draw(); } };
+  });
 })();

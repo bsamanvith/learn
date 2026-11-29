@@ -1,0 +1,61 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Two lines that predict performance</h1>
+  <p class="lede">Count an operation's flops and the bytes it moves, take the ratio, and compare it with the hardware's ratio. That one comparison tells you whether the operation will be limited by arithmetic or by memory, and so what would make it faster. This tour draws the roofline and uses it to explain why training runs near peak while chatbots don't.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-intensity" class="slide">
+    <h2>Arithmetic intensity</h2>
+    <div class="eq">$$I = \frac{\text{flops}}{\text{bytes moved}} .$$</div>
+    <p class="say" data-step>A vector add: $1/6$. A GELU: 2. A $4096^3$ matmul in bf16: 1,365. Multiplying a $4096\times4096$ weight matrix by one vector: 1.</p>
+  </section>
+
+  <section id="tour-roof" class="slide">
+    <h2>The roofline</h2>
+    <p class="say">Time is at least the arithmetic time and at least the memory time, so</p>
+    <div class="eq" data-step>$$\text{attainable flop/s} = \min(P,\ \beta I).$$</div>
+    <figure class="plate" data-scene="roofline-plot">
+      <div class="stage">
+        <canvas aria-label="A log-log roofline for an H100: attainable TFLOP/s against arithmetic intensity, a sloped line up to the ridge at 295 flops per byte and then flat at 989. Points mark a vector add, softmax, GELU and a large matmul, and a highlighted point for a batch by 4096 by 4096 matmul moves right as the batch grows."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rt-b">log₂ batch <input id="rt-b" type="range" data-k="lb" min="0" max="11" step="0.1"><output data-out="lb"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Left of the ridge, move fewer bytes. Right of it, do fewer flops. Nothing else helps.</p>
+  </section>
+
+  <section id="tour-training" class="slide">
+    <h2>Training is compute-bound</h2>
+    <p class="say">Training multiplies weights by thousands of tokens at once. Those matmuls sit far right of the ridge, so a well-built training run reaches 40–60% of peak.</p>
+  </section>
+
+  <section id="tour-decode" class="slide">
+    <h2>Decoding is memory-bound</h2>
+    <p class="say">Generating one token per step multiplies every weight matrix by a single vector. The step time is the time to read the weights:</p>
+    <div class="eq" data-step>$$\frac{16.1\ \text{GB}}{3.35\ \text{TB/s}} = 4.8\ \text{ms} \;\Rightarrow\; 209\ \text{tokens/s for an 8B model}.$$</div>
+    <p class="say" data-step>Batching $B$ sequences reuses each weight $B$ times. Throughput grows linearly in $B$ until the ridge, near $B = 300$.</p>
+  </section>
+
+  <section id="tour-kv" class="slide">
+    <h2>The KV cache ceiling</h2>
+    <p class="say">Each sequence also reads its own KV cache, 128 KiB per token for a Llama-3-8B-shaped model. Those bytes are not shared, so batching does not amortise them.</p>
+    <p class="say" data-step>At 4,096 tokens of context, throughput can never exceed $\beta/(\text{KV per sequence}) = 6{,}240$ tokens/s, and only 119 sequences fit in memory anyway. The playground lets you push against both walls.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Attainable rate $= \min(P, \beta I)$; the ridge $P/\beta$ is 295 flops per byte on an H100.</li>
+      <li data-step>A matmul in bf16 has $I = 1/(1/m + 1/n + 1/k)$: its smallest dimension caps it.</li>
+      <li data-step>Training is compute-bound. Decoding is memory-bound, and batching helps until the KV cache dominates.</li>
+    </ul>
+  </section>
+
+</article>

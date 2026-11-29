@@ -204,4 +204,52 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Trust regions · plain against natural policy gradient on a softmax bandit ----------
+  // One state, three actions with rewards 0, 0.6 and 1, and a softmax policy that starts with logits
+  // (b, 0, 0), so the worst action has almost all the probability. Exact gradients: the plain step is
+  // θ_a += β π_a (r_a − π·r); the natural step (tabular NPG) is θ_a += β (r_a − π·r). Left: the two
+  // paths on the probability simplex. Right: the expected reward against the iteration, log scale.
+  L.register("npg-simplex", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { b: 5, beta: 1, tween: null };
+    const show = knobs(root, S, 2);
+    const N = 2000, rw = [0, 0.6, 1];
+    let runs, hits, t = 1, key = "", acc = 0;
+    const soft = th => { const m = Math.max(...th), e = th.map(v => Math.exp(v - m)), z = sum(e); return e.map(v => v / z); };
+    function compute() {
+      runs = [false, true].map(nat => {
+        const th = [S.b, 0, 0], P = [];
+        for (let i = 0; i <= N; i++) { const p = soft(th), j = p[0] * rw[0] + p[1] * rw[1] + p[2] * rw[2]; P.push([p, j]); for (let a = 0; a < 3; a++) th[a] += S.beta * (nat ? 1 : p[a]) * (rw[a] - j); }
+        return P;
+      });
+      hits = runs.map(P => { const i = P.findIndex(q => q[1] > 0.95); return i < 0 ? null : i; });
+    }
+    wire(root, S, { replay: () => { t = 1; } });
+    function draw() {
+      const k2 = `${S.b}|${S.beta}`; if (k2 !== key) { key = k2; compute(); t = 1; }
+      const P = panes(cv, { frac: 0.42, wide: 0.44, narrow: 1.1 }), k = P.k, a = P.a;
+      const side = Math.min(a.w - 40, (a.h - 60) / 0.87), cx = a.x + a.w / 2, base = a.y + a.h - 26, top = base - side * 0.866;
+      const V = [[cx - side / 2, base], [cx + side / 2, base], [cx, top]];
+      const at = p => [p[0] * V[0][0] + p[1] * V[1][0] + p[2] * V[2][0], p[0] * V[0][1] + p[1] * V[1][1] + p[2] * V[2][1]];
+      label(k, "the policy on the simplex", a.x + 6, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      k.strokeStyle = C.muted; k.lineWidth = 1.2; k.beginPath(); V.forEach((v, i) => i ? k.lineTo(v[0], v[1]) : k.moveTo(v[0], v[1])); k.closePath(); k.stroke();
+      label(k, "r = 0", V[0][0], V[0][1] + 14, { align: "center", size: 11 }); label(k, "r = 0.6", V[1][0], V[1][1] + 14, { align: "center", size: 11 }); label(k, "r = 1 (best)", V[2][0], V[2][1] - 10, { align: "center", size: 11, color: C.ink });
+      const cols = [C.muted, C.accent];
+      runs.forEach((R, m) => {
+        k.strokeStyle = cols[m]; k.lineWidth = 2.2; k.beginPath();
+        for (let i = 0; i <= t; i++) { const [x, y] = at(R[i][0]); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke();
+        const [x, y] = at(R[t][0]); dot(k, x, y, 4.5, cols[m], null);
+      });
+      const B = boxIn(P.b, 0, Math.log10(N), 0, 1, 40, 26, 14, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 0.6, 1], fx: v => String(10 ** v), fy: v => fmt(v, 1), xl: "iteration (log scale) →", grid: true });
+      label(k, "expected reward J = π·r", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const lx = i => Math.log10(Math.max(1, i));
+      runs.forEach((R, m) => { path(k, B, R.slice(1, t + 1).map((q, i) => [lx(i + 1), q[1]]), cols[m], 2.2); });
+      label(k, "plain gradient", B.left + B.width, B.Y(0.3), { align: "right", size: 11, color: C.muted });
+      label(k, "natural gradient", B.left + B.width, B.Y(0.3) + 16, { align: "right", size: 11, color: C.accent });
+      const h = v => v === null ? `not within ${N}` : `<b>${v}</b>`;
+      out.innerHTML = `start: π(worst) = ${fmt(runs[0][0][0][0], 3)} · iterations to J > 0.95: plain ${h(hits[0])}, natural ${h(hits[1])} · the plain step on action a is scaled by π(a), so an action that is almost never taken is almost never raised; the natural step is not`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < N) { acc += dt; while (acc > 30 && t < N) { acc -= 30; t = Math.min(N, t + Math.max(1, Math.floor(t * 0.05))); } } stepTween(S, dt, show); draw(); } };
+  });
 })();

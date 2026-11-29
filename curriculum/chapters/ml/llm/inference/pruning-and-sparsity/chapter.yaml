@@ -1,30 +1,30 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/pruning-and-sparsity
 title: 'Pruning and sparsity: SparseGPT, Wanda, 2:4 and activation sparsity'
-idea: Removing weights saves memory and FLOPs only if the sparsity has a shape the hardware can use; one-shot methods like SparseGPT and Wanda prune LLMs to 50% with little loss, and structured pruning plus distillation makes genuinely smaller models.
+idea: 'Pruning a layer minimises the same quadratic as quantisation: magnitude, Wanda''s $|w|\,\lVert X_j\rVert$ and SparseGPT''s OBS updates remove weights with increasing care, but only 2:4 or structured sparsity makes models faster, structured pruning plus distillation makes small models, and activation sparsity skips idle neurons at decode time.'
 level: deeper
 depths:
 - D1
 - D2
 - D3
 minutes: 120
-status: stub
+status: written
 topics:
 - anchor: saliency
   title: 'Saliency: which weights to remove'
-  statement: Magnitude pruning removes small $|w|$, while the OBS saliency $w_q^2 / [H^{-1}]_{qq}$ accounts for how much the rest can compensate.
+  statement: Removing $w_q$ costs $w_q^2H_{qq}$ if nothing else moves and $w_q^2/[H^{-1}]_{qq}$ with the Optimal Brain Surgeon update; magnitude pruning is right only when $H$ is a multiple of the identity.
 - anchor: sparsegpt-and-wanda
   title: SparseGPT and Wanda
-  statement: SparseGPT applies GPTQ-style row updates to prune and correct at once, and Wanda scores weights by $|w_{ij}|\,\lVert X_j\rVert_2$ with no update at all.
+  statement: SparseGPT prunes with GPTQ-style column updates from one Cholesky factor of $H^{-1}$, choosing the mask block by block; Wanda scores $|w_{ij}|\,\lVert X_j\rVert_2$ within each row, the diagonal saliency with no update.
 - anchor: structured-sparsity
   title: Structured and semi-structured sparsity
-  statement: Unstructured sparsity rarely speeds up dense hardware, but 2:4 sparsity doubles tensor-core throughput and removing whole heads, channels or layers shrinks every matrix.
+  statement: Unstructured zeros rarely speed up dense hardware; 2:4 sparsity stores two values and two 2-bit positions per four weights and doubles tensor-core throughput, and removing whole heads, neurons or layers, then distilling, makes smaller dense models.
 - anchor: lottery-tickets
   title: Lottery tickets
-  statement: Dense networks contain sparse subnetworks that, rewound to early weights, train to full accuracy, which says something about why overparameterisation helps.
+  statement: Iterative magnitude pruning with rewinding finds sparse subnetworks that train as well as the dense network; large networks need rewinding to early training, and often the mask matters more than the initial values.
 - anchor: activation-sparsity
   title: Contextual activation sparsity
-  statement: Most ReLU-family MLP neurons are near zero for any given token, so predicting the active ones (Deja Vu, PowerInfer) skips most of the MLP at decode time.
+  statement: Most ReLU MLP neurons are zero for a given token, so predicting the active ones (Deja Vu), splitting hot and cold neurons (PowerInfer) or thresholding small activations (TEAL) cuts the weights read per decoding step.
 requires:
 - to: ml/llm/inference/weight-quantisation
   why: SparseGPT and OBS pruning reuse the layer-wise quadratic and its Hessian.
@@ -35,5 +35,56 @@ requires:
 helps:
 - to: ml/llm/distillation
   why: Structured pruning is usually followed by distillation to recover quality.
+references:
+- cite: lecun1990-obd
+  why: Pruning by a diagonal second-order saliency.
+  depth: D2
+- cite: hassibi1993-obs
+  why: The full saliency and compensating update.
+  depth: D2
+- cite: frantar2023-sparsegpt
+  why: One-shot OBS pruning of 175B models.
+  depth: D1
+- cite: sun2024-wanda
+  why: Pruning by weight times input norm, with no update.
+  depth: D1
+- cite: mishra2021-2to4
+  why: 2:4 sparsity on tensor cores.
+  depth: D2
+- cite: muralidharan2024-minitron
+  why: Structured pruning and distillation of Nemotron.
+  depth: D2
+- cite: xia2024-sheared-llama
+  why: Learned structured pruning of LLaMA.
+  depth: D3
+- cite: men2024-shortgpt
+  why: Removing whole layers.
+  depth: D3
+- cite: frankle2019-lottery
+  why: The lottery ticket hypothesis.
+  depth: D1
+- cite: frankle2020-lmc
+  why: Rewinding to early training for large networks.
+  depth: D3
+- cite: liu2019-rethinking-pruning
+  why: Pruned architectures trained from scratch.
+  depth: D3
+- cite: liu2023-deja-vu
+  why: Contextual sparsity with learned predictors.
+  depth: D2
+- cite: song2023-powerinfer
+  why: Hot neurons on the GPU, cold on the CPU.
+  depth: D3
+- cite: mirzadeh2023-relu
+  why: ReLU-fication restores activation sparsity.
+  depth: D3
+- cite: liu2024-teal
+  why: Training-free activation sparsity by thresholding.
+  depth: D3
+fun_facts:
+- text: SparseGPT pruned OPT-175B and BLOOM-176B in under 4.5 hours each on a single GPU, with no retraining.
+  source: https://arxiv.org/abs/2301.00774
+- text: Optimal Brain Damage, the 1990 paper that started second-order pruning, was by Yann LeCun, John Denker and Sara Solla at Bell Labs.
+  source: https://proceedings.neurips.cc/paper/1989/hash/6c9882bbac1c7093bd25041881277658-Abstract.html
 courses:
 - llm-inference-and-efficiency

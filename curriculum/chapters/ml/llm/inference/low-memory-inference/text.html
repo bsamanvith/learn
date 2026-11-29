@@ -1,0 +1,155 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Inference when memory is short: offloading, CPUs, phones and llama.cpp</h1>
+  <p class="lede">Most people who run language models locally have less fast memory than the model needs. This chapter turns that into arithmetic. Decoding a token reads every weight, so its time is bounded below by bytes over bandwidth, summed over every place the bytes live. From that one bound follow the speeds of laptops and phones, the disappointing returns of partial offloading, the case for streaming weights to large batches, and the design of running models from flash.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref> (decoding is memory-bound), <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>, <Ref to="computing/systems/gpus-and-memory">GPUs and memory</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>A gaming GPU has about a third of an H100's memory bandwidth and less than a third of its memory. A Mac Studio has a quarter of the bandwidth but more than twice the memory. Which runs a 70B model faster? The Mac, by a wide margin: the gaming card cannot hold the model, and whatever it cannot hold runs at the speed of the memory it lives in instead. Asking "how fast is this chip?" is the wrong question for local inference. The right one is "how many bytes per token, from where?"</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a library and a desk</h2>
+    <p>To answer each question, a scholar must reread an entire reference work. If it fits on the desk, rereading is quick; if most of it is in the stacks, each question means fetching volumes, and the trips dominate however fast the scholar reads. Answering many questions at once helps: fetch each volume once and use it for every question. Or notice that most questions only need a few volumes, keep the recently used ones on the desk, and fetch only the rest. Those are partial offloading, batching, and activation sparsity with caching.</p>
+  </section>
+
+  <section id="memory-budget">
+    <h2>The memory budget</h2>
+    <p>A model with $N$ weights at $b$ bits per weight occupies $Nb/8$ bytes. A transformer's KV cache adds, per token of context,</p>
+    <div class="eq">$$\kappa = 2\cdot n_{\text{layers}}\cdot n_{\text{kv heads}}\cdot d_{\text{head}}\cdot(\text{bytes per number}),$$</div>
+    <p>131,072 bytes (128 KiB) for the 8B model and 327,680 (320 KiB) for a 70B model with 80 layers, both at 16 bits. Activations are small at decode time. The code tabulates the weights:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>weights (GB)</th><th>16 bits</th><th>8.5 bits (Q8_0)</th><th>4.5 bits (Q4_K)</th><th>2.625 bits (Q2_K)</th></tr></thead>
+      <tbody>
+        <tr><td>8B</td><td>16.1</td><td>8.5</td><td>4.5</td><td>2.6</td></tr>
+        <tr><td>70B</td><td>141.2</td><td>75.0</td><td>39.7</td><td>23.2</td></tr>
+        <tr><td>405B</td><td>811.8</td><td>431.3</td><td>228.3</td><td>133.2</td></tr>
+      </tbody>
+    </table></div>
+    <div class="result"><span class="label">Proposition 1 (the bandwidth ceiling)</span>
+      <p>Suppose a decoding step at batch 1 reads a set of bytes partitioned among memories $1, \dots, r$, with $S_i$ bytes from memory $i$ of bandwidth $B_i$, and that transfers from different memories do not overlap. Then the step takes at least $t = \sum_i S_i/B_i$. With all $S$ bytes in one memory, tokens per second are at most $B/S$.</p>
+    </div>
+    <p><b>Proof.</b> Reading $S_i$ bytes from a memory that delivers at most $B_i$ bytes per second takes at least $S_i/B_i$. With no overlap, the times add. $\blacksquare$</p>
+    <p>If transfers overlap perfectly, the bound becomes $\max_i S_i/B_i$; real systems sit in between, much nearer the sum when the stages run in sequence, as layers do. The ceiling ignores compute, which is right for decoding (see the <Ref to="ml/llm/inference/inference-pipeline">inference pipeline</Ref>): a token does about 2 FLOPs per weight, and even a CPU manages that faster than it can read the weight.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: one model, six machines</h2>
+    <p>The 70B model at 4.5 bits is 39.7 GB. Requiring 10% headroom for the cache and runtime, the ceilings $B/S$ are:</p>
+    <ul>
+      <li>H100, 80 GB at 3,350 GB/s: fits; 84 tokens/s.</li>
+      <li>RTX 4090, 24 GB at 1,008 GB/s: does not fit.</li>
+      <li>Mac Studio M2 Ultra, 192 GB at 800 GB/s: 20 tokens/s.</li>
+      <li>MacBook Pro M4 Max, 128 GB at 546 GB/s: 14 tokens/s.</li>
+      <li>Desktop with dual-channel DDR5-5600, 89.6 GB/s: 2.3 tokens/s.</li>
+      <li>Phone with 12 GB of LPDDR5X: does not fit. The 8B model at 4.5 bits does, at a ceiling of 15 tokens/s.</li>
+    </ul>
+    <p>Apple's unified memory lets the GPU read all of a large RAM at hundreds of GB/s, which is why Macs became the default for running big models locally. The device figures are approximate peak bandwidths; measured speeds typically reach 60–80% of them.</p>
+  </section>
+
+  <section id="cpu-and-edge">
+    <h2>CPUs, Apple silicon and phones</h2>
+    <p>llama.cpp (Gerganov, 2023) is a C/C++ inference engine designed around Proposition 1: weights are stored in compact block formats, in a single memory-mapped GGUF file, and dequantised on the fly inside the matrix-vector kernels, so the bytes read per token are as few as possible. Its "k-quant" formats group 256 weights into a super-block of smaller blocks, each with a quantised scale:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>format</th><th>layout</th><th>bits per weight</th></tr></thead>
+      <tbody>
+        <tr><td>Q8_0</td><td>32 × 8-bit codes + 16-bit scale</td><td>8.5</td></tr>
+        <tr><td>Q4_0</td><td>32 × 4-bit codes + 16-bit scale</td><td>4.5</td></tr>
+        <tr><td>Q4_K</td><td>256 × 4-bit; 8 blocks, 6-bit scale and min each; 16-bit super-scale and super-min</td><td>4.5</td></tr>
+        <tr><td>Q6_K</td><td>256 × 6-bit; 16 blocks, 8-bit scale each; 16-bit super-scale</td><td>6.5625</td></tr>
+        <tr><td>Q2_K</td><td>256 × 2-bit; 16 blocks, 4-bit scale and min each; 16-bit super-scale and super-min</td><td>2.625</td></tr>
+      </tbody>
+    </table></div>
+    <p>For example, Q4_K uses $(256\cdot4 + 8\cdot(6+6) + 2\cdot16)/256 = 4.5$ bits. "Mixed" files such as Q4_K_M give some tensors (parts of attention and the MLP down-projection) a higher-precision format, a coarse form of the sensitivity-aware allocation in <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>. Importance-weighted variants calibrate the rounding on sample text.</p>
+    <p><b>Prefill is different.</b> Processing a prompt is compute-bound: $2N$ FLOPs per prompt token. A desktop CPU sustaining about 1 TFLOP/s takes about 16 s to read a 1,000-token prompt into an 8B model, while decoding runs at its bandwidth ceiling of about 20 tokens/s. That is why long prompts feel slow on CPUs, and why phones and laptops ship neural engines and GPUs with high peak FLOPs: they serve prefill.</p>
+    <p><b>On phones,</b> DRAM is 8–16 GB and shared with everything else, so on-device models are small and heavily quantised. Apple's 2024 on-device model has about 3B parameters at a mix of 2-bit and 4-bit weights averaging 3.7 bits; Gemma 3n and other mobile-first models are designed so that parts of the model can stay out of memory.</p>
+  </section>
+
+  <section id="offloading">
+    <h2>Offloading and layer streaming</h2>
+    <p>When a model does not fit in GPU memory, two strategies keep the GPU involved.</p>
+    <p><b>Partial offload.</b> Put a fraction $g$ of the layers on the GPU and run the rest on the CPU, from CPU memory. By Proposition 1, the step time is</p>
+    <div class="eq">$$t(g) = \frac{gS}{B_{\text{GPU}}} + \frac{(1-g)S}{B_{\text{CPU}}}.$$</div>
+    <div class="result"><span class="label">Proposition 2 (diminishing returns of partial offload)</span>
+      <p>The speed-up over running everything on the CPU is $\frac{t(0)}{t(g)} = \frac{1}{1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})} \lt \frac{1}{1-g}$. It is convex in $g$: the last layers moved to the GPU help the most.</p>
+    </div>
+    <p><b>Proof.</b> Divide: $t(g)/t(0) = gB_{\text{CPU}}/B_{\text{GPU}} + 1 - g = 1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})$, which exceeds $1 - g$. The reciprocal of a decreasing linear function of $g$ is convex. $\blacksquare$</p>
+    <p>For the 70B model at 4.5 bits, an RTX 4090 and DDR5 ($B_{\text{CPU}}/B_{\text{GPU}} = 0.089$): the 21 GB of weights that fit on the card give $g = 0.53$ and 4.35 tokens/s, 1.9 times the CPU's 2.26. At $g = 0.9$ it would be 12.5, and at $g = 1$, 25.4. This is Amdahl's law, with bytes in place of work.</p>
+    <p><b>Layer streaming.</b> Keep all weights in CPU memory and copy each layer to the GPU just before it runs, over PCIe (about 32 GB/s for 4.0 ×16). One step costs $S/B_{\text{PCIe}}$ of transfer whatever the batch, and $2NB_{\text{batch}}/F$ of compute for $B_{\text{batch}}$ sequences on a GPU of peak $F$.</p>
+    <div class="result"><span class="label">Proposition 3 (streaming throughput)</span>
+      <p>With transfer and compute overlapped, throughput is $\dfrac{B_{\text{batch}}}{\max\big(S/B_{\text{PCIe}},\ 2NB_{\text{batch}}/F\big)}$ tokens per second. It grows linearly in the batch until $B_{\text{batch}} = SF/(2NB_{\text{PCIe}})$, then stays at the compute limit $F/2N$.</p>
+    </div>
+    <p><b>Proof.</b> A step produces one token per sequence and takes the longer of its two overlapped parts. The first part is constant in the batch and the second linear, and they are equal at the stated batch. $\blacksquare$</p>
+    <p>For the 70B model in 16 bits (141 GB) and an RTX 4090 (about 165 TFLOP/s dense), a step's transfer takes 4.4 s; batch 1 gets 0.23 tokens/s, worse than leaving it on the CPU, but batch 256 gets 58, and the crossover is near 5,000 sequences. Their KV caches would need hundreds of GB, so FlexGen (Sheng et al., 2023) offloads weights, cache and activations across GPU, CPU memory and disk, and chooses the order of the computation (by column of layers rather than row of tokens) by solving a small linear program. It generated about 1 token/s for OPT-175B on a single 16 GB GPU, with an effective batch of 144. Streaming suits offline throughput jobs; interactive use needs the model to fit.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>An 8B model at 4.5 bits on a 68 GB/s phone: ceiling?</summary><p>$68/4.5 \approx 15$ tokens per second.</p></details>
+    <details><summary>Why does a CPU process prompts slowly but decode at a reasonable speed?</summary><p>Prefill is compute-bound (2N FLOPs per prompt token), decoding is bandwidth-bound; CPUs have decent bandwidth but modest FLOPs.</p></details>
+    <details><summary>At batch 1, why is streaming weights to a GPU slower than computing on the CPU?</summary><p>PCIe (about 32 GB/s) is slower than the CPU's own memory (about 90 GB/s), and every byte must cross it every step.</p></details>
+  </section>
+
+  <section id="hybrid-execution">
+    <h2>Hybrid execution</h2>
+    <p>Proposition 2 rewards putting the most-read bytes in the fastest memory. Weights are read uniformly in a dense model, but not in two important cases.</p>
+    <ul>
+      <li><b>Hot and cold neurons.</b> In ReLU models a small set of neurons fires on most tokens and the rest rarely do (see <Ref to="ml/llm/inference/pruning-and-sparsity">pruning and sparsity</Ref>). PowerInfer (2023) places the hot neurons on the GPU and computes the cold ones on the CPU, reading only those predicted to fire. The bytes read from slow memory per token shrink, which is what Proposition 1 says matters.</li>
+      <li><b>Mixture of experts.</b> A token reads only the experts its router picks. Keeping attention and shared layers on the GPU and the expert weights in CPU memory lets a single consumer GPU, with a few hundred GB of CPU memory, run DeepSeek-V3-sized models: each token reads its 37B active parameters, not all 671B. KTransformers and llama.cpp's tensor overrides do this.</li>
+    </ul>
+  </section>
+
+  <section id="flash-storage">
+    <h2>Running from flash</h2>
+    <p>Phones have far more flash storage than DRAM, but flash reads at a few GB/s (about 4 GB/s for UFS 4.0), and much slower in small random reads. "LLM in a flash" (Alizadeh et al., 2023) ran models twice the size of DRAM by combining three ideas: keep attention and embeddings in DRAM, read from flash only the MLP neurons a predictor says will fire, and cache the neurons used by recent tokens.</p>
+    <div class="result"><span class="label">Proposition 4 (windowing)</span>
+      <p>Let neuron $j$ fire on each token independently with probability $p_j$, and keep in DRAM every neuron that fired in the last $k$ tokens. Per token, the expected fraction of the MLP read from flash is $\frac1m\sum_j p_j(1 - p_j)^k$, and the expected fraction held in DRAM is $\frac1m\sum_j\big(1 - (1 - p_j)^k\big)$.</p>
+    </div>
+    <p><b>Proof.</b> Neuron $j$ must be read iff it fires now and fired on none of the last $k$ tokens, with probability $p_j(1-p_j)^k$ by independence. It is in DRAM iff it fired on at least one of them, with probability $1 - (1 - p_j)^k$. Sum over neurons by linearity of expectation. $\blacksquare$</p>
+    <p>Skewed firing rates make the window effective. In the code, 14,336 neurons with a power-law spread of rates average 3.7% active. A window of 5 tokens holds 15.5% of the MLP in DRAM and cuts flash reads from 3.7% to 2.5% of the MLP per token; a window of 20 holds 44% and reads 1.4%. Real tokens are correlated, which makes windows work better than this independent model suggests. For a 7B model in 16 bits, whose MLPs are 9.3 GB, 2.5% is 236 MB per token: 56 ms at 4.2 GB/s, if the reads were sequential.</p>
+    <p>They are not, which is the third idea: <b>bundling</b>. Neuron $j$ needs row $j$ of the up-projection and column $j$ of the down-projection. Storing them next to each other turns two 8 KiB reads into one 16 KiB read at $d = 4096$, and larger reads approach flash's sequential speed. With these, the paper reported speed-ups of 4–5 times on CPU and 20–25 times on GPU over naively loading the model from flash.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Peak bandwidth is not achieved bandwidth.</b> Expect 60–80% of the datasheet figure on CPUs and Apple chips.</li>
+      <li><b>The cache grows.</b> At 128K tokens the 8B model's cache is 16 GiB, three times its 4.5-bit weights. Quantise the cache or cap the context.</li>
+      <li><b>Memory mapping is not memory.</b> A memory-mapped model larger than RAM loads, then pages from disk on every token, and runs at disk speed.</li>
+      <li><b>Low bits cost quality.</b> Below about 3 bits per weight, quality falls quickly without quantisation-aware training; a smaller model at 4 bits often beats a larger one at 2.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/low-memory-inference.py</code> computes the memory budgets, the bandwidth ceilings on each device, the bits per weight of llama.cpp's block formats, partial offload and layer streaming, and the windowing model of running from flash, checked by simulation.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/low-memory-inference/scenes/offload-lab.html">Offload lab: split a model, or stream it to a batch</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/inference-pipeline">The inference pipeline</Ref>: decoding is limited by bytes read, prefill by FLOPs.</li>
+      <li>← <Ref to="ml/llm/inference/weight-quantisation">Weight quantisation</Ref>: fewer bits per weight, and so fewer bytes per token.</li>
+      <li>← <Ref to="computing/systems/gpus-and-memory">GPUs and memory</Ref>: the hierarchy of bandwidths that sets every ceiling here.</li>
+      <li>→ <Ref to="ml/llm/inference/pruning-and-sparsity">Pruning and sparsity</Ref>: activation sparsity decides which rows to read from flash.</li>
+      <li>↔ <a href="/ml/arch/mixture-of-experts/">Mixture of experts</a>: only the routed experts are read for each token.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Gerganov et al., <i>llama.cpp</i> and the GGUF format (2023–), and its documentation of the k-quant formats.</li>
+      <li>Sheng et al., <i>FlexGen: High-Throughput Generative Inference of Large Language Models with a Single GPU</i> (2023).</li>
+      <li>Alizadeh et al., <i>LLM in a flash: Efficient Large Language Model Inference with Limited Memory</i> (2023).</li>
+      <li>Song et al., <i>PowerInfer</i> (2023).</li>
+      <li>Apple, <i>Introducing Apple's On-Device and Server Foundation Models</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

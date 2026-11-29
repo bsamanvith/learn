@@ -1394,22 +1394,22 @@
     wire(root, S);
     function draw() {
       const { k, W, H } = shape(cv, 0.5, 1.2), narrow = W < 560, GBs = LM_N[S.model] * S.bits / 8 / 1e9;
-      const lw = narrow ? 128 : 170, B = box(-2, 3, 0, LM_DEV.length, lw, 34, W - lw - (narrow ? 56 : 70), H - 70);
-      axes(k, B, { xs: [-2, -1, 0, 1, 2, 3], fx: v => v < 0 ? String(10 ** v) : String(10 ** v), grid: false });
-      label(k, "tokens per second at batch 1 (log scale)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
-      label(k, `${S.model}B model at ${S.bits} bits per weight: ${fmt(GBs, GBs < 10 ? 1 : 0)} GB of weights`, narrow ? 4 : B.left, 14, { size: 11 });
+      const lw = narrow ? 118 : 170, B = box(-2, 3, 0, LM_DEV.length, lw, 34, W - lw - (narrow ? 40 : 70), H - 70);
+      axes(k, B, { xs: narrow ? [-2, 0, 2] : [-2, -1, 0, 1, 2, 3], fx: v => String(10 ** v) });
+      label(k, narrow ? "tokens/s at batch 1" : "tokens per second at batch 1 (log scale)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      label(k, narrow ? `${S.model}B at ${S.bits} bits: ${fmt(GBs, GBs < 10 ? 1 : 0)} GB` : `${S.model}B model at ${S.bits} bits per weight: ${fmt(GBs, GBs < 10 ? 1 : 0)} GB of weights`, narrow ? 4 : B.left, 14, { size: 11 });
       const rows = [];
       LM_DEV.forEach(([nm, mem, bw], i) => {
         const y0 = B.top + i * B.height / LM_DEV.length, h = B.height / LM_DEV.length - 6, fits = GBs * 1.1 <= mem, tps = bw / GBs;
-        label(k, narrow ? nm.replace(/ \(.*\)/, "") : nm, B.left - 8, y0 + h / 2, { align: "right", base: "middle", size: 11, color: fits ? C.ink : C.muted });
-        if (!fits) { label(k, `does not fit (needs ${fmt(GBs * 1.1, 0)} GB)`, B.left + 6, y0 + h / 2, { base: "middle", size: 11, color: C.muted }); rows.push(`${nm}: does not fit`); return; }
+        label(k, narrow ? nm.replace(/ \(.*\)/, "").replace("stream over ", "via ").replace("stream from ", "from ") : nm, B.left - 8, y0 + h / 2, { align: "right", base: "middle", size: 11, color: fits ? C.ink : C.muted });
+        if (!fits) { label(k, narrow ? `needs ${fmt(GBs * 1.1, 0)} GB` : `does not fit (needs ${fmt(GBs * 1.1, 0)} GB)`, B.left + 6, y0 + h / 2, { base: "middle", size: 11, color: C.muted }); rows.push(`${nm}: does not fit`); return; }
         const x1 = B.X(clamp(Math.log10(tps), -2, 3));
         k.fillStyle = alpha(mem === Infinity ? C.bad : C.data, 0.8); k.fillRect(B.left, y0, Math.max(2, x1 - B.left), h);
         label(k, tps >= 10 ? fmt(tps, 0) : fmt(tps, tps >= 1 ? 1 : 2), x1 + 6, y0 + h / 2, { base: "middle", size: 11, color: C.ink });
         rows.push(`${nm} ${tps >= 10 ? fmt(tps, 0) : fmt(tps, 2)}`);
       });
       k.strokeStyle = alpha(C.good, 0.8); k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.X(1), B.top); k.lineTo(B.X(1), B.top + B.height); k.stroke(); k.setLineDash([]);
-      out.innerHTML = `ceiling = memory bandwidth ÷ ${fmt(GBs, 1)} GB read per token (10% headroom required to fit) · ${rows.join(" · ")} tokens/s · the dashed line is one token per second`;
+      out.innerHTML = `each bar is memory bandwidth ÷ ${fmt(GBs, 1)} GB read per token, an upper bound; a device needs 10% more memory than the weights to fit them · the dashed line is 10 tokens per second, roughly reading speed`;
     }
     return { el: root, tick() { draw(); } };
   });

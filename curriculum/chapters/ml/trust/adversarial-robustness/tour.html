@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Trustworthy ML</div>
+  <h1>How a panda becomes a gibbon</h1>
+  <p class="lede">Add a pattern too faint to see to a photo of a panda, and a network that was 58% sure of "panda" becomes 99% sure of "gibbon". This tour explains why that is not a bug in one network but a consequence of high dimension, shows the attacks that find such inputs, the training that resists them, and a defence that comes with a proof.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="math/optimisation/minimax-and-games">minimax problems</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-panda" class="slide">
+    <h2>A change you can't see</h2>
+    <p class="say">In 2014 Goodfellow, Shlens and Szegedy took a correctly classified image $\mathbf x$ and added $\boldsymbol\delta$ with every pixel changed by at most $\varepsilon = 0.007$, less than one step of an 8-bit colour. The prediction flipped, with high confidence.</p>
+    <p class="q" data-step>Before reading on: is this a sign the network overfits, or something that would happen to any model that is accurate in high dimension?</p>
+    <p class="say" data-step>The second. Even a linear model shows it, and the reason is arithmetic, not memorisation.</p>
+  </section>
+
+  <section id="tour-threat" class="slide">
+    <h2>The attacker's problem</h2>
+    <p class="say">An adversarial example is a solution of a small optimisation problem: within a ball of radius $\varepsilon$ around $\mathbf x$, find the input the model gets most wrong.</p>
+    <div class="eq" data-step>$$\boldsymbol\delta^\star = \arg\max_{\|\boldsymbol\delta\|_\infty \le \varepsilon} \ \ell\bigl(f_\theta(\mathbf x + \boldsymbol\delta), y\bigr).$$</div>
+    <p class="say" data-step>Linearise the loss: $\ell(\mathbf x + \boldsymbol\delta) \approx \ell(\mathbf x) + \boldsymbol\delta^\top\nabla_{\mathbf x}\ell$. Over the $L_\infty$ box the best $\boldsymbol\delta$ is $\varepsilon\,\mathrm{sign}(\nabla_{\mathbf x}\ell)$, the <b>fast gradient sign method</b>. The gradient comes from <Ref to="ml/nn/backpropagation">backpropagation</Ref>, carried one layer past the weights into the input. <b>PGD</b> repeats small signed steps and projects back into the box.</p>
+  </section>
+
+  <section id="tour-ball" class="slide">
+    <h2>Dimension does the damage</h2>
+    <p class="say">A linear classifier $\mathrm{sign}(\mathbf w^\top\mathbf x + b)$. Drag the point, change $\varepsilon$ and the norm. The worst perturbation is drawn as an arrow; the right panel shows how far the same per-coordinate $\varepsilon$ moves the score as the dimension grows.</p>
+    <figure class="plate" data-scene="adv-ball">
+      <div class="stage">
+        <canvas aria-label="Left: a line separating two shaded half-planes, a draggable point, the epsilon ball around it as a square or circle, and an arrow to the worst-case perturbed point. Right: the change in the score, epsilon times the dual norm of w, against the dimension on a log scale, with the point's margin as a horizontal line."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ab-eps">ε <input id="ab-eps" type="range" data-k="eps" min="0" max="0.6" step="0.01"><output data-out="eps"></output></label>
+            <div class="seg" data-opt="norm" role="group" aria-label="Norm of the ball"><button type="button" data-v="inf">L∞ box</button><button type="button" data-v="2">L2 ball</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The score moves by $\varepsilon\|\mathbf w\|_1$ for an $L_\infty$ attack. If $\mathbf w$ has $d$ entries of size $1/\sqrt d$, that is $\varepsilon\sqrt d$. At $d = 10{,}000$ an $\varepsilon$ of 0.01 shifts the score by 1.0, more than many margins. Each coordinate's change is tiny; their sum is not.</p>
+  </section>
+
+  <section id="tour-features" class="slide">
+    <h2>Features, not bugs</h2>
+    <p class="say">Tsipras and colleagues built a toy world: one feature agrees with the label 90% of the time, and a thousand others are each barely correlated, $x_j \sim \mathcal N(\pm\eta, 1)$ with $\eta = 0.063$.</p>
+    <p class="say" data-step>Together the weak features predict almost perfectly, so standard training uses them: clean accuracy 97.5%. But shifting each by $2\eta$ flips all of them at once, and accuracy under attack falls to 7.9%.</p>
+    <div class="result" data-step><span class="label">Non-robust features</span><p>Accurate models exploit patterns that are genuinely predictive and genuinely fragile. Ilyas et al. trained on images relabelled only through such features and still got good accuracy on the real test set.</p></div>
+  </section>
+
+  <section id="tour-training" class="slide">
+    <h2>Train against the attacker</h2>
+    <p class="say">Madry et al. made robustness the objective. Minimise the loss of the worst point in each ball:</p>
+    <div class="eq" data-step>$$\min_\theta\ \mathbb E_{(\mathbf x, y)}\Bigl[\max_{\|\boldsymbol\delta\|\le\varepsilon}\ell\bigl(f_\theta(\mathbf x + \boldsymbol\delta), y\bigr)\Bigr].$$</div>
+    <p class="say" data-step>It is a <Ref to="math/optimisation/minimax-and-games">min–max problem</Ref>: run PGD for the inner max, then take a gradient step at the point it found (Danskin's theorem says that is the right gradient). In the toy world, adversarial training ignores the weak features: clean accuracy drops to 90.3%, and accuracy under attack rises to 90.3%.</p>
+  </section>
+
+  <section id="tour-broken" class="slide">
+    <h2>Most defences were broken</h2>
+    <p class="say">A defence that hides the gradient (by rounding, randomising or saturating) stops FGSM and PGD without making the model robust. Attacks that approximate the gradient walk straight through.</p>
+    <p class="say" data-step>In 2018 Athalye, Carlini and Wagner found such obfuscated gradients in seven of nine defences accepted at ICLR that year. Today robust accuracy is reported against strong, adaptive attack suites such as AutoAttack, and the honest numbers are sobering: on CIFAR-10 at $\varepsilon = 8/255$, the best published models are right under attack on only about 70% of test images, against more than 95% without an attacker.</p>
+  </section>
+
+  <section id="tour-smoothing" class="slide">
+    <h2>A defence with a proof</h2>
+    <p class="say">Replace $f$ by the smoothed classifier $g(\mathbf x)$: the class $f$ returns most often when Gaussian noise $\mathcal N(0, \sigma^2 I)$ is added to $\mathbf x$.</p>
+    <div class="result" data-step><span class="label">Theorem (Cohen, Rosenfeld &amp; Kolter, 2019)</span><p>If $P(f(\mathbf x + \boldsymbol\epsilon) = A) \ge p_A &gt; \tfrac12$, then $g(\mathbf x + \boldsymbol\delta) = A$ for every $\|\boldsymbol\delta\|_2 &lt; \sigma\,\Phi^{-1}(p_A)$.</p></div>
+    <p class="say" data-step>No attack, however clever, can beat a certificate. The price: $p_A$ is estimated by sampling, so the radius holds with probability $1 - \alpha$, and noise costs clean accuracy. The playground lets you certify points yourself.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why is FGSM's step $\varepsilon\,\mathrm{sign}(\nabla\ell)$ rather than $\varepsilon\nabla\ell/\|\nabla\ell\|_2$?</summary><p>It maximises the linearised loss $\boldsymbol\delta^\top\mathbf g$ over the $L_\infty$ box, whose maximum is $\varepsilon\|\mathbf g\|_1$ at $\varepsilon\,\mathrm{sign}(\mathbf g)$. The normalised gradient is the maximiser over the $L_2$ ball.</p></details>
+    <details><summary>A linear model has $\|\mathbf w\|_1 = 50$ and a point has score 2. What $L_\infty$ radius flips it?</summary><p>Any $\varepsilon &gt; 2/50 = 0.04$.</p></details>
+    <details><summary>Base classifier: class A with probability 0.9 under noise $\sigma = 0.5$. Certified radius?</summary><p>$0.5\,\Phi^{-1}(0.9) = 0.5 \times 1.2816 \approx 0.64$.</p></details>
+    <p class="say">Next: <a href="/ml/trust/poisoning-and-backdoors/">poisoning and backdoors</a>, where the attacker changes the training data instead of the test input.</p>
+  </section>
+
+</article>

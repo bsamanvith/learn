@@ -1,0 +1,235 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Numerical methods</div>
+  <h1>Solving linear systems on a computer</h1>
+  <p class="lede">$A\mathbf x = \mathbf b$ is the most common computation in science and in ML: least squares, Newton steps, Gaussian processes and implicit layers all end in one. On paper the answer is $A^{-1}\mathbf b$. On a computer you almost never form $A^{-1}$. You factor $A$ into triangular or orthogonal pieces and solve with those, choosing the factorisation by the matrix's structure. This chapter derives LU with pivoting, Cholesky and Householder QR, counts their cost, shows where each can lose accuracy, and proves the backward error bound that makes Gaussian elimination trustworthy.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/linalg/systems-and-elimination">elimination</Ref>, <Ref to="math/linalg/conditioning-and-norms">condition numbers</Ref>, <Ref to="computing/numerical/floating-point">floating point</Ref> · <b>Used in:</b> <Ref to="ml/classical/gaussian-processes">Gaussian processes</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="lu-pivoting">
+    <h2>LU with partial pivoting</h2>
+    <p><Ref to="math/linalg/systems-and-elimination">Gaussian elimination</Ref> subtracts multiples of row $k$ from the rows below it to clear column $k$. Recording the multipliers $l_{ik} = a_{ik}/a_{kk}$ in a unit lower-triangular $L$ shows that elimination factors the matrix: $A = LU$, with $U$ the upper-triangular result. Then $A\mathbf x = \mathbf b$ is two triangular solves, $L\mathbf y = \mathbf b$ by forward substitution and $U\mathbf x = \mathbf y$ by back substitution, each costing $n^2$ flops.</p>
+    <p>The factorisation costs $\sum_{k=1}^{n-1}2(n - k)^2 \approx \frac23n^3$ flops. The code counts $5.29\times10^6$ at $n = 200$, against $\frac23n^3 = 5.33\times10^6$. Once $A$ is factored, every new right-hand side costs only $2n^2$. That is one reason never to form $A^{-1}$: computing it costs $2n^3$, three times as much, and $A^{-1}\mathbf b$ is also less accurate than the two triangular solves.</p>
+    <p>Without row exchanges, elimination fails at a zero pivot and is unstable at a small one. Take</p>
+    $$A = \begin{pmatrix}10^{-20} &amp; 1\\ 1 &amp; 1\end{pmatrix}, \quad \mathbf b = \begin{pmatrix}1\\ 2\end{pmatrix}, \quad \mathbf x \approx \begin{pmatrix}1\\ 1\end{pmatrix}.$$
+    <p>The multiplier is $10^{20}$, so $u_{22} = 1 - 10^{20}$ rounds to $-10^{20}$, and the information in $a_{22}$ is lost. Back substitution then returns $\mathbf x = (0, 1)$. <b>Partial pivoting</b> swaps into row $k$ the row whose entry in column $k$ is largest in magnitude. Every multiplier then has $|l_{ik}| \le 1$, and the same system is solved correctly. The result is $PA = LU$ with $P$ a permutation.</p>
+    <p>How large can the entries of $U$ get? The <b>growth factor</b> $\rho = \max|u_{ij}|/\max|a_{ij}|$ appears in the error bound below. With partial pivoting $\rho \le 2^{n-1}$, and Wilkinson's matrix (ones on the diagonal and in the last column, $-1$ below the diagonal) attains it: the code finds $\rho = 2^{59}$ at $n = 60$. On random matrices the growth is tiny, 7.4 at $n = 200$, and the backward error is $10^{-15}$. Why the bad cases essentially never occur in practice is still not fully understood, but decades of experience say they don't, and LU with partial pivoting is what <code>numpy.linalg.solve</code> and LAPACK's <code>gesv</code> run.</p>
+  </section>
+
+  <section id="cholesky">
+    <h2>Cholesky</h2>
+    <p>When $A$ is symmetric positive definite (SPD), elimination needs no pivoting and the factorisation can be made symmetric:</p>
+    $$A = LL^\top, \qquad l_{jj} = \sqrt{a_{jj} - \textstyle\sum_{k&lt;j}l_{jk}^2}, \qquad l_{ij} = \bigl(a_{ij} - \textstyle\sum_{k&lt;j}l_{ik}l_{jk}\bigr)/l_{jj} \ \ (i &gt; j).$$
+    <p>It costs $\frac13n^3$ flops, half of LU, and it is backward stable without any pivoting, because $\sum_kl_{jk}^2 = a_{jj}$ means no entry of $L$ can exceed $\sqrt{\max_ja_{jj}}$. The square root fails, by taking the root of a negative number, exactly when $A$ is not positive definite. That makes Cholesky the cheapest test of positive definiteness: the code gets NaN for $\begin{pmatrix}1 &amp; 2\\ 2 &amp; 1\end{pmatrix}$.</p>
+    <p>SPD systems are everywhere in ML. Covariance matrices, kernel matrices $K + \sigma^2I$, the Hessians of convex losses and the normal equations $A^\top A$ are all SPD. <Ref to="ml/classical/gaussian-processes">GP regression</Ref> is a Cholesky factorisation of $K + \sigma^2I$ followed by two triangular solves, and the log-determinant it needs comes for free as $2\sum_j\log l_{jj}$. To sample $\mathbf x \sim \mathcal N(\boldsymbol\mu, \Sigma)$, factor $\Sigma = LL^\top$ and set $\mathbf x = \boldsymbol\mu + L\mathbf z$ with $\mathbf z \sim \mathcal N(0, I)$, since $\operatorname{Cov}(L\mathbf z) = LL^\top$. The code's 200,000 samples reproduce $\Sigma$ to three digits.</p>
+  </section>
+
+  <section id="qr">
+    <h2>QR and least squares</h2>
+    <p>For an overdetermined system, $\min_{\mathbf x}\lVert A\mathbf x - \mathbf b\rVert$ with $A$ of size $m \times n$, the textbook answer is the <b>normal equations</b> $A^\top A\mathbf x = A^\top\mathbf b$, solved by Cholesky. They are fast, but forming $A^\top A$ squares the condition number: $\kappa(A^\top A) = \kappa(A)^2$. Whatever digits $\kappa(A)$ costs, the normal equations cost twice as many.</p>
+    <p><b>QR factorisation</b> avoids that. Write $A = QR$ with $Q$ having orthonormal columns and $R$ upper triangular. Orthogonal matrices preserve lengths, so</p>
+    $$\lVert A\mathbf x - \mathbf b\rVert^2 = \lVert R\mathbf x - Q^\top\mathbf b\rVert^2 + \lVert(I - QQ^\top)\mathbf b\rVert^2,$$
+    <p>which is minimised by solving the triangular system $R\mathbf x = Q^\top\mathbf b$. No product $A^\top A$ is ever formed. <b>Householder QR</b> builds $Q$ from reflections $H = I - 2\mathbf v\mathbf v^\top$, each chosen to zero a column below the diagonal; it costs $2mn^2 - \frac23n^3$ flops and is backward stable. Gram–Schmidt orthogonalisation computes the same factors on paper but can lose orthogonality in floating point.</p>
+    <p>The code fits polynomials of rising degree on 100 points, using the monomials $1, t, t^2, \ldots$ as columns, a famously ill-conditioned basis:</p>
+    <table>
+      <thead><tr><th>degree</th><th>$\kappa(A)$</th><th>error, normal equations</th><th>error, QR</th></tr></thead>
+      <tbody><tr><td>5</td><td>$3.7\times10^3$</td><td>$4\times10^{-10}$</td><td>$2\times10^{-13}$</td></tr><tr><td>10</td><td>$2.1\times10^7$</td><td>$1\times10^{-3}$</td><td>$7\times10^{-10}$</td></tr><tr><td>14</td><td>$2.3\times10^{10}$</td><td>$2$</td><td>$6\times10^{-7}$</td></tr></tbody>
+    </table>
+    <p>The QR error tracks $\kappa u$; the normal-equations error tracks $\kappa^2u$ and is useless at degree 14. The cure for the underlying problem is a better basis (orthogonal polynomials), but QR is the right algorithm either way. When $A$ is rank-deficient, QR with column pivoting or the SVD gives the minimum-norm solution; see <a href="/computing/numerical/eigen-algorithms/">eigenvalue algorithms</a>.</p>
+  </section>
+
+  <section id="iterative">
+    <h2>Iterative methods and conjugate gradient</h2>
+    <p>Factorisations cost $O(n^3)$ and fill in sparse matrices. A $10^6 \times 10^6$ sparse system from a mesh or a graph may have only $5\times10^6$ nonzeros, yet its LU factors can be dense. Iterative methods need only the ability to multiply by $A$.</p>
+    <p>For SPD $A$, the <b>conjugate gradient method</b> (CG) minimises $\frac12\mathbf x^\top A\mathbf x - \mathbf b^\top\mathbf x$ over a growing sequence of subspaces, one matrix–vector product per iteration. Its error shrinks by a factor of about $(\sqrt\kappa - 1)/(\sqrt\kappa + 1)$ per step, so the iteration count grows like $\sqrt\kappa$. The code finds 29, 93, 276 and 796 iterations for $\kappa = 10, 10^2, 10^3, 10^4$: each factor of 100 in $\kappa$ multiplies the count by about 10. The full theory, with preconditioning and GMRES for nonsymmetric systems, is in <a href="/computing/numerical/iterative-solvers/">iterative solvers</a>.</p>
+  </section>
+
+  <section id="structure">
+    <h2>Exploiting structure</h2>
+    <p>A general dense solver ignores structure that can save orders of magnitude.</p>
+    <ul>
+      <li><b>Banded and tridiagonal.</b> Elimination on a tridiagonal matrix touches only three diagonals: the Thomas algorithm takes $8n$ flops instead of $\frac23n^3$, which is 8,000 instead of $6.7\times10^8$ at $n = 1000$. A band of width $w$ costs $O(nw^2)$. Splines and 1-D differential equations give such systems.</li>
+      <li><b>Sparse.</b> Sparse LU and Cholesky reorder rows and columns to limit fill-in (minimum degree, nested dissection); a 2-D grid problem then costs $O(n^{3/2})$ instead of $O(n^3)$.</li>
+      <li><b>Low rank plus diagonal.</b> For $A = D + UU^\top$ with $D$ diagonal and $U$ of size $n \times k$, the <b>Woodbury identity</b> (shown below the list) reduces the solve to a $k \times k$ system, $O(nk^2)$ in all. The code solves $n = 2000$, $k = 10$ this way. Factor models, sparse GP approximations and some optimisers (K-FAC, L-BFGS) rely on it.</li>
+      <li><b>Toeplitz and circulant.</b> Constant-diagonal matrices come from convolutions and stationary time series. Circulant systems are diagonalised by the FFT and solved in $O(n\log n)$; Toeplitz ones in $O(n^2)$ by Levinson's recursion.</li>
+    </ul>
+    <p>The Woodbury identity, for $D$ diagonal and $U$ of size $n \times k$:
+      $$(D + UU^\top)^{-1} = D^{-1} - D^{-1}U(I_k + U^\top D^{-1}U)^{-1}U^\top D^{-1}.$$</p>
+    <p>In practice: dense general, use LU (<code>solve</code>); SPD, use Cholesky (<code>cho_factor</code>, <code>cho_solve</code>); least squares, use QR or <code>lstsq</code>; large and sparse, use a sparse direct solver or CG with a preconditioner; and never call <code>inv</code> just to solve a system.</p>
+  </section>
+
+  <section id="lu-backward">
+    <h2>Rigour: the backward error of Gaussian elimination</h2>
+    <p class="muted"><b>Depth D3.</b> Here is the theorem behind trusting <code>solve</code>, with the role of the growth factor made explicit.</p>
+    <p>Write $\gamma_n = nu/(1 - nu)$ as in <Ref to="computing/numerical/floating-point">floating point</Ref>, and $|M|$ for the matrix of absolute values. Two facts about triangular solves are proved the same way as the summation bound there.</p>
+    <div class="result"><span class="label">Lemma (triangular solves)</span><p>Forward or back substitution with a triangular $T$ returns $\hat{\mathbf x}$ satisfying $(T + \Delta T)\hat{\mathbf x} = \mathbf b$ with $|\Delta T| \le \gamma_n|T|$, componentwise.</p></div>
+    <p><em>Proof sketch.</em> Row $i$ of back substitution computes $x_i = (b_i - \sum_{j&gt;i}t_{ij}x_j)/t_{ii}$, an inner product followed by a division. Each term of the inner product carries at most $n$ rounding factors $(1 + \delta)$, and the lemma on products of such factors lets us push them onto the $t_{ij}$, giving $|\Delta t_{ij}| \le \gamma_n|t_{ij}|$. ∎</p>
+    <div class="result"><span class="label">Theorem (Wilkinson)</span><p>If Gaussian elimination runs to completion on $A$ in floating point, the computed factors satisfy $\hat L\hat U = A + \Delta A$ with $|\Delta A| \le \gamma_n|\hat L||\hat U|$. The computed solution satisfies
+    $$(A + \Delta A)\hat{\mathbf x} = \mathbf b, \qquad |\Delta A| \le \gamma_{3n}|\hat L||\hat U| .$$</p></div>
+    <p><em>Proof.</em> Entry $(i, j)$ of $U$ (for $i \le j$) is computed as $u_{ij} = a_{ij} - \sum_{k&lt;i}l_{ik}u_{kj}$, and entry $l_{ij}$ (for $i &gt; j$) as $(a_{ij} - \sum_{k&lt;j}l_{ik}u_{kj})/u_{jj}$. These are exactly the formulas of a triangular solve, so the lemma applies entry by entry: $a_{ij} = \sum_k\hat l_{ik}\hat u_{kj} - \Delta a_{ij}$ with $|\Delta a_{ij}| \le \gamma_n\sum_k|\hat l_{ik}||\hat u_{kj}|$. That is the first statement. For the solve, $(\hat L + \Delta L)\hat{\mathbf y} = \mathbf b$ and $(\hat U + \Delta U)\hat{\mathbf x} = \hat{\mathbf y}$ with $|\Delta L| \le \gamma_n|\hat L|$ and $|\Delta U| \le \gamma_n|\hat U|$. Multiplying out,
+    $$\mathbf b = (\hat L + \Delta L)(\hat U + \Delta U)\hat{\mathbf x} = (A + \Delta A + \hat L\Delta U + \Delta L\hat U + \Delta L\Delta U)\hat{\mathbf x},$$
+    and the total perturbation is at most $(2\gamma_n + \gamma_n^2)|\hat L||\hat U| + \gamma_n|\hat L||\hat U| \le \gamma_{3n}|\hat L||\hat U|$. ∎</p>
+    <p>The bound is small relative to $A$ exactly when $|\hat L||\hat U|$ is not much bigger than $|A|$. With partial pivoting $|l_{ij}| \le 1$, so $\lVert|\hat L||\hat U|\rVert_\infty \le n\lVert\hat U\rVert_\infty \le n\rho\lVert A\rVert_\infty$, and
+    $$\frac{\lVert\Delta A\rVert_\infty}{\lVert A\rVert_\infty} \le n\,\gamma_{3n}\,\rho .$$
+    Gaussian elimination with partial pivoting is backward stable as long as the growth factor $\rho$ stays modest, which is what happens in practice. Without pivoting a multiplier like $10^{20}$ makes $|\hat L||\hat U|$ enormous, and the bound, like the answer, is worthless. Combined with the condition number, the forward error is at most about $\kappa(A)\,n\gamma_{3n}\rho$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>LU with and without pivoting: the tiny-pivot failure, the $\frac23n^3$ flop count, typical and worst-case growth.</li>
+      <li>Cholesky from scratch, sampling a Gaussian with it, and its failure on an indefinite matrix.</li>
+      <li>Least squares by the normal equations against Householder QR.</li>
+      <li>Conjugate gradient iterations against $\sqrt\kappa$.</li>
+      <li>Structure: the Thomas algorithm and the Woodbury identity.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# 1. LU with and without pivoting
+def lu(A, pivot=True):
+    A = A.astype(float).copy(); n = len(A); perm = np.arange(n); flops = 0
+    for k in range(n - 1):
+        if pivot:
+            p = k + np.argmax(abs(A[k:, k])); A[[k, p]] = A[[p, k]]; perm[[k, p]] = perm[[p, k]]
+        A[k+1:, k] /= A[k, k]                                         # multipliers l_ik
+        A[k+1:, k+1:] -= np.outer(A[k+1:, k], A[k, k+1:]); flops += 2 * (n - k - 1)**2
+    return np.tril(A, -1) + np.eye(n), np.triu(A), perm, flops
+def lu_solve(L, U, perm, b):
+    y = b[perm].astype(float)
+    for i in range(len(y)): y[i] -= L[i, :i] @ y[:i]                  # forward substitution
+    x = y.copy()
+    for i in reversed(range(len(x))): x[i] = (x[i] - U[i, i+1:] @ x[i+1:]) / U[i, i]
+    return x
+A = np.array([[1e-20, 1.0], [1.0, 1.0]]); b = np.array([1.0, 2.0])   # exact x ≈ (1, 1)
+for piv in [False, True]:
+    L, U, p, _ = lu(A, piv)
+    print(f"2x2 with a tiny pivot, {'with' if piv else 'without'} pivoting: x = {lu_solve(L, U, p, b)}")
+for n in [100, 200, 400]:
+    _, _, _, f = lu(rng.standard_normal((n, n)))
+    print(f"LU flops at n = {n}: {f:.3e}, (2/3)n³ = {2 * n**3 / 3:.3e}")
+n = 200; A = rng.standard_normal((n, n)); xt = rng.standard_normal(n); b = A @ xt
+L, U, p, _ = lu(A); x = lu_solve(L, U, p, b)
+print(f"random 200x200: growth factor max|U|/max|A| = {abs(U).max() / abs(A).max():.1f}, "
+      f"backward error {np.linalg.norm(b - A @ x) / (np.linalg.norm(A, 2) * np.linalg.norm(x)):.0e}")
+W = np.tril(-np.ones((60, 60)), -1) + np.eye(60); W[:, -1] = 1            # Wilkinson's worst case for partial pivoting
+_, U, _, _ = lu(W); print(f"Wilkinson's 60x60 matrix: growth factor {abs(U).max():.3e} = 2^59 = {2.0**59:.3e}")
+
+# 2. Cholesky: A = L Lᵀ for SPD A, n³/3 flops
+def cholesky(A):
+    n = len(A); L = np.zeros_like(A)
+    for j in range(n):
+        L[j, j] = np.sqrt(A[j, j] - L[j, :j] @ L[j, :j])
+        L[j+1:, j] = (A[j+1:, j] - L[j+1:, :j] @ L[j, :j]) / L[j, j]
+    return L
+M = rng.standard_normal((300, 300)); S = M @ M.T + 300 * np.eye(300)
+L = cholesky(S)
+print(f"Cholesky: ||LLᵀ - A|| / ||A|| = {'&lt; 1e-14' if np.linalg.norm(L @ L.T - S) / np.linalg.norm(S) &lt; 1e-14 else 'large'}, matches numpy: {np.allclose(L, np.linalg.cholesky(S))}")
+Sig = np.array([[2.0, 1.2], [1.2, 1.0]]); Lc = cholesky(Sig); z = rng.standard_normal((2, 200000))
+print(f"sampling N(0, Σ) as L z: sample covariance {np.round(np.cov(Lc @ z), 3).tolist()} vs Σ = {Sig.tolist()}")
+with np.errstate(invalid="ignore"):
+    print("Cholesky of an indefinite matrix gives", cholesky(np.array([[1.0, 2.0], [2.0, 1.0]]))[1, 1], "(a cheap test for positive definiteness)")
+
+# 3. Least squares: normal equations square the condition number, QR does not
+def householder_qr(A):
+    A = A.astype(float).copy(); m, n = A.shape; Q = np.eye(m)
+    for k in range(n):
+        x = A[k:, k]; v = x.copy(); v[0] += np.copysign(np.linalg.norm(x), x[0]); v /= np.linalg.norm(v)
+        A[k:, k:] -= 2 * np.outer(v, v @ A[k:, k:]); Q[:, k:] -= 2 * np.outer(Q[:, k:] @ v, v)
+    return Q[:, :n], np.triu(A[:n])
+t = np.linspace(0, 1, 100)
+print(" degree  cond(A)    error normal eqns   error QR")
+for deg in [5, 10, 14]:
+    A = np.vander(t, deg + 1, increasing=True); ct = np.ones(deg + 1); y = A @ ct
+    cn = np.linalg.solve(A.T @ A, A.T @ y)
+    Q, R = householder_qr(A); cq = np.linalg.solve(R, Q.T @ y)
+    print(f"{deg:5d}   {np.linalg.cond(A):.1e}   {np.linalg.norm(cn - ct) / np.linalg.norm(ct):.0e}              {np.linalg.norm(cq - ct) / np.linalg.norm(ct):.0e}")
+
+# 4. Conjugate gradient iterations grow like sqrt(condition number)
+def cg(A, b, tol=1e-8):
+    x = np.zeros_like(b); r = b.copy(); p = r.copy(); rr = r @ r
+    for k in range(1, 10 * len(b)):
+        Ap = A @ p; a = rr / (p @ Ap); x += a * p; r -= a * Ap; rn = r @ r
+        if np.sqrt(rn) &lt; tol * np.linalg.norm(b): return x, k
+        p = r + rn / rr * p; rr = rn
+print(" kappa     CG iterations to 1e-8   sqrt(kappa)")
+Qm, _ = np.linalg.qr(rng.standard_normal((500, 500))); b = rng.standard_normal(500)
+for kap in [10, 100, 1000, 10000]:
+    A = Qm @ np.diag(np.geomspace(1, kap, 500)) @ Qm.T
+    _, k = cg(A, b); print(f"{kap:6d}    {k:4d}                   {np.sqrt(kap):6.1f}")
+
+# 5. Structure: tridiagonal in O(n), low-rank plus diagonal by Woodbury
+def thomas(a, d, c, r):                                  # sub-, main, super-diagonal
+    n = len(d); d = d.copy(); r = r.copy()
+    for i in range(1, n):
+        w = a[i - 1] / d[i - 1]; d[i] -= w * c[i - 1]; r[i] -= w * r[i - 1]
+    x = np.zeros(n); x[-1] = r[-1] / d[-1]
+    for i in reversed(range(n - 1)): x[i] = (r[i] - c[i] * x[i + 1]) / d[i]
+    return x
+n = 1000; T = 2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1); r = rng.standard_normal(n)
+xt = thomas(-np.ones(n - 1), 2 * np.ones(n), -np.ones(n - 1), r)
+print(f"tridiagonal n = 1000: Thomas algorithm uses {8 * n} flops instead of {2 * n**3 // 3:.2e}; agrees with dense solve: {np.allclose(xt, np.linalg.solve(T, r))}")
+n, k = 2000, 10; Dg = rng.uniform(1, 2, n); Uw = rng.standard_normal((n, k)); r = rng.standard_normal(n)
+Dinv_r = r / Dg; Dinv_U = Uw / Dg[:, None]
+xw = Dinv_r - Dinv_U @ np.linalg.solve(np.eye(k) + Uw.T @ Dinv_U, Uw.T @ Dinv_r)   # (D + U Uᵀ)⁻¹ r
+print(f"diagonal + rank 10, n = 2000: Woodbury solves a 10x10 system; agrees with dense solve: {np.allclose(xw, np.linalg.solve(np.diag(Dg) + Uw @ Uw.T, r))}")
+
+# 2x2 with a tiny pivot, without pivoting: x = [0. 1.]
+# 2x2 with a tiny pivot, with pivoting: x = [1. 1.]
+# LU flops at n = 100: 6.567e+05, (2/3)n³ = 6.667e+05
+# LU flops at n = 200: 5.293e+06, (2/3)n³ = 5.333e+06
+# LU flops at n = 400: 4.251e+07, (2/3)n³ = 4.267e+07
+# random 200x200: growth factor max|U|/max|A| = 7.4, backward error 1e-15
+# Wilkinson's 60x60 matrix: growth factor 5.765e+17 = 2^59 = 5.765e+17
+# Cholesky: ||LLᵀ - A|| / ||A|| = &lt; 1e-14, matches numpy: True
+# sampling N(0, Σ) as L z: sample covariance [[2.005, 1.203], [1.203, 1.001]] vs Σ = [[2.0, 1.2], [1.2, 1.0]]
+# Cholesky of an indefinite matrix gives nan (a cheap test for positive definiteness)
+#  degree  cond(A)    error normal eqns   error QR
+#     5   3.7e+03   4e-10              2e-13
+#    10   2.1e+07   1e-03              7e-10
+#    14   2.3e+10   2e+00              6e-07
+#  kappa     CG iterations to 1e-8   sqrt(kappa)
+#     10      29                      3.2
+#    100      93                     10.0
+#   1000     276                     31.6
+#  10000     796                    100.0
+# tridiagonal n = 1000: Thomas algorithm uses 8000 flops instead of 6.67e+08; agrees with dense solve: True
+# diagonal + rank 10, n = 2000: Woodbury solves a 10x10 system; agrees with dense solve: True</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Factor $A = \begin{pmatrix}2 &amp; 1\\ 4 &amp; 5\end{pmatrix}$ as $LU$ by hand, then solve $A\mathbf x = (3, 9)^\top$ with two triangular solves.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that LU costs $\frac23n^3 + O(n^2)$ flops and Cholesky $\frac13n^3 + O(n^2)$. Why is solving with an explicit inverse three times as expensive as solving with an LU factorisation, for one right-hand side?</li>
+      <li><span class="tag core">core</span> Prove that an SPD matrix has a Cholesky factorisation with positive diagonal, and that it is unique.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $\kappa_2(A^\top A) = \kappa_2(A)^2$ for a full-rank $A$, using the SVD.</li>
+      <li><span class="tag core">core</span> Derive the Woodbury identity by checking that the right-hand side times $D + UU^\top$ is the identity.</li>
+      <li><span class="tag hard">hard</span> Show that partial pivoting gives growth factor at most $2^{n-1}$, and verify that Wilkinson's matrix attains it.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> A Householder reflector $H = I - 2\mathbf v\mathbf v^\top$ with $\lVert\mathbf v\rVert = 1$ maps $\mathbf x$ to $\mp\lVert\mathbf x\rVert\mathbf e_1$ when $\mathbf v \propto \mathbf x \pm \lVert\mathbf x\rVert\mathbf e_1$. Prove it, and explain why the sign is chosen to match $x_1$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $l_{21} = 2$, so $L = \begin{pmatrix}1 &amp; 0\\ 2 &amp; 1\end{pmatrix}$, $U = \begin{pmatrix}2 &amp; 1\\ 0 &amp; 3\end{pmatrix}$. $L\mathbf y = (3, 9)$ gives $\mathbf y = (3, 3)$; $U\mathbf x = \mathbf y$ gives $x_2 = 1$, $x_1 = 1$.</p>
+        <p><b>2.</b> Step $k$ updates an $(n - k)\times(n - k)$ block with one multiply and one subtract per entry: $\sum_{k=1}^{n-1}2(n - k)^2 = \frac23n^3 + O(n^2)$. Cholesky updates only the lower triangle of each block, half the work. Forming $A^{-1}$ costs LU plus $n$ pairs of triangular solves, $\frac23n^3 + \frac43n^3 = 2n^3$, against $\frac23n^3 + 2n^2$ for factor-and-solve.</p>
+        <p><b>3.</b> By induction. Write $A = \begin{pmatrix}a &amp; \mathbf w^\top\\ \mathbf w &amp; B\end{pmatrix}$ with $a &gt; 0$ (as $\mathbf e_1^\top A\mathbf e_1 &gt; 0$). Then $A = \begin{pmatrix}\sqrt a &amp; 0\\ \mathbf w/\sqrt a &amp; I\end{pmatrix}\begin{pmatrix}1 &amp; 0\\ 0 &amp; B - \mathbf w\mathbf w^\top/a\end{pmatrix}\begin{pmatrix}\sqrt a &amp; \mathbf w^\top/\sqrt a\\ 0 &amp; I\end{pmatrix}$, and the Schur complement $B - \mathbf w\mathbf w^\top/a$ is SPD (it is a congruence of $A$ restricted to a subspace), so it factors by induction. Uniqueness: if $LL^\top = MM^\top$ then $M^{-1}L = M^\top L^{-\top}$ is both lower and upper triangular, so diagonal, with positive entries whose squares are 1, so it is $I$.</p>
+        <p><b>4.</b> If $A = U\Sigma V^\top$ then $A^\top A = V\Sigma^2V^\top$, whose singular values are $\sigma_i^2$. So $\kappa(A^\top A) = \sigma_{\max}^2/\sigma_{\min}^2 = \kappa(A)^2$.</p>
+        <p><b>5.</b> Let $M = I_k + U^\top D^{-1}U$. Then $(D + UU^\top)(D^{-1} - D^{-1}UM^{-1}U^\top D^{-1}) = I + UU^\top D^{-1} - UM^{-1}U^\top D^{-1} - UU^\top D^{-1}UM^{-1}U^\top D^{-1} = I + UU^\top D^{-1} - U(I + U^\top D^{-1}U)M^{-1}U^\top D^{-1} = I + UU^\top D^{-1} - UU^\top D^{-1} = I$.</p>
+        <p><b>6.</b> With $|l_{ik}| \le 1$, each step sets $a_{ij}' = a_{ij} - l_{ik}a_{kj}$, so $\max|a'| \le 2\max|a|$, and $n - 1$ steps give at most $2^{n-1}$. In Wilkinson's matrix no row swaps occur (all candidate pivots have magnitude 1) and each step doubles the last column: it reads $1, 2, 4, \ldots, 2^{n-1}$.</p>
+        <p><b>7.</b> $H$ is symmetric and orthogonal. With $\mathbf v = (\mathbf x - \alpha\mathbf e_1)/\lVert\mathbf x - \alpha\mathbf e_1\rVert$ and $|\alpha| = \lVert\mathbf x\rVert$, one checks $2\mathbf v^\top\mathbf x/\lVert\mathbf x - \alpha\mathbf e_1\rVert = 1$, so $H\mathbf x = \mathbf x - (\mathbf x - \alpha\mathbf e_1) = \alpha\mathbf e_1$. The code takes $\alpha = -\operatorname{sign}(x_1)\lVert\mathbf x\rVert$, so that $v_1 = x_1 + \operatorname{sign}(x_1)\lVert\mathbf x\rVert$ adds two numbers of the same sign. The other choice would subtract nearly equal numbers when $\mathbf x \approx \lVert\mathbf x\rVert\mathbf e_1$, a catastrophic cancellation.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Trefethen &amp; Bau, <i>Numerical Linear Algebra</i></b> (1997), lectures 7–11, 20–23. Householder QR, least squares, LU, pivoting and Cholesky. The clearest first course.</li>
+      <li><b>Golub &amp; Van Loan, <i>Matrix Computations</i></b> (4th ed., 2013), ch. 3–5. The reference, including banded, sparse and structured solvers.</li>
+      <li><b>Higham, <i>Accuracy and Stability of Numerical Algorithms</i></b> (2nd ed., 2002), ch. 8–10, 19. The error analysis proved here, in full.</li>
+      <li><b>Demmel, <i>Applied Numerical Linear Algebra</i></b> (1997), ch. 2–3. Linear systems and least squares with attention to performance.</li>
+    </ul>
+  </section>
+</article>

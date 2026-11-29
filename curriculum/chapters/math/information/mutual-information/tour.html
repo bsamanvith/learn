@@ -1,0 +1,76 @@
+<header class="lesson-head">
+  <div class="eyebrow">Information theory · How much one thing tells you about another</div>
+  <h1>Mutual information</h1>
+  <p class="lede">Correlation measures straight-line dependence. Mutual information measures all of it: how many bits, on average, knowing one variable saves you in describing the other. It is zero exactly when the variables are independent, it doesn't care how you label the values, and processing can only lose it. It is the quantity behind channel capacity, feature selection, Bayesian experiment design and the contrastive losses that trained CLIP.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Pick a pattern and drag the slider.</span><span><b>Builds on:</b> <a href="/math/information/entropy-and-kl/">entropy and KL</a>, <a href="/math/probability/joint-and-conditional/">joint and conditional distributions</a> · <b>Feeds:</b> <a href="/math/information/rate-distortion/">rate–distortion</a>, <a href="/ml/arch/vit-and-clip/">CLIP</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-zero-corr" class="slide">
+    <h2>Zero correlation, plenty of information</h2>
+    <p class="say">Let $X$ be uniform on $\{-2, -1, 0, 1, 2\}$ and $Y = X^2$. The covariance is $\mathbb E[X^3] - \mathbb E[X]\,\mathbb E[X^2] = 0$.</p>
+    <p class="q" data-step>So does $X$ tell you nothing about $Y$? How many bits does it tell you?</p>
+    <p class="say" data-step>It tells you everything: $Y$ is a function of $X$. Correlation only sees linear trends, and this one is a parabola. Mutual information sees all of it. Here $I(X; Y) = H(Y) = 1.52$ bits, which is all the uncertainty $Y$ had. The rest of $X$'s 2.32 bits, its sign, says nothing about $Y$.</p>
+  </section>
+
+  <section id="define" class="slide">
+    <h2>Three ways to say the same thing</h2>
+    <div class="result">
+      <div class="label">Mutual information</div>
+      <div class="eq">$$I(X; Y) = H(Y) - H(Y \mid X) = H(X) + H(Y) - H(X, Y) = \mathrm{KL}\big(p(x, y)\,\Vert\,p(x)p(y)\big).$$</div>
+    </div>
+    <p class="say" data-step><b>Uncertainty removed:</b> how much shorter, on average, a description of $Y$ gets once you know $X$. <b>Overlap:</b> the part of the two entropies they share. <b>Distance from independence:</b> how far the joint is from the product of its marginals, so $I \ge 0$, with equality exactly for independence, by Gibbs' inequality. It is symmetric: $X$ tells you as much about $Y$ as $Y$ tells you about $X$.</p>
+  </section>
+
+  <section id="diagram" class="slide">
+    <h2>Play with a joint distribution</h2>
+    <p class="say">Each pattern makes $Y$ a function of $X$. The slider mixes the table towards the product of its marginals, which keeps both marginals fixed and removes the dependence.</p>
+    <figure class="plate" data-scene="mitable">
+      <div class="stage">
+        <canvas aria-label="Left: a five by five joint probability table as a heat map. Right: bars for H(X, Y), H(X) and H(Y) on a common bit scale, with their overlap, the mutual information, highlighted"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Pattern" data-opt="pat"><button type="button" data-v="copy">Y = X</button><button type="button" data-v="shuffle">shuffle</button><button type="button" data-v="fold">fold</button><button type="button" data-v="coarse">3 bins</button></div>
+            <label for="mi-t">towards independence <input id="mi-t" type="range" data-k="t" min="0" max="1" step="0.01"><output data-out="t"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>"Y = X" and "shuffle" both carry $\log_25 = 2.32$ bits, but their correlations are 1 and −0.1. Mutual information is unchanged by relabelling either variable. "3 bins" is a lossy function of $X$, so it carries only $H(Y) = 1.52$ bits.</p>
+  </section>
+
+  <section id="examples" class="slide">
+    <h2>Three examples worth remembering</h2>
+    <ul class="say">
+      <li><b>A noisy bit.</b> Send a fair bit through a channel that flips it with probability 0.1. The receiver learns $1 - H(0.1) = 0.53$ bits per use. Shannon proved this is the channel's capacity: the most bits per use that can be sent with vanishing error.</li>
+      <li data-step><b>Gaussians.</b> For jointly Gaussian $X, Y$ with correlation $\rho$, $I = -\frac12\log_2(1 - \rho^2)$: 0.21 bits at $\rho = 0.5$, 1.2 at 0.9, 2.8 at 0.99. Here correlation does say everything, because Gaussian dependence is linear.</li>
+      <li data-step><b>A medical test.</b> With 1% prevalence, 90% sensitivity and 95% specificity, a test result carries 0.033 bits about the disease. That is only 41% of the 0.081 bits of uncertainty there was to remove. At 50% prevalence the same test carries 0.62 bits.</li>
+    </ul>
+  </section>
+
+  <section id="dpi" class="slide">
+    <h2>Processing can't create information</h2>
+    <p class="say">If $X \to Y \to Z$ is a Markov chain, so that $Z$ depends on $X$ only through $Y$, then</p>
+    <div class="eq">$$I(X; Z) \le I(X; Y) .$$</div>
+    <p class="say" data-step>Pass the noisy bit through a second flip-with-0.1 channel: the end-to-end flip rate is 0.18, and the information falls from 0.53 to 0.32 bits. No decoder, network or clever post-processing can recover the rest. This is the <b>data-processing inequality</b>. It says every layer of a network can only keep or lose information about its input, never add it.</p>
+    <p class="say" data-step>Conditioning is different: it can raise mutual information. Two fair independent bits $X, Y$ have $I(X; Y) = 0$. Given $Z = X \oplus Y$, each determines the other: $I(X; Y \mid Z) = 1$ bit.</p>
+  </section>
+
+  <section id="contrastive" class="slide">
+    <h2>Estimating it: contrastive bounds</h2>
+    <p class="say">In high dimensions $I(X; Y)$ is hard to estimate. The plug-in estimate from counts is biased upwards, and nearest-neighbour estimators struggle. <b>InfoNCE</b> trains a critic $f(x, y)$ to pick the true partner of $x_i$ among $K$ candidates $y_1, \dots, y_K$:</p>
+    <div class="eq">$$\mathcal L = -\mathbb E\Big[\log\frac{e^{f(x_i, y_i)}}{\sum_{j=1}^Ke^{f(x_i, y_j)}}\Big], \qquad I(X; Y) \ge \log K - \mathcal L .$$</div>
+    <p class="say" data-step>This is CLIP's loss, with images and captions as $X$ and $Y$. The bound can never exceed $\log K$. For Gaussians with $I = 3.11$ nats, even the best critic gives 0.64 nats with $K = 2$, 2.30 with $K = 16$ and 3.09 with $K = 1{,}024$. That's one reason contrastive learning wants huge batches.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. If $Y$ is a function of $X$, what is $I(X; Y)$?</summary><div><p>$H(Y)$, because $H(Y\mid X) = 0$.</p></div></details>
+    <details><summary>2. Can $I(X; Y)$ be negative? Can $I(X; Y \mid Z)$ be bigger than $I(X; Y)$?</summary><div><p>No: it is a KL divergence. Yes: in the XOR example, $I(X; Y) = 0$ but $I(X; Y \mid Z) = 1$ bit.</p></div></details>
+    <details><summary>3. You replace $X$ by $\log X$ (for positive $X$). How does $I(X; Y)$ change?</summary><div><p>It doesn't. Mutual information is invariant under any invertible transformation of either variable.</p></div></details>
+    <details><summary>4. What is the joint table $[[0.4, 0.1], [0.1, 0.4]]$'s mutual information?</summary><div><p>Both marginals are fair, and $Y$ equals $X$ except with probability 0.2. So $I = 1 - H(0.2) = 0.278$ bits.</p></div></details>
+    <p class="say">The Text tab has the proofs: chain rules, the data-processing inequality, Fano's inequality, the InfoNCE bound, and why estimating mutual information is fundamentally hard.</p>
+  </section>
+</article>

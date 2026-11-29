@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · ML foundations</div>
+  <h1>Finding groups nobody labelled</h1>
+  <p class="lede">With no labels at all, can you still find the classes? k-means guesses centres, assigns points, moves the centres and repeats. A Gaussian mixture does the same with soft assignments, and the EM algorithm that fits it is the first of a family that runs all the way to variational autoencoders. This tour builds both, proves EM never goes downhill, and shows what to do when the clusters are rings rather than blobs.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 1 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/statistics/likelihood">likelihood</Ref>, <Ref to="math/information/entropy-and-kl">KL divergence</Ref> · <b>Next:</b> <a href="/ml/classical/pca-in-practice/">PCA in practice</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-kmeans" class="slide">
+    <h2>k-means: assign, then move</h2>
+    <p class="say">Choose $k$ centres and minimise the within-cluster sum of squares $J = \sum_i\lVert\mathbf x_i - \boldsymbol\mu_{c(i)}\rVert^2$ by alternating: <b>assign</b> each point to its nearest centre, then <b>move</b> each centre to the mean of its points. Step through it.</p>
+    <figure class="plate" data-scene="kmeans-steps">
+      <div class="stage">
+        <canvas aria-label="Points in the plane coloured by their nearest centre, with the centres drawn as large crosses and the background shaded by the nearest-centre regions. A small inset plots the objective J after every step."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="km-k">k <input id="km-k" type="range" data-k="k" min="2" max="6" step="1"><output data-out="k"></output></label>
+            <div class="seg" data-opt="init" role="group" aria-label="Seeding"><button type="button" data-v="random">random seeds</button><button type="button" data-v="plusplus">k-means++</button></div>
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="run">Run</button>
+            <button type="button" data-act="reset">New start</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Each half-step minimises $J$ over one block of variables with the other fixed, so $J$ never rises, and with finitely many assignments the algorithm must stop. In the code: 1709.2, 1230.6, 1180.3, 1178.9, done. But it stops at a <em>local</em> minimum. Press "New start" a few times with random seeds and you will find a worse one.</p>
+  </section>
+
+  <section id="tour-gmm" class="slide">
+    <h2>Gaussian mixtures: soft membership</h2>
+    <p class="say">A mixture says each point first picks a hidden component $z$ with probability $\pi_z$, then is drawn from $\mathcal N(\boldsymbol\mu_z, \Sigma_z)$. Bayes' rule gives each point's <b>responsibilities</b>:</p>
+    <div class="eq" data-step>$$r_{ij} = p(z_i = j\mid\mathbf x_i) = \frac{\pi_j\,\mathcal N(\mathbf x_i\mid\boldsymbol\mu_j, \Sigma_j)}{\sum_l\pi_l\,\mathcal N(\mathbf x_i\mid\boldsymbol\mu_l, \Sigma_l)} .$$</div>
+    <p class="say" data-step>Maximising the <Ref to="math/statistics/likelihood">likelihood</Ref> $\sum_i\log\sum_j\pi_j\mathcal N(\mathbf x_i\mid\boldsymbol\mu_j, \Sigma_j)$ directly has no closed form, because the sum sits inside the log. It is even unbounded: shrink one component onto a single point and the density there goes to infinity. Only local maxima are useful.</p>
+  </section>
+
+  <section id="tour-em" class="slide">
+    <h2>EM: pretend you know, then refit</h2>
+    <p class="say">If you knew each point's component, fitting would be counting and averaging. EM uses its current guess instead:</p>
+    <div class="eq" data-step>$$\text{E: compute } r_{ij}. \qquad \text{M: } N_j = \textstyle\sum_ir_{ij},\ \ \pi_j = \frac{N_j}{n},\ \ \boldsymbol\mu_j = \frac{1}{N_j}\sum_ir_{ij}\mathbf x_i,\ \ \Sigma_j = \frac{1}{N_j}\sum_ir_{ij}(\mathbf x_i - \boldsymbol\mu_j)(\mathbf x_i - \boldsymbol\mu_j)^\top .$$</div>
+    <p class="say" data-step>On three tilted Gaussians the code's log-likelihood climbs from $-3082.7$ to $-2087.13$ and never drops once. Unlike k-means, each component has its own covariance, so it can fit elongated clusters. The playground runs EM live on blobs, stretched clusters and rings.</p>
+  </section>
+
+  <section id="tour-elbo" class="slide">
+    <h2>Why EM never goes downhill</h2>
+    <p class="say">For any distribution $q$ over the hidden variables, an exact identity holds:</p>
+    <div class="eq" data-step>$$\log p_\theta(\mathbf x) = \underbrace{\mathbb E_q\bigl[\log p_\theta(\mathbf x, \mathbf z) - \log q(\mathbf z)\bigr]}_{\operatorname{ELBO}(q,\,\theta)} + \underbrace{\operatorname{KL}\bigl(q\,\Vert\,p_\theta(\mathbf z\mid\mathbf x)\bigr)}_{\ge 0} .$$</div>
+    <p class="say" data-step>The <Ref to="math/information/entropy-and-kl">KL term</Ref> is never negative, so the ELBO is a lower bound. The E-step sets $q$ to the posterior, which makes the KL zero and the bound tight. The M-step raises the bound in $\theta$. So $\log p_{\theta_{t+1}} \ge \operatorname{ELBO}(q, \theta_{t+1}) \ge \operatorname{ELBO}(q, \theta_t) = \log p_{\theta_t}$. $\blacksquare$</p>
+    <p class="say" data-step>When the posterior is too hard to compute, restrict $q$ to a family and maximise the same ELBO by gradient ascent. With $q$ produced by a neural network, that is a <Ref to="ml/generative/vaes">variational autoencoder</Ref>.</p>
+  </section>
+
+  <section id="tour-spectral" class="slide">
+    <h2>When clusters are rings</h2>
+    <p class="say">Two concentric rings have the same mean, so k-means and mixtures split them down the middle: 51.2% accuracy in the code. Spectral clustering asks a different question: which points are linked by chains of near neighbours?</p>
+    <div class="eq" data-step>$$W_{ij} = e^{-\lVert\mathbf x_i - \mathbf x_j\rVert^2/2s^2}, \qquad \mathcal L = I - D^{-1/2}WD^{-1/2} .$$</div>
+    <p class="say" data-step>By <Ref to="math/discrete/spectral-graph-theory">spectral graph theory</Ref>, eigenvalue 0 of $\mathcal L$ has one eigenvector per connected component. Embed each point by the bottom $k$ eigenvectors, normalise the rows, and run k-means there, where each ring has collapsed to nearly one point. On the rings: 100%.</p>
+  </section>
+
+  <section id="tour-limit" class="slide">
+    <h2>Rigour: k-means is EM at zero temperature</h2>
+    <div class="result"><span class="label">Claim</span><p>For a mixture with $\pi_j = 1/k$ and fixed $\Sigma_j = \varepsilon I$, the responsibilities are $r_{ij} = \operatorname{softmax}_j\bigl(-\lVert\mathbf x_i - \boldsymbol\mu_j\rVert^2/2\varepsilon\bigr)$, and as $\varepsilon \to 0$ EM's update becomes Lloyd's.</p></div>
+    <p class="say" data-step><b>Proof.</b> Let $j^*$ be point $i$'s unique nearest centre, and $\Delta &gt; 0$ the gap to the second nearest squared distance. Dividing through by the $j^*$ term, $r_{ij} \le e^{-\Delta/2\varepsilon} \to 0$ for $j \ne j^*$, so $r_{ij^*} \to 1$. The M-step mean $\sum_ir_{ij}\mathbf x_i/\sum_ir_{ij}$ becomes the mean of the points nearest centre $j$. $\blacksquare$</p>
+    <p class="say" data-step>Soft assignments harden into nearest-centre votes as the temperature falls. The same softmax over negative squared distances appears in attention and in the nearest-neighbour smoother.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>k-means alternates assign and move; $J$ never rises, but the answer depends on the start (use k-means++).</li>
+      <li data-step>Gaussian mixtures give soft responsibilities and per-cluster shapes; their likelihood has only local maxima.</li>
+      <li data-step>EM is coordinate ascent on the ELBO, so it never decreases the likelihood. The ELBO returns in VAEs.</li>
+      <li data-step>Spectral clustering finds connected groups via Laplacian eigenvectors. k-means is EM with vanishing variance. Next: <a href="/ml/classical/pca-in-practice/">PCA in practice</a>.</li>
+    </ul>
+  </section>
+
+</article>

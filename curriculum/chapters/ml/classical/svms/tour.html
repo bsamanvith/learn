@@ -1,0 +1,74 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · ML foundations</div>
+  <h1>The widest street between two classes</h1>
+  <p class="lede">If a line separates two classes, infinitely many do. A support vector machine picks the one that stays farthest from both, and that one choice turns out to depend on only a handful of points, to need nothing but dot products, and to generalise in a way that ignores the dimension. This tour builds the margin, softens it, derives the dual, and bends the line with a kernel.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/optimisation/lagrange-and-kkt">Lagrange multipliers and KKT</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels</Ref> · <b>Next:</b> <a href="/ml/classical/gaussian-processes/">Gaussian processes</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-margin" class="slide">
+    <h2>Maximise the margin</h2>
+    <p class="say">Labels are $y_i = \pm1$ and the classifier is $\operatorname{sign}(\mathbf w^\top\mathbf x + b)$. Point $i$'s distance to the boundary is $y_i(\mathbf w^\top\mathbf x_i + b)/\lVert\mathbf w\rVert$. Scale $\mathbf w, b$ so the closest points have $y_i(\mathbf w^\top\mathbf x_i + b) = 1$; the street between the classes then has width $2/\lVert\mathbf w\rVert$. Widest street:</p>
+    <div class="eq" data-step>$$\min_{\mathbf w, b}\ \tfrac12\lVert\mathbf w\rVert^2 \quad\text{subject to}\quad y_i(\mathbf w^\top\mathbf x_i + b) \ge 1\ \text{ for all } i .$$</div>
+    <p class="q" data-step>Is there a danger of local optima, as in training a network?</p>
+    <p class="say" data-step>No. It is a convex quadratic program: strictly convex objective, linear constraints. On separable data the solution is unique and doesn't depend on where a solver starts. In the chapter's code a small solver finds it in 23 steps: street width 1.047, held up by 3 of the 80 points.</p>
+  </section>
+
+  <section id="tour-soft" class="slide">
+    <h2>Soft margins: pay for every violation</h2>
+    <p class="say">When classes overlap, give each point slack $\xi_i \ge 0$ and charge $C$ per unit. At the optimum $\xi_i = \max(0, 1 - y_if(\mathbf x_i))$, the <b>hinge loss</b>. Drag any point, and change $C$.</p>
+    <figure class="plate" data-scene="margin-drag">
+      <div class="stage">
+        <canvas aria-label="Two classes of points in the plane, teal and orange. A solid line is the SVM boundary and two dashed lines mark the margin. Support vectors are ringed, and those with the maximum multiplier are marked in red. Every point can be dragged."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="md-c">log₁₀ C <input id="md-c" type="range" data-k="lc" min="-2" max="3" step="0.05"><output data-out="lc"></output></label>
+            <button type="button" data-act="reset">Reset points</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Drag a point that isn't ringed: the line doesn't move until the point touches the street. Small $C$ buys a wide street with many violations; large $C$ a narrow one with few. In the code, $C = 0.001$ gives width 7.1 with 198 support vectors, $C = 100$ width 1.4 with 40. Unlike the log-loss of <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, the hinge is exactly zero for $yf \ge 1$, and that zero is why so few points matter.</p>
+  </section>
+
+  <section id="tour-dual" class="slide">
+    <h2>The dual: only the support vectors count</h2>
+    <p class="say">Attach <Ref to="math/optimisation/lagrange-and-kkt">multipliers</Ref> $\alpha_i \ge 0$ to the constraints and eliminate $\mathbf w, b, \boldsymbol\xi$. Stationarity gives $\mathbf w = \sum_i\alpha_iy_i\mathbf x_i$ and leaves</p>
+    <div class="eq" data-step>$$\max_{\boldsymbol\alpha}\ \sum_i\alpha_i - \tfrac12\sum_{i,j}\alpha_i\alpha_jy_iy_j\,\mathbf x_i^\top\mathbf x_j \quad\text{s.t.}\quad 0 \le \alpha_i \le C,\ \ \textstyle\sum_i\alpha_iy_i = 0 .$$</div>
+    <p class="say" data-step>Complementary slackness sorts the points: $\alpha_i = 0$ outside the street, $0 &lt; \alpha_i &lt; C$ exactly on its edge, $\alpha_i = C$ inside it or misclassified (red in the figure). The points with $\alpha_i &gt; 0$ are the <b>support vectors</b>. Delete all the others and retrain: the answer is identical.</p>
+  </section>
+
+  <section id="tour-kernel" class="slide">
+    <h2>The kernel trick</h2>
+    <p class="say">The dual sees the data only through $\mathbf x_i^\top\mathbf x_j$, and so does $f(\mathbf x) = \sum_i\alpha_iy_i\,\mathbf x_i^\top\mathbf x + b$. Map to features $\phi(\mathbf x)$ and replace every dot product by a <Ref to="math/functional/kernels-and-rkhs">kernel</Ref> $k(\mathbf x, \mathbf x') = \phi(\mathbf x)^\top\phi(\mathbf x')$ computed directly:</p>
+    <div class="eq" data-step>$$f(\mathbf x) = \sum_{i:\,\alpha_i &gt; 0}\alpha_iy_i\,k(\mathbf x_i, \mathbf x) + b, \qquad k_{\text{RBF}}(\mathbf x, \mathbf x') = e^{-\gamma\lVert\mathbf x - \mathbf x'\rVert^2}.$$</div>
+    <p class="say" data-step>The RBF kernel's feature space is infinite-dimensional, yet the computation is an $n\times n$ Gram matrix. On two concentric rings a linear SVM scores 56% on test data; the RBF SVM scores 99.8% with 38 support vectors. The playground lets you vary the kernel, $\gamma$ and $C$ on rings, moons and XOR.</p>
+  </section>
+
+  <section id="tour-bounds" class="slide">
+    <h2>Why margins generalise</h2>
+    <p class="say">Counting parameters is hopeless in infinitely many dimensions. Margin bounds count something else. If $\lVert\phi(\mathbf x)\rVert \le R$ and $\lVert\mathbf w\rVert \le B$, then with probability $1 - \delta$,</p>
+    <div class="eq" data-step>$$P\bigl(yf(\mathbf x) \le 0\bigr) \le \frac1n\sum_i\mathbb 1\bigl[y_if(\mathbf x_i) &lt; \gamma\bigr] + \frac{2RB}{\gamma\sqrt n} + 3\sqrt{\frac{\log(2/\delta)}{2n}} .$$</div>
+    <p class="say" data-step>No dimension appears, only the ratio of the data's radius to the margin. The proof bounds a Rademacher complexity, which the <a href="/ml/theory/rademacher/">learning theory chapters</a> develop. Controlling norms rather than parameter counts is still the leading idea for why huge neural networks generalise.</p>
+  </section>
+
+  <section id="tour-representer" class="slide">
+    <h2>Rigour: the representer theorem</h2>
+    <div class="result"><span class="label">Theorem</span><p>In an RKHS $\mathcal H$ with kernel $k$, every minimiser of $\sum_iL(y_i, f(\mathbf x_i)) + \Omega(\lVert f\rVert_{\mathcal H})$, with $\Omega$ strictly increasing, is $f = \sum_{i=1}^nc_i\,k(\mathbf x_i, \cdot)$.</p></div>
+    <p class="say" data-step><b>Proof.</b> Split $f = f_S + f_\perp$ with $f_S$ in $S = \operatorname{span}\{k(\mathbf x_i, \cdot)\}$. The reproducing property gives $f(\mathbf x_i) = \langle f, k(\mathbf x_i, \cdot)\rangle = f_S(\mathbf x_i)$, so the loss ignores $f_\perp$. Pythagoras gives $\lVert f\rVert \ge \lVert f_S\rVert$, strictly if $f_\perp \ne 0$. So dropping $f_\perp$ never hurts and strictly helps. $\blacksquare$</p>
+    <p class="say" data-step>An infinite-dimensional search becomes a search over $n$ numbers. The same theorem gives kernel ridge regression and, next chapter, the mean of a Gaussian process.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>The SVM maximises the margin $2/\lVert\mathbf w\rVert$: a convex QP with one answer.</li>
+      <li data-step>Soft margins are the hinge loss plus $\lVert\mathbf w\rVert^2$; $C$ trades width for violations.</li>
+      <li data-step>The dual depends on dot products only, and only the support vectors have $\alpha_i &gt; 0$.</li>
+      <li data-step>Kernels make it nonlinear; margin bounds explain why it still generalises. Next: <a href="/ml/classical/gaussian-processes/">Gaussian processes</a>, the same kernels with error bars.</li>
+    </ul>
+  </section>
+
+</article>

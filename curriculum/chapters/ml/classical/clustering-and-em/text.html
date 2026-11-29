@@ -1,0 +1,202 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>Clustering and the EM algorithm</h1>
+  <p class="lede">Given data with no labels, find the groups. $k$-means does it by alternating two obvious steps: assign each point to its nearest centre, then move each centre to the mean of its points. The EM algorithm is the same idea with soft assignments and a probability model, and it fits any model with hidden variables. This chapter builds both, proves that each step can only improve the objective, shows that $k$-means is EM with vanishing variance, and finds clusters that no centre-based method can see with the spectrum of a similarity graph. The bound behind EM, the ELBO, is the same one that trains <Ref to="ml/generative/vaes">variational autoencoders</Ref>.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/statistics/likelihood">maximum likelihood</Ref>, <Ref to="math/information/entropy-and-kl">KL divergence</Ref></span><span><b>Helps:</b> <Ref to="math/discrete/spectral-graph-theory">spectral graph theory</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="kmeans">
+    <h2>k-means</h2>
+    <p>Choose $k$ centres $\boldsymbol\mu_1, \dots, \boldsymbol\mu_k$ and an assignment $c(i) \in \{1, \dots, k\}$ of each point to a cluster, to minimise the within-cluster sum of squares</p>
+    <div class="eq">$$J(c, \boldsymbol\mu) = \sum_{i=1}^n\|\mathbf x_i - \boldsymbol\mu_{c(i)}\|^2 .$$</div>
+    <p>Finding the global minimum is NP-hard, even for $k = 2$. <b>Lloyd's algorithm</b> minimises over one block of variables at a time:</p>
+    <ul>
+      <li><b>Assign:</b> with the centres fixed, $J$ is minimised by sending each point to its nearest centre.</li>
+      <li><b>Update:</b> with the assignment fixed, $J$ splits into one term per cluster. Each term is minimised by the cluster's mean, because $\sum_{i\in S}\|\mathbf x_i - \boldsymbol\mu\|^2 = \sum_{i\in S}\|\mathbf x_i - \bar{\mathbf x}_S\|^2 + |S|\,\|\bar{\mathbf x}_S - \boldsymbol\mu\|^2$.</li>
+    </ul>
+    <p>Neither step can increase $J$. There are only finitely many assignments, and none repeats unless the algorithm has stopped, so Lloyd's algorithm terminates. The code goes 1709.2, 1230.6, 1180.3, 1178.9 and stops. Termination is at a local minimum, though, and which one depends on the start.</p>
+    <p><b>k-means++</b> (Arthur and Vassilvitskii, 2007) seeds the centres one at a time, each chosen with probability proportional to its squared distance from the centres already picked. That alone guarantees an expected cost within a factor $O(\log k)$ of optimal.</p>
+    <p>$k$-means has built-in assumptions. It prefers round, equal-sized clusters, because the boundaries are the perpendicular bisectors between centres. It is sensitive to the scale of each feature. And it always returns $k$ clusters, whether the data has them or not. Choosing $k$ needs a separate criterion, such as the elbow of $J$ against $k$, silhouette scores, or a likelihood penalty in the model-based version below.</p>
+  </section>
+
+  <section id="gmm">
+    <h2>Gaussian mixtures</h2>
+    <p>A <b>Gaussian mixture model</b> describes the data as generated in two stages. First pick a hidden component $z \in \{1, \dots, k\}$ with probability $\pi_z$; then draw $\mathbf x \sim \mathcal N(\boldsymbol\mu_z, \Sigma_z)$. Summing out $z$:</p>
+    <div class="eq">$$p(\mathbf x) = \sum_{j=1}^k\pi_j\,\mathcal N(\mathbf x \mid \boldsymbol\mu_j, \Sigma_j) .$$</div>
+    <p>Each component has its own covariance, so clusters can be elongated and tilted. Membership is soft: Bayes' rule gives the probability that point $i$ came from component $j$, its <b>responsibility</b>,</p>
+    <div class="eq">$$r_{ij} = p(z_i = j \mid \mathbf x_i) = \frac{\pi_j\,\mathcal N(\mathbf x_i \mid \boldsymbol\mu_j, \Sigma_j)}{\sum_l\pi_l\,\mathcal N(\mathbf x_i \mid \boldsymbol\mu_l, \Sigma_l)} .$$</div>
+    <p>We would like to maximise the <Ref to="math/statistics/likelihood">likelihood</Ref> $\sum_i\log\sum_j\pi_j\mathcal N(\mathbf x_i \mid \boldsymbol\mu_j, \Sigma_j)$. The sum inside the logarithm couples all the parameters, and setting the gradient to zero gives no closed form.</p>
+    <p>Worse, the likelihood is unbounded. Centre a component on a single data point and shrink its covariance to zero, and the density at that point, and with it the likelihood, goes to infinity. Useful maxima are local ones, and implementations add a small ridge to every $\Sigma_j$ (the code adds $10^{-6}I$).</p>
+  </section>
+
+  <section id="em">
+    <h2>The EM algorithm</h2>
+    <p>If we knew which component generated each point, fitting would be easy: each component's parameters would be the frequency, mean and covariance of its own points. EM pretends it knows, using its current best guess, and alternates.</p>
+    <ul>
+      <li><b>E-step:</b> compute the responsibilities $r_{ij}$ from the current parameters.</li>
+      <li><b>M-step:</b> refit each component as a weighted maximum-likelihood estimate, with weights $r_{ij}$. With $N_j = \sum_ir_{ij}$:</li>
+    </ul>
+    <div class="eq">$$\pi_j = \frac{N_j}{n}, \qquad \boldsymbol\mu_j = \frac{1}{N_j}\sum_ir_{ij}\mathbf x_i, \qquad \Sigma_j = \frac{1}{N_j}\sum_ir_{ij}(\mathbf x_i - \boldsymbol\mu_j)(\mathbf x_i - \boldsymbol\mu_j)^\top .$$</div>
+    <p>In general, for any model $p_\theta(\mathbf x, \mathbf z)$ with hidden variables $\mathbf z$:</p>
+    <ul>
+      <li>The E-step computes the posterior $q(\mathbf z) = p_{\theta_t}(\mathbf z \mid \mathbf x)$.</li>
+      <li>The M-step maximises the expected complete-data log-likelihood, $\theta_{t+1} = \arg\max_\theta\,\mathbb E_q\log p_\theta(\mathbf x, \mathbf z)$.</li>
+    </ul>
+    <p>That expectation is usually as easy to maximise as a fully observed likelihood, which is the whole point. The same scheme fits hidden Markov models (Baum–Welch), factor analysis, and missing-data problems (Dempster, Laird and Rubin, 1977).</p>
+    <p>The code runs EM on 600 points from three tilted Gaussians. The log-likelihood climbs from $-3082.7$ to $-2087.13$ and never decreases once. EM converges to a local maximum, often slowly (linearly, at a rate set by the fraction of missing information), so start it from $k$-means and run several restarts.</p>
+  </section>
+
+  <section id="elbo">
+    <h2>Why EM works</h2>
+    <p>Take any distribution $q(\mathbf z)$ over the hidden variables. Writing $p_\theta(\mathbf z \mid \mathbf x) = p_\theta(\mathbf x, \mathbf z)/p_\theta(\mathbf x)$ and taking expectations under $q$ gives an identity:</p>
+    <div class="eq">$$\log p_\theta(\mathbf x) = \underbrace{\mathbb E_q\bigl[\log p_\theta(\mathbf x, \mathbf z) - \log q(\mathbf z)\bigr]}_{\operatorname{ELBO}(q,\ \theta)} + \underbrace{\operatorname{KL}\bigl(q(\mathbf z)\,\|\,p_\theta(\mathbf z \mid \mathbf x)\bigr)}_{\ge\,0} .$$</div>
+    <p>Because <Ref to="math/information/entropy-and-kl">KL divergence</Ref> is never negative, the ELBO is a lower bound on the log-likelihood, the <b>evidence lower bound</b>. The gap is exactly the KL from $q$ to the true posterior.</p>
+    <p>EM is coordinate ascent on the ELBO.</p>
+    <ul>
+      <li><b>E-step:</b> maximise over $q$ with $\theta$ fixed. Since $\log p_\theta(\mathbf x)$ doesn't depend on $q$, this means making the KL zero, $q = p_{\theta_t}(\mathbf z \mid \mathbf x)$, and the bound becomes tight: $\operatorname{ELBO}(q, \theta_t) = \log p_{\theta_t}(\mathbf x)$.</li>
+      <li><b>M-step:</b> maximise over $\theta$ with $q$ fixed. The term $-\mathbb E_q\log q$ doesn't involve $\theta$, so this maximises $\mathbb E_q\log p_\theta(\mathbf x, \mathbf z)$, as above.</li>
+    </ul>
+    <p>Chaining them:</p>
+    <div class="eq">$$\log p_{\theta_{t+1}}(\mathbf x) \ \ge\ \operatorname{ELBO}(q, \theta_{t+1}) \ \ge\ \operatorname{ELBO}(q, \theta_t) \ =\ \log p_{\theta_t}(\mathbf x) .$$</div>
+    <p>The likelihood never decreases. $\blacksquare$ The code checks the identity numerically: for a random $q$, ELBO plus KL equals $\log p(X) = -2087.1265$ to every printed digit.</p>
+    <p>When the exact posterior is intractable, restrict $q$ to a tractable family and maximise the ELBO over both $q$ and $\theta$ by gradient ascent. That is variational inference. Let a neural network output $q$ for each $\mathbf x$, and it becomes the <Ref to="ml/generative/vaes">variational autoencoder</Ref>. Diffusion models are trained with an ELBO too.</p>
+  </section>
+
+  <section id="spectral-clustering">
+    <h2>Spectral clustering</h2>
+    <p>$k$-means and Gaussian mixtures find blobs. Two concentric rings defeat them, because the mean of each ring is the same point. In the code $k$-means gets 51.2% accuracy, no better than a coin flip.</p>
+    <p>Spectral clustering asks a different question: which points are connected by chains of near neighbours? Build a similarity graph with weights $W_{ij} = \exp(-\|\mathbf x_i - \mathbf x_j\|^2/2s^2)$, degrees $d_i = \sum_jW_{ij}$ and normalised Laplacian $\mathcal L = I - D^{-1/2}WD^{-1/2}$.</p>
+    <p>From <Ref to="math/discrete/spectral-graph-theory">spectral graph theory</Ref>, the multiplicity of the eigenvalue 0 of $\mathcal L$ is the number of connected components, and the corresponding eigenvectors are indicator vectors of the components, scaled by $\sqrt{d_i}$. When the clusters are only nearly disconnected, the bottom $k$ eigenvectors are nearly such indicators.</p>
+    <p>The algorithm (Ng, Jordan and Weiss, 2002):</p>
+    <ol>
+      <li>Compute the bottom $k$ eigenvectors of $\mathcal L$, as the columns of $U \in \mathbb R^{n\times k}$.</li>
+      <li>Normalise each row of $U$ to unit length.</li>
+      <li>Run $k$-means on the rows.</li>
+    </ol>
+    <p>The embedding maps each component to (nearly) one point, so $k$-means then has an easy job. On the rings the two smallest eigenvalues are 0.0000, the third is 0.0001, and spectral clustering gets 100%.</p>
+    <p>Behind it is a relaxation. Minimising the <b>normalised cut</b>, the weight of edges cut between clusters relative to their volume, is NP-hard. Relaxing the cluster indicators to real vectors turns it into exactly this eigenvalue problem. The method's weak points are the bandwidth $s$, the $O(n^3)$ eigendecomposition (sparse $k$-NN graphs and Lanczos iterations fix most of that), and clusters that touch.</p>
+  </section>
+
+  <section id="kmeans-limit">
+    <h2>Rigour: k-means is EM with vanishing variance</h2>
+    <p class="muted"><b>Depth D3.</b> The two algorithms look alike for a reason: $k$-means is the zero-temperature limit of EM for a particular mixture.</p>
+    <p>Fix a Gaussian mixture with equal weights $\pi_j = 1/k$ and a shared, fixed spherical covariance $\Sigma_j = \varepsilon I$, and learn only the means. The responsibilities are</p>
+    <div class="eq">$$r_{ij} = \frac{\exp\bigl(-\|\mathbf x_i - \boldsymbol\mu_j\|^2/2\varepsilon\bigr)}{\sum_l\exp\bigl(-\|\mathbf x_i - \boldsymbol\mu_l\|^2/2\varepsilon\bigr)} = \operatorname{softmax}_j\Bigl(-\frac{\|\mathbf x_i - \boldsymbol\mu_j\|^2}{2\varepsilon}\Bigr),$$</div>
+    <p>a softmax with temperature $2\varepsilon$, and the M-step for the means is $\boldsymbol\mu_j = \sum_ir_{ij}\mathbf x_i/\sum_ir_{ij}$.</p>
+    <div class="result">
+      <div class="label">Claim</div>
+      <p>Suppose point $i$ has a unique nearest centre $j^*$. Then as $\varepsilon \to 0$, $r_{ij} \to \mathbb 1[j = j^*]$, the M-step becomes "each centre moves to the mean of the points nearest to it", and EM's update becomes Lloyd's update. Moreover $-2\varepsilon$ times the expected complete-data log-likelihood tends to the $k$-means objective $J$, up to a constant.</p>
+    </div>
+    <p><i>Proof.</i> Let $\Delta = \min_{j\ne j^*}\|\mathbf x_i - \boldsymbol\mu_j\|^2 - \|\mathbf x_i - \boldsymbol\mu_{j^*}\|^2 &gt; 0$. Dividing the numerator and denominator by the $j^*$ term, for every $j \ne j^*$</p>
+    <div class="eq">$$r_{ij} \le e^{-\Delta/2\varepsilon} \to 0, \qquad\text{and so}\qquad r_{ij^*} = 1 - \sum_{j\ne j^*}r_{ij} \ge 1 - (k - 1)e^{-\Delta/2\varepsilon} \to 1 .$$</div>
+    <p>The responsibility-weighted means therefore converge to plain cluster means, which is the update step. For the objective,</p>
+    <div class="eq">$$\mathbb E_r\log p(\mathbf x, \mathbf z) = \sum_{i,j}r_{ij}\Bigl(-\frac{\|\mathbf x_i - \boldsymbol\mu_j\|^2}{2\varepsilon} - \frac d2\log(2\pi\varepsilon) - \log k\Bigr).$$</div>
+    <p>Multiplying by $-2\varepsilon$ and letting $\varepsilon \to 0$ leaves $\sum_i\|\mathbf x_i - \boldsymbol\mu_{c(i)}\|^2 = J$, since $\varepsilon\log\varepsilon \to 0$. $\blacksquare$</p>
+    <p>This explains $k$-means' biases. It is a mixture model that believes every cluster is a round Gaussian of the same tiny width and the same weight, and it is only as right as those beliefs. It also suggests a middle path, <b>soft $k$-means</b> or deterministic annealing: run EM while lowering $\varepsilon$ gradually, which tends to avoid poor local minima.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>$k$-means on three tilted clusters, tracking its objective; EM for a three-component Gaussian mixture, tracking its log-likelihood; the identity log-likelihood = ELBO + KL for an arbitrary $q$; and spectral clustering against $k$-means on two rings.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# Data: three elongated Gaussian clusters in 2-D
+means = np.array([[0, 0], [4, 1], [1, 4]]); covs = [np.array([[2.0, 1.2], [1.2, 1.0]]), np.array([[0.4, 0], [0, 1.5]]), np.array([[1.0, -0.6], [-0.6, 0.8]])]
+z = rng.choice(3, 600, p=[0.5, 0.3, 0.2])
+X = np.array([rng.multivariate_normal(means[k], covs[k]) for k in z])
+
+# 1. k-means (Lloyd): the within-cluster sum of squares never increases
+C = X[rng.choice(len(X), 3, replace=False)]
+obj = []
+for it in range(20):
+    D = ((X[:, None, :] - C[None]) ** 2).sum(2); lab = D.argmin(1)      # assign
+    obj.append(D.min(1).sum())
+    C = np.array([X[lab == k].mean(0) for k in range(3)])               # update
+print("k-means objective:", " ".join(f"{o:.1f}" for o in obj[:6]), "...", f"{obj[-1]:.1f}")
+print("never increased:", all(np.diff(obj) &lt;= 1e-9))
+
+# 2. EM for a Gaussian mixture: the log-likelihood never decreases
+def log_gauss(X, m, S):
+    D = X - m; P = np.linalg.inv(S)
+    return -0.5 * np.einsum('ij,jk,ik-&gt;i', D, P, D) - 0.5 * np.linalg.slogdet(2 * np.pi * S)[1]
+pi, mu, Sig = np.ones(3) / 3, X[rng.choice(len(X), 3, replace=False)], [np.eye(2)] * 3
+ll = []
+for it in range(100):
+    Lg = np.array([np.log(pi[k]) + log_gauss(X, mu[k], Sig[k]) for k in range(3)]).T     # log pi_k N(x | mu_k, Sigma_k)
+    mx = Lg.max(1, keepdims=True); lse = mx[:, 0] + np.log(np.exp(Lg - mx).sum(1))
+    ll.append(lse.sum())
+    R = np.exp(Lg - lse[:, None])                                     # E-step: responsibilities
+    Nk = R.sum(0); pi = Nk / len(X)                                   # M-step
+    mu = (R.T @ X) / Nk[:, None]
+    Sig = [((R[:, k, None] * (X - mu[k])).T @ (X - mu[k])) / Nk[k] + 1e-6 * np.eye(2) for k in range(3)]
+print("EM log-likelihood:", " ".join(f"{v:.1f}" for v in ll[:5]), "...", f"{ll[-1]:.2f}")
+print("never decreased:", all(np.diff(ll) &gt;= -1e-8), "  mixing weights", np.round(np.sort(pi), 3))
+
+# 3. The ELBO: for any q, log p(x) = ELBO(q) + KL(q || posterior); the E-step makes the KL zero
+q = rng.dirichlet(np.ones(3), size=len(X))                            # an arbitrary q
+Lg = np.array([np.log(pi[k]) + log_gauss(X, mu[k], Sig[k]) for k in range(3)]).T
+lse = np.log(np.exp(Lg).sum(1)); post = np.exp(Lg - lse[:, None])
+elbo = np.sum(q * (Lg - np.log(q))); kl = np.sum(q * (np.log(q) - np.log(post)))
+print(f"log p(X) = {lse.sum():.4f},  ELBO + KL = {elbo + kl:.4f},  KL = {kl:.2f} for a random q, 0 for q = posterior")
+
+# 4. Spectral clustering finds two rings that k-means cannot
+n = 400; t = rng.uniform(0, 2 * np.pi, n); ring = np.arange(n) % 2
+Y = np.c_[np.cos(t), np.sin(t)] * np.where(ring, 1.0, 2.5)[:, None] + 0.1 * rng.normal(size=(n, 2))
+def kmeans(Z, k, iters=50):
+    Cz = Z[rng.choice(len(Z), k, replace=False)]
+    for _ in range(iters):
+        l = ((Z[:, None] - Cz[None]) ** 2).sum(2).argmin(1); Cz = np.array([Z[l == j].mean(0) for j in range(k)])
+    return l
+agree = lambda l: max(np.mean(l == ring), np.mean(l != ring))
+W = np.exp(-((Y[:, None] - Y[None]) ** 2).sum(2) / (2 * 0.15 ** 2)); np.fill_diagonal(W, 0)
+d = W.sum(1); Lsym = np.eye(n) - W / np.sqrt(np.outer(d, d))
+vals, vecs = np.linalg.eigh(Lsym)
+E = vecs[:, :2] / np.linalg.norm(vecs[:, :2], axis=1, keepdims=True)  # embed with the bottom two eigenvectors
+print(f"two rings: k-means accuracy {agree(kmeans(Y, 2)):.3f}, spectral clustering accuracy {agree(kmeans(E, 2)):.3f}, smallest eigenvalues {np.round(vals[:3], 4)}")
+
+# k-means objective: 1709.2 1230.6 1180.3 1178.9 1178.9 1178.9 ... 1178.9
+# never increased: True
+# EM log-likelihood: -3082.7 -2263.8 -2211.6 -2181.3 -2159.4 ... -2087.13
+# never decreased: True   mixing weights [0.24  0.309 0.451]
+# log p(X) = -2087.1265,  ELBO + KL = -2087.1265,  KL = 7453.25 for a random q, 0 for q = posterior
+# two rings: k-means accuracy 0.512, spectral clustering accuracy 1.000, smallest eigenvalues [0.     0.     0.0001]</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Prove that the mean minimises $\sum_{i\in S}\|\mathbf x_i - \boldsymbol\mu\|^2$, using the decomposition in the $k$-means section.</li>
+      <li><span class="tag core">core</span> Run two iterations of $k$-means by hand on the points $0, 1, 2, 10, 11, 12$ on a line, with $k = 2$ and initial centres 0 and 1. Then start from 1 and 2. Do both runs reach the same clustering?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the M-step for the means of a Gaussian mixture by maximising $\sum_{i,j}r_{ij}\log\mathcal N(\mathbf x_i \mid \boldsymbol\mu_j, \Sigma_j)$. Then derive $\pi_j = N_j/n$ with a Lagrange multiplier for $\sum_j\pi_j = 1$.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove the identity $\log p_\theta(\mathbf x) = \operatorname{ELBO}(q, \theta) + \operatorname{KL}(q\,\|\,p_\theta(\cdot \mid \mathbf x))$.</li>
+      <li><span class="tag core">core</span> Show that the likelihood of a Gaussian mixture is unbounded by letting one component sit on a data point with covariance $\varepsilon I$, $\varepsilon \to 0$. Why doesn't $k$-means have this problem?</li>
+      <li><span class="tag hard">hard</span> For a graph with two connected components, show that $\mathcal L = I - D^{-1/2}WD^{-1/2}$ has eigenvalue 0 with multiplicity at least 2, and find two orthogonal eigenvectors. Why are the rows of $U$ normalised before clustering?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> In the $\varepsilon \to 0$ limit, what happens to a point exactly equidistant from two centres? Show that EM's limit is then a "split" assignment, and explain why this doesn't affect Lloyd's convergence argument.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\sum_{i\in S}\|\mathbf x_i - \boldsymbol\mu\|^2 = \sum\|\mathbf x_i - \bar{\mathbf x}\|^2 + 2(\bar{\mathbf x} - \boldsymbol\mu)^\top\sum(\mathbf x_i - \bar{\mathbf x}) + |S|\|\bar{\mathbf x} - \boldsymbol\mu\|^2$, and the middle sum is zero. The last term is minimised, at 0, by $\boldsymbol\mu = \bar{\mathbf x}$.</p>
+        <p><b>2.</b> From $(0, 1)$: assign $\{0\}$ and $\{1, 2, 10, 11, 12\}$, means 0 and 7.2; reassign $\{0, 1, 2\}$ and $\{10, 11, 12\}$, means 1 and 11, then stable. From $(1, 2)$: $\{0, 1\}$ and $\{2, 10, 11, 12\}$, means 0.5 and 8.75; then $\{0, 1, 2\}$ and $\{10, 11, 12\}$. Both reach the natural clustering here, which has $J = 4$.</p>
+        <p><b>3.</b> The terms involving $\boldsymbol\mu_j$ are $-\tfrac12\sum_ir_{ij}(\mathbf x_i - \boldsymbol\mu_j)^\top\Sigma_j^{-1}(\mathbf x_i - \boldsymbol\mu_j)$; the gradient $\Sigma_j^{-1}\sum_ir_{ij}(\mathbf x_i - \boldsymbol\mu_j) = 0$ gives the weighted mean. For the weights, maximise $\sum_{i,j}r_{ij}\log\pi_j + \lambda(1 - \sum\pi_j)$: $N_j/\pi_j = \lambda$, and summing over $j$ gives $\lambda = n$.</p>
+        <p><b>4.</b> $\log p(\mathbf x) = \log p(\mathbf x, \mathbf z) - \log p(\mathbf z \mid \mathbf x)$ for every $\mathbf z$. Add and subtract $\log q(\mathbf z)$ and take $\mathbb E_q$: $\log p(\mathbf x) = \mathbb E_q[\log p(\mathbf x, \mathbf z) - \log q(\mathbf z)] + \mathbb E_q[\log q(\mathbf z) - \log p(\mathbf z \mid \mathbf x)]$.</p>
+        <p><b>5.</b> With $\boldsymbol\mu_1 = \mathbf x_1$, $\Sigma_1 = \varepsilon I$: $\pi_1\mathcal N(\mathbf x_1 \mid \mathbf x_1, \varepsilon I) = \pi_1(2\pi\varepsilon)^{-d/2} \to \infty$, while every other point keeps a positive density from the other components, so the total log-likelihood $\to \infty$. $k$-means has no variances; its objective is bounded below by 0.</p>
+        <p><b>6.</b> With components $A$ and $B$, $W$ and $D$ are block diagonal. $\mathbf u_A = D^{1/2}\mathbb 1_A$ satisfies $D^{-1/2}WD^{-1/2}\mathbf u_A = D^{-1/2}W\mathbb 1_A = D^{-1/2}D\mathbb 1_A = \mathbf u_A$, so $\mathcal L\mathbf u_A = 0$; the same for $\mathbf u_B$, and they have disjoint supports, so they are orthogonal. An eigensolver may return any rotation of them, and rows scale with $\sqrt{d_i}$; normalising the rows maps each component to a single unit vector, whatever the degrees.</p>
+        <p><b>7.</b> If two centres are tied at the minimum distance, the softmax splits $r_{ij}$ equally between them as $\varepsilon \to 0$. Lloyd's algorithm breaks the tie arbitrarily instead. Either way $J$ is unchanged by the choice, since the point is equally far from both, so the monotonicity argument still holds.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Bishop, <i>Pattern Recognition and Machine Learning</i></b> (2006, free), ch. 9. $k$-means, mixtures and EM, including the general EM proof.</li>
+      <li><b>Hastie, Tibshirani &amp; Friedman, <i>The Elements of Statistical Learning</i></b> (2nd ed., 2009, free), §14.3 and §14.5.3. Cluster analysis and spectral clustering.</li>
+      <li><b>Dempster, Laird &amp; Rubin, "Maximum likelihood from incomplete data via the EM algorithm"</b> (JRSS B, 1977). The paper that named and unified EM.</li>
+      <li><b>von Luxburg, "A tutorial on spectral clustering"</b> (Statistics and Computing, 2007). The graph Laplacian view, clearly.</li>
+      <li><b>Arthur &amp; Vassilvitskii, "k-means++: the advantages of careful seeding"</b> (SODA, 2007).</li>
+    </ul>
+  </section>
+</article>

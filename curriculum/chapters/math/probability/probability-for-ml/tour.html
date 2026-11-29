@@ -1,0 +1,72 @@
+<header class="lesson-head">
+  <div class="eyebrow">Probability · The toolkit ML leans on</div>
+  <h1>Probability for ML</h1>
+  <p class="lede">Machine learning treats data as samples from an unknown distribution, and models as distributions fitted to them. A handful of rules does most of the work: linearity of expectation, the variance of an average, the two tower laws, conditioning a Gaussian, maximum likelihood with a prior, and the two limit theorems. This tour shows each one doing a job you will meet again.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. Drag the sliders on the Gaussian.</span><span><b>Assumes:</b> sums and integrals · <b>Slower and deeper:</b> <a href="/math/probability/joint-and-conditional/">joint and conditional distributions</a> · <b>Feeds:</b> <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation</a>, <a href="/ml/generative/vaes/">VAEs</a>, <a href="/ml/generative/diffusion/">diffusion</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-minibatch" class="slide">
+    <h2>Why does a minibatch of 64 work?</h2>
+    <p class="say">A dataset has 100,000 examples. Each step of training estimates the full gradient from 64 of them, chosen at random.</p>
+    <p class="q" data-step>That is 0.064% of the data. Is the estimate biased? How noisy is it compared with using one example?</p>
+    <p class="say" data-step>It is <b>unbiased</b>, by linearity of expectation: each sampled example's gradient has the full gradient as its mean. And its standard deviation is $\sigma/\sqrt{64}$, eight times smaller than one example's. In a simulated least-squares problem the per-example gradient has sd 2.34, and batches of 64 give 0.291, against the predicted 0.293. Two rules, linearity and the variance of an average, explain why stochastic gradient descent works at all.</p>
+  </section>
+
+  <section id="two-rules" class="slide">
+    <h2>Linearity, and the variance of a sum</h2>
+    <div class="result">
+      <div class="label">Always true</div>
+      <div class="eq">$$\mathbb E[aX + bY + c] = a\,\mathbb EX + b\,\mathbb EY + c, \qquad \operatorname{Var}\Big(\sum_ia_iX_i\Big) = \sum_{i,j}a_ia_j\operatorname{Cov}(X_i, X_j) = \mathbf a^\top\Sigma\mathbf a .$$</div>
+    </div>
+    <p class="say" data-step>Linearity needs no independence. The variance formula needs none either. With independence the cross terms vanish, and the average of $n$ draws has variance $\sigma^2/n$. Because $\mathbf a^\top\Sigma\mathbf a$ is a variance, it is never negative: every covariance matrix is positive semidefinite.</p>
+    <p class="say" data-step>Zero covariance does not mean independence. $X$ uniform on $\{-1, 0, 1\}$ and $Y = X^2$ are uncorrelated, but $Y$ is a function of $X$.</p>
+  </section>
+
+  <section id="towers" class="slide">
+    <h2>The two tower laws</h2>
+    <div class="eq">$$\mathbb E[Y] = \mathbb E\big[\mathbb E[Y \mid X]\big], \qquad \operatorname{Var}Y = \underbrace{\mathbb E\big[\operatorname{Var}(Y \mid X)\big]}_{\text{within groups}} + \underbrace{\operatorname{Var}\big(\mathbb E[Y \mid X]\big)}_{\text{between groups}} .$$</div>
+    <p class="say" data-step>A mixture: with probability 0.3 a point comes from $N(4, 1)$, otherwise from $N(0, 1)$. Within either group the variance is 1. The group means differ by 4, which adds $16 \times 0.3 \times 0.7 = 3.36$. Total: 4.36. The same split is the bias–variance decomposition, the explained-variance $R^2$, and the reason the posterior predictive is wider than the plug-in prediction.</p>
+  </section>
+
+  <section id="condition-gaussian" class="slide">
+    <h2>Conditioning a Gaussian</h2>
+    <p class="say">For a jointly Gaussian pair with unit variances and correlation $\rho$, the slice at $x_1 = a$ is again Gaussian: $x_2 \mid x_1 = a \sim N(\rho a,\ 1 - \rho^2)$.</p>
+    <figure class="plate" data-scene="gausscond">
+      <div class="stage">
+        <canvas aria-label="Left: samples from a bivariate Gaussian with its 1 and 2 sigma ellipses, the regression line and a vertical slice at x1 = a. Right: the marginal density of x2, dashed, against the conditional density given x1 = a"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="gc-rho">correlation ρ <input id="gc-rho" type="range" data-k="rho" min="-0.95" max="0.95" step="0.05"><output data-out="rho"></output></label>
+            <label for="gc-a">observed x₁ = a <input id="gc-a" type="range" data-k="a" min="-2.5" max="2.5" step="0.1"><output data-out="a"></output></label>
+            <button type="button" data-act="resample">New samples</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>In general, $\mathbf x_2 \mid \mathbf x_1 \sim N\big(\boldsymbol\mu_2 + \Sigma_{21}\Sigma_{11}^{-1}(\mathbf x_1 - \boldsymbol\mu_1),\ \Sigma_{22} - \Sigma_{21}\Sigma_{11}^{-1}\Sigma_{12}\big)$. The mean is linear in what you saw (it is linear regression), and the variance shrinks by an amount that doesn't depend on what you saw. Gaussian processes and the Kalman filter apply this one formula over and over.</p>
+  </section>
+
+  <section id="fit-models" class="slide">
+    <h2>Fitting a model: likelihood, and a prior</h2>
+    <p class="say">Maximum likelihood picks $\boldsymbol\theta$ to minimise $-\sum_i\log p(x_i \mid \boldsymbol\theta)$. Squared error is the Gaussian case, log-loss the Bernoulli, cross-entropy the categorical, and an LLM's loss the next-token case. See <a href="/math/statistics/likelihood/">likelihood</a>.</p>
+    <p class="say" data-step>Three heads in three flips gives the MLE $\hat\theta = 1$. A Beta(2, 2) prior adds one imaginary head and one tail. The posterior is Beta(5, 2), with MAP $4/5$ and posterior mean $5/7 = 0.714$. MAP is the MLE plus a penalty, $-\log p(\boldsymbol\theta)$: a Gaussian prior is weight decay. See <a href="/math/statistics/bayes-and-map/">Bayes and MAP</a>.</p>
+  </section>
+
+  <section id="why-averages" class="slide">
+    <h2>Why averages are trustworthy</h2>
+    <p class="say"><b>Law of large numbers.</b> By Chebyshev, $P(|\bar X_n - \mu| \ge \epsilon) \le \sigma^2/(n\epsilon^2) \to 0$.</p>
+    <p class="say" data-step><b>Central limit theorem.</b> $\sqrt n(\bar X_n - \mu) \to N(0, \sigma^2)$, whatever the distribution of each draw. The leftover skewness of an average of exponentials is $2/\sqrt n$: 2.0 for one draw, 0.89 for five, 0.37 for thirty. That is the theory behind every error bar, every Monte Carlo estimate, and the Gaussian model of minibatch noise. The Text tab has an interactive version. The proofs are in <a href="/math/probability/limit-theorems/">limit theorems</a>.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. A batch of 16 instead of 64: how much noisier is the gradient?</summary><div><p>Twice the standard deviation, since $\sqrt{64/16} = 2$.</p></div></details>
+    <details><summary>2. $\operatorname{Var}(X - Y)$ for $\operatorname{Var}X = \operatorname{Var}Y = 1$ and $\operatorname{Cov}(X, Y) = 0.8$?</summary><div><p>$1 + 1 - 2(0.8) = 0.4$. Positively correlated noise cancels in a difference, which is why paired comparisons are powerful.</p></div></details>
+    <details><summary>3. $x_1, x_2$ jointly Gaussian with unit variances and $\rho = 0.8$. You see $x_1 = 1.5$. What is your best guess for $x_2$, and how uncertain is it?</summary><div><p>$N(1.2, 0.36)$: the guess is $\rho a = 1.2$, with standard deviation 0.6.</p></div></details>
+    <details><summary>4. Why does the conditional variance of a Gaussian not depend on the observed value?</summary><div><p>Because $\mathbf x_2 - \Sigma_{21}\Sigma_{11}^{-1}\mathbf x_1$ is independent of $\mathbf x_1$. Conditioning only shifts it.</p></div></details>
+    <p class="say">The Text tab has the proofs, the code and the CLT explorer.</p>
+  </section>
+</article>

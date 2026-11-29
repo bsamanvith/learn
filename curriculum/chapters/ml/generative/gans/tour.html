@@ -1,0 +1,107 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Generative models</div>
+  <h1>Generative adversarial networks in eight slides</h1>
+  <p class="lede">A forger and a detective, both neural networks, trained against each other until the detective can't tell real from fake. This tour derives what that game actually optimises (the Jensen–Shannon divergence), shows where it breaks: flat gradients when the distributions don't overlap, a saturating loss, games that spiral, and generators that collapse onto one mode. Then it shows the fixes, ending with the Wasserstein distance.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/generative/vaes">variational autoencoders</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>A density you can sample but never evaluate</h2>
+    <p class="say">Push noise $\mathbf z\sim\mathcal N(\mathbf 0, I)$ through a network $G_\theta$. The outputs have a distribution $p_g$ that is easy to sample from, but its density is hopeless to evaluate.</p>
+    <p class="q" data-step>The <Ref to="ml/generative/vaes">VAE</Ref> trained by maximising a bound on the likelihood. Without a density, how do you even measure how wrong $p_g$ is?</p>
+    <p class="say" data-step>Train a second network to tell the difference. If a classifier can't separate real samples from generated ones, the two distributions must be close. That classifier is the <b>discriminator</b> $D_\phi(\mathbf x)\in(0, 1)$, the probability that $\mathbf x$ is real.</p>
+  </section>
+
+  <section id="game" class="slide">
+    <h2>The game</h2>
+    <div class="eq">$$\min_G\max_D\ V(G, D) = \mathbb E_{\mathbf x\sim p_\text{data}}[\log D(\mathbf x)] + \mathbb E_{\mathbf z}[\log(1 - D(G(\mathbf z)))] .$$</div>
+    <p class="say" data-step>For a fixed $G$, maximising over $D$ is <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, real labelled 1 and fake 0: $V$ is minus the cross-entropy. Then $G$ moves to make that job harder, with gradients flowing back through $D$ into the samples and into $G$'s weights.</p>
+    <p class="say" data-step>Training alternates small steps: one up for $D$, one down for $G$. That makes it a <i>game</i>, not an optimisation, and games behave differently, as we will see.</p>
+  </section>
+
+  <section id="dstar" class="slide">
+    <h2>The best detective, and what the forger minimises</h2>
+    <p class="say">An unrestricted $D$ maximises $p_\text{data}\log D + p_g\log(1 - D)$ at each $\mathbf x$ separately. $a\log y + b\log(1 - y)$ peaks at $y = a/(a + b)$:</p>
+    <div class="eq">$$D^*(\mathbf x) = \frac{p_\text{data}(\mathbf x)}{p_\text{data}(\mathbf x) + p_g(\mathbf x)},\qquad\operatorname{logit}D^* = \log\frac{p_\text{data}}{p_g}.$$</div>
+    <p class="say" data-step>Substitute it back. With $m = \frac12(p_\text{data} + p_g)$ the two expectations become KL divergences to $m$:</p>
+    <div class="result" data-step>
+      <div class="label">The generator minimises the Jensen–Shannon divergence</div>
+      <p>$$V(G, D^*) = -\log 4 + 2\operatorname{JSD}(p_\text{data}, p_g),$$ minimised exactly when $p_g = p_\text{data}$, where $D^* = \tfrac12$ everywhere: the detective can only guess.</p>
+    </div>
+  </section>
+
+  <section id="jsd" class="slide">
+    <h2>When the distributions don't overlap</h2>
+    <p class="say">Real images lie near a thin, low-dimensional surface in pixel space, and so do a generator's. Early in training the two barely overlap.</p>
+    <p class="q" data-step>Data $\mathcal N(0, s^2)$, generator $\mathcal N(\mu, s^2)$. Make $s$ small. What does the JSD tell the generator about which way to move $\mu$?</p>
+    <figure class="plate" data-scene="gan-jsd" data-step>
+      <div class="stage">
+        <canvas aria-label="Data and generator densities with the optimal discriminator, and the JSD and Wasserstein distance against the generator's mean"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>generator mean μ <input type="range" data-k="mu" min="0" max="4" step="0.02"><output data-out="mu"></output></label>
+            <label>spread s <input type="range" data-k="s" min="0.1" max="1.5" step="0.01"><output data-out="s"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Almost nothing. Once the bumps separate, the JSD is stuck at $\log 2$ and its slope is zero: the discriminator wins perfectly and the gradient vanishes. The Wasserstein distance, $|\mu|$ here, keeps a slope of 1 however far apart they are.</p>
+  </section>
+
+  <section id="saturate" class="slide">
+    <h2>The loss that gives up when it's losing</h2>
+    <p class="say">Write $D = \sigma(a)$. The generator's term $\log(1 - \sigma(a))$ has slope $-\sigma(a)$ in the logit $a$.</p>
+    <p class="q" data-step>Early on, fakes are bad and $D(G(\mathbf z))\approx0$. How big is the generator's gradient?</p>
+    <figure class="plate" data-scene="gan-saturate" data-step>
+      <div class="stage">
+        <canvas aria-label="The minimax and non-saturating generator losses and their gradients against the discriminator's logit on a fake sample"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>logit a <input type="range" data-k="a" min="-7" max="4" step="0.05"><output data-out="a"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Tiny: the generator learns slowest exactly when it is worst. The fix is to maximise $\log D(G(\mathbf z))$ instead. Same fixed point, but slope $1 - \sigma(a)\approx1$ when fakes are rejected. It is no longer zero-sum, and at $D^*$ it minimises $\operatorname{KL}(p_g\,\|\,p_\text{data}) - 2\operatorname{JSD}$.</p>
+  </section>
+
+  <section id="spiral" class="slide">
+    <h2>Gradient descent on a game can spiral</h2>
+    <p class="say">The simplest game: $V(x, y) = xy$, where $x$ minimises and $y$ maximises. The equilibrium is the origin.</p>
+    <p class="q" data-step>Both players take simultaneous gradient steps of size $\eta$. Do they converge?</p>
+    <figure class="plate" data-scene="gda-spiral" data-step>
+      <div class="stage">
+        <canvas aria-label="The trajectory of gradient descent-ascent on the bilinear game x y from the point one, zero point three"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>step η <input type="range" data-k="eta" min="0.02" max="0.5" step="0.01"><output data-out="eta"></output></label>
+            <div class="seg" data-opt="method" role="group"><button type="button" data-v="sim">simultaneous</button><button type="button" data-v="alt">alternating</button><button type="button" data-v="extra">extra-gradient</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>No: each step multiplies $x^2 + y^2$ by exactly $1 + \eta^2$, so they spiral outwards. Alternating steps orbit without converging; extra-gradient (look ahead, then step) spirals in. Each player's problem is easy on its own; the game is what's hard.</p>
+  </section>
+
+  <section id="collapse" class="slide">
+    <h2>Mode collapse</h2>
+    <p class="say">Data with eight clusters. A generator can fool the current discriminator by producing just one of them very well. The discriminator learns that region is suspicious, the generator hops to another, and so on.</p>
+    <p class="q" data-step>Why can't a discriminator that judges each sample on its own catch this?</p>
+    <p class="say" data-step>Each collapsed sample can look perfectly real. What is wrong is the <i>distribution</i>, too little variety, and a per-sample function can't see that. A discriminator that sees a whole batch can (minibatch discrimination). The reverse KL that the non-saturating loss leans on also makes ignoring modes cheap.</p>
+  </section>
+
+  <section id="wgan" class="slide">
+    <h2>The Wasserstein GAN</h2>
+    <p class="say">Replace the JSD with the earth mover's distance: the least average distance mass must move to turn $p_g$ into $p_\text{data}$. By Kantorovich–Rubinstein duality,</p>
+    <div class="eq">$$W(p_\text{data}, p_g) = \sup_{\lVert f\rVert_L\le1}\ \mathbb E_{p_\text{data}}[f] - \mathbb E_{p_g}[f],$$</div>
+    <p class="say" data-step>a supremum over 1-Lipschitz "critics" that output unbounded scores. Enforce the Lipschitz constraint by clipping weights, by a gradient penalty (WGAN-GP), or by spectral normalisation.</p>
+    <p class="say" data-step><b>Where GANs stand.</b> They gave the first photorealistic faces (StyleGAN, 2019) and sample in one forward pass. <a href="/ml/generative/diffusion/">Diffusion models</a> overtook them for most image generation from about 2021. But adversarial losses live on inside latent-diffusion autoencoders and one-step distilled samplers.</p>
+    <details data-step><summary>Check: two point masses at 0 and δ. Their JSD and Wasserstein distance?</summary><p>JSD $= \log 2$ for every $\delta &gt; 0$, a constant with zero gradient. Wasserstein $= \delta$, which shrinks smoothly as they approach. This is the motivating example of the WGAN paper.</p></details>
+  </section>
+
+</article>

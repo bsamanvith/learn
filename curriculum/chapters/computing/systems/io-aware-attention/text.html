@@ -1,0 +1,234 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>IO-aware algorithms: fusion, tiling and recomputation</h1>
+  <p class="lede">FlashAttention made attention two to four times faster without changing a single output, by counting bytes moved instead of flops. The same thinking applies to any memory-bound computation: fuse operations so intermediates never reach memory, tile so each byte loaded is used many times, stream reductions through a small associative summary, and recompute whatever is cheaper to recompute than to store. This chapter states that recipe, explains why attention needed it, and applies it beyond attention, to a cross-entropy loss over a 128,000-word vocabulary and to a fused optimiser. The rigour section proves when a reduction can be streamed and split, gives an exact rule for recompute-or-store, and works out what a fused loss saves.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/gpu-kernels">GPU kernels</Ref>, <Ref to="ml/arch/attention">attention</Ref> · <b>Algorithm in detail:</b> <a href="/ml/llm/inference/flashattention/">FlashAttention</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="why-attention-is-memory-bound">
+    <h2>Why attention is memory-bound</h2>
+    <p>For one head with sequence length $n$ and head dimension $d$, attention computes $S = QK^\top/\sqrt d$, then $P = \operatorname{softmax}(S)$ row by row, then $O = PV$. That is $4n^2d$ flops. A straightforward implementation launches separate kernels, and each one reads its input from HBM and writes its output back:</p>
+    <ul>
+      <li>the first matmul writes $S$ ($n^2$ numbers);</li>
+      <li>the softmax reads $S$ and writes $P$;</li>
+      <li>the second matmul reads $P$.</li>
+    </ul>
+    <p>That is $4n^2$ values of traffic against only $4nd$ values for $Q$, $K$, $V$ and $O$. For $n = 4096$ and $d = 128$ in bf16, the code counts 138 MB moved, 34 MB of it for each pass of the score matrix. On an H100 that takes 41 µs, while the arithmetic needs 8.7 µs. Attention is memory-bound because of an intermediate that nobody needs to keep.</p>
+    <p>The matmuls themselves have intensity about $d$, which is 128, below the ridge point of 295 (see <a href="/computing/systems/roofline/">roofline analysis</a>). The softmax has intensity of order 1. The waste is in moving $S$ and $P$, and that is what IO-aware design removes.</p>
+  </section>
+
+  <section id="io-recipe">
+    <h2>The IO-aware recipe</h2>
+    <p>The model behind all of this is the external-memory model of Hong and Kung (1981). A processor has a fast memory of $M$ words (on a GPU, an SM's shared memory and registers). Data lives in a large slow memory (HBM). Computation on data in fast memory is free, and the cost is the number of words moved. Four techniques reduce that number:</p>
+    <ol>
+      <li><b>Fuse.</b> Chain operations inside one kernel so intermediates stay in registers or shared memory. A chain of elementwise operations then costs one read and one write, whatever its length (<a href="/computing/systems/gpus-and-memory/#kernels">kernels and fusion</a>).</li>
+      <li><b>Tile.</b> Split the inputs into blocks that fit in fast memory and do all the work each pair of blocks allows before evicting them. For a matmul this cuts traffic by a factor of the tile size (<a href="/computing/systems/gpu-kernels/">GPU kernels</a>).</li>
+      <li><b>Stream reductions through a summary.</b> A reduction across a row, such as a max, a sum or a softmax normaliser, would normally need the whole row in memory. If it has a small summary that can be merged associatively, it can be computed block by block. It can also be split across processors and the partial results merged.</li>
+      <li><b>Recompute instead of storing.</b> If a value is cheap to recompute from data you will have in fast memory anyway, do not write it to HBM for later. Recompute it when it is needed.</li>
+    </ol>
+    <p>FlashAttention uses all four. It fuses the two matmuls and the softmax into one kernel. It tiles $Q$ by rows and $K$, $V$ by columns. It streams the softmax normaliser with the online softmax. In the backward pass it recomputes $S$ and $P$ from $Q$, $K$ and a saved per-row log-sum-exp, instead of storing them.</p>
+  </section>
+
+  <section id="online-softmax">
+    <h2>Streaming a softmax</h2>
+    <p>The softmax of a row $z$ needs $\log\sum_j e^{z_j}$, which seems to require the whole row. Two facts make it streamable. The summary of a block is the pair $(m, \ell) = (\max_j z_j,\ \sum_j e^{z_j - m})$, and two summaries merge by</p>
+    $$(m_1, \ell_1)\oplus(m_2, \ell_2) = \big(m,\ \ell_1e^{m_1 - m} + \ell_2e^{m_2 - m}\big), \qquad m = \max(m_1, m_2).$$
+    <p>The log-sum-exp is $m + \log\ell$. Subtracting the running max keeps every exponential at most 1, so nothing overflows. In the code, logits near 500 overflow a naive $\log\sum e^{z}$ to infinity, while both a left-to-right stream of 256-wide blocks and a balanced tree of blocks give the exact value. To stream $O = PV$ as well, keep a running output, rescale it by $e^{m_{\text{old}} - m_{\text{new}}}$ whenever the max changes, and divide by $\ell$ at the end. The <a href="/ml/llm/inference/flashattention/#online-softmax">FlashAttention chapter</a> works through this by hand and proves it exact.</p>
+    <p>Because $\oplus$ is associative, the same summary also allows <b>splitting</b>. Different processors can handle different blocks of the row and merge at the end. FlashDecoding uses this to spread one query's attention over a long KV cache across many SMs.</p>
+  </section>
+
+  <section id="tiling-and-recomputation">
+    <h2>Tiling, and when to recompute</h2>
+    <p>With tiles of $B_r$ query rows, each row tile streams through all of $K$ and $V$. In the worst case HBM therefore sees $K$ and $V$ once per row tile, and FlashAttention's traffic is $\Theta(n^2d^2/M)$ values. In practice the H100's 50 MB L2 cache holds $K$ and $V$ for a head (33 MB at $n = 65{,}536$), so HBM sees each input about once. The code's counts for $n = 4096$:</p>
+    <ul>
+      <li>naive: 138 MB and 41 µs;</li>
+      <li>fused, with $K$ and $V$ re-read from HBM: 69 MB and 21 µs;</li>
+      <li>fused, with $K$ and $V$ reused from L2: 4.2 MB, compute-bound at 8.7 µs, 4.8 times faster than naive.</li>
+    </ul>
+    <p>Recomputation is the other half. The backward pass needs $P$. Storing it costs $n^2$ values written and read, while recomputing it costs $2n^2d$ flops for $QK^\top$ plus a cheap exponential. Which is cheaper is a roofline question. Storing an element costs a write and a read, $2b$ bytes in a $b$-byte format. Recomputing it costs $f$ flops. So recompute when</p>
+    $$\frac{f}{P} &lt; \frac{2b}{\beta} \quad\Longleftrightarrow\quad f &lt; 2b\,I^*,$$
+    <p>where $I^* = P/\beta$ is the ridge point. On an H100 in bf16, $2bI^* = 1180$ flops. The code applies the rule:</p>
+    <ul>
+      <li>An attention score ($2d = 256$ flops) should be recomputed.</li>
+      <li>A GELU or an RMSNorm output (under 10 flops) should certainly be recomputed.</li>
+      <li>An MLP matmul output with $d = 4096$ (8,192 flops per element) should be stored.</li>
+    </ul>
+    <p>This is exactly the policy of selective activation recomputation in <a href="/computing/systems/sharded-training/#checkpointing">sharded training</a>.</p>
+  </section>
+
+  <section id="beyond-attention">
+    <h2>Beyond attention</h2>
+    <p><b>Fused cross-entropy.</b> The last layer of a language model multiplies $N$ hidden states of size $d$ by a $V\times d$ embedding matrix to get logits, then takes a log-softmax and picks out the target. With $N = 8192$ tokens and Llama 3's vocabulary of $V = 128{,}256$, the fp32 logits alone are 4.2 GB, often the single largest tensor in training.</p>
+    <p>A fused loss never materialises them. Pass 1 streams over vocabulary chunks, computing each chunk's logits, merging their $(m, \ell)$ summaries and picking out the target logit. That gives the loss. Pass 2 recomputes each chunk's logits, turns them into the gradient chunk $\operatorname{softmax}(z) - e_y$ using the saved log-sum-exp, and accumulates $\partial L/\partial H$ and that chunk's $\partial L/\partial W$. Then it discards the chunk. The code checks loss and gradients against the dense version to $10^{-17}$. With 8,192-wide chunks the live logits fall to 0.27 GB. Cut Cross-Entropy and Liger Kernel ship versions of this.</p>
+    <p><b>Fused optimisers.</b> Adam written as separate tensor operations (scale $m$, add the gradient, scale $v$, add the squared gradient, take a square root, add $\epsilon$, divide and update) makes eight passes over memory, about 80 bytes per parameter. One fused kernel reads $w$, $m$, $v$ and $g$ once and writes $w$, $m$ and $v$ once: 28 bytes. For 7B parameters on one H100 that is 167 ms against 59 ms per step, all of it memory time.</p>
+    <p><b>Others.</b> The same pattern gives:</p>
+    <ul>
+      <li>a fused residual-add plus RMSNorm;</li>
+      <li>SwiGLU computed inside the MLP's first matmul epilogue;</li>
+      <li>chunked scans for linear attention and state-space models, which stream an associative state exactly as the online softmax does.</li>
+    </ul>
+  </section>
+
+  <section id="later-versions">
+    <h2>After FlashAttention</h2>
+    <p>Once attention stopped being memory-bound, the next bottlenecks were compute scheduling and non-matmul flops:</p>
+    <ul>
+      <li><b>FlashAttention-2</b> parallelised over sequence blocks as well as heads, and cut the non-matmul work.</li>
+      <li><b>FlashAttention-3</b> overlapped the softmax of one tile with the matmuls of the next, using the Hopper GPU's asynchronous tensor cores and FP8.</li>
+      <li><b>FlashDecoding</b> splits a single query's attention across the KV sequence, relying on the associativity above.</li>
+    </ul>
+    <p>The details, with proofs of the IO bounds and the online softmax, are in <a href="/ml/llm/inference/flashattention/">the FlashAttention chapter</a>. The general lesson is to find the bottleneck with a roofline, remove it, and look again.</p>
+  </section>
+
+  <section id="io-optimality">
+    <h2>Rigour: streamable reductions, recompute-or-store, and what a fused loss saves</h2>
+    <p class="muted"><b>Depth D3.</b> Three results that turn the recipe into rules.</p>
+
+    <p><b>Definition.</b> A function $r$ on finite sequences is <b>streamable</b> if there is a set $\Sigma$ of summaries with an associative operation $\oplus$, a map $h$ from single items to $\Sigma$, and a map $g$ from $\Sigma$ to outputs, such that $r(x_1, \dots, x_n) = g\big(h(x_1)\oplus\cdots\oplus h(x_n)\big)$ for every sequence.</p>
+    <p><b>Proposition 1.</b> If $r$ is streamable with summaries of size $s$, then it can be computed in one pass with $O(s)$ working memory. For any partition of the sequence into consecutive blocks it can also be computed by summarising each block independently and merging the block summaries in any bracketing. Log-sum-exp is streamable with $s = 2$, using the merge rule above.</p>
+    <p><em>Proof.</em> The one-pass algorithm keeps $\sigma_k = h(x_1)\oplus\cdots\oplus h(x_k)$ and sets $\sigma_{k+1} = \sigma_k \oplus h(x_{k+1})$. For blocks, associativity means that every bracketing of $h(x_1)\oplus\cdots\oplus h(x_n)$ that keeps the order gives the same element of $\Sigma$. This is the general associativity theorem, proved by induction on $n$ from the three-term law. Computing each block's product and then merging the results is one such bracketing.</p>
+    <p>For log-sum-exp, let $h(z) = (z, 1)$ and $g(m, \ell) = m + \log\ell$. The invariant is that $(m, \ell)$ summarises a multiset $A$ when $m = \max A$ and $\ell = \sum_{a\in A} e^{a - m}$. If $(m_i, \ell_i)$ summarise disjoint $A_i$, then $(m_1, \ell_1)\oplus(m_2, \ell_2)$ summarises $A_1\cup A_2$, because $\ell_ie^{m_i - m} = \sum_{a\in A_i}e^{a - m}$. Since the summary of a set is unique, $\oplus$ is associative and commutative. $\square$</p>
+    <p>Many reductions in deep learning are streamable in this sense: max, sum, mean and variance (Welford's summary of count, mean and sum of squared deviations), log-sum-exp, the attention output (summary $(m, \ell, o)$ with $o$ a $d$-vector), and the state of a linear recurrence (a pair of a matrix and a vector, merged by composition). Each can be fused, tiled and split. A median is not streamable with bounded summaries, and indeed no exact one-pass algorithm with sublinear memory exists for it.</p>
+
+    <p><b>Proposition 2 (recompute or store).</b> A value of $b$ bytes is produced in a forward pass and needed again later. Storing it costs a write and a read of $b$ bytes. Recomputing it costs $f$ flops from inputs that will be in fast memory anyway. Assume the surrounding kernel is memory-bound, so extra bytes cost time at rate $\beta$, and has spare compute, so extra flops cost time at rate $P$. Then recomputing saves time if and only if $f &lt; 2bI^*$, with $I^* = P/\beta$.</p>
+    <p><em>Proof.</em> Under the assumptions, storing adds $2b/\beta$ seconds and recomputing adds $f/P$. Compare the two. $\square$</p>
+    <p>The assumptions matter. If the kernel is already compute-bound, recomputation is never free. And memory capacity, not time, is often what forces recomputation, as in checkpointing. The proposition only says when recomputation also costs no time.</p>
+
+    <p><b>Proposition 3 (what a fused loss saves).</b> Take the logits computation $Z = HW^\top$ with $H \in \mathbb R^{N\times d}$ and $W \in \mathbb R^{V\times d}$, with logits stored in fp32 (4 bytes). Writing and re-reading the logits takes $8NV/\beta$ seconds. The matmul takes at least $2NdV/P$ seconds of compute. Their ratio is</p>
+    $$\frac{8NV/\beta}{2NdV/P} = \frac{4I^*}{d}.$$
+    <p><em>Proof.</em> Divide. $\square$</p>
+    <p>For an H100 and $d = 4096$, $4I^*/d = 0.29$: materialising the logits adds at most 29% to the time of the loss layer, 2.5 ms against 8.7 ms in the code. More if the gradient of the logits is materialised as well. The saving in <em>memory</em>, by contrast, is the whole $4NV$ bytes, down to $4NC$ for a chunk of width $C$. So a fused loss is mainly a memory optimisation, which buys larger batches or longer sequences. The ratio also shrinks as models get wider: the larger $d$, the more the loss layer is dominated by its matmul.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments:</p>
+    <ul>
+      <li>Attention traffic and time, naive and fused.</li>
+      <li>Streaming and splitting log-sum-exp.</li>
+      <li>A two-pass fused cross-entropy with gradients, checked against the dense version.</li>
+      <li>The recompute-or-store rule.</li>
+      <li>A fused Adam step.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+PEAK, BW = 989e12, 3.35e12                               # H100: bf16 flop/s, HBM bytes/s
+
+# 1. HBM traffic and roofline time of one attention head, naive versus fused (bf16, head dim 128, row tiles of 128).
+#    Fused, K and V are re-read once per row tile; if they stay in the 50 MB L2 cache, HBM sees them only once.
+d, Br = 128, 128
+for n in [1024, 4096, 16384, 65536]:
+    flops = 4 * n * n * d                                # QK^T and PV
+    naive = 2 * (3 * n * d + 4 * n * n + n * d)          # read Q, K, V; write S, read S, write P, read P; write O
+    fused = 2 * (n * d + 2 * n * d * (n // Br) + n * d)  # read Q once, K and V once per row tile, write O
+    fused_l2 = 2 * 4 * n * d                             # every input read once, output written once
+    t = lambda q: max(flops / PEAK, q / BW)
+    print(f"n = {n:5d}: compute {flops/PEAK*1e6:7.1f} us; naive {naive/1e6:8.1f} MB, {t(naive)*1e6:7.1f} us; fused {fused/1e6:7.1f} MB, {t(fused)*1e6:7.1f} us; fused with L2 reuse {fused_l2/1e6:5.1f} MB, {t(fused_l2)*1e6:7.1f} us ({t(naive)/t(fused_l2):.1f}x)")
+
+# 2. Any reduction with an associative summary can be streamed and split. Log-sum-exp: summary (m, l)
+def summary(z): m = np.max(z); return m, np.sum(np.exp(z - m))
+def merge(a, b):
+    m = max(a[0], b[0]); return m, a[1] * np.exp(a[0] - m) + b[1] * np.exp(b[0] - m)
+z = rng.standard_normal(4096) * 30 + 500                  # large logits: exp(z) overflows in float64
+exact = np.max(z) + np.log(np.sum(np.exp(z - np.max(z))))
+seq = summary(z[:256])
+for k in range(256, 4096, 256): seq = merge(seq, summary(z[k:k + 256]))
+blocks = [summary(z[k:k + 256]) for k in range(0, 4096, 256)]
+while len(blocks) &gt; 1: blocks = [merge(blocks[i], blocks[i + 1]) for i in range(0, len(blocks), 2)]
+lse = lambda s: s[0] + np.log(s[1])
+with np.errstate(over="ignore"): naive_lse = np.log(np.sum(np.exp(z)))
+print(f"log-sum-exp of 4096 logits near 500: naive {naive_lse}, streamed {lse(seq):.6f}, tree of blocks {lse(blocks[0]):.6f}, exact {exact:.6f}")
+
+# 3. Fused cross-entropy: never materialise the N x V logits. Two streaming passes over vocabulary chunks.
+def ce_reference(H, W, y):
+    Z = H @ W.T; m = Z.max(1, keepdims=True); P = np.exp(Z - m); P /= P.sum(1, keepdims=True)
+    loss = np.mean(np.log(np.sum(np.exp(Z - m), 1)) + m[:, 0] - Z[np.arange(len(y)), y])
+    G = P.copy(); G[np.arange(len(y)), y] -= 1; G /= len(y)
+    return loss, G @ W, G.T @ H
+def ce_chunked(H, W, y, C):
+    N, V = len(H), len(W)
+    s = [(-np.inf, 0.0)] * N; zy = np.zeros(N)
+    for c in range(0, V, C):                              # pass 1: running (max, sum) per row, and the target logit
+        Z = H @ W[c:c + C].T
+        m = np.maximum([a for a, _ in s], Z.max(1))
+        l = np.array([b for _, b in s]) * np.exp(np.array([a for a, _ in s]) - m) + np.exp(Z - m[:, None]).sum(1)
+        s = list(zip(m, l))
+        hit = (y &gt;= c) &amp; (y &lt; c + C); zy[hit] = Z[hit, y[hit] - c]
+    L = np.array([a + np.log(b) for a, b in s])
+    loss = np.mean(L - zy)
+    dH, dW = np.zeros_like(H), np.zeros_like(W)
+    for c in range(0, V, C):                              # pass 2: recompute each chunk's logits, form its gradient, discard it
+        G = np.exp(H @ W[c:c + C].T - L[:, None])
+        hit = (y &gt;= c) &amp; (y &lt; c + C); G[hit, y[hit] - c] -= 1; G /= N
+        dH += G @ W[c:c + C]; dW[c:c + C] = G.T @ H
+    return loss, dH, dW
+N, V, dd = 64, 1000, 32
+H, W, y = rng.standard_normal((N, dd)), rng.standard_normal((V, dd)) * 0.3, rng.integers(0, V, N)
+r, f = ce_reference(H, W, y), ce_chunked(H, W, y, 128)
+print(f"fused cross-entropy, chunks of 128: loss {f[0]:.6f} vs {r[0]:.6f}; max gradient differences {np.abs(f[1]-r[1]).max():.1e}, {np.abs(f[2]-r[2]).max():.1e}")
+Nt, Vv, D = 8192, 128256, 4096
+print(f"a batch of {Nt} tokens, vocabulary {Vv}: fp32 logits take {Nt*Vv*4/1e9:.1f} GB; with 8192-wide chunks the live logits take {Nt*8192*4/1e9:.2f} GB")
+t_mm, t_logits = 2 * Nt * D * Vv / PEAK, 2 * Nt * Vv * 4 / BW
+print(f"  logits matmul {t_mm*1e3:.1f} ms of compute; writing and re-reading the logits {t_logits*1e3:.1f} ms, a fraction 4 x ridge / d = {4*PEAK/BW/D:.2f} of it")
+
+# 4. Recompute or store? Recompute if flops/PEAK &lt; bytes saved/BW (store = write + later read)
+for name, f_, q in [("GELU output from its input", 8, 4), ("attention score from q and k (d = 128)", 2 * 128, 4),
+                     ("MLP matmul output (d = 4096)", 2 * 4096, 4), ("RMSNorm output from its input", 5, 4)]:
+    tr, ts = f_ / PEAK, q / BW
+    print(f"  {name:40s} recompute {tr*1e12:5.2f} ps vs store {ts*1e12:5.2f} ps per element -&gt; {'recompute' if tr &lt; ts else 'store'}")
+
+# 5. Fusing an optimiser step: Adam, fp32 states, bytes moved per parameter
+unfused = 8 + 8 + 12 + 8 + 12 + 8 + 8 + 16             # mul_, g*(1-b1), add_, mul_, addcmul_, sqrt, add_(eps), addcdiv_
+fused = 4 * 4 + 3 * 4                                    # read w, m, v, g; write w, m, v
+print(f"Adam step: {unfused} bytes per parameter as 8 separate kernels, {fused} fused ({unfused/fused:.1f}x); for 7B parameters on one H100: {unfused*7e9/BW*1e3:.0f} ms vs {fused*7e9/BW*1e3:.0f} ms")
+
+# n =  1024: compute     0.5 us; naive      9.4 MB,     2.8 us; fused     4.7 MB,     1.4 us; fused with L2 reuse   1.0 MB,     0.5 us (5.2x)
+# n =  4096: compute     8.7 us; naive    138.4 MB,    41.3 us; fused    69.2 MB,    20.7 us; fused with L2 reuse   4.2 MB,     8.7 us (4.8x)
+# n = 16384: compute   139.0 us; naive   2164.3 MB,   646.0 us; fused  1082.1 MB,   323.0 us; fused with L2 reuse  16.8 MB,   139.0 us (4.6x)
+# n = 65536: compute  2223.5 us; naive  34426.8 MB, 10276.7 us; fused 17213.4 MB,  5138.3 us; fused with L2 reuse  67.1 MB,  2223.5 us (4.6x)
+# log-sum-exp of 4096 logits near 500: naive 597.7194129850125, streamed 597.719413, tree of blocks 597.719413, exact 597.719413
+# fused cross-entropy, chunks of 128: loss 8.630403 vs 8.630403; max gradient differences 2.3e-17, 1.0e-17
+# a batch of 8192 tokens, vocabulary 128256: fp32 logits take 4.2 GB; with 8192-wide chunks the live logits take 0.27 GB
+#   logits matmul 8.7 ms of compute; writing and re-reading the logits 2.5 ms, a fraction 4 x ridge / d = 0.29 of it
+#   GELU output from its input               recompute  0.01 ps vs store  1.19 ps per element -&gt; recompute
+#   attention score from q and k (d = 128)   recompute  0.26 ps vs store  1.19 ps per element -&gt; recompute
+#   MLP matmul output (d = 4096)             recompute  8.28 ps vs store  1.19 ps per element -&gt; store
+#   RMSNorm output from its input            recompute  0.01 ps vs store  1.19 ps per element -&gt; recompute
+# Adam step: 80 bytes per parameter as 8 separate kernels, 28 fused (2.9x); for 7B parameters on one H100: 167 ms vs 59 ms</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Merge the summaries of the blocks $(1, 3)$ and $(2, 0)$ by hand and check that $m + \log\ell$ equals $\log(e^1 + e^3 + e^2 + e^0)$.</li>
+      <li><span class="tag core">core</span> Give a streamable summary for the mean and variance of a sequence (Welford), with its merge rule, and check associativity on three one-element blocks.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In bf16 on an A100 (312 TFLOP/s, 2.04 TB/s), what is the recompute threshold $2bI^*$? Should an attention score with $d = 128$ be recomputed? With $d = 256$?</li>
+      <li><span class="tag core">core</span> Count the bytes per element moved by an unfused residual add followed by RMSNorm (two kernels) and by a fused kernel, in bf16. What speed-up does the roofline predict?</li>
+      <li><span class="tag core">core</span> In the fused cross-entropy, why must pass 2 wait for pass 1? Could the gradient be computed in one pass with a correction at the end, as the online softmax does for $O$?</li>
+      <li><span class="tag hard">hard</span> Show that the attention output is streamable with summary $(m, \ell, o)$, $o \in \mathbb R^d$, and give the merge rule. Use it to explain why FlashDecoding's split over the KV sequence is exact.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Block 1: $m_1 = 3$, $\ell_1 = e^{-2} + 1$. Block 2: $m_2 = 2$, $\ell_2 = 1 + e^{-2}$. Merge: $m = 3$, $\ell = (1 + e^{-2}) + (1 + e^{-2})e^{-1}$. Then $e^m\ell = e^3 + e^1 + e^2 + e^0$, as required.</p>
+        <p><b>2.</b> The summary is $(n, \mu, M_2)$, with $M_2 = \sum (x - \mu)^2$. A single item $x$ gives $(1, x, 0)$. Merge: $n = n_1 + n_2$, $\delta = \mu_2 - \mu_1$, $\mu = \mu_1 + \delta n_2/n$, $M_2 = M_{2,1} + M_{2,2} + \delta^2 n_1n_2/n$. The summary of a set is unique (count, mean and sum of squared deviations), so the same argument as in Proposition 1 gives associativity. Check on $1, 2, 4$: $((1)\oplus(2))\oplus(4)$ and $(1)\oplus((2)\oplus(4))$ both give $(3, 7/3, 14/3)$.</p>
+        <p><b>3.</b> $I^* = 312/2.04 = 153$, so the threshold is $2\cdot2\cdot153 = 612$ flops. A score costs $2d$ flops: 256 for $d = 128$ (recompute) and 512 for $d = 256$ (still recompute, narrowly).</p>
+        <p><b>4.</b> Unfused: the add reads 2 values and writes 1 (6 bytes), and the norm reads 1 and writes 1 plus the residual stream (about 4 to 6 bytes), so about 10 to 12 bytes. Fused: read both inputs and write both outputs, 8 bytes. Both are memory-bound, so the predicted speed-up is the byte ratio, about 1.3 to 1.5 times, plus one kernel launch saved.</p>
+        <p><b>5.</b> Each gradient entry is $e^{z_j - \mathrm{lse}} - [j = y]$ and needs the final log-sum-exp. In one pass, one could accumulate $\partial L/\partial H$ with the running max and rescale when it changes, as for $O$. But $\partial L/\partial W$ has one row per vocabulary entry, and those rows are written as the stream passes. Rescaling them later would mean re-reading all of them. So the two-pass form is natural for $W$, and a one-pass rescaled form works for $H$.</p>
+        <p><b>6.</b> For a set $A$ of key indices let $m = \max_{j\in A}s_j$, $\ell = \sum_{j\in A}e^{s_j - m}$ and $o = \sum_{j\in A} e^{s_j - m}v_j$. Merge: $m = \max(m_1, m_2)$, $\ell = \ell_1e^{m_1-m} + \ell_2e^{m_2-m}$ and $o = o_1e^{m_1-m} + o_2e^{m_2-m}$. The output is $o/\ell$. The summary of a set is unique, so $\oplus$ is associative and commutative, and splitting the keys among SMs and merging their summaries gives exactly the same output.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Dao et al., "FlashAttention: fast and memory-efficient exact attention with IO-awareness"</b> (NeurIPS, 2022). The paper that made IO-awareness standard practice.</li>
+      <li><b>Milakov &amp; Gimelshein, "Online normalizer calculation for softmax"</b> (2018). The streaming softmax.</li>
+      <li><b>Rabe &amp; Staats, "Self-attention does not need O(n²) memory"</b> (2021). The same idea from the memory side.</li>
+      <li><b>Wijmans et al., "Cut your losses in large-vocabulary language models"</b> (2024). Fused cross-entropy.</li>
+      <li><b>Hong &amp; Kung, "I/O complexity: the red-blue pebble game"</b> (1981). The model behind all of it.</li>
+    </ul>
+  </section>
+</article>

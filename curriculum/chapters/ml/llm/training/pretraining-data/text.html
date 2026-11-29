@@ -1,0 +1,136 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>Pretraining data: crawling, filtering, deduplication and mixtures</h1>
+  <p class="lede">A pretraining corpus is manufactured. Raw web crawls are extracted to text, filtered by rules and by learned quality classifiers, stripped of near-duplicates, and blended with code, maths, books and other languages in chosen proportions. This chapter goes through each stage with the mathematics that makes it work at the scale of trillions of tokens: why MinHash estimates similarity, how banding turns it into a sharp and cheap test, what selecting the top of a noisy score buys, how mixtures are tuned on small models, and what repeating data is worth.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/language-modelling">language modelling</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Two 7B models with the same architecture, the same code and the same number of training tokens can differ by more than ten points on knowledge benchmarks. The only difference is which pages they read. DataComp-LM (Li et al., 2024) made this a controlled experiment: fixed model, fixed compute, compete on data. Its best baseline, built by keeping the top 10% of cleaned web text according to a small classifier, trained a 7B model to 64% on MMLU with 2.6T tokens. Data work is the least glamorous part of building a model and one of the most decisive.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: making flour from a field</h2>
+    <p>Harvested wheat comes with stalks, chaff, stones and seeds of other plants. Milling flour means threshing (extracting the grain), sieving (rules), sorting by quality (a classifier), removing the many identical grains that clog the mill (deduplication), and blending different wheats for the bread you want (the mixture). Each step throws most of the input away, and the last one decides what the bread tastes like.</p>
+  </section>
+
+  <section id="from-crawl-to-text">
+    <h2>From crawl to text</h2>
+    <p>Most open corpora start from Common Crawl, a non-profit archive with hundreds of billions of pages collected since 2008, released as monthly snapshots of a few billion pages each. Each snapshot comes as raw HTTP responses (WARC files) and as Common Crawl's own extracted text (WET files).</p>
+    <ul>
+      <li><b>Extraction.</b> Pull the main content out of the HTML and drop menus, footers and adverts. FineWeb (Penedo et al., 2024) found that re-extracting with the trafilatura library from WARC files trained clearly better models than using the WET text, despite the cost.</li>
+      <li><b>Language identification.</b> A fastText classifier labels each page's language; English corpora keep pages with English score above about 0.65.</li>
+      <li><b>Heuristic rules.</b> C4 (Raffel et al., 2020) kept only lines ending in terminal punctuation and dropped pages with "lorem ipsum", curly braces or offensive words. The Gopher rules (Rae et al., 2021) bound word count (50 to 100,000), mean word length (3 to 10 characters), the ratio of symbols to words, the fraction of lines starting with bullets, and repetition of lines and $n$-grams.</li>
+      <li><b>URL and safety filters.</b> Block lists of domains (adult content, spam farms), and removal of personal information such as e-mail addresses.</li>
+    </ul>
+    <p>Each rule is cheap and crude, and each is chosen the same way: train small models with and without it and keep it if downstream scores improve. FineWeb's ablations used 1.8B-parameter models trained on 28B tokens, evaluated on a fixed suite of benchmarks.</p>
+  </section>
+
+  <section id="quality-filtering">
+    <h2>Quality filtering</h2>
+    <p>Rules remove obvious junk. To select what is <i>good</i>, corpora train a classifier. GPT-3 kept pages resembling a reference set of books and Wikipedia; DCLM trained a fastText classifier to separate instruction-style text (OpenHermes data and highly upvoted ELI5 answers) from random web text and kept the top 10%; FineWeb-Edu had Llama-3-70B rate 450,000 pages for educational value from 0 to 5, trained a small regression model on those ratings, and kept pages scored 3 or more: 1.3T of FineWeb's 15T tokens. Models trained on it matched other corpora's knowledge and reasoning scores with about a tenth of the tokens.</p>
+    <p>A classifier's score is a noisy proxy for what we want. How much does keeping its top fraction buy?</p>
+    <div class="result"><span class="label">Proposition 1 (selecting on a noisy score)</span>
+      <p>Let a document's quality $q$ and its classifier score $s$ be jointly Gaussian, standardised, with correlation $\rho$. Keeping the fraction $f$ with the highest scores raises mean quality from 0 to</p>
+      <div class="eq">$$\mathbb E[q \mid s \ge z_f] = \rho\,\frac{\varphi(z_f)}{f},$$</div>
+      <p>where $z_f = \Phi^{-1}(1 - f)$ and $\varphi$, $\Phi$ are the standard normal density and distribution function.</p>
+    </div>
+    <p><b>Proof.</b> For jointly Gaussian standardised variables, $\mathbb E[q \mid s] = \rho s$, so $\mathbb E[q \mid s \ge z_f]$ $= \rho\,\mathbb E[s \mid s \ge z_f]$. The latter is $\frac{1}{f}\int_{z_f}^\infty s\,\varphi(s)\,ds$, and since $\varphi'(s) = -s\varphi(s)$ the integral is $\varphi(z_f)$. $\blacksquare$</p>
+    <p>With $\rho = 0.71$, keeping half the data raises mean quality by 0.56 standard deviations, the top 10% by 1.24, the top 5% by 1.46: returns diminish while the data shrinks in proportion. The code checks this by simulation, and also shows the spread of quality in the kept data narrowing (from 1 to 0.76 standard deviations at 10%). In real corpora the narrowing is worse than in this model: a classifier tuned on one notion of quality favours certain topics and styles, so pushing a threshold too far removes whole kinds of text the model should also learn. This is why corpora mix a filtered high-quality core with broader data.</p>
+  </section>
+
+  <section id="deduplication">
+    <h2>Deduplication</h2>
+    <p>The web repeats itself: syndicated articles, templates, mirrors, boilerplate. Lee et al. (2022) showed that deduplicating training data lets models reach the same perplexity in fewer steps and makes them emit memorised training text about ten times less often. Exact duplicates are easy to find by hashing whole documents (or long substrings, with suffix arrays). Near-duplicates need a similarity. Represent a document as the set $A$ of its <i>shingles</i>, its overlapping $n$-word phrases (FineWeb uses $n = 5$), and measure overlap by the Jaccard similarity</p>
+    <div class="eq">$$J(A, B) = \frac{|A \cap B|}{|A \cup B|}.$$</div>
+    <div class="result"><span class="label">Proposition 2 (MinHash; Broder, 1997)</span>
+      <p>Let $h$ be a random injective hash, such that each element of any finite set is equally likely to have the smallest value. Then</p>
+      <div class="eq">$$\Pr\big[\min_{a \in A}h(a) = \min_{b \in B}h(b)\big] = J(A, B).$$</div>
+      <p>With $k$ independent hashes, the fraction of agreeing minimums is an unbiased estimate of $J$ with variance $J(1-J)/k$.</p>
+    </div>
+    <p><b>Proof.</b> Let $x$ be the element of $A \cup B$ with the smallest hash; by assumption it is uniformly distributed on $A \cup B$. If $x \in A \cap B$, both minimums equal $h(x)$. If $x$ is in only one set, that set's minimum is $h(x)$ and the other's is larger, since $h$ is injective. So the minimums agree iff $x \in A \cap B$, with probability $|A \cap B|/|A \cup B|$. The $k$ agreements are independent Bernoulli$(J)$ trials, whose mean has variance $J(1-J)/k$. $\blacksquare$</p>
+    <p>A document is thus summarised by a <i>signature</i> of $k$ numbers, whatever its length. In the code, documents of 400 words with 1%, 5% and 20% of words replaced have Jaccard similarities 0.91, 0.66 and 0.20, and 128 hashes estimate them within about one standard error (0.025 to 0.04).</p>
+    <p>Signatures still leave $\binom{N}{2}$ pairs to compare. <b>Locality-sensitive hashing</b> avoids that: split the $k = br$ values into $b$ bands of $r$, hash each band, and compare only documents that share a band's hash exactly.</p>
+    <div class="result"><span class="label">Proposition 3 (banding)</span>
+      <p>Two documents with Jaccard similarity $J$ agree on at least one whole band with probability</p>
+      <div class="eq">$$1 - (1 - J^r)^b.$$</div>
+      <p>This is an S-shaped function of $J$ whose steepest part is near $J = (1/b)^{1/r}$.</p>
+    </div>
+    <p><b>Proof.</b> By Proposition 2 and independence of the hashes, all $r$ values in a band agree with probability $J^r$, so a band fails with probability $1 - J^r$, and all $b$ independent bands fail with probability $(1 - J^r)^b$. For the location of the rise, the probability is about $1 - e^{-bJ^r}$ when $J^r$ is small, which changes fastest where $bJ^r$ is of order 1, that is $J \approx b^{-1/r}$. $\blacksquare$</p>
+    <p>FineWeb uses 14 bands of 8 hashes. Pairs with $J = 0.5$ are flagged 5% of the time, $J = 0.7$ 57%, $J = 0.8$ 92% and $J = 0.9$ essentially always; the threshold is about 0.72. Each document is hashed into $b$ buckets, so the work is linear in the number of documents, and candidate pairs (which may then be verified) are found from shared buckets. Duplicates are clustered with union-find and one document per cluster is kept.</p>
+    <p>One surprise: FineWeb found that deduplicating each crawl snapshot separately trained better models than deduplicating across all 96 snapshots together. Global deduplication removed many good pages that recur across years and kept a larger share of low-quality pages that happen to be unique. Duplication is partly a signal of value.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/pretraining-data/scenes/dedup-lab.html">Dedup lab: MinHash signatures, bands and the threshold</a></p></blockquote>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Two documents have Jaccard similarity 0.8. What fraction of 128 MinHash values agree, roughly, and how precisely?</summary><p>About 80%, with standard error $\sqrt{0.8\cdot0.2/128} \approx 0.035$.</p></details>
+    <details><summary>Which way do more bands and more hashes per band move the threshold?</summary><p>More bands lower it ($b^{-1/r}$ falls with $b$); more hashes per band raise it and sharpen it.</p></details>
+    <details><summary>Keeping the top 10% by a score with correlation 0.71 to quality raises mean quality by how much?</summary><p>$0.71\,\varphi(1.28)/0.1 \approx 1.24$ standard deviations.</p></details>
+  </section>
+
+  <section id="data-mixtures">
+    <h2>Data mixtures</h2>
+    <p>A corpus is a mixture of domains: filtered web, code, maths, scientific papers, books, encyclopaedias, other languages. Llama 3's final mixture was about 50% general knowledge, 25% maths and reasoning, 17% code and 8% multilingual text, proportions far from those of the web. Choosing them is a black-box optimisation over the simplex, with each evaluation a training run. Two approaches use small proxy models:</p>
+    <ul>
+      <li><b>Regression on mixture weights</b> (RegMix, Liu et al., 2024): train many tiny models on random mixtures, fit a regression from weights to validation loss, and choose the mixture the regression predicts is best. In the code, 64 proxy runs on a made-up loss surface, fitted with a quadratic regression, recover the optimum $(0.55, 0.20, 0.14, 0.10)$ against a true $(0.55, 0.20, 0.15, 0.10)$; simply taking the best of the 64 runs would have been noticeably worse, because each run is noisy.</li>
+      <li><b>Distributionally robust reweighting</b> (DoReMi, Xie et al., 2023): train a small proxy model with group distributionally robust optimisation, which repeatedly upweights the domains where the proxy's loss most exceeds a reference model's, and use the average weights for the large model. On The Pile, DoReMi's weights let an 8B model reach the baseline's downstream accuracy 2.6 times faster.</li>
+    </ul>
+    <p>Mixtures also change over training: the data mixture near the end of training matters most, which leads to the annealing stage of <Ref to="ml/llm/training/mid-training">mid-training</Ref>. And whether small-model mixtures transfer to large models is an empirical question that labs check at intermediate scales.</p>
+  </section>
+
+  <section id="repetition-and-scarcity">
+    <h2>Repetition and data scarcity</h2>
+    <p>Compute-optimal scaling (see <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>) asks for about 20 tokens per parameter, and current models train on far more: Llama 3 used 15T tokens. Villalobos et al. (2024) estimated the stock of quality public human text at a few hundred trillion tokens, likely to be used up by frontier training between 2026 and 2032. When fresh data runs out, data must be repeated. Muennighoff et al. (2023) trained hundreds of models with repeated data and fitted an <i>effective data</i> law:</p>
+    <div class="eq">$$D' = U + U R^*\big(1 - e^{-R/R^*}\big),$$</div>
+    <p>for $U$ unique tokens seen $1 + R$ times, with $R^* \approx 15.4$.</p>
+    <div class="result"><span class="label">Proposition 4 (what the law assumes)</span>
+      <p>If the $i$-th repetition of the data is worth a fraction $e^{-i/R^*}$ of fresh data, $R$ repetitions are worth $U\sum_{i=1}^{R}e^{-i/R^*}$, which lies between $UR^*(1 - e^{-R/R^*})e^{-1/R^*}$ and $UR^*(1 - e^{-R/R^*})$; the effective-data law is the continuous form.</p>
+    </div>
+    <p><b>Proof.</b> Since $e^{-x/R^*}$ is decreasing, $\int_i^{i+1}e^{-x/R^*}dx \le e^{-i/R^*} \le \int_{i-1}^{i}e^{-x/R^*}dx$. Summing over $i = 1, \dots, R$ gives $\int_1^{R+1} \le \sum \le \int_0^R$, and $\int_0^R e^{-x/R^*}dx$ $= R^*(1 - e^{-R/R^*})$, while the lower integral is that times $e^{-1/R^*}$. $\blacksquare$</p>
+    <p>Under the law, 2 epochs are worth 1.97 epochs of fresh data, 4 epochs 3.73 (93% per epoch), 8 epochs 6.6, 16 epochs 10.6 and 40 epochs only 15.2. Repetition up to about four epochs costs little; far beyond that it is nearly wasted. The remaining levers are better selection, data in other languages and modalities, and synthetic data generated by models (see <Ref to="ml/llm/synthetic-data">synthetic data</Ref>).</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Benchmark contamination.</b> Test questions appear on the web; decontaminate by removing training documents that share long $n$-grams with evaluation sets, and report it.</li>
+      <li><b>Filtering away dialects and minorities.</b> Classifiers and word lists trained on "standard" text disproportionately remove text by and about some groups.</li>
+      <li><b>Ablations at the wrong scale.</b> A filter that helps a 1B model for 30B tokens may not help a 70B model for 15T; check at more than one scale.</li>
+      <li><b>Over-filtering.</b> Pushing a single quality score to the extreme narrows the corpus; keep a mixture.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/pretraining-data.py</code> implements MinHash on synthetic documents and compares it with true Jaccard similarity, checks the banding formula by simulation, simulates selecting on a noisy quality score, fits a mixture regression on proxy runs, and tabulates the effective-data law for repeated epochs.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/pretraining-data/scenes/dedup-lab.html">Dedup lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/language-modelling">Language modelling</Ref>: the corpus defines the distribution the model learns.</li>
+      <li>→ <Ref to="ml/llm/pretraining-and-scaling">Pretraining and scaling</Ref>: scaling laws assume a fixed data distribution and enough of it.</li>
+      <li>→ <Ref to="ml/nlp/text-processing">Text processing</Ref>: extraction and normalisation in detail.</li>
+      <li>→ <Ref to="ml/llm/synthetic-data">Synthetic data</Ref>: the answer to running out of text.</li>
+      <li>→ <Ref to="ml/llm/training/mid-training">Mid-training</Ref>: the high-quality mixture used at the end of pretraining.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Penedo et al., <i>The FineWeb Datasets: Decanting the Web for the Finest Text Data at Scale</i> (2024).</li>
+      <li>Li et al., <i>DataComp-LM: In Search of the Next Generation of Training Sets for Language Models</i> (2024).</li>
+      <li>Lee et al., <i>Deduplicating Training Data Makes Language Models Better</i> (2022).</li>
+      <li>Leskovec, Rajaraman and Ullman, <i>Mining of Massive Datasets</i>, chapter 3 on MinHash and LSH.</li>
+      <li>Xie et al., <i>DoReMi: Optimizing Data Mixtures Speeds Up Language Model Pretraining</i> (2023).</li>
+      <li>Muennighoff et al., <i>Scaling Data-Constrained Language Models</i> (2023).</li>
+    </ul>
+  </section>
+
+</article>

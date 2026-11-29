@@ -1,0 +1,263 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>Serving models: batching, routing and capacity</h1>
+  <p class="lede">A trained model earns its keep when it answers requests. The requests arrive at random, from many users, with a latency target attached. Serving is the systems problem of meeting that target cheaply. Requests are batched so the hardware is used well. They are routed to replicas so no queue grows long. Enough replicas are provisioned that bursts do not break the target, and slow outliers are hedged. This chapter covers those decisions for any model, with simulations, and then shows how LLM serving specialises them. The rigour section proves the batching fixed point and the power of two choices.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/roofline">roofline analysis</Ref> · <b>LLM specifics:</b> <a href="/ml/llm/inference/batching-and-scheduling/">batching and scheduling</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="metrics">
+    <h2>Latency, throughput and goodput</h2>
+    <p>Three numbers describe a serving system:</p>
+    <ul>
+      <li><b>Throughput</b>: requests (or tokens) per second per accelerator. It sets the cost.</li>
+      <li><b>Latency</b>: the time from request to answer. It is reported as percentiles, because users notice the slow ones. A service-level objective (SLO) might be "p99 latency under 200 ms".</li>
+      <li><b>Goodput</b>: the throughput of requests that meet their SLO. A server that is fast on average but misses the SLO on a fifth of its requests has a goodput 20% below its throughput.</li>
+    </ul>
+    <p>For language models, latency splits into the <b>time to first token</b> (TTFT, dominated by processing the prompt) and the <b>time per output token</b> (TPOT, the gap between streamed tokens). Throughput and latency pull against each other. Larger batches use the hardware better but make each request wait longer. Most of this chapter is about where to sit on that trade-off.</p>
+  </section>
+
+  <section id="continuous-batching">
+    <h2>Dynamic batching</h2>
+    <p>Accelerators are fast on batches. A batch of $B$ requests typically takes $a + bB$ seconds: a fixed cost $a$ (reading the weights, launching kernels) plus a per-request cost $b$. With $a = 5$ ms and $b = 0.5$ ms, one request at a time gives at most $1/(a+b) = 182$ requests/s. Batches of 32 give $32/(a + 32b) = 1524$, and unbounded batches approach $1/b = 2000$.</p>
+    <p><b>Dynamic batching</b> lets the batch size follow the load. Whenever the server is free, it takes everything waiting, up to a maximum. At low load batches are small and latency is low. At high load batches grow, which raises throughput exactly when it is needed. The code simulates Poisson arrivals:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>arrivals/s</th><th>max batch 1</th><th>max batch 32</th></tr></thead>
+      <tbody>
+        <tr><td>100</td><td>mean 8.9 ms, p99 27 ms</td><td>mean 7.0 ms, p99 12 ms</td></tr>
+        <tr><td>170</td><td>mean 51 ms, p99 210 ms</td><td>mean 7.9 ms, p99 12 ms</td></tr>
+        <tr><td>500</td><td>unstable</td><td>mean batch 3.4, mean 11 ms</td></tr>
+        <tr><td>1,400</td><td>unstable</td><td>mean batch 24, mean 27 ms, p99 47 ms</td></tr>
+      </tbody>
+    </table></div>
+    <p>Without batching, the queue explodes as the load nears 182 requests/s. With batching the system absorbs eight times the load with latency still in tens of milliseconds. The mean batch at high load follows the fixed point $B^* = \lambda a/(1 - \lambda b)$, proved in the rigour section.</p>
+    <p>For LLMs a "request" lasts hundreds of decode steps, and requests finish at different times. <b>Continuous batching</b> applies the same idea at every step instead of every request: finished sequences leave the batch and waiting ones join it immediately. See <a href="/ml/llm/inference/batching-and-scheduling/">batching and scheduling</a>.</p>
+  </section>
+
+  <section id="load-balancing">
+    <h2>Routing: the power of two choices</h2>
+    <p>A service runs many replicas behind a router. How should the router pick one? Sending each request to a random replica is simple but bad. Each replica then behaves as an independent M/M/1 queue, and at 90% load the mean time in the system is $1/(1-\lambda) = 10$ service times. Joining the shortest queue is near-optimal, but it needs up-to-date queue lengths from every replica, which is expensive at scale.</p>
+    <p>The surprise is that sampling <b>two</b> replicas at random and picking the less loaded one gets most of the benefit. In the code, with 100 servers at 90% load:</p>
+    <ul>
+      <li>random routing: 10.3 service times, longest queue 62;</li>
+      <li>two choices: 2.6 service times, longest queue 7;</li>
+      <li>joining the shortest queue: 1.07 service times.</li>
+    </ul>
+    <p>The fraction of servers with at least $i$ jobs falls as $\lambda^i$ under random routing but as $\lambda^{2^i - 1}$ with two choices, doubly exponentially. Mitzenmacher showed the maximum load drops from $\Theta(\log n/\log\log n)$ to $\Theta(\log\log n)$. The rigour section derives the fixed point.</p>
+    <p>For LLM serving the "load" a router should compare is the number of queued tokens or the free KV cache memory, not the number of requests. Routers also try to send requests that share a prompt prefix to the replica that has it cached (prefix-aware routing, as in SGLang), trading a little balance for a lot of saved prefill.</p>
+  </section>
+
+  <section id="capacity">
+    <h2>Capacity planning</h2>
+    <p>How many replicas does a load need? If requests arrive at rate $\lambda$ and each replica serves $\mu$ per second, at least $\lambda/\mu$ replicas are needed for stability. Running near that line makes waiting times explode. The M/M/$c$ queue with $c$ replicas quantifies this. The Erlang C formula gives the probability $C$ that an arriving request has to wait. Waiting times beyond that are exponential with rate $c\mu - \lambda$, so $P(\text{wait} > t) = Ce^{-(c\mu-\lambda)t}$.</p>
+    <p>The code takes $\lambda = 200$ requests/s and $\mu = 10$ per replica, so at least 20 replicas are needed:</p>
+    <ul>
+      <li>21 replicas (95% utilised): a p99 wait of 433 ms.</li>
+      <li>24 replicas (83%): 85 ms.</li>
+      <li>30 replicas (67%): 9 ms.</li>
+    </ul>
+    <p>The last 10% of utilisation costs nearly all the latency, which is why real services run at 60 to 80% utilisation and autoscale on queue length or latency, not on GPU utilisation. Utilisation sits near 100% long before the latency target is lost.</p>
+  </section>
+
+  <section id="tail-latency">
+    <h2>Tail latency at scale</h2>
+    <p>Dean and Barroso's "tail at scale" observation: when one user request fans out to many servers, its latency is the <em>maximum</em> of theirs. With a fan-out of 100, the chance that some server exceeds its own p99 is $1 - 0.99^{100} = 63\%$. Rare slowness on each server becomes common slowness for users. Slowness comes from garbage collection, a noisy neighbour, a recompilation or a preemption.</p>
+    <p><b>Hedged requests</b> counter this: if a request has not answered by the p95 latency, send a copy to another replica and take whichever answers first. The code's latencies have a 10 ms median, but 2% of requests stall for ten times as long. Hedging cuts p99 from 99 ms to 28 ms for 5% extra requests. For LLM serving, hedging whole generations is expensive. But the same thinking drives preemption, request migration between replicas, and separate pools for long and short requests.</p>
+  </section>
+
+  <section id="prefill-decode">
+    <h2>How LLM serving specialises this</h2>
+    <p>An LLM request has two phases with opposite rooflines:</p>
+    <ul>
+      <li><b>Prefill</b> runs the whole prompt through the model in parallel. It is compute-bound: for an 8B model on an H100 at 50% of peak, a 2,000-token prompt takes about 65 ms, and an 8,000-token prompt about 260 ms. This sets the TTFT.</li>
+      <li><b>Decode</b> produces one token per step and is memory-bound: each step reads all the weights plus each sequence's KV cache. In the code, a step with 2,000-token contexts takes 4.9 ms at batch 1 (205 tokens/s) and 9.9 ms at batch 64 (6,450 tokens/s per GPU). This sets the TPOT, and batching is what makes it cheap (see <a href="/computing/systems/roofline/#batching">roofline analysis</a>).</li>
+    </ul>
+    <p>The general ideas above become specific mechanisms:</p>
+    <ul>
+      <li><b>Dynamic batching</b> becomes continuous batching with chunked prefill, which mixes slices of long prompts into decode steps so that TTFT and TPOT both stay inside their SLOs.</li>
+      <li><b>Memory</b> becomes the scarce resource. <a href="/ml/llm/inference/paged-attention/">Paged attention</a> stores the KV cache in fixed-size blocks, like virtual memory, so that fragmentation does not limit the batch.</li>
+      <li><b>Spare compute</b> in decode is spent on <a href="/ml/llm/inference/speculative-decoding/">speculative decoding</a>, which verifies several drafted tokens in one step without changing the output distribution.</li>
+      <li><b>Disaggregation</b> runs prefill and decode on separate pools of GPUs, sized independently, because one pool is compute-bound and the other memory-bound.</li>
+    </ul>
+    <p>Production engines such as vLLM, SGLang and TensorRT-LLM implement these pieces. <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> surveys the model-side levers they serve.</p>
+  </section>
+
+  <section id="serving-theory">
+    <h2>Rigour: the batching fixed point and two choices</h2>
+    <p class="muted"><b>Depth D3.</b> Two derivations that explain the simulations. Both use expectations and fluid (mean-field) approximations, and both are standard in queueing theory.</p>
+
+    <p><b>Proposition 1 (dynamic batching).</b> Requests arrive as a Poisson process of rate $\lambda$. A batch of size $B$ takes $a + bB$ seconds, and the server is never idle and takes every waiting request (no cap). Then the mean batch sizes $\bar B_k = \mathbb E[B_k]$ satisfy $\bar B_{k+1} = \lambda(a + b\bar B_k)$. If $\lambda b &lt; 1$ they converge geometrically to</p>
+    $$B^* = \frac{\lambda a}{1 - \lambda b}, \qquad T^* = a + bB^* = \frac{a}{1 - \lambda b},$$
+    <p>and if $\lambda b \ge 1$ they diverge. So the system is stable exactly when $\lambda &lt; 1/b$. With a cap $B_{\max}$ the condition becomes $\lambda &lt; B_{\max}/(a + bB_{\max})$.</p>
+    <p><em>Proof.</em> Batch $k+1$ consists of the requests that arrived while batch $k$ was being served. That interval has length $T_k = a + bB_k$, and Poisson arrivals give $\mathbb E[B_{k+1}\mid B_k] = \lambda T_k$. Taking expectations gives the linear recursion. Its fixed point is $B^*$, and $\bar B_k - B^* = (\lambda b)^k(\bar B_0 - B^*)$, which shrinks if and only if $\lambda b &lt; 1$. If $\lambda b \ge 1$, then $\bar B_{k+1} - \bar B_k = \lambda a + (\lambda b - 1)\bar B_k$, which stays at least $\lambda a > 0$ while $\lambda b = 1$, and grows when $\lambda b > 1$. With a cap, the server's maximum throughput is $B_{\max}/(a + bB_{\max})$, and a stable queue cannot serve less than it receives. $\square$</p>
+    <p>A request waits on average about half a batch time for the current batch to finish, then its own batch takes $T^*$. So the mean latency is about $1.5\,T^*$. For $\lambda = 1000$ this predicts 15 ms against the simulated 15.5. For $\lambda = 500$ it predicts 10 ms against 10.6. The formula also shows the knee: as $\lambda b \to 1$, both batch size and latency blow up like $1/(1 - \lambda b)$, the batching analogue of the M/M/1 factor $1/(1 - \rho)$.</p>
+
+    <p><b>Proposition 2 (two choices, the fixed point).</b> Take $n$ servers with exponential service of rate 1 and Poisson arrivals of total rate $\lambda n$, with $\lambda &lt; 1$. Each arrival samples $d$ servers uniformly and joins the least loaded one. Let $s_i(t)$ be the fraction of servers with at least $i$ jobs ($s_0 = 1$). As $n \to \infty$, $s_i$ follows the differential equations</p>
+    $$\frac{ds_i}{dt} = \lambda\big(s_{i-1}^d - s_i^d\big) - \big(s_i - s_{i+1}\big), \qquad i \ge 1,$$
+    <p>whose unique fixed point with $s_i \to 0$ is $s_i = \lambda^{(d^i - 1)/(d-1)}$. For $d = 1$ this is $s_i = \lambda^i$. For $d = 2$ it is $s_i = \lambda^{2^i - 1}$.</p>
+    <p><em>Derivation.</em> A server goes from $i-1$ to $i$ jobs when an arrival's least-loaded sample has exactly $i-1$ jobs. The least of $d$ samples has at least $i-1$ jobs with probability $s_{i-1}^d$, and at least $i$ with probability $s_i^d$. So, per server, the rate at which servers gain an $i$-th job is $\lambda(s_{i-1}^d - s_i^d)$. A server with exactly $i$ jobs, a fraction $s_i - s_{i+1}$ of them, loses one at rate 1. That gives the equations (Kurtz's theorem makes the limit rigorous).</p>
+    <p>At a fixed point, sum the right-hand sides from $i$ to $\infty$. Both sums telescope, because $s_j \to 0$, and leave $\lambda s_{i-1}^d - s_i = 0$. So $s_i = \lambda s_{i-1}^d$ with $s_0 = 1$. By induction $s_i = \lambda^{1 + d + \cdots + d^{i-1}} = \lambda^{(d^i-1)/(d-1)}$. Uniqueness follows because the recursion determines every $s_i$ from $s_0$. $\square$</p>
+    <p>By Little's law the mean time in the system is $\frac1\lambda\sum_{i\ge1}s_i$. For $d = 1$ this is $1/(1-\lambda) = 10$ at $\lambda = 0.9$. For $d = 2$ it is $\sum_i \lambda^{2^i - 2} = 2.61$, which the 100-server simulation matches (2.59). The tail $s_i$ is below $1/n$ once $2^i \gtrsim \log n/\log(1/\lambda)$, that is for $i \approx \log_2\log n$, which is where the $\log\log n$ maximum load comes from. Going from $d = 2$ to $d = 3$ only changes the base of the double exponential: the first extra choice does almost all the work.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments:</p>
+    <ul>
+      <li>A dynamic-batching simulation against the fixed point.</li>
+      <li>Erlang C capacity planning.</li>
+      <li>An event-driven simulation of random routing, two choices and shortest-queue routing.</li>
+      <li>Tail latency with fan-out and hedging.</li>
+      <li>Prefill and decode times for an 8B model.</li>
+    </ul>
+    <pre><code>import heapq, math
+import numpy as np
+rng = np.random.default_rng(0)
+
+# 1. Dynamic batching. A batch of B requests takes a + b B seconds. Requests arrive at random (Poisson, rate lam).
+#    Policy: when the server is free, take everything waiting, up to Bmax.
+def simulate_batching(lam, a, b, Bmax, n=40000):
+    t_arr = np.cumsum(rng.exponential(1 / lam, n))
+    lat, sizes, free, i = np.empty(n), [], 0.0, 0
+    while i &lt; n:
+        start = max(free, t_arr[i])
+        j = min(np.searchsorted(t_arr, start, side="right"), i + Bmax)
+        free = start + a + b * (j - i)
+        lat[i:j] = free - t_arr[i:j]; sizes.append(j - i); i = j
+    return lat[n // 10:], np.mean(sizes)
+a, b = 5e-3, 0.5e-3                                        # 5 ms fixed cost per batch, 0.5 ms per request
+print(f"capacity: {1/(a+b):.0f} req/s one at a time, {32/(a+32*b):.0f} req/s in batches of 32, at most {1/b:.0f} req/s with unbounded batches")
+for lam in [100, 170, 500, 1000, 1400]:
+    for Bmax in [1, 32]:
+        if lam &gt;= Bmax / (a + Bmax * b): print(f"  {lam:5d} req/s, max batch {Bmax:2d}: unstable, the queue grows without bound"); continue
+        lat, mb = simulate_batching(lam, a, b, Bmax)
+        pred = f", busy-server fixed point lam a / (1 - lam b) = {lam * a / (1 - lam * b):5.2f}" if Bmax &gt; 1 and lam * a &gt; 1 else ""
+        print(f"  {lam:5d} req/s, max batch {Bmax:2d}: mean batch {mb:5.2f}{pred}, mean latency {lat.mean()*1e3:6.1f} ms, p99 {np.percentile(lat, 99)*1e3:6.1f} ms")
+
+# 2. Capacity planning with the M/M/c queue (Erlang C): replicas needed to keep waiting short
+def erlang_c(c, rho_total):                               # probability an arrival waits, offered load rho_total = lam / mu
+    s = sum(rho_total ** k / math.factorial(k) for k in range(c))
+    top = rho_total ** c / math.factorial(c) * c / (c - rho_total)
+    return top / (s + top)
+lam, mu = 200.0, 10.0                                     # 200 req/s, each replica serves 10 req/s
+for c in [21, 22, 24, 26, 30]:
+    C = erlang_c(c, lam / mu)
+    p99w = max(0.0, math.log(C / 0.01) / (c * mu - lam))  # P(wait &gt; t) = C exp(-(c mu - lam) t)
+    print(f"  {c} replicas (utilisation {lam/(c*mu)*100:4.1f}%): P(wait) = {C:.3f}, mean wait {C/(c*mu-lam)*1e3:6.1f} ms, p99 wait {p99w*1e3:6.1f} ms")
+
+# 3. Load balancing n servers: random, power of two choices, join the shortest queue. Exponential service, rate 1.
+def balance(n, lam, policy, T=2000.0):
+    q = np.zeros(n, int); t, events, area, maxq = 0.0, [], 0.0, 0
+    heapq.heappush(events, (rng.exponential(1 / (lam * n)), -1))
+    while events:
+        t_new, srv = heapq.heappop(events)
+        if t_new &gt; T: break
+        area += q.sum() * (t_new - t) if t &gt; T / 4 else 0; t = t_new
+        if srv &lt; 0:                                       # an arrival
+            if policy == "random": k = rng.integers(n)
+            elif policy == "two choices": i, j = rng.integers(n, size=2); k = i if q[i] &lt;= q[j] else j
+            else: k = int(np.argmin(q))
+            q[k] += 1
+            if q[k] == 1: heapq.heappush(events, (t + rng.exponential(1), k))
+            heapq.heappush(events, (t + rng.exponential(1 / (lam * n)), -1))
+            if t &gt; T / 4: maxq = max(maxq, q[k])
+        else:
+            q[srv] -= 1
+            if q[srv] &gt; 0: heapq.heappush(events, (t + rng.exponential(1), srv))
+    return area / (T * 3 / 4) / n, maxq
+n, lam = 100, 0.9
+for pol in ["random", "two choices", "shortest queue"]:
+    mq, mx = balance(n, lam, pol)
+    print(f"  {pol:15s}: {mq:5.2f} jobs per server on average, mean time in system {mq/lam:5.2f} service times, longest queue seen {mx}")
+print(f"  theory for large n: random 1/(1 - lam) = {1/(1-lam):.2f}, two choices sum of lam^(2^i - 2) = {sum(lam**(2**i - 2) for i in range(1, 12)):.2f}")
+print("  fraction of servers with at least i jobs, random lam^i vs two choices lam^(2^i - 1):")
+for i in range(1, 6): print(f"    i = {i}: {lam**i:.4f} vs {lam**(2**i - 1):.2e}")
+
+# 4. Tail latency at scale: a request that fans out to many servers waits for the slowest
+for k in [1, 10, 100]: print(f"  fan-out {k:3d}: P(some server exceeds its p99) = {1 - 0.99**k:.2f}")
+x = rng.lognormal(np.log(10e-3), 0.3, (200000, 2)) * np.where(rng.random((200000, 2)) &lt; 0.02, 10, 1)   # 10 ms median, 2% hit a 10x stall
+p95 = np.percentile(x[:, 0], 95)
+hedged = np.minimum(x[:, 0], p95 + x[:, 1])               # send a second copy if the first has not answered by p95
+print(f"  hedged requests: p99 {np.percentile(x[:,0],99)*1e3:.1f} ms -&gt; {np.percentile(hedged,99)*1e3:.1f} ms for {100*np.mean(x[:,0] &gt; p95):.0f}% extra requests")
+
+# 5. LLM requests: time to first token and time per output token for an 8B model on an H100
+P, PEAK, BW = 8.03e9, 989e12, 3.35e12
+for prompt in [500, 2000, 8000]:
+    ttft = 2 * P * prompt / (0.5 * PEAK)                  # prefill is compute-bound; assume 50% of peak
+    print(f"  prompt {prompt:5d} tokens: prefill {ttft*1e3:5.0f} ms of compute")
+for B in [1, 32, 64]:
+    tpot = (2 * P + B * 2048 * 131072) / BW               # read weights plus each sequence's 2k-token KV cache
+    print(f"  decode batch {B:2d}, 2k context: {tpot*1e3:5.1f} ms per output token, {B/tpot:6.0f} tokens/s per GPU")
+
+# capacity: 182 req/s one at a time, 1524 req/s in batches of 32, at most 2000 req/s with unbounded batches
+#     100 req/s, max batch  1: mean batch  1.00, mean latency    8.9 ms, p99   27.3 ms
+#     100 req/s, max batch 32: mean batch  1.13, mean latency    7.0 ms, p99   11.5 ms
+#     170 req/s, max batch  1: mean batch  1.00, mean latency   50.6 ms, p99  210.3 ms
+#     170 req/s, max batch 32: mean batch  1.35, mean latency    7.9 ms, p99   12.3 ms
+#     500 req/s, max batch  1: unstable, the queue grows without bound
+#     500 req/s, max batch 32: mean batch  3.38, busy-server fixed point lam a / (1 - lam b) =  3.33, mean latency   10.6 ms, p99   16.3 ms
+#    1000 req/s, max batch  1: unstable, the queue grows without bound
+#    1000 req/s, max batch 32: mean batch  9.65, busy-server fixed point lam a / (1 - lam b) = 10.00, mean latency   15.5 ms, p99   25.5 ms
+#    1400 req/s, max batch  1: unstable, the queue grows without bound
+#    1400 req/s, max batch 32: mean batch 23.98, busy-server fixed point lam a / (1 - lam b) = 23.33, mean latency   27.3 ms, p99   46.5 ms
+#   21 replicas (utilisation 95.2%): P(wait) = 0.761, mean wait   76.1 ms, p99 wait  433.2 ms
+#   22 replicas (utilisation 90.9%): P(wait) = 0.568, mean wait   28.4 ms, p99 wait  202.0 ms
+#   24 replicas (utilisation 83.3%): P(wait) = 0.298, mean wait    7.5 ms, p99 wait   84.9 ms
+#   26 replicas (utilisation 76.9%): P(wait) = 0.143, mean wait    2.4 ms, p99 wait   44.4 ms
+#   30 replicas (utilisation 66.7%): P(wait) = 0.025, mean wait    0.2 ms, p99 wait    9.1 ms
+#   random         :  9.31 jobs per server on average, mean time in system 10.34 service times, longest queue seen 62
+#   two choices    :  2.33 jobs per server on average, mean time in system  2.59 service times, longest queue seen 7
+#   shortest queue :  0.96 jobs per server on average, mean time in system  1.07 service times, longest queue seen 2
+#   theory for large n: random 1/(1 - lam) = 10.00, two choices sum of lam^(2^i - 2) = 2.61
+#   fraction of servers with at least i jobs, random lam^i vs two choices lam^(2^i - 1):
+#     i = 1: 0.9000 vs 9.00e-01
+#     i = 2: 0.8100 vs 7.29e-01
+#     i = 3: 0.7290 vs 4.78e-01
+#     i = 4: 0.6561 vs 2.06e-01
+#     i = 5: 0.5905 vs 3.82e-02
+#   fan-out   1: P(some server exceeds its p99) = 0.01
+#   fan-out  10: P(some server exceeds its p99) = 0.10
+#   fan-out 100: P(some server exceeds its p99) = 0.63
+#   hedged requests: p99 99.4 ms -&gt; 27.7 ms for 5% extra requests
+#   prompt   500 tokens: prefill    16 ms of compute
+#   prompt  2000 tokens: prefill    65 ms of compute
+#   prompt  8000 tokens: prefill   260 ms of compute
+#   decode batch  1, 2k context:   4.9 ms per output token,    205 tokens/s per GPU
+#   decode batch 32, 2k context:   7.4 ms per output token,   4349 tokens/s per GPU
+#   decode batch 64, 2k context:   9.9 ms per output token,   6450 tokens/s per GPU</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> With $a = 5$ ms and $b = 0.5$ ms, what mean batch size and mean latency does Proposition 1 predict at 1,200 requests/s?</li>
+      <li><span class="tag core">core</span> A replica's batch time is $a + bB$. Show that with a latency SLO of $L$, the largest sustainable load is reached at the batch size where $1.5(a + bB) = L$, and compute it for $L = 30$ ms.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Using $s_i = \lambda^{2^i - 1}$, compute the fraction of servers with at least 4 jobs at $\lambda = 0.95$ under two choices and under random routing. Then compute the mean time in the system for both.</li>
+      <li><span class="tag core">core</span> A search request fans out to 50 leaf servers, each with p99 latency 20 ms and median 5 ms. What fraction of user requests see at least one leaf above 20 ms? How would hedging at the leaf p95 change the cost?</li>
+      <li><span class="tag core">core</span> An 8B model serves prompts of 1,000 tokens and replies of 300 tokens. Using the code's per-step times, estimate the GPU time per request at decode batch 64, and the share spent in prefill. What does that suggest about disaggregation?</li>
+      <li><span class="tag hard">hard</span> Show that for $d$ choices the expected time in the system satisfies $\frac1\lambda\sum_i\lambda^{(d^i-1)/(d-1)} \to 1$ as $d \to \infty$ for fixed $\lambda &lt; 1$. Explain why this limit is the same as having zero queueing.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\lambda b = 0.6$, so $B^* = 1200\cdot0.005/0.4 = 15$, $T^* = 5/0.4 = 12.5$ ms, and mean latency $\approx 1.5T^* = 18.8$ ms.</p>
+        <p><b>2.</b> Latency $\approx 1.5T^* = 1.5a/(1 - \lambda b)$. Setting it equal to $L$ gives $\lambda = (1 - 1.5a/L)/b$. For $L = 30$ ms this is $(1 - 0.25)/0.0005 = 1500$ requests/s, at batch $B^* = \lambda a/(1-\lambda b) = 30$, where $1.5(a + bB) = 1.5\cdot20 = 30$ ms.</p>
+        <p><b>3.</b> Two choices: $0.95^{15} = 0.46$. Random: $0.95^4 = 0.81$. Mean time: random $1/0.05 = 20$ service times. Two choices: $\sum_i 0.95^{2^i-2} = 1 + 0.9025 + 0.735 + 0.488 + 0.215 + 0.042 + 0.0016 + \cdots \approx 3.38$.</p>
+        <p><b>4.</b> $1 - 0.99^{50} = 39.5\%$. Hedging at the leaf p95 sends 5% extra leaf requests, and the user-level tail is then set by the chance that both copies are slow. It costs about 5% more load for a large cut in the tail.</p>
+        <p><b>5.</b> Prefill: about 33 ms of compute. Decode: 300 steps at 9.9 ms each, but shared by 64 requests, so about 46 ms of GPU time per request. Prefill is about 40% of the GPU time and has a very different roofline. Running it on its own pool, sized for compute, lets the decode pool be sized for memory, and stops long prompts from stalling everyone's token stream.</p>
+        <p><b>6.</b> For $i \ge 2$, $(d^i - 1)/(d-1) \ge d + 1 \to \infty$, so all terms but $s_1 = \lambda$ vanish, and the sum tends to $\lambda$. Dividing by $\lambda$ gives 1, the bare service time. With infinitely many choices an arrival always finds an idle server if one exists (a fraction $1 - \lambda$ are idle), so nobody waits.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Harchol-Balter, <i>Performance Modeling and Design of Computer Systems</i></b> (2013). Queueing theory for systems builders, including M/M/c and load balancing.</li>
+      <li><b>Mitzenmacher, "The power of two choices in randomized load balancing"</b> (IEEE TPDS, 2001). The supermarket model and the fixed point.</li>
+      <li><b>Dean &amp; Barroso, "The tail at scale"</b> (CACM, 2013). Fan-out, tail latency and hedged requests.</li>
+      <li><b>Yu et al., "Orca"</b> (OSDI, 2022), and <b>Kwon et al., "vLLM"</b> (SOSP, 2023). Continuous batching and paged attention.</li>
+      <li><b>Zhong et al., "DistServe"</b> (OSDI, 2024). Prefill–decode disaggregation and goodput.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,56 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Count the bytes, not the flops</h1>
+  <p class="lede">Attention spent most of its time moving a matrix nobody needed to keep. This tour shows where those bytes go and the four techniques that remove them. Then it shows the same techniques shrinking a 4 GB loss tensor and a slow optimiser step.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/systems/gpu-kernels">GPU kernels</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-puzzle" class="slide">
+    <h2>A memory-bound matmul pair</h2>
+    <p class="say">Attention is $O = \operatorname{softmax}(QK^\top/\sqrt d)\,V$, two matmuls and a softmax. The flops are $4n^2d$.</p>
+    <p class="say" data-step>Done as three kernels, it writes the $n\times n$ scores to HBM, reads them, writes the probabilities and reads them again.</p>
+  </section>
+
+  <section id="tour-traffic" class="slide">
+    <h2>Where the time goes</h2>
+    <figure class="plate" data-scene="attn-traffic">
+      <div class="stage">
+        <canvas aria-label="Three horizontal bars of time on an H100: naive attention's memory traffic split into reading inputs and writing and reading the score and probability matrices; fused attention's traffic, only the inputs and output; and the arithmetic time."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="at-n">log₂ sequence length <input id="at-n" type="range" data-k="ln" min="9" max="16" step="1"><output data-out="ln"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-recipe" class="slide">
+    <h2>The recipe</h2>
+    <ul class="say">
+      <li><b>Fuse</b>: keep intermediates on chip.</li>
+      <li data-step><b>Tile</b>: use each loaded block many times.</li>
+      <li data-step><b>Stream</b>: carry a small summary, such as a running max and sum, instead of a whole row.</li>
+      <li data-step><b>Recompute</b>: if $f$ flops cost less than writing and reading $b$ bytes, $f &lt; 2bI^*$, don't store.</li>
+    </ul>
+  </section>
+
+  <section id="tour-ce" class="slide">
+    <h2>The same trick for the loss</h2>
+    <p class="say">For 8,192 tokens and a 128,256-word vocabulary, the fp32 logits are 4.2 GB. A fused loss streams the vocabulary in chunks, merging running max and sum, and never stores them.</p>
+    <p class="say" data-step>A fused Adam step reads $w, m, v, g$ once and writes $w, m, v$ once: 28 bytes per parameter instead of 80.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Memory-bound code gets faster only by moving fewer bytes.</li>
+      <li data-step>An associative summary lets a reduction be streamed and split across processors.</li>
+      <li data-step>Recompute when $f &lt; 2bI^*$: about 1,180 flops per bf16 value on an H100.</li>
+    </ul>
+  </section>
+
+</article>

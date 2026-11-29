@@ -1,0 +1,20 @@
+# Retrieval questions, one or more per topic. Answer from memory, then reveal.
+checks:
+  - topic: formats
+    q: 'How do fp16 and bf16 differ, and which one needs loss scaling?'
+    a: 'fp16 has 5 exponent and 10 fraction bits: more precision ($u = 2^{-11}$) but a range from about $6\times10^{-8}$ to 65,504. bf16 has 8 exponent and 7 fraction bits: fp32''s range but only $u = 2^{-8}$. Small gradients underflow in fp16, so fp16 needs loss scaling and bf16 does not.'
+  - topic: recipe
+    q: 'State the four rules of mixed-precision training.'
+    a: 'Keep an fp32 master copy of the weights; run matmuls with 16-bit inputs and fp32 accumulation; do reductions, the loss and the optimiser update in fp32; with fp16, scale the loss so gradients do not underflow.'
+  - topic: recipe
+    q: 'Does mixed precision with Adam save memory on model state? What does it save?'
+    a: 'No: 2 + 2 bytes of bf16 weights and gradients plus 4 + 8 bytes of fp32 master weights and Adam moments is 16 bytes per parameter, the same as fp32. It halves activation memory and the traffic of memory-bound kernels, and runs matmuls on the much faster 16-bit tensor cores.'
+  - topic: loss-scaling
+    q: 'Why does multiplying the loss by S fix underflow without changing training, and how does dynamic loss scaling choose S?'
+    a: 'Backpropagation is linear, so every gradient is multiplied by S, lifting small ones into range; dividing by S in fp32 before the update restores them exactly when S is a power of 2. Dynamic scaling halves S and skips the step whenever a gradient overflows, and doubles S after a run (say 2,000) of good steps.'
+  - topic: master-weights
+    q: 'Why can a bf16 weight near 1 not learn from an update of 1e-4, and what are three remedies?'
+    a: 'bf16 numbers near 1 are $2^{-7} \approx 0.0078$ apart, so an update below half that gap rounds back to the same number (swamping). Remedies: an fp32 master copy, stochastic rounding (unbiased on average), or Kahan summation with a 16-bit correction term.'
+  - topic: rounding-analysis
+    q: 'Why do tensor cores accumulate in fp32? Give the error bound behind it.'
+    a: 'Summing $n$ terms with rounding after each addition has error at most $\gamma_{n-1}\sum|x_i| \approx (n-1)u\sum|x_i|$. For a length-4096 dot product that is 16 in bf16 (no guarantee at all) and $2.4\times10^{-4}$ in fp32; observed errors are about $10^{-3}$ and $10^{-8}$.'

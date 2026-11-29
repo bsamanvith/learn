@@ -53,12 +53,12 @@
       const A = boxIn(Pn.a, 0, e2e, 0, 1, 12, 34, 14, 40);
       label(k, "one request, start to finish", A.left, Pn.a.y + 12, { size: 11, base: "middle", color: C.ink });
       k.fillStyle = alpha(C.accent, 0.85); k.fillRect(A.X(0), A.Y(0.85), Math.max(2, A.X(ttft) - A.X(0)), A.Y(0.45) - A.Y(0.85));
-      const stepsShown = Math.min(n - 1, 400);
+      const stepsShown = (A.X(ttft + tpot) - A.X(ttft)) >= 4 ? n - 1 : 0;
       for (let i = 0; i < stepsShown; i++) {
         const x0 = A.X(ttft + i * tpot), w = A.X(ttft + (i + 1) * tpot) - x0;
         k.fillStyle = alpha(C.data, i % 2 ? 0.55 : 0.85); k.fillRect(x0, A.Y(0.85), Math.max(0.6, w - (w > 3 ? 1 : 0)), A.Y(0.45) - A.Y(0.85));
       }
-      if (stepsShown < n - 1) { k.fillStyle = alpha(C.data, 0.7); k.fillRect(A.X(ttft + stepsShown * tpot), A.Y(0.85), A.X(e2e) - A.X(ttft + stepsShown * tpot), A.Y(0.45) - A.Y(0.85)); }
+      if (stepsShown < n - 1) { k.fillStyle = alpha(C.data, 0.8); k.fillRect(A.X(ttft + stepsShown * tpot), A.Y(0.85), A.X(e2e) - A.X(ttft + stepsShown * tpot), A.Y(0.45) - A.Y(0.85)); }
       k.strokeStyle = C.line; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0.3)); k.lineTo(A.left + A.width, A.Y(0.3)); k.stroke();
       const tick = [0, 0.25, 0.5, 0.75, 1].map(f => f * e2e);
       for (const x of tick) label(k, ms(x), A.X(x), A.Y(0.3) + 14, { align: x === 0 ? "left" : x === e2e ? "right" : "center", size: 10 });
@@ -72,12 +72,12 @@
         const by = y0 + Math.max(16, h * 0.42), bh = Math.max(10, h - (by - y0));
         k.fillStyle = alpha(C.line, 0.35); k.fillRect(Bb.left, by, Bb.width, bh);
         k.fillStyle = f > 0.999 ? (i < 2 ? C.accent : C.data) : alpha(i < 2 ? C.accent : C.data, 0.4);
-        k.fillRect(Bb.left, by, Bb.width * f, bh);
+        k.fillRect(Bb.left, by, Math.max(2, Bb.width * f), bh);
         label(k, name, Bb.left, by - 4, { size: 11, color: f > 0.999 ? C.ink : C.muted });
         label(k, ms(v), Bb.left + Bb.width, by - 4, { size: 11, align: "right", color: f > 0.999 ? C.ink : C.muted });
         if (f > 0.999 && bh >= 13) label(k, "the limit", Bb.left + 6, by + bh / 2, { size: 11, base: "middle", color: C.panel });
       });
-      out.innerHTML = `8B model, ${S.bits}-bit weights, H100, batch ${B} · prompt ${P.toLocaleString()} tokens, ${n.toLocaleString()} output tokens · <b>time to first token ${ms(ttft)}</b> (${pre.tc >= pre.tm ? "compute" : "bandwidth"} bound, intensity ${fmt(pre.I, 0)} FLOP/B) · <b>time per output token ${ms(tpot)}</b> (from ${ms(first.t)} to ${ms(last.t)} as the cache grows; ${mid.tc >= mid.tm ? "compute" : "bandwidth"} bound, intensity ${fmt(mid.I, 1)}) · end to end <b>${ms(e2e)}</b> · ${fmt(B / tpot, 0)} tokens/s in total, ${fmt(1 / tpot, 0)} per user`;
+      out.innerHTML = `8B model, ${S.bits}-bit weights, H100, batch ${B}, prompt ${P.toLocaleString()}, ${n.toLocaleString()} output tokens<br><b>Time to first token ${ms(ttft)}</b>: ${pre.tc >= pre.tm ? "compute" : "bandwidth"} bound, ${fmt(pre.I, 0)} FLOP/B<br><b>Time per output token ${ms(tpot)}</b>: ${mid.tc >= mid.tm ? "compute" : "bandwidth"} bound, ${fmt(mid.I, 1)} FLOP/B, ${ms(first.t)} → ${ms(last.t)} as the cache grows<br><b>End to end ${ms(e2e)}</b> · ${fmt(B / tpot, 0)} tokens/s in total, ${fmt(1 / tpot, 0)} per user`;
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
@@ -121,7 +121,7 @@
       const nh = 32, g = 2 ** S.lg, nkv = nh / g, mla = S.kind === "mla";
       const per = mla ? 32 * (512 + 64) * 2 : 2 * 32 * nkv * 128 * 2, ctx = 2 ** S.lc, B = 2 ** S.lb;
       const cache = per * ctx * B, wts = 16.06e9, cap = 80e9;
-      const Pn = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.2 }), { k } = Pn;
+      const Pn = panes(cv, { frac: 0.55, wide: 0.34, narrow: 1.2 }), { k } = Pn;
       // panel a: heads
       const a = Pn.a, x0 = a.x + 16, x1 = a.x + a.w - 16, yq = a.y + 40, yk = a.y + a.h - 46;
       label(k, "32 query heads", x0, a.y + 16, { size: 11, base: "middle", color: C.ink });
@@ -138,14 +138,13 @@
       const Bx = boxIn(b, 0, top / 1e9, 0, 1, 12, 40, 16, 44);
       label(k, `GPU memory, ${B} users × ${ctx.toLocaleString()} tokens`, Bx.left, b.y + 16, { size: 11, base: "middle", color: C.ink });
       const yb = Bx.Y(0.75), hb = Bx.Y(0.25) - Bx.Y(0.75);
-      k.fillStyle = alpha(C.muted, 0.55); k.fillRect(Bx.X(0), yb, Bx.X(wts / 1e9) - Bx.X(0), hb);
+      k.fillStyle = alpha(C.ink, 0.45); k.fillRect(Bx.X(0), yb, Bx.X(wts / 1e9) - Bx.X(0), hb);
       k.fillStyle = cache + wts > cap ? alpha(C.bad, 0.75) : alpha(C.data, 0.85); k.fillRect(Bx.X(wts / 1e9), yb, Bx.X((wts + cache) / 1e9) - Bx.X(wts / 1e9), hb);
       k.strokeStyle = C.ink; k.setLineDash([4, 3]); k.beginPath(); k.moveTo(Bx.X(80), Bx.top); k.lineTo(Bx.X(80), Bx.top + Bx.height); k.stroke(); k.setLineDash([]);
       label(k, "80 GB", Bx.X(80) - 4, Bx.top + 8, { size: 11, align: "right" });
-      const tks = [0, 0.25, 0.5, 0.75, 1].map(f => Math.round(f * top / 1e9 / 10) * 10);
-      const uniq = [...new Set(tks)];
+      const stp = top / 1e9 > 160 ? 40 : 20, uniq = []; for (let t = 0; t <= top / 1e9; t += stp) uniq.push(t);
       uniq.forEach((t, i) => label(k, `${t}`, Bx.X(t), Bx.top + Bx.height + 14, { align: i === 0 ? "left" : i === uniq.length - 1 ? "right" : "center", size: 10 }));
-      legend(k, [["weights", alpha(C.muted, 0.7)], ["KV cache", C.data]], Bx.left, Bx.top + Bx.height + 32);
+      legend(k, [["weights", alpha(C.ink, 0.45)], ["KV cache", C.data]], Bx.left, Bx.top + Bx.height + 32);
       const name = mla ? "latent attention" : g === 1 ? "multi-head" : g === 32 ? "multi-query" : `grouped-query, groups of ${g}`;
       out.innerHTML = `8B-shaped model, ${name} · cache <b>${fmt(per / 1024, mla ? 1 : 0)} KiB</b> per token · ${B} × ${ctx.toLocaleString()} tokens = <b>${fmt(cache / 1e9, 1)} GB</b> on top of 16.1 GB of weights · ${cache + wts > cap ? "<b>does not fit</b> on one 80 GB GPU" : "fits on one 80 GB GPU"} · attention at decode does <b>${mla ? 242 : g}</b> FLOPs per cached byte`;
     }
@@ -174,17 +173,19 @@
       const Bx = box(10, 17, 0, ymax, 58, 26, W - 76, H - 72);
       const raw = ymax / 4, mag = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 5, 10].map(m => m * mag).find(v => v >= raw);
       const ys = []; for (let y = 0; y <= ymax; y += st) ys.push(y);
-      axes(k, Bx, { xs: [10, 11, 12, 13, 14, 15, 16, 17], ys, fx: x => x >= 10 ? `${2 ** (x - 10)}k` : String(2 ** x), fy: y => `${y}`, xl: "context length (tokens, log scale)", yl: "GB", grid: true });
+      axes(k, Bx, { xs: [10, 11, 12, 13, 14, 15, 16, 17], ys, fx: x => x >= 10 ? `${2 ** (x - 10)}k` : String(2 ** x), fy: y => `${y}`, xl: "context length (tokens, log scale)", yl: "", grid: true });
+      label(k, "GB", Bx.left - 7, Bx.top - 12, { size: 11, align: "right" });
       k.fillStyle = alpha(C.bad, 0.06); k.fillRect(Bx.left, Bx.top, Bx.width, Bx.Y(cap / 1e9) - Bx.top);
       k.strokeStyle = C.bad; k.lineWidth = 1.5; k.setLineDash([5, 4]); k.beginPath(); k.moveTo(Bx.left, Bx.Y(cap / 1e9)); k.lineTo(Bx.left + Bx.width, Bx.Y(cap / 1e9)); k.stroke(); k.setLineDash([]);
-      label(k, `${S.gpus} × 80 GB`, Bx.left + 6, Bx.Y(cap / 1e9) - 6, { size: 11, color: C.bad });
+      label(k, `${S.gpus} × 80 GB`, Bx.left + 6, Bx.Y(cap / 1e9) + 14, { size: 11, color: C.bad });
+      if (Bx.Y(cap / 1e9) - Bx.top > 30) label(k, "over GPU memory", Bx.left + Bx.width - 6, Bx.top + 14, { size: 11, color: C.bad, align: "right" });
       curve(k, Bx, x => m.W / 1e9, 10, 17, alpha(C.muted, 0.8), 1.6, { dash: [3, 4] });
       curve(k, Bx, x => mem(2 ** x) / 1e9, 10, 17, C.data, 2.6);
       const c = 2 ** S.lc, tot = mem(c);
       dot(k, Bx.X(S.lc), Bx.Y(Math.min(ymax, tot / 1e9)), 6, C.panel, C.accent, 3);
       legend(k, [["weights + cache", C.data], ["weights", alpha(C.muted, 0.8), [3, 4]]], Bx.left + 6, 12);
       const fitB = Math.max(0, Math.floor((cap - m.W - 5e9 * S.gpus) / (per * (m.win ? Math.min(c, m.win) : c))));
-      out.innerHTML = `${m.name} · cache <b>${fmt(per / 1024, 1)} KiB</b>/token at ${S.cbits} bits${m.win ? ` (at most ${m.win.toLocaleString()} tokens kept)` : ""} · ${B} users × ${c.toLocaleString()} tokens: <b>${fmt((tot - m.W) / 1e9, 1)} GB</b> of cache + ${fmt(m.W / 1e9, 0)} GB of weights = <b>${fmt(tot / 1e9, 0)} GB</b> · ${tot <= cap ? "fits" : "<b>does not fit</b>"} on ${S.gpus} GPU${S.gpus > 1 ? "s" : ""} · largest batch that fits at this context (5 GB per GPU reserved): <b>${fitB}</b>`;
+      out.innerHTML = `${m.name} · cache <b>${fmt(per / 1024, 1)} KiB</b>/token at ${S.cbits} bits${m.win ? ` (at most ${m.win.toLocaleString()} tokens kept)` : ""} · ${B} users × ${c.toLocaleString()} tokens: <b>${fmt((tot - m.W) / 1e9, 1)} GB</b> of cache + ${fmt(m.W / 1e9, 0)}&nbsp;GB of weights = <b>${fmt(tot / 1e9, 0)}&nbsp;GB</b> · ${tot <= cap ? "fits" : "<b>does not fit</b>"} on ${S.gpus} GPU${S.gpus > 1 ? "s" : ""} · largest batch that fits at this context (5 GB per GPU reserved): <b>${fitB}</b>`;
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
@@ -260,7 +261,7 @@
       for (const n of nodes) if (n) {
         const par = n.slice(0, -1), x0 = Bx.X(par.length), y0 = Bx.Y(leaves.length - 1 - yOf(par)), x1 = Bx.X(n.length), y1 = Bx.Y(leaves.length - 1 - yOf(n));
         const q = nxt(par)["ab$".indexOf(n.slice(-1))];
-        let col = alpha(C.line, 0.9), lw = 1;
+        let col = alpha(C.ink, 0.35), lw = 1.4;
         if (onPath(n, map)) { col = C.good; lw = 3; }
         if (onPath(n, best[1])) { col = C.accent; lw = 3.5; }
         k.strokeStyle = col; k.lineWidth = lw; k.beginPath(); k.moveTo(x0, y0); k.lineTo(x1, y1); k.stroke();

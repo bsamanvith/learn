@@ -1,0 +1,194 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Number formats for quantisation: INT8, INT4, FP8, NF4 and microscaling</h1>
+  <p class="lede">Decoding reads every weight once per step, so the number of bits per weight sets the speed. This chapter is about the numbers themselves: which values a $b$-bit code can stand for, and how a scale maps real weights onto them. It derives the rounding error of a uniform grid, shows why outliers force fine-grained scales, finds the best clipping point, proves FP8's relative-error bound, and builds NF4 and the block-scaled MX formats that recent GPUs execute natively. The next chapter uses these formats to quantise whole models. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="computing/numerical/floating-point">floating-point arithmetic</Ref></span><span><b>Overview:</b> <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> introduced rounding error and outliers; this chapter makes them quantitative.</span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In 2023 the QLoRA paper fine-tuned a 65-billion-parameter model on a single 48 GB GPU, with its weights stored in 4 bits, and matched 16-bit fine-tuning on its benchmarks. Today the most-downloaded open models ship in 4-bit versions, and NVIDIA's Blackwell GPUs multiply 4-bit floating-point numbers in hardware.</p>
+    <p>Four bits allow 16 different values. A trained weight matrix holds millions of distinct real numbers, spread over several orders of magnitude, with a few outliers a hundred times larger than the rest. How can 16 values per weight be enough? The answer is not one trick but several design choices, each with a precise trade-off: the spacing of the 16 values, how far out they reach, and how many weights share one scale.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a ruler and a zoom</h2>
+    <p>A quantiser is a ruler with 16 marks and a zoom knob. Every weight is moved to its nearest mark. The zoom (the scale) decides how far apart the marks are in real units. Zoom out to cover the largest weight and the marks are far apart, so typical weights land on 0 or ±1 mark. Zoom in and typical weights are measured finely, but the largest weights fall off the end of the ruler and are clipped.</p>
+    <p>Three ideas improve on the plain ruler. Re-zoom often: give each small group of weights its own scale, so one outlier spoils only its group. Bend the ruler: put marks closer together where weights are common (NF4), or space them in proportion to their size (floating point). And make the zoom cheap: if the scale is a power of two, hardware can apply it by adding to an exponent (MX formats).</p>
+  </section>
+
+  <section id="uniform-quantisers">
+    <h2>Uniform quantisers</h2>
+    <p>A $b$-bit <b>symmetric</b> integer quantiser with scale $s \gt 0$ maps a real $x$ to</p>
+    <div class="eq">$$Q(x) = s\cdot\mathrm{clip}\big(\lfloor x/s\rceil,\ -q_\text{max},\ q_\text{max}\big),\qquad q_\text{max} = 2^{b-1} - 1,$$</div>
+    <p>where $\lfloor\cdot\rceil$ rounds to the nearest integer. INT4 uses $q_\text{max} = 7$ (15 levels, leaving the code $-8$ unused so the grid is symmetric) and INT8 uses 127. The <b>absmax</b> choice $s = \max|x|/q_\text{max}$ maps the largest value exactly onto the top level, so nothing is clipped. An <b>affine</b> quantiser adds an integer zero-point $z$, $Q(x) = s(\mathrm{clip}(\lfloor x/s\rceil + z) - z)$, which helps for one-sided data such as the outputs of a ReLU; LLM weights are nearly symmetric, so symmetric grids are the norm.</p>
+    <p>Inside the clipping range, rounding moves $x$ by at most $s/2$. How large is the error on average?</p>
+    <div class="result"><span class="label">Theorem 1 (rounding error)</span>
+      <p>Let $X$ be a random variable whose position within a grid cell, $U = X/s - \lfloor X/s\rfloor$, is uniform on $[0, 1)$, and suppose $|X| \le s\,q_\text{max}$ (no clipping). Then the error $E = Q(X) - X$ is uniform on $[-s/2, s/2]$, with $\mathbb E[E] = 0$ and $\mathrm{Var}(E) = s^2/12$.</p>
+    </div>
+    <p><b>Proof.</b> Write $X/s = n + U$ with $n$ an integer. Rounding gives $n$ if $U \lt 1/2$ and $n + 1$ if $U \ge 1/2$, so $E/s = -U$ or $1 - U$. If $U$ is uniform on $[0, 1)$, then $-U$ is uniform on $(-1/2, 0]$ given $U \lt 1/2$ and $1 - U$ is uniform on $(0, 1/2]$ given $U \ge 1/2$, each with probability $1/2$; together $E/s$ is uniform on $[-1/2, 1/2]$. Its mean is 0 and its variance is $\int_{-1/2}^{1/2}u^2\,du = 1/12$. $\blacksquare$</p>
+    <p>The hypothesis is about $X$ being spread smoothly on the scale of one step. It holds exactly for data uniform over whole cells, and approximately for any smooth density once $s$ is small compared with the scale on which the density changes; this is the classical "high-resolution" approximation of quantisation theory (Gray and Neuhoff). It fails for the few values near zero when the step is coarse: values smaller than $s/2$ all round to exactly 0.</p>
+    <div class="result"><span class="label">Corollary 2 (six decibels per bit)</span>
+      <p>For data uniform on $[-a, a]$ and absmax scale $s = a/q_\text{max}$, the signal-to-quantisation-noise ratio is</p>
+      <div class="eq">$$\mathrm{SQNR} = 10\log_{10}\frac{\mathbb E[X^2]}{\mathbb E[E^2]} = 10\log_{10}\frac{a^2/3}{a^2/(12q_\text{max}^2)} = 10\log_{10}\big(4q_\text{max}^2\big) \approx 6.02\,b\ \text{dB}.$$</div>
+    </div>
+    <p>Each bit doubles $q_\text{max}$, halves $s$, and divides the noise power by 4: $10\log_{10}4 = 6.02$ dB. The code measures 22.9 dB at 4 bits and 48.1 dB at 8 bits on uniform data, exactly $10\log_{10}(4\cdot7^2)$ and $10\log_{10}(4\cdot127^2)$. On bell-shaped data the absmax scale wastes levels on the empty tails, so the SQNR is lower; the rest of the chapter is about getting it back.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: four weights in INT4</h2>
+    <p>Quantise $\mathbf w = (0.12, -0.40, 0.05, 0.90)$ to INT4 with an absmax scale.</p>
+    <ol>
+      <li><b>Scale.</b> $s = 0.90/7 = 0.1286$.</li>
+      <li><b>Divide and round.</b> $\mathbf w/s = (0.93, -3.11, 0.39, 7.00)$, which rounds to the codes $(1, -3, 0, 7)$. These four 4-bit integers, plus $s$ in 16 bits, are what is stored.</li>
+      <li><b>Dequantise.</b> $Q(\mathbf w) = s\cdot(1, -3, 0, 7)$, which is $(0.1286, -0.3857, 0, 0.90)$.</li>
+      <li><b>Errors.</b> $(-0.0086, -0.0143, 0.05, 0)$. The largest weight is exact, the others are within $s/2 = 0.064$, and $0.05$ is lost entirely: it is under half a step, so it rounds to zero.</li>
+    </ol>
+    <p>The squared error is $0.00278$, and one value carries 90% of it. If the largest weight had been 9.0 rather than 0.9, the step would be 1.29 and all three other weights would round to 0. That is the outlier problem in four numbers.</p>
+  </section>
+
+  <section id="granularity">
+    <h2>Granularity: tensor, channel and group</h2>
+    <p>A scale can be shared by a whole tensor, by each output channel (each row of $W$ in $\mathbf y = W\mathbf x$), or by each <b>group</b> of $g$ consecutive weights along the input dimension. Finer sharing costs storage: a 16-bit scale per group of $g$ adds $16/g$ bits per weight.</p>
+    <div class="result"><span class="label">Proposition 3 (error is bounded by the local range)</span>
+      <p>With an absmax scale per group $G$, every weight $w\in G$ satisfies $|Q(w) - w| \le \max_{v\in G}|v|/(2q_\text{max})$. The storage cost is $b + 16/g$ bits per weight with 16-bit scales.</p>
+    </div>
+    <p><b>Proof.</b> The absmax scale clips nothing, so the error is at most half a step, $s/2 = \max_G|v|/(2q_\text{max})$. Each group stores $g$ codes of $b$ bits and one 16-bit scale. $\blacksquare$</p>
+    <p>So an outlier hurts exactly the weights that share its scale. In trained LLMs the large values concentrate in a few <i>input</i> channels (the same hidden dimensions are large for every token, an effect studied in LLM.int8()). Each row of $W$ then contains every outlier channel, so per-output-channel scales barely help, while groups along the input dimension isolate them. The code builds a $4096\times4096$ Gaussian matrix with 1% of input channels 20 times larger and quantises it to 4 bits:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>scale shared by</th><th>relative MSE</th><th>bits per weight</th></tr></thead>
+      <tbody>
+        <tr><td>whole tensor</td><td>0.224</td><td>4.000</td></tr>
+        <tr><td>each output channel</td><td>0.205</td><td>4.004</td></tr>
+        <tr><td>groups of 128</td><td>0.082</td><td>4.125</td></tr>
+        <tr><td>groups of 32</td><td>0.026</td><td>4.500</td></tr>
+      </tbody>
+    </table></div>
+    <p>Group sizes of 64 or 128 are the common compromise for 4-bit weights (GPTQ and AWQ checkpoints mostly use 128). The playground below lets you move the outliers, the bits and the group size and see where the error lands.</p>
+  </section>
+
+  <section id="clipping-trade-off">
+    <h2>The clipping trade-off</h2>
+    <p>Absmax never clips, but for bell-shaped data it spends most of the grid on values that almost never occur. Choose instead a clip $c$ and step $s = c/q_\text{max}$. For a symmetric density $f$, the error has two parts:</p>
+    <div class="eq">$$\mathrm{MSE}(c) \approx \underbrace{\frac{c^2}{12\,q_\text{max}^2}\,P(|X|\le c)}_{\text{rounding}} + \underbrace{2\int_c^\infty (x - c)^2 f(x)\,dx}_{\text{clipping}}.$$</div>
+    <p>The first term is Theorem 1 inside the range; the second is the exact squared distance of each clipped value to $\pm c$. Raising $c$ increases the first and decreases the second, so there is a best clip in between.</p>
+    <div class="result"><span class="label">Proposition 4 (the best clip)</span>
+      <p>For unit-variance data the approximate MSE has closed forms. For a Gaussian, the clipping term is $2\big[(1 + c^2)\bar\Phi(c) - c\,\varphi(c)\big]$; for a Laplace density, $e^{-\sqrt2\,c}$. Minimising numerically gives optimal clips of 2.47σ (4 bits) and 3.92σ (8 bits) for a Gaussian, and 3.39σ and 6.99σ for a Laplace.</p>
+    </div>
+    <p><b>Proof.</b> For the Gaussian, $\int_c^\infty (x - c)^2\varphi(x)\,dx$ equals $\int_c^\infty x^2\varphi - 2c\int_c^\infty x\varphi + c^2\bar\Phi(c)$. Using $\int_c^\infty x\varphi = \varphi(c)$ and, by parts, $\int_c^\infty x^2\varphi = c\varphi(c) + \bar\Phi(c)$, this is $(1 + c^2)\bar\Phi(c) - c\varphi(c)$. For a Laplace density with scale $\beta = 1/\sqrt2$, $f(x) = e^{-|x|/\beta}/(2\beta)$, substitute $x = c + t$: $\int_0^\infty t^2 e^{-(c+t)/\beta}\,dt/(2\beta) = \beta^2 e^{-c/\beta}$, so the clipping term is $2\beta^2 e^{-c/\beta} = e^{-\sqrt2\,c}$. The minimisers are computed by the code. $\blacksquare$</p>
+    <p>Simulation agrees: the code's search on two million samples finds 2.45σ and 3.90σ (Gaussian), 3.40σ and 6.95σ (Laplace). The gain over absmax is large at 4 bits: clipping a Gaussian sample at its best point instead of at its maximum (4.7σ) cuts the MSE 2.9 times, and for the heavier-tailed Laplace sample (maximum 11σ) 6.5 times. Heavier tails push the best clip out, and more bits push it out too, because finer steps make rounding cheap and clipping relatively expensive. This analysis is due to Banner, Nahshan and Soudry (ACIQ); in practice the clip is also chosen by minimising the error on real data with a short search.</p>
+    <p>A caveat that matters for LLMs: MSE treats every weight alike, but the rare large values are often the important ones. Clipping the outlier activations of an LLM, which make up a tiny fraction of the entries, can wreck its accuracy (Dettmers et al.). Clipping weights by a few percent is usually safe; clipping activation outliers is not.</p>
+  </section>
+
+  <section id="faded-example">
+    <h2>Faded example: where 2.45 comes from</h2>
+    <p>Check Proposition 4 at 4 bits for a Gaussian, with $q_\text{max} = 7$.</p>
+    <ol>
+      <li>At $c = 2.47$: the rounding term is $\frac{2.47^2}{12\cdot49}\cdot P(|X|\le 2.47)$, which is $0.01038 \times 0.9865 = 0.01024$.</li>
+      <li>The clipping term is $2[(1 + 2.47^2)\bar\Phi(2.47) - 2.47\,\varphi(2.47)]$, with $\bar\Phi(2.47) = 0.00676$ and $\varphi(2.47) = 0.01888$. <i>Compute it.</i> (It is $0.00265$.)</li>
+      <li><i>You finish:</i> add the two terms and convert to an SQNR in dB. Then redo the sum at $c = 4.7$ (the maximum of the code's sample) and compare. (Answers: $0.0129$, 18.9 dB; at 4.7σ the clipping term is negligible and the total is $0.0376$, 14.3 dB.)</li>
+    </ol>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>An INT8 absmax quantiser sees values in $[-3, 3]$. What is the largest rounding error?</summary><p>$s/2 = 3/(2\cdot127) = 0.0118$.</p></details>
+    <details><summary>Why do per-output-channel scales barely help with outlier input channels?</summary><p>Every output row multiplies every input channel, so every row contains the outliers and its scale is set by them.</p></details>
+    <details><summary>Which way does the best clip move with more bits, and why?</summary><p>Outwards. Finer steps make rounding error cheap, so it pays to clip less.</p></details>
+    <details><summary>How many bits per weight does INT4 with a 16-bit scale per 64 weights cost?</summary><p>$4 + 16/64 = 4.25$.</p></details>
+  </section>
+
+  <section id="floating-point-formats">
+    <h2>FP8 and other floating-point formats</h2>
+    <p>A floating-point number with $e$ exponent bits and $m$ mantissa bits represents $\pm(1.f)_2\times 2^{E - \text{bias}}$, with subnormals $\pm(0.f)_2\times2^{1-\text{bias}}$ at the bottom of the range. The two 8-bit formats standardised by NVIDIA, Arm and Intel (Micikevicius et al., 2022), and later adopted by the Open Compute Project, are:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>format</th><th>bits (sign, exponent, mantissa)</th><th>largest finite</th><th>finite values</th><th>dynamic range</th><th>max relative error</th></tr></thead>
+      <tbody>
+        <tr><td>E4M3</td><td>1, 4, 3 (bias 7)</td><td>448</td><td>253</td><td>18 binades</td><td>1/17 = 5.9%</td></tr>
+        <tr><td>E5M2</td><td>1, 5, 2 (bias 15)</td><td>57,344</td><td>247</td><td>32 binades</td><td>1/9 = 11.1%</td></tr>
+      </tbody>
+    </table></div>
+    <p>E4M3 gives up infinities and keeps only one NaN pattern per sign so that it can reach 448; E5M2 keeps IEEE conventions. (A binade is a factor of two; the dynamic range is the ratio of the largest value to the smallest subnormal.)</p>
+    <div class="result"><span class="label">Theorem 5 (relative error of floating point)</span>
+      <p>If $x$ lies in the normal range of a floating-point format with $m$ mantissa bits and is rounded to the nearest representable value, then $|\mathrm{fl}(x) - x| \le 2^{-(m+1)}|x|$. More precisely, the worst case is $2^{-(m+1)}/(1 + 2^{-(m+1)})$.</p>
+    </div>
+    <p><b>Proof.</b> Suppose $2^E \le |x| \lt 2^{E+1}$. In this binade the representable values are $2^E(1 + k2^{-m})$, spaced $2^{E-m}$ apart, so the nearest one is within $2^{E-m-1}$. Dividing by $|x| \ge 2^E$ gives the bound $2^{-(m+1)}$. The ratio error/$|x|$ is largest when the error is a full half-step and $|x|$ is as small as possible, at $x = 2^E(1 + 2^{-(m+1)})$, the midpoint of the first gap: there it equals $2^{-(m+1)}/(1 + 2^{-(m+1)})$. $\blacksquare$</p>
+    <p>For E4M3 this is $\tfrac{1/16}{17/16} = 1/17 = 0.0588$ and for E5M2 $1/9 = 0.1111$, exactly the maxima the code measures. The consequence: a floating-point grid's error scales with the value, so its SQNR barely depends on the shape of the data, as long as the data stays within the range. An integer grid's error is the same absolute size everywhere, so it is better for values near the top of the range and worse for the many small ones. The code compares them with one absmax scale per tensor:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>data (two million samples)</th><th>INT8 SQNR</th><th>E4M3 SQNR</th></tr></thead>
+      <tbody>
+        <tr><td>Gaussian</td><td>39.3 dB</td><td>31.6 dB</td></tr>
+        <tr><td>Student-t, 3 degrees of freedom</td><td>7.3 dB</td><td>31.6 dB</td></tr>
+      </tbody>
+    </table></div>
+    <p>On light tails INT8's 255 evenly spaced levels win. On heavy tails absmax stretches INT8's grid so far that most values round to zero, while E4M3 hardly notices. This is why FP8 (with per-tensor or per-block scales) is used for activations and, in training, for gradients (E5M2, whose range matters more than its precision); see <Ref to="computing/systems/mixed-precision">mixed-precision training</Ref>. For weights, which are well behaved and scaled per group, integers do as well or better.</p>
+  </section>
+
+  <section id="nf4-and-microscaling">
+    <h2>NF4 and microscaling formats</h2>
+    <p><b>Shaping the grid.</b> For a given density, which $2^b$ levels minimise the MSE? Two conditions are necessary, and Lloyd's algorithm alternates them until they hold together:</p>
+    <div class="result"><span class="label">Proposition 6 (Lloyd–Max conditions)</span>
+      <p>At an MSE-optimal scalar quantiser with levels $y_1 \lt \dots \lt y_K$, each decision boundary is the midpoint of the neighbouring levels, $t_k = (y_k + y_{k+1})/2$, and each level is the mean of the data in its cell, $y_k = \mathbb E[X\mid t_{k-1}\lt X \le t_k]$.</p>
+    </div>
+    <p><b>Proof.</b> For fixed levels, sending each $x$ to its nearest level minimises $(x - y)^2$ pointwise, which puts the boundaries at midpoints. For fixed cells, $\mathbb E[(X - y_k)^2\mid \text{cell }k]$ is minimised by the conditional mean, as for any squared loss. Any quantiser violating either condition can therefore be improved. $\blacksquare$</p>
+    <p>For a unit Gaussian the optimal 16 levels (positive half 0.129, 0.389, 0.658, 0.944, 1.258, 1.619, 2.070 and 2.734) give MSE $0.0095$. With their best clips, INT4 gets $0.0129$ and FP4 $0.0127$.</p>
+    <p><b>NF4</b> (Dettmers et al., QLoRA) is a simpler construction that comes close. Assume each block of weights is roughly Gaussian after absmax scaling. Take quantiles of $\mathcal N(0, 1)$ at 8 equally spaced probabilities from $1/2$ to $\delta = 0.9677$ for the positive side, and 7 for the negative side, plus an exact zero, then divide by the largest so the levels run from $-1$ to $1$. Quantiles make each code roughly equally likely, so no code is wasted, and the exact zero keeps zero-padding and small weights exact. The resulting levels are</p>
+    <div class="eq">$$-1,\ -0.696,\ -0.525,\ -0.395,\ -0.284,\ -0.185,\ -0.091,\ 0,\ 0.080,\ 0.161,\ 0.246,\ 0.338,\ 0.441,\ 0.563,\ 0.723,\ 1.$$</div>
+    <p>With its best clip NF4's MSE on a Gaussian is $0.0099$, within 4% of the optimum. In blocks of 64 with absmax scales it has relative error $0.0085$ against INT4's $0.0116$, better than INT4 with blocks of 32 ($0.0094$, at 0.25 more bits per weight). QLoRA also <i>double-quantises</i> the scales themselves to 8 bits, bringing the cost of an FP32 scale per 64 weights from 0.5 to about 0.127 bits per weight.</p>
+    <p><b>Microscaling.</b> The OCP Microscaling (MX) specification (Rouhani et al., 2023), supported by NVIDIA Blackwell and AMD MI355 hardware, standardises block-scaled formats. A block of 32 elements shares one 8-bit scale of type E8M0, a pure power of two $X = 2^{\lfloor\log_2 \max|v|\rfloor - e_\text{max}}$, where $e_\text{max}$ is the largest exponent of the element type. The elements are stored as FP8 (MXFP8), FP6 (MXFP6) or FP4 (MXFP4). The FP4 type is E2M1, with values $\pm\{0, 0.5, 1, 1.5, 2, 3, 4, 6\}$ and $e_\text{max} = 2$.</p>
+    <p>Power-of-two scales cost almost nothing to apply, since they only add to an exponent. They have a price: in MXFP4 the block's maximum divided by $X$ lies anywhere in $[4, 8)$, but the largest element is 6, so the top values of a block can be clipped by up to 25%, and when the maximum is just above a power of two, the grid's top half is barely used. NVIDIA's <b>NVFP4</b> uses blocks of 16 with an E4M3 scale equal to the block maximum divided by 6, plus one FP32 scale per tensor, at 4.5 bits per weight. On Gaussian weights the code finds:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>4-bit format</th><th>block</th><th>scale</th><th>bits per weight</th><th>relative MSE</th><th>SQNR</th></tr></thead>
+      <tbody>
+        <tr><td>INT4</td><td>64</td><td>FP16 absmax</td><td>4.25</td><td>0.0116</td><td>19.4 dB</td></tr>
+        <tr><td>NF4</td><td>64</td><td>FP16 absmax</td><td>4.25</td><td>0.0085</td><td>20.7 dB</td></tr>
+        <tr><td>INT4</td><td>32</td><td>FP16 absmax</td><td>4.50</td><td>0.0094</td><td>20.3 dB</td></tr>
+        <tr><td>MXFP4</td><td>32</td><td>E8M0 power of two</td><td>4.25</td><td>0.0132</td><td>18.8 dB</td></tr>
+        <tr><td>NVFP4</td><td>16</td><td>E4M3</td><td>4.50</td><td>0.0090</td><td>20.4 dB</td></tr>
+      </tbody>
+    </table></div>
+    <p>Formats with a hardware datapath win in practice even when their MSE is slightly worse, because the GPU multiplies them directly instead of converting each weight back to 16 bits before every product. Quantising activations to these formats too, so that the whole matrix multiply runs in 4 or 8 bits, is the subject of <a href="/ml/llm/inference/activation-and-kv-quantisation/">activation and KV-cache quantisation</a>.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Counting only the code bits.</b> "4-bit" models with a 16-bit scale per 32 weights use 4.5 bits per weight, 12.5% more memory and bandwidth than the name says. Always compare formats at equal bits per weight.</li>
+      <li><b>Using MSE as the whole story.</b> The error that matters is in the layer's output and finally in the model's loss. A small weight error on an input channel that carries large activations costs more than a large error on a quiet one. The <a href="/ml/llm/inference/weight-quantisation/">next chapter</a> builds this into the objective.</li>
+      <li><b>Clipping activation outliers.</b> They are rare, but the model depends on them. Handle them by giving them more precision (mixed precision, smoothing, rotations), not by clipping.</li>
+      <li><b>Forgetting that FP8 still needs a scale.</b> E4M3 tops out at 448 and its smallest subnormal is about $0.002$. Values outside that window overflow or vanish, so FP8 tensors carry a per-tensor (or per-block) scale too.</li>
+      <li><b>Assuming Theorem 1 near zero.</b> With coarse steps many weights sit within half a step of zero and round to exactly 0. Their error is the weight itself, not a uniform $s^2/12$.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/number-formats.py</code> measures the rounding error of uniform grids, compares tensor, channel and group scales on a matrix with outlier channels, searches for the best clip on Gaussian and Laplace data, builds the E4M3 and E5M2 grids and measures their relative error and SQNR against INT8, constructs NF4 and FP4 and compares five 4-bit formats on Gaussian weights, and runs Lloyd's algorithm for the optimal 16-level Gaussian quantiser.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/number-formats/scenes/granularity-lab.html">Granularity lab: one scale per tensor, row or group</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/inference-pipeline">The inference pipeline</Ref>: decode time is bytes over bandwidth, so bits per weight is speed.</li>
+      <li>← <Ref to="computing/numerical/floating-point">Floating-point arithmetic</Ref>: FP8 and FP4 are IEEE floats with fewer bits and adjusted conventions.</li>
+      <li>↔ <Ref to="computing/systems/mixed-precision">Mixed-precision training</Ref>: the same formats, used for activations and gradients during training.</li>
+      <li>↔ <Ref to="math/information/rate-distortion">Rate–distortion theory</Ref>: the limit on how little error any code of a given rate can achieve; even ideal entropy-coded scalar quantisers sit 1.53 dB (a quarter of a bit) above it at high rate, and fixed-length codes like these sit further away.</li>
+      <li>→ <a href="/ml/llm/inference/weight-quantisation/">Weight quantisation</a>: GPTQ, AWQ and rotations choose the rounding to protect each layer's output.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Nagel et al., <i>A White Paper on Neural Network Quantization</i> (2021): the standard practical introduction.</li>
+      <li>Gray and Neuhoff, <i>Quantization</i> (IEEE Transactions on Information Theory, 1998): the theory, including the high-resolution approximation and Lloyd–Max.</li>
+      <li>Banner, Nahshan and Soudry, <i>Post-training 4-bit quantization of convolution networks for rapid-deployment</i> (2019): analytic clipping (ACIQ).</li>
+      <li>Micikevicius et al., <i>FP8 Formats for Deep Learning</i> (2022), and Rouhani et al., <i>Microscaling Data Formats for Deep Learning</i> (2023), with the OCP MX specification.</li>
+      <li>Dettmers et al., <i>LLM.int8()</i> (2022) on outlier features, and <i>QLoRA</i> (2023) on NF4 and double quantisation.</li>
+    </ul>
+  </section>
+
+</article>

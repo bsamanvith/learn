@@ -1,0 +1,216 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>Virtual machines and containers</h1>
+  <p class="lede">Virtualisation multiplexes a machine at two different levels. A hypervisor gives each guest a complete virtual machine, CPU, memory and devices, on which an unmodified operating system runs. A container gives a group of processes a private view of one shared kernel. This chapter covers how hypervisors handle the CPU (trap-and-emulate, binary translation, hardware support) and memory (shadow and nested paging), how containers are assembled from namespaces, cgroups and layered images, how orchestrators run them at scale, and how the two compare as security boundaries. The rigour section states and proves Popek and Goldberg's virtualisation theorem.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">processes, kernel mode and traps</Ref>, <Ref to="computing/os/virtual-memory">page tables and TLBs</Ref></span><span><b>Used in:</b> <a href="/computing/distributed/cloud-and-cluster-computing/">cloud and cluster computing</a>, <a href="/computing/security/security-principles/">isolation as a security principle</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="hypervisors">
+    <h2>Hypervisors</h2>
+    <p>A <b>virtual machine monitor</b> (VMM), or <b>hypervisor</b>, is software that presents one or more <b>virtual machines</b>, each an efficient, isolated duplicate of the real machine, on which guest operating systems run. A <b>type 1</b> hypervisor runs on the bare hardware (Xen, Hyper-V, VMware ESXi); a <b>type 2</b> runs as a program on a host operating system (VirtualBox). KVM, the Linux hypervisor, turns the Linux kernel itself into a type 1 hypervisor: each VM is a Linux process and each virtual CPU is a thread.</p>
+    <p>The guest kernel was written to run in kernel mode. The hypervisor cannot let it, since a guest in kernel mode could reprogram the real page tables or interrupt controller. The classic solution is <b>trap-and-emulate</b>: run the guest kernel in user mode (<b>deprivileging</b>). Ordinary instructions run directly on the CPU at full speed. A <Ref to="computing/os/processes-and-threads#system-calls-and-the-kernel">privileged instruction</Ref>, such as disabling interrupts or loading the page-table base register, traps to the hypervisor, which keeps a software copy of the guest's privileged state (its <b>virtual CPU</b>), applies the instruction's effect there, and resumes the guest after it. A system call or page fault by a guest application traps to the hypervisor too, which reflects it to the guest kernel as if it had come from the hardware.</p>
+    <p>This works only if every instruction whose behaviour depends on or changes the privileged state traps. On x86 before 2005 that was false: <code>popf</code> in user mode silently ignores the interrupt-enable bit instead of trapping, and <code>smsw</code> or <code>sgdt</code> reveal privileged registers to user mode. A guest kernel running these would see or leave the wrong state. Three approaches got round it.</p>
+    <ul>
+      <li><b>Binary translation</b> (VMware, 1999): scan the guest kernel's code just before it runs, one basic block at a time, copy it into a translation cache, and replace each problem instruction with a call into the hypervisor. User code, which contains no sensitive instructions, still runs directly.</li>
+      <li><b>Paravirtualisation</b> (Xen, 2003): modify the guest kernel's source so that, instead of executing sensitive instructions, it calls the hypervisor through <b>hypercalls</b>. It is fast but needs a modified guest, which is easy for Linux and impossible for a closed-source kernel.</li>
+      <li><b>Hardware virtualisation</b> (Intel VT-x 2005, AMD-V 2006): add a new <b>guest mode</b> orthogonal to the old privilege rings. The guest kernel runs in ring 0 of guest mode, a control structure (Intel's VMCS) records which events, instructions and register accesses cause a <b>VM exit</b> to the hypervisor, and a <b>VM entry</b> instruction resumes the guest. Now every sensitive instruction can be made to exit.</li>
+    </ul>
+    <p>Hardware support did not make binary translation obsolete overnight: first-generation VT-x exits cost thousands of cycles, and Adams and Agesen measured VMware's translator as faster on many workloads. Exits have since become several times cheaper, and hypervisors avoid them where they can, for example by letting the guest access some devices directly (passthrough) and by using paravirtual drivers such as <code>virtio</code> for disks and networks, where the guest places requests in a shared-memory ring instead of emulating hardware registers one access at a time.</p>
+    <h3>Memory</h3>
+    <p>The guest kernel builds page tables mapping guest-virtual addresses to what it believes are physical addresses, the <b>guest-physical</b> addresses. The hypervisor must map these to real <b>host-physical</b> memory, which it does in one of two ways.</p>
+    <p><b>Shadow page tables.</b> The hypervisor write-protects the guest's page tables and builds, for each guest address space, a <i>shadow</i> table mapping guest-virtual directly to host-physical addresses, which is what the real CPU uses. Every guest write to a page table faults so the hypervisor can update the shadow. TLB misses cost the same as natively, but page-table updates, frequent in a guest that forks a lot, cost a trap each.</p>
+    <p><b>Nested paging</b> (Intel EPT, AMD NPT). The hardware knows both tables: the guest's, from guest-virtual to guest-physical, and the hypervisor's, from guest-physical to host-physical. The guest edits its own tables freely. The cost moves to the TLB miss. A native walk of an $n$-level table makes $n$ memory references. In a nested walk, each of the guest's $n$ page-table entries lives at a guest-physical address, which must itself be translated by an $m$-level host walk before it can be read, and the final guest-physical address of the data needs one more host walk. So a nested TLB miss makes</p>
+    <div class="eq">$$n(m + 1) + m = (n + 1)(m + 1) - 1$$</div>
+    <p>memory references: 24 for a 4-level guest on a 4-level host, against 4 natively. With TLB hit rate $h$ and the final data access counted, the mean cost per access is $h + (1 - h)\big((n+1)(m+1)\big)$ references, so at $h = 0.99$ it is $1.24$ against $1.04$ natively. Page-walk caches, which keep upper-level entries of both tables, and host <b>huge pages</b>, which remove a level from the host walk ($m = 3$ gives 19), close most of the gap. The playground draws the walk as a grid.</p>
+  </section>
+
+  <section id="containers">
+    <h2>Containers</h2>
+    <p>A container takes a different route to the same goals. There is no guest kernel: the processes in a container are ordinary processes of the host kernel, making ordinary system calls. What makes them a container is that the kernel shows them a restricted view of the system and enforces a resource budget. Linux provides the two mechanisms separately.</p>
+    <p><b>Namespaces</b> wrap a global resource so that processes inside see their own instance of it. Linux has eight kinds:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>namespace</th><th>isolates</th></tr></thead>
+      <tbody>
+        <tr><td>PID</td><td>process ids: the first process inside is pid 1, and processes outside are invisible</td></tr>
+        <tr><td>mount</td><td>the mounted filesystems, so the container gets its own root directory</td></tr>
+        <tr><td>network</td><td>interfaces, addresses, routing tables, ports and firewall rules</td></tr>
+        <tr><td>UTS</td><td>hostname and domain name</td></tr>
+        <tr><td>IPC</td><td>System V and POSIX message queues and shared memory</td></tr>
+        <tr><td>user</td><td>user and group ids: root inside can map to an unprivileged user outside</td></tr>
+        <tr><td>cgroup</td><td>the view of the cgroup hierarchy</td></tr>
+        <tr><td>time</td><td>the boot-time and monotonic clocks</td></tr>
+      </tbody>
+    </table></div>
+    <p>A process enters new namespaces with the <code>clone</code> or <code>unshare</code> system calls. The same process has a different id in each PID namespace it belongs to: the web server is pid 1 to its container and, say, 4321 to the host, which can see, signal and debug it like any other process.</p>
+    <p><b>Control groups</b> (cgroups) arrange processes in a hierarchy and attach resource controllers to each group. The CPU controller enforces a bandwidth limit: <code>cpu.max = Q P</code> lets the group run for $Q$ microseconds of CPU time, summed over all its threads and cores, in each period of $P$ microseconds, so it is capped at $Q/P$ cores; <code>cpu.weight</code> sets its share relative to sibling groups when the CPU is contended, which the <Ref to="computing/os/scheduling#proportional-share">fair scheduler</Ref> implements by weighting virtual runtime. The memory controller caps resident memory (a group over its limit has pages reclaimed, and if that fails a process in it is killed), and others limit block I/O and the number of processes, which stops a fork bomb at the group boundary.</p>
+    <p>A container runtime such as <code>runc</code> combines these: it creates the namespaces, places the first process in a cgroup, mounts the image as the new root with <code>pivot_root</code>, drops privileges and calls <code>exec</code> on the container's entry point. There is no emulation anywhere, so a container starts in milliseconds and runs at native speed, and a host can run thousands.</p>
+  </section>
+
+  <section id="images-and-orchestration">
+    <h2>Images and orchestration</h2>
+    <p>A container <b>image</b> is a list of filesystem <b>layers</b> plus a configuration (entry point, environment, user). Each layer is a tar archive of the files it adds or changes relative to the layers below, and is named by the SHA-256 hash of its contents, so identical layers are stored and downloaded once however many images use them. At run time a <b>union filesystem</b> (overlayfs on Linux) stacks the read-only layers with one fresh writable layer per container: reading a path returns the topmost layer's copy; writing a file copies it up into the writable layer first; deleting a file present in a lower layer writes a <b>whiteout</b> marker in the upper one. A Dockerfile builds an image one instruction, and one layer, at a time, which is why putting rarely changed steps first lets rebuilds reuse cached layers.</p>
+    <p>Content addressing also makes an image reproducible and verifiable: the image is named by the hash of its manifest, which lists the hashes of its layers, so pulling <code>image@sha256:…</code> gets exactly the bits that were tested, from any registry.</p>
+    <p>On a cluster of thousands of machines, nobody starts containers by hand. An <b>orchestrator</b> takes a declarative description of the desired state and drives the cluster towards it. In <b>Kubernetes</b>, the unit is a <b>pod</b>: one or more containers that share a network namespace and volumes and are scheduled together. A deployment says "keep 5 replicas of this pod, each requesting 2 CPUs and 4 GiB". The scheduler places each pod on a node with enough unreserved resources; an agent on each node (the kubelet) starts its containers and reports their health; and <b>controllers</b> run reconciliation loops, each repeatedly comparing observed state with desired state and acting to close the gap, restarting crashed pods and rescheduling those on failed nodes. This design came from Google's Borg, which taught that a cluster manager should be a set of loosely coupled loops over a shared, consistent store (etcd, which uses <a href="/computing/distributed/consensus/">Raft consensus</a>) rather than one monolithic program.</p>
+  </section>
+
+  <section id="isolation-and-security">
+    <h2>Isolation and security</h2>
+    <p>The two designs draw the security boundary in different places. A guest VM can reach the host only through VM exits and emulated or paravirtual devices, an interface of a few dozen exit types plus the device models, and hypervisors are small enough to be audited closely. A container's boundary is the host kernel's whole system-call interface, over 400 calls on x86-64 Linux, plus the filesystems, drivers and network stack they reach. A single bug in any of them that allows privilege escalation lets a process escape to the host and every other container on it.</p>
+    <p>Containers therefore add layers that shrink the surface:</p>
+    <ul>
+      <li><b>seccomp</b> filters restrict which system calls (and arguments) a container may make; Docker's default profile blocks around 40 to 50 rarely needed ones;</li>
+      <li><b>capabilities</b> split root's powers into about 40 separate privileges, and containers get only a small subset;</li>
+      <li><b>user namespaces</b> make root inside the container an unprivileged user outside, so an escape gains little;</li>
+      <li>mandatory access control (SELinux, AppArmor) confines what files and operations each container may touch.</li>
+    </ul>
+    <p>Even so, the default for mutually distrusting tenants is a VM boundary. Cloud providers run each customer's containers inside VMs; <b>microVMs</b> such as Firecracker (AWS Lambda) and sandboxes such as gVisor, which reimplements the Linux system-call interface in a user-space kernel, aim for VM-like isolation with container-like start-up time and density. Firecracker emulates only a handful of devices, which removes most of a classic hypervisor's device-emulation code, historically its largest source of bugs.</p>
+    <p>Both boundaries share hardware, and hardware leaks. Caches, branch predictors and memory buses are shared between VMs on the same core or socket, so timing side channels such as Spectre and cache-timing attacks can cross either boundary, which is why providers can dedicate whole cores or hosts to sensitive tenants.</p>
+  </section>
+
+  <section id="popek-goldberg">
+    <h2>Rigour: when can a machine be virtualised?</h2>
+    <p class="muted"><b>Depth D3.</b> Popek and Goldberg's 1974 model and their main theorem, with a proof in modern notation.</p>
+    <p><b>The model.</b> A machine state is $S = (E, M, P, R)$: executable storage $E$ (memory, $q$ words), a processor mode $M \in \{s, u\}$ (supervisor or user), a program counter $P$ and a relocation-bounds register $R = (l, b)$, so that in user mode address $a$ means $E[l + a]$ and is legal only if $a &lt; b$. An instruction is a function $i : C \to C$ on the set $C$ of states. A <b>trap</b> saves $(M, P, R)$ in $E[0]$ and loads new values from $E[1]$, leaving the rest of storage alone.</p>
+    <ul>
+      <li>$i$ is <b>privileged</b> if it traps whenever executed in user mode and never traps in supervisor mode (for states where it doesn't cause a memory trap).</li>
+      <li>$i$ is <b>control sensitive</b> if, for some state, it changes $M$ or $R$ without trapping, i.e. it changes the machine's resource configuration.</li>
+      <li>$i$ is <b>behaviour sensitive</b> if its effect depends on $M$ or on the actual value of $l$: there are two states differing only in mode, or only in where they are relocated to, on which $i$ produces different results (after accounting for the relocation).</li>
+      <li>$i$ is <b>sensitive</b> if it is control or behaviour sensitive, and <b>innocuous</b> otherwise.</li>
+    </ul>
+    <p>A <b>virtual machine monitor</b> is a control program $V$ that the hardware's trap vector enters, and it must satisfy three properties:</p>
+    <ol>
+      <li><b>Equivalence.</b> Any program run under $V$ behaves as it would on the real machine, apart from timing and the amount of available storage.</li>
+      <li><b>Resource control.</b> The guest cannot change the resources (here, $R$ and the storage outside its region) allocated to it, except through $V$.</li>
+      <li><b>Efficiency.</b> All innocuous instructions are executed directly by the hardware, without $V$ intervening.</li>
+    </ol>
+    <div class="result">
+      <div class="label">Theorem (Popek and Goldberg, 1974)</div>
+      <p>For a conventional third-generation computer, a VMM may be constructed if the set of sensitive instructions is a subset of the set of privileged instructions.</p>
+    </div>
+    <p><i>Proof (construction).</i> Let the guest be given a region of $k$ words of real storage starting at $l_0$. $V$ keeps the <b>virtual state</b> $\hat S = (\hat E, \hat M, \hat P, \hat R)$ of the guest, where $\hat E$ is the guest's region and $\hat M$, $\hat R = (\hat l, \hat b)$ are kept in $V$'s own storage. The real machine always runs the guest in <b>user mode</b>, with real relocation register $R = (l_0 + \hat l, \min(\hat b, k - \hat l))$, so the guest's addresses are relocated twice in one step. $V$ consists of a dispatcher, entered by every trap, an allocator that decides real resources, and one interpreter routine $v_i$ for each privileged instruction $i$, which computes on $\hat S$ the effect $i$ would have on the real machine in mode $\hat M$ and then resumes the guest.</p>
+    <p>Define the map $f$ from virtual states to real states that places $\hat E$ at $l_0$, sets $M = u$ and sets $R$ as above. Equivalence means: for every instruction sequence, running it from $f(\hat S)$ under $V$ and then reading off the virtual state gives the same result as running it on a real machine from $\hat S$. Proceed by induction on the number of instructions executed; it suffices to show one instruction $i$ preserves the correspondence.</p>
+    <ul>
+      <li><i>$i$ innocuous.</i> It runs directly on the real machine in state $f(\hat S)$. It is not control sensitive, so it doesn't change $M$ or $R$; it is not behaviour sensitive, so its effect doesn't depend on the mode being $u$ rather than $\hat M$, nor on the relocation being $l_0 + \hat l$ rather than $\hat l$. So its result on the real machine is $f$ of its result on $\hat S$. (If it addresses outside $\hat b$, it memory-traps; $V$ reflects the trap to the guest's trap vector, as the real machine would.)</li>
+      <li><i>$i$ sensitive.</i> By hypothesis it is privileged, and the real mode is $u$, so it traps to $V$, which runs $v_i$ on $\hat S$, producing exactly $i(\hat S)$ by construction, and resumes in $f(i(\hat S))$. If $\hat M = u$, the real machine would also have trapped, into the guest's own trap handler, and $v_i$ does that instead.</li>
+    </ul>
+    <p>So equivalence holds. Resource control holds because the guest always runs in user mode, where any instruction that could change $M$ or $R$ is control sensitive, hence privileged, hence trapped, and $V$'s allocator decides what to grant. Efficiency holds because innocuous instructions are never trapped. $\blacksquare$</p>
+    <p>The condition is sufficient, not necessary: binary translation and paravirtualisation build monitors for machines that fail it, at the cost of the efficiency property. Popek and Goldberg also proved two refinements. A machine is <b>recursively virtualisable</b> (a VMM can run a copy of itself) if it is virtualisable and a VMM without timing dependencies can be built for it. A <b>hybrid VMM</b>, which interprets every instruction while the guest is in virtual supervisor mode and runs only guest user mode directly, exists if the <i>user-sensitive</i> instructions, those sensitive when executed in user mode, are privileged.</p>
+    <p>Apply this to x86. <code>popf</code> loads the flags register, including the interrupt-enable bit IF, but in user mode it leaves IF unchanged rather than trapping. Take two states differing only in mode: <code>popf</code> of a value with IF set changes IF in one and not the other, so it is behaviour sensitive and not privileged. <code>smsw</code> stores the machine status word, which reveals the mode-related state the guest is supposed not to see. Robin and Irvine found 18 such instructions on the Pentium, which is why VT-x was needed for pure trap-and-emulate. RISC-V, designed after the theorem was well known, satisfies it: every instruction that reads or writes supervisor state traps in user mode, and its hypervisor extension adds hardware support for the two-level address translation.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Popek and Goldberg's test on two instruction tables; a toy trap-and-emulate monitor; the nested-walk count; a PID namespace as a map of ids; the cgroup CPU quota; and a union filesystem lookup over content-addressed layers with a whiteout.</p>
+<pre><code>import hashlib
+
+# 1. Popek and Goldberg: trap-and-emulate works iff every sensitive instruction is privileged.
+#    (name, sensitive?, privileged?) -- privileged means it traps when run in user mode.
+classic_x86 = [("add", False, False), ("mov cr3", True, True), ("hlt", True, True),
+               ("popf", True, False),       # silently ignores the interrupt flag in user mode
+               ("smsw", True, False),       # reveals machine state without trapping
+               ("sgdt", True, False)]
+riscv = [("add", False, False), ("csrw satp", True, True), ("wfi", True, True), ("sret", True, True)]
+def virtualisable(isa):
+    bad = [n for n, sens, priv in isa if sens and not priv]
+    return not bad, bad
+print("x86 (pre-VT-x) virtualisable:", virtualisable(classic_x86))
+print("RISC-V virtualisable:        ", virtualisable(riscv))
+
+# 2. Trap-and-emulate: the guest kernel runs deprivileged; privileged instructions trap to the VMM,
+#    which applies them to the guest's *virtual* CPU state.
+class VMM:
+    def __init__(self): self.vcpu = {"interrupts": True, "page_table": 0}; self.traps = 0
+    def run(self, program):
+        for ins, arg in program:
+            if ins in ("cli", "sti", "set_pt"):               # privileged: traps to the VMM
+                self.traps += 1
+                if ins == "cli": self.vcpu["interrupts"] = False
+                elif ins == "sti": self.vcpu["interrupts"] = True
+                else: self.vcpu["page_table"] = arg          # the VMM would build a shadow / nested table here
+        return self.vcpu
+vmm = VMM(); state = vmm.run([("add", 1), ("cli", None), ("set_pt", 0x5000), ("add", 2), ("sti", None)])
+print(f"guest ran 5 instructions, {vmm.traps} trapped; virtual CPU state {state}")
+
+# 3. Nested paging: each of the guest's n page-table reads is itself a guest-physical address
+#    that the host must translate with its own m-level walk.
+def two_d_walk(n, m): return (n + 1) * (m + 1) - 1
+print("memory references for a TLB miss, native 4-level:", 4, "| nested 4-on-4:", two_d_walk(4, 4))
+
+# 4. Containers: a PID namespace maps the same process to different ids inside and outside.
+host_pids = {"init": 1, "sshd": 812, "nginx (container)": 4321, "worker (container)": 4322}
+ns = {"nginx (container)": 1, "worker (container)": 2}           # pids seen inside the container
+print("inside the container:", {k: v for k, v in ns.items()}, "| on the host:", {k: host_pids[k] for k in ns})
+
+# 5. cgroups CPU quota: quota/period caps a group's CPU use, in cores.
+for quota, period in [(50_000, 100_000), (200_000, 100_000)]:
+    print(f"cpu.max = {quota} {period} -&gt; at most {quota / period:g} cores")
+
+# 6. Image layers: content-addressed, stacked; a lookup takes the topmost layer that has the path.
+def digest(files): return "sha256:" + hashlib.sha256(repr(sorted(files.items())).encode()).hexdigest()[:12]
+base = {"/bin/sh": "busybox", "/etc/os-release": "alpine 3.20"}
+app = {"/app/server.py": "print('hi')", "/etc/os-release": None}   # None = whiteout (deleted in this layer)
+layers = [base, app]
+def lookup(path):
+    for layer in reversed(layers):
+        if path in layer: return layer[path]
+    return None
+print("layers:", [digest(l) for l in layers])
+print("/bin/sh -&gt;", lookup("/bin/sh"), "| /app/server.py -&gt;", lookup("/app/server.py"), "| /etc/os-release -&gt;", lookup("/etc/os-release"))
+
+# x86 (pre-VT-x) virtualisable: (False, ['popf', 'smsw', 'sgdt'])
+# RISC-V virtualisable:         (True, [])
+# guest ran 5 instructions, 3 trapped; virtual CPU state {'interrupts': True, 'page_table': 20480}
+# memory references for a TLB miss, native 4-level: 4 | nested 4-on-4: 24
+# inside the container: {'nginx (container)': 1, 'worker (container)': 2} | on the host: {'nginx (container)': 4321, 'worker (container)': 4322}
+# cpu.max = 50000 100000 -&gt; at most 0.5 cores
+# cpu.max = 200000 100000 -&gt; at most 2 cores
+# layers: ['sha256:4f50c27db8e0', 'sha256:4c94ad0b5bd4']
+# /bin/sh -&gt; busybox | /app/server.py -&gt; print('hi') | /etc/os-release -&gt; None</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Classify each as sensitive or innocuous, and privileged or not, on a machine satisfying Popek and Goldberg: an integer add; a load from memory; loading the page-table base register; reading the current privilege level; halting until the next interrupt.</li>
+      <li><span class="tag warm-up">warm-up</span> A container's cgroup has <code>cpu.max = 150000 100000</code>, and it runs 4 threads that never block. On an idle 8-core host, how much CPU does the container get, and how much does each thread get on average?</li>
+      <li><span class="tag core">core</span> Compute the number of memory references for a nested TLB miss for: a 4-level guest on a 4-level host; the same with 2 MiB host pages ($m = 3$); a 5-level guest on a 5-level host. Then derive $(n + 1)(m + 1) - 1$ by counting the grid in the playground.</li>
+      <li><span class="tag core">core</span> With a 99% TLB hit rate and 100 ns per memory reference, what is the mean memory access time natively (4 levels) and under 4-on-4 nested paging? What hit rate would the nested system need to match the native time?</li>
+      <li><span class="tag core">core</span> A guest kernel forks a process with 1,000 page-table entries that must be written. Under shadow paging each write traps, costing 2 µs; under nested paging the writes are free but each TLB miss costs 20 extra memory references of 100 ns. Afterwards the child takes 50,000 TLB misses. Which scheme is faster for this workload, and by how much?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Write a three-instruction guest kernel fragment using <code>cli</code>, <code>popf</code> and a test of the interrupt flag that behaves differently under pure trap-and-emulate on classic x86 than on real hardware. Say exactly which of Popek and Goldberg's properties fails.</li>
+      <li><span class="tag core">core</span> An image has a 70 MB base layer, a 25 MB runtime layer and a 5 MB application layer. A second image shares the base and runtime layers and has its own 8 MB application layer. 30 containers run from the first image and 20 from the second, each writing 2 MB. How much disk do images and containers take, compared with giving each container a full copy?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove the hybrid VMM theorem: if every user-sensitive instruction is privileged, a monitor exists that satisfies equivalence and resource control, interpreting all instructions in virtual supervisor mode and running virtual user mode directly.</li>
+      <li><span class="tag hard">hard</span> A Kubernetes controller sees the desired replica count $d$ and the observed count $o$, and each loop iteration starts or stops $|d - o|$ pods. Pod starts take a random time, and observations may be stale. Explain how a naive controller can oscillate, and why controllers instead act only on changes they haven't already requested (using the "expectations" of pods they created but haven't yet seen).</li>
+      <li><span class="tag code">code</span> Extend the toy monitor with a shadow page table: the guest's table is a dictionary from virtual page to guest-physical frame, the host's from guest-physical to host-physical; trap on every guest table write and keep a shadow dictionary from virtual page to host frame up to date. Check that every guest translation agrees with the composition of the two maps.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Add and load: innocuous, not privileged (a load is relocated, which is fine since its effect doesn't depend on the real location). Loading the page-table base: control sensitive, privileged. Reading the privilege level: behaviour sensitive, so it must be privileged (on classic x86 it isn't: the low bits of <code>cs</code> show it). Halt: control sensitive (it changes the machine's state of execution), privileged.</p>
+        <p><b>2.</b> $150000/100000 = 1.5$ cores in total, so each thread averages $1.5/4 = 37.5\%$ of a core. The idle cores don't help: the group is throttled for the rest of each 100 ms period once it has used 150 ms of CPU time.</p>
+        <p><b>3.</b> $5 \times 5 - 1 = 24$; $5 \times 4 - 1 = 19$; $6 \times 6 - 1 = 35$. In the grid, each of the $n + 1$ rows (one per guest entry, then the data) holds $m$ host references and the guest reference itself, $(n + 1)(m + 1)$ cells, minus the final data access, which isn't part of the translation.</p>
+        <p><b>4.</b> Native: $0.99 \times 100 + 0.01 \times 500 = 104$ ns. Nested: $0.99 \times 100 + 0.01 \times 2500 = 124$ ns. To match, $100 + (1 - h) \times 2400 = 104$ gives $1 - h = 1/600$, so $h \approx 99.83\%$.</p>
+        <p><b>5.</b> Shadow: $1000 \times 2$ µs $= 2$ ms of traps, and TLB misses cost the native 4 references. Nested: $50000 \times 20 \times 100$ ns $= 100$ ms extra. Shadow is faster here by about 98 ms; a workload with many page-table writes and few misses would reverse it.</p>
+        <p><b>6.</b> <code>cli</code> (traps; the virtual IF becomes 0), then <code>popf</code> of a saved flags word with IF = 1 (in user mode it doesn't trap and the real IF is left alone; the virtual IF stays 0), then <code>pushf</code> and test IF. On real hardware the test sees IF = 1; under the monitor, the guest's interrupts remain virtually disabled, and pending virtual interrupts are never delivered. Equivalence fails. (The <code>pushf</code> itself is a second problem: it reveals the real flags rather than the virtual ones.)</p>
+        <p><b>7.</b> Images: $70 + 25 + 5 + 8 = 108$ MB. Container layers: $50 \times 2 = 100$ MB. Total 208 MB. Full copies: $30 \times 102 + 20 \times 105 = 3060 + 2100 = 5160$ MB, about 25 times more.</p>
+        <p><b>8.</b> Use the construction from the main proof, with one change: while $\hat M = s$, $V$ interprets every instruction on $\hat S$ in software (so equivalence in virtual supervisor mode is immediate, being a faithful simulation, and resource control holds because the guest never executes anything directly). While $\hat M = u$, run the guest directly in real user mode. An instruction executed in that state is either innocuous, in which case the inductive step of the main proof applies, or user-sensitive, in which case it is privileged by hypothesis and traps, so $V$ emulates it. Instructions that are sensitive only in supervisor mode never run directly, which is exactly why the weaker hypothesis suffices. The cost is that guest kernel code is interpreted, so efficiency holds only for user mode.</p>
+        <p><b>9.</b> If the controller sees $o = 3$, $d = 5$ and starts 2 pods, and its next observation is taken before those pods appear, it sees $o = 3$ again and starts 2 more, overshooting to 7; then it deletes 2, possibly again twice. The fix is to count pods it has requested but not yet observed as present, acting on $d - o - \text{pending}$, and to clear the expectations as the watch stream reports the pods (or after a timeout). This makes each loop idempotent: running it twice on stale data doesn't double the action.</p>
+        <p><b>10.</b> Open-ended. The invariant to check after every trapped write is $\text{shadow}[v] = \text{host}[\text{guest}[v]]$ for every mapped $v$; remember that a write to the host map must invalidate every shadow entry that uses that guest-physical frame.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, appendix B. Virtual machine monitors, in a dozen pages.</li>
+      <li><b>Popek and Goldberg, "Formal requirements for virtualizable third generation architectures"</b> (1974). The theorem and its two refinements.</li>
+      <li><b>Adams and Agesen, "A comparison of software and hardware techniques for x86 virtualization"</b> (2006). Binary translation against first-generation VT-x, measured.</li>
+      <li><b>Barham et al., "Xen and the art of virtualization"</b> (2003). Paravirtualisation.</li>
+      <li><b>Bhargava et al., "Accelerating two-dimensional page walks for virtualized systems"</b> (2008). The nested walk and page-walk caches.</li>
+      <li><b>Linux manual pages <code>namespaces(7)</code> and <code>cgroups(7)</code></b>. What each namespace and controller does.</li>
+      <li><b>Burns et al., "Borg, Omega, and Kubernetes"</b> (2016) and <b>Verma et al., "Large-scale cluster management at Google with Borg"</b> (2015).</li>
+      <li><b>Agache et al., "Firecracker: lightweight virtualization for serverless applications"</b> (2020).</li>
+    </ul>
+  </section>
+</article>

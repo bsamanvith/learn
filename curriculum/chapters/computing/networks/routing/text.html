@@ -1,0 +1,216 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Networks</div>
+  <h1>Routing</h1>
+  <p class="lede">Every router holds a table saying, for each block of destination addresses, which neighbour to send a packet to next. Routing protocols fill these tables so that the hops, chosen independently at each router, add up to good paths. This chapter covers the two families used inside a network, link state (Dijkstra) and distance vector (Bellman–Ford), BGP's policy-based path vectors between networks, and the per-packet forwarding step with longest-prefix matching. The rigour section proves when distance vectors converge, how slowly they recover from failures, and that BGP policies need not converge at all.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/algorithms/graph-search">shortest paths</Ref>, <Ref to="computing/networks/internet-architecture">IP addresses and prefixes</Ref></span><span><b>Used in:</b> <a href="/computing/networks/tcp-and-congestion-control/">TCP</a>, <a href="/computing/distributed/distributed-systems-basics/">distributed systems</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="link-state-routing">
+    <h2>Link-state routing</h2>
+    <p>Model a network as a graph $G = (V, E)$ with a positive cost $c(u, v)$ on each link, set by the operator (often inversely proportional to its bandwidth). Routing means computing, at each router $s$ and for each destination $t$, the <b>next hop</b>: the first router after $s$ on a least-cost path from $s$ to $t$.</p>
+    <p>In <b>link-state</b> routing (OSPF, IS-IS), each router does three things.</p>
+    <ol>
+      <li>It discovers its neighbours by exchanging hello messages, and measures or is told each link's cost.</li>
+      <li>It <b>floods</b> a link-state advertisement (LSA) listing its links and their costs: it sends the LSA to every neighbour, and every router that receives an LSA newer than the copy it holds (by sequence number) stores it and forwards it to all its other neighbours. Within a few hops' latency every router has every LSA, and so the whole graph.</li>
+      <li>It runs <Ref to="computing/algorithms/graph-search#dijkstra">Dijkstra's algorithm</Ref> from itself, giving a shortest-path tree, and writes the first hop of each tree path into its forwarding table.</li>
+    </ol>
+    <p>On the six-router network of the tour, Dijkstra from A settles A (0), B (2), C (3, via B), D (4), E (6) and F (7), and every first hop is B, so A's whole table is "send everything to B". With a binary heap the computation takes $O((|V| + |E|)\log |V|)$, milliseconds for a network of thousands of routers. When a link changes, its endpoints flood new LSAs and every router recomputes.</p>
+    <p>Hop-by-hop forwarding along independently computed trees is consistent because subpaths of shortest paths are shortest paths. If $s$ forwards to $n$ because $n$ is the second node of a shortest $s \to t$ path, then $d(n, t) = d(s, t) - c(s, n) &lt; d(s, t)$, so each hop strictly decreases the remaining distance, and the packet cannot loop as long as all routers hold the same graph. During flooding, routers briefly hold different graphs and transient loops are possible, which the TTL field cleans up. Large networks are divided into <b>areas</b>, each flooding its own LSAs, with summaries between areas, so no router stores every link.</p>
+  </section>
+
+  <section id="distance-vector-routing">
+    <h2>Distance-vector routing</h2>
+    <p>In <b>distance-vector</b> routing, each router $u$ keeps only a vector of estimates $D_u(t)$ of its distance to every destination, with the neighbour through which it achieves it. Periodically, and whenever its vector changes, it sends the vector to its neighbours, and on receiving theirs it updates</p>
+    <div class="eq">$$D_u(t) \leftarrow \min_{n \in N(u)} \big(c(u, n) + D_n(t)\big), \qquad D_u(u) = 0.$$</div>
+    <p>This is the Bellman–Ford relaxation, distributed over the routers. Each router does work proportional to its degree times the number of destinations, and needs no global view, which made distance vector the first internet routing protocol (RIP, from the ARPANET's original algorithm). On the example network, starting from infinite estimates, the vectors stop changing after 5 rounds, the number of hops on the longest shortest path (A–B–C–D–E–F), at exactly Dijkstra's distances.</p>
+    <p>Good news travels fast; bad news travels slowly. On a chain X – Y – Z, if the Y–Z link fails, Y loses its route and adopts the best neighbour's advertisement: X's, of 2. But X's route to Z goes through Y. Y now claims 3, X raises its estimate to 4, Y to 5, and so on: the two routers <b>count to infinity</b>. RIP sets infinity to 16, which takes 15 rounds here and limits RIP to networks of diameter 15. <b>Split horizon</b> (don't advertise a route back to the neighbour you learned it from) and <b>poisoned reverse</b> (advertise it to that neighbour as infinity) fix two-router loops; on this chain, poisoned reverse reaches 16 in 3 rounds. They do not fix loops of three or more routers (exercise 8). Modern distance-vector protocols avoid the problem with extra state: EIGRP's diffusing computations, or BGP's full paths.</p>
+  </section>
+
+  <section id="bgp">
+    <h2>BGP</h2>
+    <p>The internet consists of tens of thousands of <b>autonomous systems</b> (ASes): networks under one administration, each identified by an AS number. Inside an AS, an interior protocol such as OSPF computes routes. Between ASes, the protocol is the <b>Border Gateway Protocol</b> (BGP-4). It cannot be link state, because ASes will not reveal their internal topologies, and it cannot minimise a common cost, because there is no common cost: each AS wants routes that suit its business.</p>
+    <p>BGP is a <b>path-vector</b> protocol. Neighbouring ASes keep a TCP session between their border routers and exchange <b>announcements</b> ("prefix 203.0.113.0/24 is reachable via AS path 64500 64510 64520") and <b>withdrawals</b>. An AS receiving an announcement rejects it if its own number is already in the path (loop prevention), applies an import policy, and chooses among the remaining routes for each prefix by a decision process: highest local preference (set by policy), then shortest AS path, then a series of tie-breakers. It re-announces its chosen route, with its own number prepended, to neighbours allowed by its export policy.</p>
+    <p>The policies follow money. A <b>customer</b> pays a <b>provider</b> for transit; two <b>peers</b> exchange their customers' traffic for free. So an AS prefers routes learned from customers (revenue) over peers (free) over providers (cost), and exports routes learned from peers or providers only to its customers, never to other peers or providers, since carrying traffic between two parties that don't pay it is a loss. These <b>Gao–Rexford</b> conditions produce "valley-free" paths: up through providers, across at most one peer link, down through customers.</p>
+    <p>BGP has no authentication of what an AS announces. A <b>hijack</b> or <b>leak</b> occurs when an AS announces prefixes it doesn't own, or re-exports routes against policy, and other ASes believe it. Because forwarding uses the <a href="#forwarding-and-switching">longest matching prefix</a>, announcing a more specific prefix than the owner's attracts the traffic everywhere the announcement spreads. RPKI, which lets prefix owners sign which AS may originate their prefixes, now filters many such errors.</p>
+  </section>
+
+  <section id="forwarding-and-switching">
+    <h2>Forwarding and switching</h2>
+    <p>The routing protocol produces a <b>routing table</b> of prefixes; the router compiles it into a <b>forwarding table</b> (FIB) used for each packet. Several prefixes can contain a given destination, and the rule is <b>longest-prefix match</b>: use the most specific. With entries <code>0.0.0.0/0 → upstream</code>, <code>10.0.0.0/8 → core</code>, <code>10.1.0.0/16 → campus</code> and <code>10.1.2.0/24 → lab</code>, the address <code>10.1.2.7</code> goes to the lab, <code>10.1.9.9</code> to the campus, <code>10.200.0.1</code> to the core and <code>8.8.8.8</code> upstream. This lets a provider announce one aggregate prefix for all its customers while routing specific exceptions.</p>
+    <p>A backbone router with a million prefixes must do this lookup for hundreds of millions of packets per second. Software routers use compressed binary <b>tries</b>: walk the destination's bits from the top, remembering the last node that held a prefix, in at most 32 steps for IPv4 (fewer with multibit strides). Hardware routers use <b>TCAM</b>, memory that compares a key against every stored pattern-with-wildcards in parallel in one cycle and returns the first match, with prefixes stored longest first.</p>
+    <p>Inside a local network, <b>switches</b> forward link-layer frames by hardware address instead. A switch <b>learns</b>: when a frame arrives on port $p$ from address $a$, it records "$a$ is on $p$"; a frame for a known address goes out of that port only, and one for an unknown address is flooded to all ports. Since flooding around a loop of switches would circulate forever, switches run the <b>spanning tree protocol</b>, which disables links until the active ones form a tree. Large data-centre networks instead route IP all the way to the top-of-rack switch, and use <b>equal-cost multipath</b> (ECMP) to spread flows over the many equal shortest paths of a Clos topology, choosing by a hash of each flow's addresses and ports so a flow's packets stay in order.</p>
+  </section>
+
+  <section id="bellman-ford-convergence">
+    <h2>Rigour: convergence of distance vectors</h2>
+    <p class="muted"><b>Depth D3.</b> Convergence time from scratch, the speed of counting to infinity, and why BGP need not converge.</p>
+    <p>Let costs be positive, $n = |V|$, and write $d^{(k)}(u, t)$ for the least cost of a path from $u$ to $t$ with at most $k$ links ($\infty$ if none). Consider <b>synchronous</b> rounds: in round $k + 1$ every router computes its new vector from its neighbours' vectors of round $k$, starting from $D^0_u(t) = 0$ if $u = t$ and $\infty$ otherwise.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>$D^k_u(t) = d^{(k)}(u, t)$ for all $u$, $t$ and $k \ge 0$. Hence the vectors equal the true distances after $h$ rounds, where $h \le n - 1$ is the largest number of links on a shortest path, and never change afterwards.</p>
+    </div>
+    <p><i>Proof.</i> Induction on $k$. For $k = 0$ both sides are $0$ for $u = t$ and $\infty$ otherwise. For $u \ne t$, any path from $u$ to $t$ with at most $k + 1$ links consists of a first link $(u, n)$ and a path from $n$ with at most $k$ links, and conversely any such pair is such a path, so</p>
+    <div class="eq">$$d^{(k+1)}(u, t) = \min_{n \in N(u)} \big(c(u, n) + d^{(k)}(n, t)\big) = \min_{n \in N(u)} \big(c(u, n) + D^k_n(t)\big) = D^{k+1}_u(t),$$</div>
+    <p>using the induction hypothesis in the middle. With positive costs, every shortest path is simple, so has at most $n - 1$ links, and $d^{(k)} = d$ for $k \ge h$; the vectors are then a fixed point of the update. $\blacksquare$</p>
+    <p>(Bertsekas and Gallager show more: with positive costs, the <i>asynchronous</i> version, with arbitrary delays and message orders, converges from any non-negative initial estimates, provided the topology stops changing.)</p>
+    <p>Now suppose the topology changes so that destination $z$ becomes unreachable from a set $U$ of routers, while their estimates are stale and finite. Let $c_{\min}$ be the least link cost, and $m_k = \min_{u \in U} D^k_u(z)$.</p>
+    <div class="result">
+      <div class="label">Proposition (counting to infinity)</div>
+      <p>$m_{k+1} \ge m_k + c_{\min}$ for as long as $m_k$ is finite and below infinity's representation. So the routers in $U$ reach "unreachable" (a cap $I$) within $\lceil (I - m_0)/c_{\min} \rceil$ rounds, and in the worst case take that long.</p>
+    </div>
+    <p><i>Proof.</i> A router $u \in U$ has only neighbours from which $z$ is unreachable, so all its neighbours are in $U$ (a neighbour outside $U$ could reach $z$, and then so could $u$). Its new estimate is $c(u, n) + D^k_n(z) \ge c_{\min} + m_k$ for some $n \in U$. On the chain with unit costs, X and Y alternate, each one more than the other's last value, so the minimum grows by exactly 1 per round: the bound is tight. $\blacksquare$</p>
+    <p>So without a cap the routers would count forever, and with one, the time is proportional to the cap divided by the smallest cost. The same argument shows that when the destination remains reachable only by a much longer path, of cost $L$, convergence to it takes about $L/c_{\min}$ rounds. Poisoned reverse prevents a router from using a route that points back through itself, but not a route that passes through it two hops later, which is why loops of three routers still count up.</p>
+    <p><b>BGP and stable paths.</b> Abstract BGP as the <b>stable paths problem</b> (Griffin, Shepherd and Wilfong): each AS $i$ has a ranked list of permitted paths to the destination $0$, and a <b>stable</b> assignment gives each AS a path such that each AS's path is its most preferred among those consistent with its neighbours' choices (its path is $(i, j)$ followed by $j$'s chosen path). BGP converges exactly when it reaches a stable assignment, and there need not be one.</p>
+    <div class="result">
+      <div class="label">Proposition (BAD GADGET)</div>
+      <p>Let ASes $1, 2, 3$ each be linked to $0$ and to each other, with AS $i$ preferring $(i, i+1, 0)$ to $(i, 0)$ (indices mod 3) and permitting nothing else. Then no stable assignment exists, and BGP oscillates forever.</p>
+    </div>
+    <p><i>Proof.</i> If some AS $i$ uses $(i, 0)$, then AS $i - 1$'s favourite $(i - 1, i, 0)$ is available, so it uses that. Then AS $i + 1$'s favourite, $(i + 1, i - 1, 0)$ (note $i + 2 \equiv i - 1$), is unavailable, since $i - 1$ isn't going direct, so $i + 1$ uses $(i + 1, 0)$. But then AS $i$'s favourite $(i, i + 1, 0)$ is available, and $i$ is not stable. If no AS goes direct, no AS's via-path is available, a contradiction. $\blacksquare$</p>
+    <p>Griffin and co-authors proved that deciding whether a stable assignment exists is NP-complete in general. Gao and Rexford's result explains why the real internet converges: if the customer-provider graph has no cycles (no AS is indirectly its own provider), every AS prefers customer routes over peer and provider routes, and exports follow the valley-free rule, then BGP converges to a unique stable assignment. BAD GADGET's preferences violate the rule, since a cycle of ASes each preferring a route through the next cannot be ranked by any consistent customer-provider order.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Dijkstra with a heap and the forwarding table it implies; synchronous distance vector, converging in 5 rounds; counting to infinity on a chain, with and without poisoned reverse; longest-prefix match; and BAD GADGET oscillating, repeating its first state after four rounds.</p>
+<pre><code>import heapq
+
+# A small network: link costs between routers.
+links = {("A", "B"): 2, ("A", "C"): 5, ("B", "C"): 1, ("B", "D"): 4, ("C", "D"): 1, ("C", "E"): 6, ("D", "E"): 2, ("D", "F"): 7, ("E", "F"): 1}
+G = {}
+for (u, v), w in links.items(): G.setdefault(u, {})[v] = w; G.setdefault(v, {})[u] = w
+
+# 1. Link state: every router knows the whole graph and runs Dijkstra.
+def dijkstra(G, s):
+    dist, prev, pq, done = {s: 0}, {}, [(0, s)], set()
+    while pq:
+        d, u = heapq.heappop(pq)
+        if u in done: continue
+        done.add(u)
+        for v, w in G[u].items():
+            if d + w &lt; dist.get(v, float("inf")): dist[v] = d + w; prev[v] = u; heapq.heappush(pq, (d + w, v))
+    def first_hop(t):
+        while prev.get(t) != s: t = prev[t]
+        return t
+    return dist, {t: first_hop(t) for t in dist if t != s}
+dist, table = dijkstra(G, "A")
+print("A's distances:", dist)
+print("A's forwarding table (destination -&gt; next hop):", table)
+
+# 2. Distance vector: routers only exchange distance estimates with neighbours (Bellman-Ford).
+def distance_vector(G, rounds=50, poison=False, start=None):
+    INF = 16                                                    # RIP's "infinity"
+    D = start or {u: {v: (0 if u == v else INF) for v in G} for u in G}
+    via = {u: {v: None for v in G} for u in G}
+    for r in range(1, rounds + 1):
+        new = {u: dict(D[u]) for u in G}
+        for u in G:
+            for v in G:
+                if u == v: continue
+                best, hop = INF, None
+                for n, w in G[u].items():
+                    adv = D[n][v]
+                    if poison and via[n][v] == u: adv = INF         # poisoned reverse: don't route back through me
+                    if w + adv &lt; best: best, hop = w + adv, n
+                new[u][v] = min(best, INF); via[u][v] = hop
+        if new == D: return D, r - 1
+        D = new
+    return D, rounds
+D, r = distance_vector(G)
+print(f"distance vector converged after {r} rounds; A's distances {D['A']}")
+
+# 3. Count to infinity: on the chain X - Y - Z, the link Y - Z fails.
+chain = {"X": {"Y": 1}, "Y": {"X": 1, "Z": 1}, "Z": {"Y": 1}}
+before, _ = distance_vector(chain)
+broken = {"X": {"Y": 1}, "Y": {"X": 1}, "Z": {}}
+for poison in (False, True):
+    after, r = distance_vector(broken, poison=poison, start={u: dict(before[u]) for u in before})
+    print(f"link Y-Z fails, poisoned reverse {poison}: X's distance to Z settles at {after['X']['Z']} (16 = unreachable) after {r} rounds")
+
+# 4. Forwarding: longest-prefix match.
+import ipaddress
+fib = {"0.0.0.0/0": "upstream", "10.0.0.0/8": "core", "10.1.0.0/16": "campus", "10.1.2.0/24": "lab"}
+def lookup(addr):
+    a = ipaddress.ip_address(addr)
+    best = max((ipaddress.ip_network(p) for p in fib if a in ipaddress.ip_network(p)), key=lambda n: n.prefixlen)
+    return fib[str(best)], best
+for addr in ["10.1.2.7", "10.1.9.9", "10.200.0.1", "8.8.8.8"]:
+    hop, p = lookup(addr); print(f"{addr:&gt;11} -&gt; {hop:8} (matched {p})")
+
+# 5. BGP picks paths by policy, not distance, and policies can conflict. BAD GADGET (Griffin et al.):
+#    ASes 1, 2, 3 around destination 0; each prefers going through its clockwise neighbour to going direct.
+prefs = {1: [(1, 2, 0), (1, 0)], 2: [(2, 3, 0), (2, 0)], 3: [(3, 1, 0), (3, 0)]}
+def best(i, chosen):
+    for p in prefs[i]:                                        # most preferred path that is still available
+        if len(p) == 2 or chosen[p[1]] == p[1:]: return p
+chosen, seen, trace = {i: (i, 0) for i in prefs}, [], []
+for rnd in range(1, 10):
+    for i in (1, 2, 3):                                       # each AS in turn picks its best available path
+        chosen[i] = best(i, chosen)
+    state = tuple(chosen[i] for i in (1, 2, 3)); trace.append(state)
+    stable = all(best(i, chosen) == chosen[i] for i in prefs)
+    if stable: print("stable after round", rnd); break
+    if state in seen: print(f"BAD GADGET never settles: round {rnd} repeats round {seen.index(state) + 1}"); break
+    seen.append(state)
+for s in trace: print("  ", "  ".join("".join(map(str, p)) for p in s))
+
+# A's distances: {'A': 0, 'B': 2, 'C': 3, 'D': 4, 'E': 6, 'F': 7}
+# A's forwarding table (destination -&gt; next hop): {'B': 'B', 'C': 'B', 'D': 'B', 'E': 'B', 'F': 'B'}
+# distance vector converged after 5 rounds; A's distances {'A': 0, 'B': 2, 'C': 3, 'D': 4, 'E': 6, 'F': 7}
+# link Y-Z fails, poisoned reverse False: X's distance to Z settles at 16 (16 = unreachable) after 15 rounds
+# link Y-Z fails, poisoned reverse True: X's distance to Z settles at 16 (16 = unreachable) after 3 rounds
+#    10.1.2.7 -&gt; lab      (matched 10.1.2.0/24)
+#    10.1.9.9 -&gt; campus   (matched 10.1.0.0/16)
+#  10.200.0.1 -&gt; core     (matched 10.0.0.0/8)
+#     8.8.8.8 -&gt; upstream (matched 0.0.0.0/0)
+# BAD GADGET never settles: round 5 repeats round 1
+#    120  230  30
+#    10  230  310
+#    10  20  310
+#    120  20  30
+#    120  230  30</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Run Dijkstra by hand from router D on the tour's network (A–B 2, A–C 5, B–C 1, B–D 4, C–D 1, C–E 6, D–E 2, D–F 7, E–F 1), and write D's forwarding table.</li>
+      <li><span class="tag warm-up">warm-up</span> Using the forwarding table of the forwarding section, where do <code>10.1.3.1</code>, <code>10.1.2.255</code> and <code>11.0.0.1</code> go? Which entry would you add to send <code>10.1.2.128/25</code> to a second lab?</li>
+      <li><span class="tag core">core</span> Explain from the convergence theorem why distance vector on the tour's network, started from infinite estimates, takes exactly 5 rounds. What is the largest number of rounds for any network of $n$ routers, and which network achieves it?</li>
+      <li><span class="tag core">core</span> On the chain X – Y – Z with unit costs, list X's and Y's distances to Z for the first six rounds after the Y–Z link fails, without poisoned reverse. How many rounds until both reach 16?</li>
+      <li><span class="tag core">core</span> Suppose that in the chain the failed Y–Z link is backed up by a direct X–Z link of cost 20. Without poisoned reverse, how many rounds after the failure until X and Y settle on the right routes? Compare with the proposition's estimate.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> AS A is a customer of two providers, P1 and P2. Explain why A should not announce routes it learns from P1 to P2, and what would happen to A's bill and to traffic if it did. Which of the Gao–Rexford rules forbids this?</li>
+      <li><span class="tag core">core</span> Prove that if all routers compute shortest paths on the same graph with positive costs, hop-by-hop forwarding delivers every packet along a shortest path, even if routers break ties between equal-cost paths differently.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Construct a network of four routers in which poisoned reverse does not prevent counting to infinity after a single link failure, and trace the first few rounds.</li>
+      <li><span class="tag hard">hard</span> In the stable paths formulation, replace AS 3's preferences in BAD GADGET by $(3, 0)$ first, then $(3, 1, 0)$. Find all stable assignments. Does BGP always reach one, whatever order the ASes update in?</li>
+      <li><span class="tag code">code</span> Implement longest-prefix match with a binary trie, insert 100,000 random prefixes of lengths 8 to 24, and compare its lookup time and answers with a linear scan over the prefixes.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Settled in order D 0, C 1, B 2 (via C), E 2, F 3 (via E), A 4 (via C, B). Table: B → C, C → C, A → C, E → E, F → E.</p>
+        <p><b>2.</b> <code>10.1.3.1</code> → campus (/16); <code>10.1.2.255</code> → lab (/24); <code>11.0.0.1</code> → upstream. Add <code>10.1.2.128/25 → lab2</code>: being longer, it wins for the upper half of the /24.</p>
+        <p><b>3.</b> After $k$ rounds each estimate is the best path with at most $k$ links. The shortest A–F path, A–B–C–D–E–F, has 5 links, and no shortest path has more, so estimates are exact after round 5 and the next round changes nothing. The maximum is $n - 1$ rounds, for example on a path graph (or any graph where some shortest path visits all $n$ routers).</p>
+        <p><b>4.</b> (X, Y) after each round: (2, 3), (4, 3), (4, 5), (6, 5), (6, 7), (8, 7). Both reach 16 after 15 rounds.</p>
+        <p><b>5.</b> X's estimate via Y keeps rising until it exceeds 20, at which point X switches to the direct link and Y to 21 via X. X's values via Y are 2, 4, 6, …, so X needs $1 + D_Y \ge 20$; it takes about 19 to 20 rounds, matching $L/c_{\min} = 20$. During all that time packets for Z loop between X and Y until their TTL expires.</p>
+        <p><b>6.</b> Announcing P1's routes to P2 invites P2 to send traffic for P1's customers through A. A pays both providers for that traffic, earns nothing, and its access links may congest. The export rule (routes from providers and peers are exported only to customers) forbids it; such mistakes are the classic route leak.</p>
+        <p><b>7.</b> Let $d(\cdot) = d(\cdot, t)$. A router $s \ne t$ forwards to a neighbour $n$ on some shortest path, so $d(s) = c(s, n) + d(n)$, whatever tie it chose. Then $d(n) &lt; d(s)$ since costs are positive, so the distance strictly decreases at every hop and the packet reaches $t$ in finitely many hops; summing $c(s, n) = d(s) - d(n)$ along the path telescopes to $d(s_0)$, so the path taken is a shortest path.</p>
+        <p><b>8.</b> Routers A, B and C form a triangle with unit costs, and C is also linked to D, the destination; before the failure A and B route to D via C at distance 2. Cut C–D. In round 1, C hears only poisoned (infinite) routes from A and B, so C marks D unreachable, while A and B still hold their stale 2. In round 2 each of A and B hears the other's 2, unpoisoned (B's route goes via C, not via A), and takes 3 via the other. In round 3 both poison each other, but C hears A's 3, whose route goes via B rather than C, and takes 4 via A. Then B takes 5 via C, A 6 via B, C 7 via A, and so on: one stale distance travels round the triangle, growing by 1 at each hop, and reaches 16 after 15 rounds, exactly as without poisoning. Poisoned reverse stops a router from believing a route through itself one hop away, not two.</p>
+        <p><b>9.</b> With AS 3 preferring direct, AS 3 always uses $(3, 0)$. Then AS 2's favourite $(2, 3, 0)$ is available: AS 2 uses it. AS 1's favourite $(1, 2, 0)$ is unavailable (2 is not direct), so AS 1 uses $(1, 0)$. Check AS 3: it already has its favourite. This is the unique stable assignment, and since AS 3 settles first in any order, then AS 2, then AS 1, BGP reaches it from any start and any update order (a "dispute wheel" no longer exists).</p>
+        <p><b>10.</b> Open-ended. The trie answers in at most 24 steps per lookup, independent of the table size; the linear scan grows with it, and both must agree on every address.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kurose and Ross, <i>Computer Networking</i></b>, ch. 4–5. The network layer, routing algorithms, OSPF and BGP.</li>
+      <li><b>Peterson and Davie, <i>Computer Networks: A Systems Approach</i></b>, ch. 3–4. Switching, routing and interdomain routing.</li>
+      <li><b>Cormen, Leiserson, Rivest and Stein, <i>Introduction to Algorithms</i></b>, the chapter on single-source shortest paths. Proofs for Dijkstra and Bellman–Ford.</li>
+      <li><b>Gao and Rexford, "Stable internet routing without global coordination"</b> (2001).</li>
+      <li><b>Griffin, Shepherd and Wilfong, "The stable paths problem and interdomain routing"</b> (2002).</li>
+      <li><b>RFC 4271</b>. BGP-4, including the full decision process.</li>
+    </ul>
+  </section>
+</article>

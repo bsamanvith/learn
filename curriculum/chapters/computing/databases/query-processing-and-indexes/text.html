@@ -1,0 +1,220 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Databases</div>
+  <h1>Indexes and query processing</h1>
+  <p class="lede">A declarative query leaves the database to decide how to compute it. That decision is worth orders of magnitude, because data lives in pages on disk or SSD, and reading a page costs far more than any computation on it. This chapter covers the structures that make lookups cheap (B+-tree and hash indexes), the algorithms that make joins cheap (nested loops, sorting and hashing), the optimiser that chooses among them from estimates, and the column layout that analytical databases use. The rigour section derives the page-I/O costs of these structures and algorithms.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/databases/relational-model-and-sql">the relational model and SQL</Ref>, <Ref to="computing/data-structures/trees-and-search-trees#b-trees">B-trees</Ref></span><span><b>Used in:</b> <a href="/computing/databases/transactions/">transactions</a>, <a href="/computing/databases/vector-databases/">vector databases</a>, <a href="/computing/distributed/cloud-and-cluster-computing/">data processing at scale</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="indexes">
+    <h2>Indexes</h2>
+    <p>A table is stored as a <b>heap file</b>: a sequence of fixed-size pages (4 to 16 KiB), each holding some rows, in no particular order. Without anything else, every query reads every page, a <b>full scan</b>. Disks and SSDs transfer data in pages, and a random page read costs about 10 ms on a spinning disk and 0.1 ms on an SSD, against nanoseconds for comparing keys in memory (see <Ref to="computing/os/file-systems-and-storage#disk-and-ssd-performance">storage performance</Ref>). So the cost of a query is measured in <b>page I/Os</b>, and an index is a structure that reduces them.</p>
+    <p>The standard index is the <b>B+-tree</b>, a balanced search tree whose nodes are pages (the disk-oriented form of the <Ref to="computing/data-structures/trees-and-search-trees#b-trees">B-tree</Ref>).</p>
+    <ul>
+      <li>Internal nodes hold up to $m - 1$ sorted <b>separator keys</b> and $m$ child pointers; the subtree between separators $k_i$ and $k_{i+1}$ holds keys in $[k_i, k_{i+1})$.</li>
+      <li>Leaves hold the keys with either the rows themselves or <b>row identifiers</b> (page and slot) pointing into the heap file, and each leaf links to the next.</li>
+      <li>Every node except the root is at least half full, and all leaves are at the same depth.</li>
+    </ul>
+    <p>The <b>fanout</b> $m$ is large: an 8 KiB page with 8-byte keys and 8-byte pointers holds 512 entries, so three levels index $512^3 \approx 1.3 \times 10^8$ keys and four levels $6.9 \times 10^{10}$. The root and second level, a few megabytes, stay cached in memory, so a lookup costs one or two page reads. Insertion adds a key to its leaf; a full leaf <b>splits</b> into two half-full leaves and pushes a separator up to its parent, which may split in turn. The tree grows only at the root, which keeps it balanced. Deletion merges or rebalances underfull nodes, though many systems simply let nodes underfill.</p>
+    <p>A B+-tree answers <b>equality</b> lookups and <b>range</b> queries (descend to the first key, then follow leaf links), and returns rows in key order, which can save a sort later. A <b>hash index</b> maps each key through a hash function to a bucket page and answers equality lookups in about one read, but no ranges. A <b>composite index</b> on $(a, b)$ is sorted by $a$ then $b$, so it serves conditions on $a$, or on $a$ and $b$, but not on $b$ alone. An index that contains every column a query needs is <b>covering</b>: the query never touches the table.</p>
+    <p>Whether an index helps depends on <b>selectivity</b>, the fraction of rows that match, and on <b>clustering</b>. In a <b>clustered</b> index, the table is stored in index order, so matching rows are contiguous and reading $k$ of them costs about $k$ divided by rows per page. In an unclustered (secondary) index, each matching row may sit on a different page, costing a random read each. A query that matches 5% of a table with 100 rows per page then reads five times as many pages through the index as a sequential scan of the whole table, so the optimiser scans. Indexes also cost: every insert, update and delete must maintain each index, so write-heavy tables carry few.</p>
+  </section>
+
+  <section id="join-algorithms">
+    <h2>Join algorithms</h2>
+    <p>Joins are the expensive operator. Write $M$ and $N$ for the numbers of pages of the inputs $R$ and $S$, $p_R$ for tuples per page of $R$, and $B$ for the number of buffer pages in memory. Cost is page I/Os, ignoring writing the output (the same for every algorithm). Take an equijoin $R \bowtie_{R.a = S.b} S$.</p>
+    <ul>
+      <li><b>Simple nested loop.</b> For each tuple of $R$, scan $S$: $M + p_R M N$. With $M = 1{,}000$, $N = 500$ and $p_R = 100$, that is $50{,}001{,}000$ I/Os.</li>
+      <li><b>Block nested loop.</b> Load $B - 2$ pages of $R$ at a time (one buffer for reading $S$, one for output), and scan $S$ once per block: $M + \lceil M / (B - 2) \rceil N$. With $B = 102$: $1{,}000 + 10 \times 500 = 6{,}000$. If the smaller input fits in memory, both are read once.</li>
+      <li><b>Index nested loop.</b> For each tuple of $R$, look up matches in an index on $S.b$: $M + p_R M \cdot c$, where $c$ is the cost of one probe. Excellent when $R$ is small after filtering, as in most transactional queries.</li>
+      <li><b>Sort–merge join.</b> Sort both inputs on the join key, then merge them like the merge step of <Ref to="computing/algorithms/sorting-and-search#merge-sort">merge sort</Ref>, outputting all pairs within each group of equal keys. Sorting a file larger than memory uses <b>external merge sort</b>; with two passes each, the cost is $4(M + N)$ to sort plus $M + N$ to merge, $7{,}500$ in the example. Sorted output is a bonus if the query wants it.</li>
+      <li><b>Hash join.</b> If the smaller input $S$ fits in memory, build a <Ref to="computing/data-structures/hash-tables#collision-resolution">hash table</Ref> on $S.b$, then scan $R$ and probe it: $M + N$. Otherwise, the <b>Grace hash join</b> first partitions both inputs with the same hash function into $B - 1$ partitions written to disk, so matching tuples land in partitions with the same number, then joins each pair of partitions in memory: $3(M + N) = 4{,}500$ here.</li>
+    </ul>
+    <p>Hash join is usually the best choice for large unsorted equijoins, sort–merge wins when inputs are already sorted or the output must be, and index nested loop wins when one side is small. Non-equality conditions (<code>R.t &lt; S.t</code>) rule out hashing. The code below runs a hash join and a sort–merge join on the same 2,000 and 300 rows and checks that they produce the same 12,124 result rows.</p>
+    <p>Executors connect operators in a pipeline. In the classic <b>iterator</b> (Volcano) model, every operator has <code>open</code>, <code>next</code> and <code>close</code>, and each <code>next</code> call pulls one tuple from its children, so a selection over a scan feeding a hash-join probe never materialises intermediate tables. Some operators, such as sorting and a hash join's build phase, are <b>blocking</b>: they must consume all their input before producing anything. Modern engines pull batches of a thousand tuples per call (<b>vectorised</b> execution) or compile the plan to machine code, to cut the per-tuple overhead of function calls.</p>
+  </section>
+
+  <section id="query-optimisation">
+    <h2>Query optimisation</h2>
+    <p>The optimiser turns a parsed query into the cheapest plan it can find. It works in three parts.</p>
+    <p><b>Rewriting.</b> The query is translated into relational algebra and rewritten with identities that are almost always beneficial: push selections and projections down, turn a product with a selection into a join, merge nested subqueries into joins (<b>unnesting</b>), and simplify predicates using constraints.</p>
+    <p><b>Plan search.</b> The optimiser enumerates physical plans: an <b>access path</b> for each table (scan or one of its indexes), an <b>order</b> in which to join the tables, and an algorithm for each join. The space is large. With $n$ tables there are $n!$ left-deep orders (each join adds one table), and $n! \cdot C_{n-1}$ bushy trees, where $C_k$ is the Catalan number; for $n = 10$ these are 3,628,800 and about $1.8 \times 10^{10}$. The System R optimiser (Selinger et al., 1979) made this tractable with <Ref to="computing/algorithms/dynamic-programming#principle">dynamic programming</Ref>: the best plan for joining a set $T$ of tables is the best, over $j \in T$, of joining the best plan for $T - \{j\}$ with table $j$. That needs one entry per subset, $2^n$ of them, instead of $n!$ orders. It also keeps, for each subset, the best plan for each <b>interesting order</b> (a sort order useful later, for a merge join or an <code>ORDER BY</code>), since a plan that is more expensive now may save a sort later. Beyond 10 to 20 tables, optimisers switch to greedy or randomised search.</p>
+    <p><b>Cost estimation.</b> Each candidate plan's cost is estimated from the sizes of its intermediate results, its <b>cardinalities</b>, which come from statistics gathered by <code>ANALYZE</code>: row and page counts per table, the number of distinct values $V(R, a)$ of each column, its minimum and maximum, histograms of its distribution, and its most common values. Standard estimates are</p>
+    <div class="eq">$$|\sigma_{a = c}(R)| \approx \frac{|R|}{V(R, a)}, \qquad |R \bowtie_{a = b} S| \approx \frac{|R|\,|S|}{\max(V(R, a), V(S, b))},$$</div>
+    <p>the second assuming each value of the column with fewer distinct values appears in the other (containment). For a conjunction, selectivities are multiplied, which assumes the columns are <b>independent</b>. That assumption fails often: in the code, 10% of 100,000 rows have city 3 and 10% have zone 3, but zones lie mostly inside one city, so the true count of rows with both is 9,064, not the estimated 999. Estimation errors compound through joins, growing roughly exponentially with the number of joins, and are the main source of bad plans. Systems fight back with multi-column statistics, sampling, and <b>adaptive</b> execution that re-plans when actual counts diverge from estimates.</p>
+    <p>You can see the optimiser's choice with <code>EXPLAIN</code>. In the code, SQLite plans <code>SELECT total FROM orders WHERE customer = 42</code> as <code>SCAN orders</code>, and after an index on <code>customer</code> is created, as <code>SEARCH orders USING INDEX by_customer (customer=?)</code>.</p>
+  </section>
+
+  <section id="column-stores">
+    <h2>Column stores</h2>
+    <p>Transactional workloads (OLTP) read and write a few whole rows at a time, by key: show order 42, add a line to it. Analytical workloads (OLAP) scan millions of rows but touch a few columns: total sales per region per month. A <b>row store</b> keeps each row's fields together in a page, ideal for the first. A <b>column store</b> keeps each column contiguously, so a query reads only the columns it uses. Summing one column of 100 million rows with ten 8-byte columns reads 8 GB in a row store and 0.8 GB in a column store, before compression.</p>
+    <p>Columns also <b>compress</b> well, because their values are similar:</p>
+    <ul>
+      <li><b>dictionary encoding</b> replaces each string by a small integer code;</li>
+      <li><b>run-length encoding</b> stores a sorted column as (value, count) pairs;</li>
+      <li><b>bit-packing</b> stores small integers in as few bits as they need;</li>
+      <li><b>delta encoding</b> stores the differences between successive values, such as timestamps.</li>
+    </ul>
+    <p>Compression ratios of 5 to 10 are common, and many operators run directly on compressed data. Execution is <b>vectorised</b>: operators process arrays of a column's values in tight loops that use SIMD instructions and stay in cache (see <a href="/computing/architecture/caches-and-memory-hierarchy/">the memory hierarchy</a>). Rows are reassembled as late as possible (<b>late materialisation</b>), often only for the final result.</p>
+    <p>The price is writes: inserting one row touches every column file, so column stores buffer new rows in a row-oriented area and merge them in batches. Warehouses such as Vertica, Snowflake, BigQuery and ClickHouse, the embedded engine DuckDB, and file formats such as Parquet and ORC are columnar. Some systems keep both layouts, a row store for transactions and a columnar copy for analytics.</p>
+  </section>
+
+  <section id="io-cost-analysis">
+    <h2>Rigour: the I/O cost of indexes, sorting and joins</h2>
+    <p class="muted"><b>Depth D3.</b> The external-memory cost model, the height of a B+-tree, the cost of external merge sort, and when a hash join needs only one partitioning pass.</p>
+    <p><b>The model.</b> Data lives on disk in pages. Memory holds $B$ pages. An algorithm's cost is the number of pages transferred between disk and memory; computation in memory is free. This <b>external-memory</b> (or I/O) model, formalised by Aggarwal and Vitter, predicts the behaviour of disk-based algorithms far better than counting operations, because a page transfer costs as much as millions of comparisons.</p>
+    <div class="result">
+      <div class="label">Proposition 1 (height)</div>
+      <p>Let a B+-tree have $h$ levels and $n$ keys, internal nodes with at most $m$ children and, except the root, at least $d = \lceil m/2 \rceil$; leaves with at most $\ell$ keys and, unless the leaf is the root, at least $\lceil \ell/2 \rceil$. Then for $h \ge 2$,</p>
+      <div class="eq">$$1 + \log_m \frac{n}{\ell} \;\le\; h \;\le\; 2 + \log_d \frac{n}{2 \lceil \ell / 2 \rceil}.$$</div>
+    </div>
+    <p><i>Proof.</i> Level 1 is the root. A level has at most $m$ times as many nodes as the one above, so there are at most $m^{h-1}$ leaves holding at most $m^{h-1} \ell$ keys; hence $n \le m^{h-1}\ell$, the lower bound. The root has at least 2 children, and every other internal node at least $d$, so level $i \ge 2$ has at least $2 d^{\,i-2}$ nodes. The leaves, at level $h$, number at least $2 d^{\,h-2}$, each with at least $\lceil \ell/2 \rceil$ keys, so $n \ge 2 d^{\,h-2} \lceil \ell / 2 \rceil$; taking logarithms gives the upper bound. $\blacksquare$</p>
+    <p>A search reads one node per level, so it costs $h = \Theta(\log_m n)$ reads; an insertion reads the same path and splits at most one node per level. With $m = 512$ the logarithm is base 512, which is why $h \le 4$ in practice, against $\log_2 n \approx 30$ for a binary tree.</p>
+    <div class="result">
+      <div class="label">Proposition 2 (external merge sort)</div>
+      <p>Sorting a file of $N$ pages with $B \ge 3$ buffer pages by external merge sort costs</p>
+      <div class="eq">$$2N\left(1 + \left\lceil \log_{B-1} \lceil N / B \rceil \right\rceil\right)$$</div>
+      <p>page I/Os. In particular two passes suffice when $N \le B(B - 1)$.</p>
+    </div>
+    <p><i>Proof.</i> Pass 0 reads $B$ pages at a time, sorts them in memory and writes them out as a sorted <b>run</b>, producing $r_0 = \lceil N/B \rceil$ runs. Each later pass reads $B - 1$ runs through one input buffer each, repeatedly moves the smallest head tuple to the single output buffer, and writes one merged run; so $r_{k+1} = \lceil r_k / (B - 1) \rceil$. By induction $r_k \le \lceil r_0 / (B-1)^k \rceil$, since $\lceil \lceil x \rceil / y \rceil = \lceil x / y \rceil$ for positive integer $y$. The sort is done when one run remains, after $\lceil \log_{B-1} r_0 \rceil$ merge passes. Each pass reads and writes every page once, $2N$ I/Os. If $N \le B(B-1)$ then $r_0 \le B - 1$ and one merge pass suffices. $\blacksquare$</p>
+    <p>The square-root condition is generous: with 8 KiB pages and 1 GB of buffer ($B = 131{,}072$), two passes sort files of up to $B(B-1)$ pages, about 140 TB. Aggarwal and Vitter proved that any comparison-based sort of $N$ pages with $B$ pages of memory needs $\Omega(N \log_B N)$ page transfers, so external merge sort is optimal in this model up to a constant factor.</p>
+    <div class="result">
+      <div class="label">Proposition 3 (Grace hash join)</div>
+      <p>Let $h$ be a hash function on join keys. Partitioning $R$ and $S$ with $h$ into $k$ parts and joining corresponding parts gives exactly $R \bowtie S$. If $k = B - 1$ and every partition of $S$ fits in $B - 2$ pages, the join costs $3(M + N)$ page I/Os. Under uniform hashing, this needs $N \lesssim (B-1)(B-2) \approx B^2$.</p>
+    </div>
+    <p><i>Proof.</i> Write $R_i = \{r \in R : h(r.a) = i\}$, and $S_i$ similarly. If $r.a = s.b$ then $h(r.a) = h(s.b)$, so every result pair lies in some $R_i \times S_i$; and each pair of the union of the $R_i \bowtie S_i$ satisfies the join condition. Hence $R \bowtie S = \bigcup_i R_i \bowtie S_i$, a disjoint union. Partitioning reads each input once and writes each tuple to one of $B - 1$ output buffers, flushed as they fill: $2(M + N)$ I/Os. For each $i$, read $S_i$ into an in-memory hash table using $B - 2$ pages, then stream $R_i$ through one input buffer, probing (the last buffer holds output): $M + N$ more. If $h$ spreads $S$ evenly, $|S_i| \approx N/(B-1)$, which is at most $B - 2$ when $N \le (B-1)(B-2)$. $\blacksquare$</p>
+    <p>When a partition is too big, because the input is too large or because a popular key makes the hash skewed, it is partitioned again with a different hash function, costing another $2|S_i| + 2|R_i|$. A key that appears in more than $B$ pages' worth of tuples can't be split by any hash function, and the system falls back to a nested loop for it. In the I/O model, both hash join and sort–merge join cost $O(M + N)$ for the inputs that matter in practice, against $\Theta(MN/B)$ for block nested loops, which is why the latter is used only when one input is small.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>B+-tree heights from page size, a tiny B+-tree built and searched with page reads counted, the textbook join costs, a hash join and a sort–merge join checked against each other, a cardinality estimate under independence against the truth, SQLite's optimiser choosing an index, and the bytes a row store and a column store read.</p>
+<pre><code>import math, random, sqlite3, bisect
+
+# 1. Why B+-trees are shallow: fanout from page size, height from table size.
+page, key, ptr = 8192, 8, 8
+fanout = page // (key + ptr)
+for n in [10**6, 10**9, 10**12]:
+    print(f"{n:&gt;17,} keys, fanout {fanout}: height {math.ceil(math.log(n, fanout))}")
+
+# 2. A tiny B+-tree built bottom-up from sorted keys, searched level by level, counting page reads.
+def build(keys, fan=4):
+    level = [keys[i:i + fan] for i in range(0, len(keys), fan)]          # leaves
+    tree = [level]
+    while len(level) &gt; 1:
+        level = [[node[0] for node in level[i:i + fan]] for i in range(0, len(level), fan)]
+        tree.append(level)
+    return tree[::-1]                                                   # root first
+def search(tree, k, fan=4):
+    idx, reads = 0, 0
+    for depth, level in enumerate(tree):
+        node = level[idx]; reads += 1
+        pos = max(0, bisect.bisect_right(node, k) - 1)
+        if depth == len(tree) - 1: return k in node, reads
+        idx = idx * fan + pos
+keys = list(range(0, 200, 3))
+tree = build(keys)
+print("B+-tree levels:", [len(l) for l in tree], "| find 99:", search(tree, 99), "| find 100:", search(tree, 100))
+
+# 3. Join algorithms counted in page I/Os (textbook cost model): R has M pages, S has N, buffer B pages.
+M, N, B = 1000, 500, 102
+costs = {"simple nested loop (per tuple, 100 tuples/page)": M + 100 * M * N,
+         "block nested loop": M + math.ceil(M / (B - 2)) * N,
+         "sort-merge (2 passes each)": 2 * 2 * (M + N) + (M + N),
+         "grace hash join": 3 * (M + N)}
+for name, c in costs.items(): print(f"{name:48}: {c:&gt;12,} I/Os")
+
+# 4. Hash join and sort-merge join on real rows agree.
+rng = random.Random(1)
+R = [(i, rng.randrange(50)) for i in range(2000)]               # (id, key)
+S = [(rng.randrange(50), j) for j in range(300)]                # (key, payload)
+table = {}
+for k, j in S: table.setdefault(k, []).append(j)                # build on the smaller input
+hj = sorted((i, j) for i, k in R for j in table.get(k, []))
+Rs, Ss, out, a, b = sorted(R, key=lambda t: t[1]), sorted(S), [], 0, 0
+while a &lt; len(Rs) and b &lt; len(Ss):
+    if Rs[a][1] &lt; Ss[b][0]: a += 1
+    elif Rs[a][1] &gt; Ss[b][0]: b += 1
+    else:
+        k = Ss[b][0]; b2 = b
+        while b2 &lt; len(Ss) and Ss[b2][0] == k: b2 += 1
+        while a &lt; len(Rs) and Rs[a][1] == k: out += [(Rs[a][0], Ss[x][1]) for x in range(b, b2)]; a += 1
+        b = b2
+print(f"hash join {len(hj):,} rows, sort-merge {len(out):,} rows, identical: {hj == sorted(out)}")
+
+# 5. Cardinality estimation: independence assumption versus correlated columns.
+rows = [(c, c if rng.random() &lt; 0.9 else rng.randrange(10)) for c in (rng.randrange(10) for _ in range(100_000))]
+est = len(rows) * (sum(r[0] == 3 for r in rows) / len(rows)) * (sum(r[1] == 3 for r in rows) / len(rows))
+true = sum(r[0] == 3 and r[1] == 3 for r in rows)
+print(f"rows with city=3 and zone=3: estimated {est:,.0f} assuming independence, actually {true:,}")
+
+# 6. The optimiser at work: SQLite switches from a scan to an index search once the index exists.
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer INTEGER, total REAL)")
+db.executemany("INSERT INTO orders VALUES (?, ?, ?)", ((i, rng.randrange(10_000), rng.random()) for i in range(100_000)))
+plan = lambda: db.execute("EXPLAIN QUERY PLAN SELECT total FROM orders WHERE customer = 42").fetchall()[0][-1]
+print("before index:", plan())
+db.execute("CREATE INDEX by_customer ON orders(customer)")
+print("after index: ", plan())
+
+# 7. Row store versus column store: bytes read to sum one column of a 10-column table.
+rows_n, cols, width = 10**8, 10, 8
+print(f"sum one column of {rows_n:,} rows: row store reads {rows_n * cols * width / 1e9:.0f} GB, column store {rows_n * width / 1e9:.1f} GB before compression")
+
+#         1,000,000 keys, fanout 512: height 3
+#     1,000,000,000 keys, fanout 512: height 4
+# 1,000,000,000,000 keys, fanout 512: height 5
+# B+-tree levels: [1, 2, 5, 17] | find 99: (True, 4) | find 100: (False, 4)
+# simple nested loop (per tuple, 100 tuples/page) :   50,001,000 I/Os
+# block nested loop                               :        6,000 I/Os
+# sort-merge (2 passes each)                      :        7,500 I/Os
+# grace hash join                                 :        4,500 I/Os
+# hash join 12,124 rows, sort-merge 12,124 rows, identical: True
+# rows with city=3 and zone=3: estimated 999 assuming independence, actually 9,064
+# before index: SCAN orders
+# after index:  SEARCH orders USING INDEX by_customer (customer=?)
+# sum one column of 100,000,000 rows: row store reads 8 GB, column store 0.8 GB before compression</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A B+-tree uses 16 KiB pages and 16-byte entries. What is its fanout, and how many levels does it need for $10^9$ keys? If the top two levels are cached, how many disk reads does a lookup cost?</li>
+      <li><span class="tag warm-up">warm-up</span> A table <code>orders(id, customer, total, placed)</code> has an index on <code>(customer, placed)</code>. Which of these can use it: <code>WHERE customer = 7</code>; <code>WHERE placed &gt; '2026-01-01'</code>; <code>WHERE customer = 7 AND placed &gt; '2026-01-01'</code>; <code>SELECT placed FROM orders WHERE customer = 7</code> (and can that last one avoid the table entirely)?</li>
+      <li><span class="tag core">core</span> $R$ has $M = 10{,}000$ pages, $S$ has $N = 2{,}000$ pages, and $B = 52$. Compute the cost of block nested loop join with each input as the outer, of sort–merge join (using Proposition 2 for each sort), and of Grace hash join. Does the hash join need more than one partitioning pass?</li>
+      <li><span class="tag core">core</span> A table $R$ has $10^6$ rows, with 100 distinct cities and 50 distinct age values. Estimate $|\sigma_{\text{city} = c \,\wedge\, \text{age} = a}(R)|$. Then estimate $|R \bowtie_{a = b} S|$ for $|R| = 10^5$, $|S| = 10^4$, $V(R, a) = 1{,}000$ and $V(S, b) = 500$. State the assumptions each estimate makes.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> How many left-deep join orders and how many bushy join trees are there for 10 tables? How many subsets does the dynamic-programming optimiser tabulate, and why does it also keep plans that aren't the cheapest for their subset?</li>
+      <li><span class="tag core">core</span> A column of $10^8$ country codes takes 200 distinct values. How many bytes does it take as 8-byte strings, with dictionary encoding at one byte per code, and with run-length encoding after sorting by country (assume 12 bytes per run)?</li>
+      <li><span class="tag core">core</span> An unclustered index on $R$ (100 rows per page, $10^4$ pages) finds matching rows at one random page read each, after 3 reads to descend the tree. Above what selectivity is a full scan cheaper? If sequential reads cost a tenth as much as random reads, what is the threshold then?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Sorting $N = 10^6$ pages: how many passes does external merge sort need with $B = 1{,}000$, and with $B = 1{,}001$? Explain the jump, then show that if pass 0 instead produces runs of average length $2B$ (as with replacement selection), the two-pass condition becomes roughly $N \le 2B^2$.</li>
+      <li><span class="tag hard">hard</span> In the cardinality example, a row's city is uniform over 10 values, and its zone equals its city with probability 0.9 and is otherwise uniform over 10 values. Compute the exact probability that a row has city 3 and zone 3, and compare it with the independence estimate. For a chain of $k$ such conjunctions, each underestimated by the same factor, how does the error grow?</li>
+      <li><span class="tag code">code</span> Implement a Selinger-style optimiser for left-deep plans over 4 to 8 relations with given sizes and join selectivities, using the cost model $\text{cost}(T \bowtie j) = \text{cost}(T) + |T| + |j|$ (hash join, in tuples). Compare its plan with the cheapest plan found by trying every permutation, and with a greedy plan that always joins the pair with the smallest result first.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $16{,}384 / 16 = 1{,}024$ entries per node. $\log_{1024} 10^9 \approx 2.99$, so 3 levels. With the top two cached, a lookup costs one read for the leaf (plus one for the row if the leaf holds only row identifiers).</p>
+        <p><b>2.</b> The first and third use it: the index is sorted by customer, then by date within a customer, so both a customer and a customer-and-date range are contiguous. The second can't use it efficiently, since dates are scattered across customers (some systems do a "skip scan" across customers). The last can use it as a <b>covering</b> index: <code>placed</code> is in the index, so the table is never read.</p>
+        <p><b>3.</b> Block nested loop: $10{,}000 + \lceil 10{,}000/50 \rceil \times 2{,}000 = 410{,}000$ with $R$ outer, $2{,}000 + 40 \times 10{,}000 = 402{,}000$ with $S$ outer. Sort–merge: $R$ makes 193 runs, which need 2 merge passes with 51-way merging, so 3 passes and $60{,}000$ I/Os; $S$ makes 39 runs, 2 passes, $8{,}000$; merging reads $12{,}000$: total $80{,}000$. Grace hash: $\sqrt{N} \approx 44.7 &lt; 52$, and $2{,}000/51 \approx 39 \le 50$ pages per partition, so one pass: $3 \times 12{,}000 = 36{,}000$.</p>
+        <p><b>4.</b> $10^6 / (100 \times 50) = 200$, assuming each column's values are uniform and the columns independent. Join: $10^5 \times 10^4 / \max(1{,}000, 500) = 10^6$, assuming uniformity and containment (every one of $S$'s 500 values appears among $R$'s 1,000, each matching $10^5/1{,}000 = 100$ rows of $R$).</p>
+        <p><b>5.</b> $10! = 3{,}628{,}800$ left-deep orders; $10! \cdot C_9 = 3{,}628{,}800 \times 4{,}862 = 17{,}643{,}225{,}600$ bushy trees. The dynamic program has one entry per non-empty subset, $2^{10} - 1 = 1{,}023$. It keeps the best plan per interesting order as well, because a plan that produces sorted output may be dearer now but avoid a sort for a later merge join, <code>GROUP BY</code> or <code>ORDER BY</code>: optimal substructure holds only once the sort order is part of the state.</p>
+        <p><b>6.</b> Strings: $8 \times 10^8$ bytes = 800 MB. Dictionary: $10^8$ bytes = 100 MB, plus a negligible 200-entry dictionary. Sorted and run-length encoded: 200 runs × 12 bytes = 2,400 bytes.</p>
+        <p><b>7.</b> A scan costs $10^4$ reads. Through the index, $3 + s \cdot 10^6$ reads for selectivity $s$, cheaper only when $s &lt; (10^4 - 3)/10^6 \approx 1\%$, one row per page. If sequential reads cost a tenth as much, the scan costs the equivalent of $10^3$ random reads, and the threshold falls to about 0.1%.</p>
+        <p><b>8.</b> With $B = 1{,}000$: $\lceil 10^6 / 1{,}000 \rceil = 1{,}000$ runs, but a merge pass combines only 999, so two merge passes: 3 passes, $6 \times 10^6$ I/Os. With $B = 1{,}001$: 999 runs, one merge pass: 2 passes, $4 \times 10^6$. The pass count is a step function of $\log_{B-1}$, and here we sit exactly on a step. With runs of length $2B$, pass 0 makes $N/(2B)$ runs, and one merge pass suffices when $N/(2B) \le B - 1$, about $N \le 2B^2$.</p>
+        <p><b>9.</b> $P(\text{city} = 3) = 0.1$, and given that, the zone is 3 with probability $0.9 + 0.1 \times 0.1 = 0.91$, so $P = 0.091$: 9,100 rows expected among $10^5$, against $0.1 \times 0.1 \times 10^5 = 1{,}000$ under independence, an underestimate by a factor of 9.1. Each such conjunction multiplies the estimate by the same factor's reciprocal, so after $k$ of them the estimate is off by $9.1^k$: errors grow exponentially in the number of predicates or joins.</p>
+        <p><b>10.</b> Open-ended. The dynamic program should match exhaustive search on every left-deep instance; greedy is usually close but can be far off when an early cheap join produces a large intermediate result.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Ramakrishnan and Gehrke, <i>Database Management Systems</i></b>, ch. 8–15. The page-I/O cost model, indexes, sorting, joins and optimisation.</li>
+      <li><b>Hellerstein, Stonebraker and Hamilton, "Architecture of a database system"</b> (2007). How a real system is put together.</li>
+      <li><b>Selinger et al., "Access path selection in a relational database management system"</b> (1979). The original cost-based optimiser.</li>
+      <li><b>Abadi et al., "The design and implementation of modern column-oriented database systems"</b> (2013).</li>
+      <li><b>CMU 15-445/645</b>, lectures 7–16, recorded and free.</li>
+    </ul>
+  </section>
+</article>

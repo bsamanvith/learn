@@ -1,0 +1,199 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Databases</div>
+  <h1>Transactions, ACID and isolation</h1>
+  <p class="lede">A database serves many clients at once on hardware that can fail at any instant. Transactions hide both facts: a transaction's operations take effect together or not at all, and it runs as if no other transaction existed. This chapter defines the ACID guarantees, the isolation levels real systems offer and the anomalies each allows, the two families of concurrency control (locking and multiversioning), and write-ahead logging for recovery. The rigour section proves that a schedule is serialisable exactly when its precedence graph is acyclic, and that two-phase locking only produces such schedules.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/databases/relational-model-and-sql">the relational model and SQL</Ref>, <Ref to="computing/os/concurrency-and-synchronisation">concurrency and synchronisation</Ref></span><span><b>Used in:</b> <a href="/computing/distributed/replication-and-consistency/">replication and consistency</a>, <a href="/computing/distributed/consensus/">consensus</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="acid">
+    <h2>ACID</h2>
+    <p>A <b>transaction</b> is a sequence of reads and writes bracketed by <code>BEGIN</code> and either <code>COMMIT</code> or <code>ABORT</code> (rollback). The database promises four properties, abbreviated ACID.</p>
+    <ul>
+      <li><b>Atomicity.</b> Either all of a transaction's writes take effect or none do. If it aborts, because the application asked, a constraint failed, a deadlock was broken or the machine crashed, every change it made is undone.</li>
+      <li><b>Consistency.</b> A transaction that starts in a state satisfying the database's integrity constraints, and would preserve them if run alone, leaves the database in such a state. This is partly the application's job: the database checks declared constraints (keys, foreign keys, <code>CHECK</code>), but "total money is conserved" is the transfer code's responsibility.</li>
+      <li><b>Isolation.</b> Concurrent transactions don't interfere: ideally, the result is as if they had run one at a time.</li>
+      <li><b>Durability.</b> Once <code>COMMIT</code> returns, the transaction's effects survive crashes, power failures and restarts.</li>
+    </ul>
+    <p>Atomicity and durability are about <b>failures</b>, and are provided by logging. Isolation is about <b>concurrency</b>, and is provided by concurrency control. Consistency follows from the other three, given correct transactions. The payoff for programmers is enormous: code that is correct when run alone stays correct when thousands of copies run at once, and every error path ends with a simple rollback, with no half-applied changes to clean up.</p>
+    <p>Why not run transactions one at a time? Because a transaction spends most of its life waiting for disk, network or the client, and running them serially would leave the machine idle. Interleaving their operations is what makes a database fast, and controlling which interleavings are allowed is what keeps it correct.</p>
+  </section>
+
+  <section id="isolation-levels-and-anomalies">
+    <h2>Isolation levels and anomalies</h2>
+    <p>Model a transaction $T_i$ as a sequence of operations $r_i(x)$ (read item $x$) and $w_i(x)$ (write it), ending in a commit $c_i$ or abort $a_i$. A <b>schedule</b> interleaves the operations of several transactions, keeping each transaction's own order. A schedule is <b>serial</b> if it runs transactions one after another, and <b>serialisable</b> if its effect equals that of some serial schedule. Serialisability is the strongest common guarantee: whatever invariants each transaction preserves alone, every serialisable execution preserves too.</p>
+    <p>Non-serialisable schedules show up as <b>anomalies</b>.</p>
+    <ul>
+      <li><b>Dirty read:</b> $T_2$ reads a value $T_1$ wrote but hasn't committed, and $T_1$ then aborts, so $T_2$ acted on data that never existed.</li>
+      <li><b>Non-repeatable read:</b> $T_1$ reads $x$ twice and gets different values, because $T_2$ committed a change in between.</li>
+      <li><b>Phantom:</b> $T_1$ runs a query with a condition twice and gets different sets of rows, because $T_2$ inserted a matching row.</li>
+      <li><b>Lost update:</b> $r_1(x)\, r_2(x)\, w_1(x)\, w_2(x)$: both read, both write back a value computed from what they read, and $T_1$'s write is overwritten. Of the six interleavings of two read-then-write transactions, four lose an update.</li>
+      <li><b>Write skew:</b> $T_1$ and $T_2$ each read an overlapping set of items, each checks a condition on what it read, and each writes a <i>different</i> item, so that together they break the condition. Two doctors each check that the other is on call and go off call.</li>
+    </ul>
+    <p>Full serialisability costs throughput, so the SQL standard defines weaker <b>isolation levels</b>, and most databases default to one of them (PostgreSQL and Oracle to read committed, MySQL's InnoDB to repeatable read).</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Level</th><th>Dirty read</th><th>Non-repeatable read</th><th>Lost update</th><th>Phantom</th><th>Write skew</th></tr></thead>
+      <tbody>
+        <tr><td>Read uncommitted</td><td>possible</td><td>possible</td><td>possible</td><td>possible</td><td>possible</td></tr>
+        <tr><td>Read committed</td><td>prevented</td><td>possible</td><td>possible</td><td>possible</td><td>possible</td></tr>
+        <tr><td>Snapshot isolation</td><td>prevented</td><td>prevented</td><td>prevented</td><td>prevented*</td><td>possible</td></tr>
+        <tr><td>Serialisable</td><td>prevented</td><td>prevented</td><td>prevented</td><td>prevented</td><td>prevented</td></tr>
+      </tbody>
+    </table></div>
+    <p>* A snapshot never shows new rows, but a phantom can still cause write skew, for instance when two transactions each check that a meeting room is free and each book it by inserting a row.</p>
+    <p>The standard's levels were defined by which of a few anomalies they forbid, and Berenson et al. (1995) showed those definitions are ambiguous and miss anomalies. In particular <b>snapshot isolation</b>, implemented by many systems and sold under the name "repeatable read" or even "serialisable", exhibits none of the standard's listed anomalies but is not serialisable. Kleppmann's advice is to know which level your database actually provides, and to test your transactions against the anomalies it permits.</p>
+  </section>
+
+  <section id="concurrency-control">
+    <h2>Concurrency control</h2>
+    <p><b>Two-phase locking.</b> Each item has a lock that can be held in <b>shared</b> mode (S, for reading, by many transactions at once) or <b>exclusive</b> mode (X, for writing, by one). A transaction must hold the right lock before each operation, and obeys the <b>two-phase rule</b>: it acquires locks in a growing phase and releases them in a shrinking phase, and never acquires a lock after releasing one. The rigour section proves that every schedule 2PL permits is serialisable. In practice systems use <b>strict 2PL</b>, holding exclusive locks until commit, so no transaction can read uncommitted data, which rules out dirty reads and the cascading aborts they cause.</p>
+    <p>Locking has two costs. First, transactions wait: a long report holding shared locks blocks every writer of the rows it read. Second, <b>deadlock</b>: $T_1$ holds $x$ and wants $y$, $T_2$ holds $y$ and wants $x$. As in an operating system (see <Ref to="computing/os/concurrency-and-synchronisation#deadlock">deadlock</Ref>), the system either detects a cycle in the <b>waits-for graph</b> and aborts a victim, or prevents cycles with timestamps: in <b>wait–die</b>, an older transaction may wait for a younger one, but a younger one requesting a lock held by an older one aborts and restarts with its original timestamp, so it eventually becomes the oldest and succeeds. Phantoms need more than row locks, since a row that doesn't exist yet can't be locked; systems lock ranges of an index (<b>next-key locking</b>) or the predicate itself.</p>
+    <p><b>Multiversion concurrency control</b> (MVCC) keeps several versions of each row, each tagged with the transaction that wrote it. A transaction reads from a <b>snapshot</b>: for each row, the latest version written by a transaction that had committed when the snapshot was taken. Readers never block writers and writers never block readers, which is why MVCC dominates (PostgreSQL, Oracle, MySQL's InnoDB, SQL Server's snapshot modes). For writes, <b>snapshot isolation</b> adds the <b>first-committer-wins</b> rule: a transaction aborts at commit if a concurrent transaction (one that committed after its snapshot) wrote an item it also wrote. That prevents lost updates. It doesn't prevent write skew, because write skew involves no write–write conflict: in the code, both doctors commit and nobody is on call.</p>
+    <p><b>Serialisable snapshot isolation</b> (Cahill et al., 2008; PostgreSQL's <code>SERIALIZABLE</code>) closes the gap. It tracks <b>read–write antidependencies</b>, edges $T_i \to T_j$ where $T_i$ read a version that $T_j$ overwrote. Every non-serialisable execution under snapshot isolation contains a transaction with both an incoming and an outgoing such edge between concurrent transactions (a "dangerous structure"), so aborting one transaction whenever this pattern appears guarantees serialisability, at the price of some unnecessary aborts.</p>
+    <p>Other schemes exist. <b>Optimistic concurrency control</b> lets transactions run without locks on private copies and validates at commit that nothing they read has changed, good when conflicts are rare. <b>Timestamp ordering</b> assigns each transaction a timestamp and aborts any operation that arrives too late for that order. Whatever the scheme, applications must be ready to <b>retry</b> aborted transactions.</p>
+  </section>
+
+  <section id="recovery">
+    <h2>Recovery</h2>
+    <p>Pages are modified in a memory <b>buffer pool</b> and written to disk later. Two policies make this fast. <b>Steal</b>: a page with uncommitted changes may be written to disk (to free buffer space), so recovery may have to <i>undo</i>. <b>No-force</b>: a transaction's pages need not reach disk at commit, so recovery may have to <i>redo</i>. Both are made safe by <b>write-ahead logging</b> (WAL):</p>
+    <ul>
+      <li>every change appends a log record with the transaction, the item (page and offset), the old value (for undo) and the new value (for redo), and each record gets a <b>log sequence number</b> (LSN);</li>
+      <li>a changed page may be written to disk only after the log records describing its changes are on disk (each page remembers the LSN of its latest change, so this is easy to check);</li>
+      <li>a transaction commits when its commit record is on disk; only then is <code>COMMIT</code> acknowledged.</li>
+    </ul>
+    <p>The log is sequential, so forcing it is cheap, and many transactions' commit records can share one disk write (<b>group commit</b>). Recovery after a crash, in the style of ARIES (Mohan et al., 1992), has three passes: <b>analysis</b> scans the log from the last checkpoint to find which transactions were active and which pages may be stale; <b>redo</b> repeats history, reapplying every logged change not already on disk, including those of transactions that will be undone; <b>undo</b> rolls back the transactions with no commit record, newest change first, writing <b>compensation log records</b> so that a crash during recovery doesn't undo anything twice. In the code, the log records T1 setting a from 10 to 20 and committing, and T2 setting b from 5 to 7 and a from 20 to 30 without committing; the disk holds a = 30 and b = 5. Redo gives a = 30, b = 7, and undoing T2 gives a = 20, b = 5, the committed state.</p>
+    <p>Periodic <b>checkpoints</b> bound how much log recovery must read. Durability is only as good as the storage stack's honesty: <code>fsync</code> must really reach stable storage, and a disk that acknowledges writes still in a volatile cache can lose committed transactions (see <Ref to="computing/os/file-systems-and-storage#crash-consistency">crash consistency</Ref>). Replicating the log to other machines, the topic of <a href="/computing/distributed/replication-and-consistency/">replication</a>, survives the loss of a whole machine.</p>
+  </section>
+
+  <section id="serialisability-theory">
+    <h2>Rigour: conflict serialisability and two-phase locking</h2>
+    <p class="muted"><b>Depth D3.</b> A precise notion of serialisability that can be tested in polynomial time, its characterisation by the precedence graph, and the proof that two-phase locking guarantees it.</p>
+    <p>"Same effect as a serial schedule" depends on what the transactions compute, which the database doesn't know. So we use a syntactic sufficient condition. Two operations <b>conflict</b> if they belong to different transactions, access the same item, and at least one is a write. Swapping adjacent non-conflicting operations of different transactions can't change any value read or the final state. Two schedules of the same transactions are <b>conflict-equivalent</b> if every pair of conflicting operations appears in the same order in both, and a schedule is <b>conflict-serialisable</b> if it is conflict-equivalent to a serial schedule. Conflict-equivalent schedules have every read return the value written by the same write, and the same final write to each item, so they have the same effect whatever the transactions compute.</p>
+    <p>The <b>precedence graph</b> $G(S)$ of a schedule $S$ of committed transactions has a node per transaction and an edge $T_i \to T_j$ whenever an operation of $T_i$ conflicts with a later operation of $T_j$.</p>
+    <div class="result">
+      <div class="label">Theorem 1</div>
+      <p>A schedule $S$ is conflict-serialisable if and only if $G(S)$ is acyclic. The equivalent serial schedules are exactly the topological orders of $G(S)$.</p>
+    </div>
+    <p><i>Proof.</i> ($\Rightarrow$) Let $S$ be conflict-equivalent to a serial schedule $S'$. An edge $T_i \to T_j$ comes from conflicting operations $p \in T_i$ before $q \in T_j$ in $S$; they appear in the same order in $S'$, and since $S'$ is serial, all of $T_i$ precedes all of $T_j$ in $S'$. So every edge points forward in the serial order of $S'$, and a cycle $T_{i_1} \to \dots \to T_{i_1}$ would put $T_{i_1}$ before itself. Hence $G(S)$ is acyclic, and the order of $S'$ is a topological order.</p>
+    <p>($\Leftarrow$) If $G(S)$ is acyclic, take any topological order and let $S'$ run the transactions serially in that order, each with its operations in their own order. Let $p \in T_i$ and $q \in T_j$ conflict, with $p$ before $q$ in $S$. Then $T_i \to T_j$ is an edge, so $T_i$ comes before $T_j$ in the topological order, and $p$ comes before $q$ in $S'$. Every conflicting pair is therefore ordered the same way in both, so $S$ and $S'$ are conflict-equivalent. $\blacksquare$</p>
+    <p>Testing acyclicity takes time linear in the size of the graph, so conflict serialisability is easy to check. It is slightly stronger than needed: <b>view serialisability</b>, which asks only that reads see the same writes and the final writes agree, admits more schedules, such as some with blind writes, but deciding it is NP-complete (Papadimitriou, 1979). In the lost update $r_1(x)\, r_2(x)\, w_1(x)\, w_2(x)$, the pairs $(r_1, w_2)$ and $(r_2, w_1)$ give edges both ways, a cycle, which the tour's figure draws.</p>
+    <p>Now locking. A transaction's <b>lock point</b> is the moment it acquires its last lock. Under 2PL, every acquisition of a transaction precedes every release of it, so its lock point comes before its first release.</p>
+    <div class="result">
+      <div class="label">Theorem 2 (Eswaran et al., 1976)</div>
+      <p>Every schedule of committed transactions produced under two-phase locking is conflict-serialisable, and ordering the transactions by their lock points gives an equivalent serial schedule.</p>
+    </div>
+    <p><i>Proof.</i> We show that every edge $T_i \to T_j$ of $G(S)$ goes from an earlier lock point to a later one; then a cycle would give $\mathrm{LP}(T_i) &lt; \mathrm{LP}(T_i)$, so $G(S)$ is acyclic, and the lock-point order is a topological order, hence an equivalent serial order by Theorem 1.</p>
+    <p>Let the edge come from $p \in T_i$ on item $x$ at time $t_p$ and a conflicting $q \in T_j$ on $x$ at a later time $t_q$. At least one is a write, so the locks the two transactions need on $x$ are incompatible and can't be held at the same time. $T_i$ holds its lock on $x$ at $t_p$, and releases it at some time $u_i \ge t_p$. $T_j$ holds its lock at $t_q$; say it was acquired at time $a_j \le t_q$ and held without interruption until $t_q$ (under 2PL, a lock released before $t_q$ could not be reacquired). If $a_j &lt; t_p$, $T_j$ would hold the lock at $t_p$ too, together with $T_i$: impossible. So $T_j$'s lock was granted after $t_p$, while $T_i$ still held its lock, and granting it requires that $T_i$ has released first: $u_i &lt; a_j$. Hence</p>
+    <div class="eq">$$\mathrm{LP}(T_i) \;&lt;\; u_i \;&lt;\; a_j \;\le\; \mathrm{LP}(T_j),$$</div>
+    <p>using that $T_i$'s lock point precedes all its releases and $T_j$'s lock point follows all its acquisitions. $\blacksquare$</p>
+    <p>The converse fails: some conflict-serialisable schedules can't be produced by 2PL, which is the price of a rule simple enough to enforce one lock at a time. And Theorem 2 says nothing about termination: 2PL schedules can deadlock, which is why the theorem is stated for transactions that commit.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Precedence graphs and the serialisability test, a count of how many interleavings of two increments are safe, write skew under a toy snapshot isolation, and redo–undo recovery from a write-ahead log.</p>
+<pre><code>import itertools
+
+# 1. Conflict serialisability: build the precedence graph of a schedule and look for a cycle.
+def precedence(schedule):                    # schedule: list of (txn, op, item), op in "rw"
+    edges = set()
+    for (i, a), (j, b) in itertools.combinations(enumerate(schedule), 2):
+        if a[0] != b[0] and a[2] == b[2] and "w" in (a[1], b[1]): edges.add((a[0], b[0]))
+    return edges
+def serial_order(schedule):
+    edges, nodes = precedence(schedule), sorted({t for t, _, _ in schedule})
+    order = []
+    while nodes:
+        free = [n for n in nodes if not any(v == n and u in nodes for u, v in edges)]
+        if not free: return None                 # every remaining node has an incoming edge: a cycle
+        order.append(free[0]); nodes.remove(free[0])
+    return order
+lost_update = [(1, "r", "x"), (2, "r", "x"), (1, "w", "x"), (2, "w", "x")]
+fine = [(1, "r", "x"), (1, "w", "x"), (2, "r", "x"), (1, "r", "y"), (2, "w", "x"), (1, "w", "y")]
+for name, s in [("lost update", lost_update), ("interleaved but fine", fine)]:
+    print(f"{name}: edges {sorted(precedence(s))}, equivalent serial order {serial_order(s)}")
+
+# 2. Count interleavings of two read-modify-write transactions that are serialisable.
+T1 = [(1, "r", "x"), (1, "w", "x")]; T2 = [(2, "r", "x"), (2, "w", "x")]
+ok = total = 0
+for pos in itertools.combinations(range(4), 2):
+    s, a, b = [], iter(T1), iter(T2)
+    for k in range(4): s.append(next(a) if k in pos else next(b))
+    total += 1; ok += serial_order(s) is not None
+print(f"serialisable interleavings of two increments: {ok} of {total}")
+
+# 3. Snapshot isolation permits write skew: two doctors each check that someone else is on call.
+def run_si(order):
+    db = {"alice": True, "bob": True}; snaps, writes = {}, {}
+    for t, step in order:
+        if step == "begin": snaps[t] = dict(db); writes[t] = {}
+        elif step == "check":                             # read from the snapshot
+            others = [d for d, on in snaps[t].items() if on and d != t]
+            if others: writes[t][t] = False               # safe to go off call, in my snapshot
+        elif step == "commit":
+            # first-committer-wins only rejects write-write conflicts on the same item
+            db.update(writes[t])
+    return db
+print("snapshot isolation, both doctors check then commit:",
+      run_si([("alice", "begin"), ("bob", "begin"), ("alice", "check"), ("bob", "check"), ("alice", "commit"), ("bob", "commit")]))
+
+# 4. Write-ahead logging and recovery: redo committed transactions, undo the rest.
+log = [("T1", "begin"), ("T1", "set", "a", 10, 20), ("T2", "begin"), ("T2", "set", "b", 5, 7),
+       ("T1", "commit"), ("T2", "set", "a", 20, 30)]       # crash here: T2 never committed
+disk = {"a": 30, "b": 5}        # whatever pages happened to reach disk: a with T2's write, b without
+committed = {r[0] for r in log if r[1] == "commit"}
+for r in log:                                              # redo pass: repeat history
+    if r[1] == "set": disk[r[2]] = r[4]
+for r in reversed(log):                                    # undo pass: roll back losers, newest first
+    if r[1] == "set" and r[0] not in committed: disk[r[2]] = r[3]
+print("after recovery:", disk, "(T1's a = 20 kept, T2's writes undone)")
+
+# lost update: edges [(1, 2), (2, 1)], equivalent serial order None
+# interleaved but fine: edges [(1, 2)], equivalent serial order [1, 2]
+# serialisable interleavings of two increments: 2 of 6
+# snapshot isolation, both doctors check then commit: {'alice': False, 'bob': False}
+# after recovery: {'a': 20, 'b': 5} (T1's a = 20 kept, T2's writes undone)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Which ACID property is at stake in each? (a) A transfer debits A, then the server loses power. (b) <code>COMMIT</code> returns, and a minute later the disk controller's cache is lost. (c) A report sums all balances while transfers run, and gets a total that never existed. (d) A transaction inserts an order for a customer id that doesn't exist.</li>
+      <li><span class="tag warm-up">warm-up</span> Draw the precedence graph and decide serialisability for $S_a = r_1(x)\, w_1(x)\, r_2(x)\, w_2(x)\, r_1(y)\, w_1(y)$ and $S_b = r_1(x)\, r_2(y)\, w_2(x)\, w_1(y)$. Which anomaly is $S_b$?</li>
+      <li><span class="tag core">core</span> Two transactions each run $r(x)\, w(x)$. List all six interleavings and show that exactly the two serial ones are serialisable.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Under snapshot isolation, show that the lost update $r_1(x)\, r_2(x)\, w_1(x)\, w_2(x)$ can't commit both transactions, but the write skew $r_1(x)\, r_1(y)\, r_2(x)\, r_2(y)\, w_1(x)\, w_2(y)$ can. How can an application prevent write skew under snapshot isolation without switching to serialisable mode?</li>
+      <li><span class="tag core">core</span> A log reads: $T_1$ begin; $T_1$ set $a$ 10 → 20; $T_2$ begin; $T_2$ set $b$ 5 → 7; $T_2$ commit; $T_1$ set $c$ 1 → 2; crash. The disk holds $a = 20$, $b = 5$, $c = 2$. What does recovery do, and what are the final values?</li>
+      <li><span class="tag core">core</span> $T_1$ locks $x$ then wants $y$; $T_2$ locks $y$ then wants $z$; $T_3$ locks $z$ then wants $x$. Draw the waits-for graph. Under wait–die with timestamps $T_1 &lt; T_2 &lt; T_3$ (older first), which transactions wait and which die?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that $r_1(x)\, w_2(x)\, w_1(x)\, w_3(x)$ is not conflict-serialisable but is view-serialisable. Why do blind writes (writes without a prior read) make the difference?</li>
+      <li><span class="tag hard">hard</span> Show that $S = r_1(x)\, w_2(x)\, w_3(y)\, w_1(y)$ is conflict-serialisable, but that two-phase locking cannot produce it, whatever lock and unlock operations are inserted.</li>
+      <li><span class="tag hard">hard</span> Prove that under strict 2PL, where exclusive locks are held until commit, no transaction reads a value written by a transaction that later aborts. Why does that make the schedule <b>recoverable</b>?</li>
+      <li><span class="tag code">code</span> Write a lock manager with shared and exclusive locks, strict 2PL and deadlock detection on the waits-for graph. Run random transactions against it, record the committed schedule, and check with the precedence-graph test that every run is serialisable.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> (a) Atomicity: the debit must be undone. (b) Durability: a committed transaction was lost. (c) Isolation: the report saw some transfers half done. (d) Consistency: the foreign key constraint must reject it.</p>
+        <p><b>2.</b> $S_a$: $w_1(x)$ before $r_2(x)$ and $w_2(x)$, and $r_1(x)$ before $w_2(x)$, give $T_1 \to T_2$; $y$ is touched only by $T_1$. Acyclic, equivalent to $T_1, T_2$. $S_b$: $r_1(x)$ before $w_2(x)$ gives $T_1 \to T_2$, and $r_2(y)$ before $w_1(y)$ gives $T_2 \to T_1$: a cycle, not serialisable. Each read an item the other then wrote, and they wrote different items: write skew.</p>
+        <p><b>3.</b> Choosing which 2 of 4 positions belong to $T_1$ gives 6 schedules. The serial ones, $r_1 w_1 r_2 w_2$ and $r_2 w_2 r_1 w_1$, are serialisable. In the other four, both reads come before the second transaction's write and each read precedes the other transaction's write: $r_1$ before $w_2$ gives $T_1 \to T_2$, and $r_2$ before $w_1$ gives $T_2 \to T_1$. Check, for example, $r_1 r_2 w_2 w_1$: yes, both edges. So exactly 2 of 6, as the code finds.</p>
+        <p><b>4.</b> Both transactions write $x$ and are concurrent (each started before the other committed), so whichever commits second is aborted by first-committer-wins. In the write-skew schedule, $T_1$ writes only $x$ and $T_2$ only $y$, so there is no write–write conflict and both commit, though each read the item the other wrote. Fixes: make the conflict explicit, by reading the rows with <code>SELECT ... FOR UPDATE</code> (locking them), by writing a shared row both transactions update (materialising the conflict), or by a constraint the database checks.</p>
+        <p><b>5.</b> $T_2$ committed, $T_1$ did not. Redo repeats history: $a = 20$, $b = 7$, $c = 2$. Undo rolls back $T_1$ newest first: $c = 1$, then $a = 10$. Final: $a = 10$, $b = 7$, $c = 1$.</p>
+        <p><b>6.</b> Waits-for edges $T_1 \to T_2$ ($y$), $T_2 \to T_3$ ($z$), $T_3 \to T_1$ ($x$): a cycle, a deadlock. Under wait–die, an older transaction requesting a lock held by a younger one waits, and a younger one requesting a lock held by an older one dies. $T_1$ (older) waits for $T_2$; $T_2$ (older) waits for $T_3$; $T_3$ (younger) requesting $x$ from $T_1$ dies, releasing $z$, so $T_2$ and then $T_1$ proceed.</p>
+        <p><b>7.</b> Conflicts: $r_1(x)$ before $w_2(x)$ gives $T_1 \to T_2$; $w_2(x)$ before $w_1(x)$ gives $T_2 \to T_1$: a cycle. But compare with the serial $T_1, T_2, T_3$: in both, $T_1$ reads the initial $x$, and the final write is $T_3$'s. So the two are view-equivalent. The writes of $T_1$ and $T_2$ are blind and immediately overwritten by $T_3$, so their order doesn't matter, but conflict equivalence insists on it anyway.</p>
+        <p><b>8.</b> Edges: $r_1(x)$ before $w_2(x)$ gives $T_1 \to T_2$, and $w_3(y)$ before $w_1(y)$ gives $T_3 \to T_1$. Acyclic, so $S$ is equivalent to $T_3, T_1, T_2$. Under 2PL, $T_1$ must release its lock on $x$ before $w_2(x)$, and by the two-phase rule it must already have acquired every lock it will ever take, including the exclusive lock on $y$ it needs for $w_1(y)$ (upgrading a shared lock later would be a new acquisition). So $T_1$ holds an exclusive lock on $y$ from before $w_2(x)$ until $w_1(y)$. But $w_3(y)$ falls in that interval and needs its own exclusive lock on $y$. No placement of locks works.</p>
+        <p><b>9.</b> If $T_j$ reads $x$ after $T_i$ wrote it and before $T_i$ ends, $T_j$ needs a shared lock on $x$ while $T_i$ still holds an exclusive one, which strict 2PL forbids until $T_i$ commits or aborts. If $T_i$ aborts, its write is undone first, so $T_j$ never sees it. A schedule is recoverable if every transaction commits only after every transaction it read from has committed; under strict 2PL a transaction reads only committed data, so this holds trivially, and no abort ever forces another transaction to abort (no cascading aborts).</p>
+        <p><b>10.</b> Open-ended. With deadlock victims retried, every committed schedule should test acyclic; try removing the two-phase rule (release a lock right after each operation) and watch non-serialisable schedules appear.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kleppmann, <i>Designing Data-Intensive Applications</i></b>, ch. 7. The clearest account of isolation levels as real systems implement them.</li>
+      <li><b>Ramakrishnan and Gehrke, <i>Database Management Systems</i></b>, ch. 16–18. Serialisability, locking and ARIES recovery.</li>
+      <li><b>Eswaran, Gray, Lorie and Traiger, "The notions of consistency and predicate locks in a database system"</b> (1976). Serialisability and the 2PL theorem.</li>
+      <li><b>Berenson et al., "A critique of ANSI SQL isolation levels"</b> (1995), and <b>Cahill, Röhm and Fekete, "Serializable isolation for snapshot databases"</b> (2008).</li>
+      <li><b>Mohan et al., "ARIES"</b> (1992). Write-ahead logging and recovery, as nearly every system does it.</li>
+    </ul>
+  </section>
+</article>

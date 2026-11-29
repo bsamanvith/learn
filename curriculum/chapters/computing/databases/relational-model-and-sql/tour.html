@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Tables, algebra and one fact in one place</h1>
+  <p class="lede">Almost every app keeps its data in a relational database: bank balances, orders, messages, the course list you are reading. The idea behind them, from Ted Codd in 1970, is that data should be stored as plain tables and queried by saying what you want, not how to find it. This tour builds a join by hand, writes the same query in SQL, and shows how a badly designed table stores one fact many times and gets it wrong.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/proof/sets-and-functions#relations">sets and relations</Ref> · <b>Next:</b> <a href="/computing/databases/query-processing-and-indexes/">how queries run fast</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-tables" class="slide">
+    <h2>A table is a set of rows</h2>
+    <p class="say">A <b>relation</b> is a set of tuples. Written as a table, each row is one fact, "ada is in maths", and each column is an <b>attribute</b>. The rows have no order, and since it is a set, no row appears twice.</p>
+    <pre><code>student                takes
+name  dept             name  course
+ada   maths            ada   db
+bob   physics          ada   ml
+cy    maths            bob   db
+dee   history          cy    os</code></pre>
+    <p class="say" data-step>A <b>key</b> picks out one row: <code>name</code> in <code>student</code>, the pair <code>(name, course)</code> in <code>takes</code>. And <code>takes.name</code> is a <b>foreign key</b>: every name in it must be a student. The database refuses an insert of <code>('eve', 'db')</code>, because there is no student eve.</p>
+  </section>
+
+  <section id="tour-join" class="slide">
+    <h2>Joining two tables</h2>
+    <p class="say">To list maths students with their courses, the data is split over two tables. A <b>join</b> pairs every row of one with every row of the other and keeps the pairs that agree on <code>name</code>. Step through it.</p>
+    <figure class="plate" data-scene="db-join">
+      <div class="stage">
+        <canvas aria-label="Two small tables, student and takes, side by side. Each step highlights one student row and one takes row; when their names match, the combined row is added to a third table, student join takes."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="all">Run to end</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Sixteen comparisons for four result rows. Then keep only the maths rows and the columns <code>name, course</code>: (ada, db), (ada, ml), (cy, os). Select, project and join are three of the operators of <b>relational algebra</b>; each takes tables and returns a table, so they snap together.</p>
+  </section>
+
+  <section id="tour-sql" class="slide">
+    <h2>SQL says what, not how</h2>
+    <p class="say">In SQL the same query is</p>
+    <pre><code>SELECT s.name, t.course
+FROM student s JOIN takes t ON s.name = t.name
+WHERE s.dept = 'maths';</code></pre>
+    <p class="say" data-step>It says nothing about the order of comparisons, which table to scan first, or whether to use an index. The database's <b>optimiser</b> decides, and may filter to maths students before joining, which is cheaper. That freedom is the point of a declarative language.</p>
+    <p class="q" data-step>SQL's missing value is NULL. What is <code>NULL = NULL</code>?</p>
+    <p class="say" data-step>Not true but <b>unknown</b>, also written NULL: SQL uses three-valued logic. A <code>WHERE</code> keeps a row only if its condition is true, so <code>WHERE x = NULL</code> keeps nothing. Use <code>x IS NULL</code>.</p>
+  </section>
+
+  <section id="tour-anomaly" class="slide">
+    <h2>One fact, many copies</h2>
+    <p class="say">Suppose we keep everything in one table: <code>(student, course, teacher, room, grade)</code>. Each course has one teacher, each teacher one room.</p>
+    <pre><code>student  course  teacher  room  grade
+ada      db      codd     B12   A
+bob      db      codd     B12   B
+cy       db      codd     B12   A</code></pre>
+    <p class="q" data-step>Codd moves to room C7. What goes wrong?</p>
+    <p class="say" data-step>We must change every row for every course he teaches; miss one and the table says two things at once (an <b>update anomaly</b>). We can't record a new course until someone enrols (<b>insertion anomaly</b>), and if all its students leave we forget who teaches it (<b>deletion anomaly</b>).</p>
+  </section>
+
+  <section id="tour-normal" class="slide">
+    <h2>Split by dependencies</h2>
+    <p class="say">The cause is a <b>functional dependency</b> whose left side isn't a key: <code>course → teacher</code>, but a course doesn't identify a row. <b>Boyce–Codd normal form</b> demands that every dependency's left side be a key.</p>
+    <p class="say" data-step>Splitting on the dependencies gives three tables: <code>(teacher, room)</code>, <code>(course, teacher)</code> and <code>(student, course, grade)</code>. Each fact is stored once, and joining them gives back exactly the original table, no more rows and no fewer. The playground lets you find keys by computing what a set of attributes determines.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is the difference between a primary key and a foreign key?</summary><p>A primary key identifies each row of its own table (no two rows share it, and it can't be NULL). A foreign key is a column whose values must appear as a key in another table, so references always point at something that exists.</p></details>
+    <details><summary>Why can a database rewrite a SQL query before running it?</summary><p>SQL states the result, not the method, and relational algebra has identities, such as pushing a selection below a join, that change the cost but not the answer. The optimiser picks the cheapest equivalent plan.</p></details>
+    <details><summary>What does BCNF guarantee, and how do you reach it?</summary><p>Every non-trivial functional dependency X → Y has X a superkey, so no fact is repeated across rows. Split a violating relation into X with everything X determines, and X with the rest; the shared X determines one side, so the join is lossless.</p></details>
+    <p class="say">Next: <a href="/computing/databases/query-processing-and-indexes/">query processing and indexes</a>, where that join stops comparing every pair.</p>
+  </section>
+
+</article>

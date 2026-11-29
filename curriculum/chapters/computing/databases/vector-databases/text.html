@@ -1,0 +1,209 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Databases</div>
+  <h1>Vector search and approximate nearest neighbours</h1>
+  <p class="lede">Embedding models map text, images and audio to vectors so that similar things land close together. Searching by meaning then becomes a geometric query: return the $k$ stored vectors nearest to the query's. Exact answers need a comparison with every vector, and in hundreds of dimensions no index avoids that in the worst case. Vector databases instead return approximate answers, quickly, using clustering, compression and proximity graphs. This chapter covers the similarity measures, the inverted-file and product-quantisation indexes, graph indexes such as HNSW, and how recall is traded for speed. The rigour section shows why distances concentrate in high dimensions, and bounds what quantisation costs.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/embeddings">embeddings</Ref>, <Ref to="math/geometry/high-dimensional-geometry">high-dimensional geometry</Ref></span><span><b>Used in:</b> <Ref to="ml/llm/retrieval#dense-retrieval">dense retrieval and RAG</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="similarity-search">
+    <h2>Similarity search</h2>
+    <p>An <Ref to="ml/arch/embeddings#idea">embedding</Ref> model maps each item to a vector in $\mathbb{R}^d$, with $d$ typically between 64 and 4,096, trained so that related items have nearby vectors. A <b>vector database</b> stores $n$ such vectors $x_1, \dots, x_n$, often with metadata (a document id, a date, an author), and answers <b>$k$-nearest-neighbour</b> ($k$-NN) queries: given $q$, return the $k$ stored vectors most similar to it. Three similarity measures are common:</p>
+    <ul>
+      <li><b>Euclidean distance</b> $\lVert q - x \rVert$;</li>
+      <li><b>inner product</b> $q \cdot x$, which rewards long vectors;</li>
+      <li><b>cosine similarity</b> $\cos\theta = \frac{q \cdot x}{\lVert q \rVert \lVert x \rVert}$, which ignores length.</li>
+    </ul>
+    <p>For unit vectors they agree: $\lVert q - x \rVert^2 = \lVert q \rVert^2 + \lVert x \rVert^2 - 2\, q \cdot x = 2 - 2\,q \cdot x$, a decreasing function of $q \cdot x = \cos\theta$, so all three give the same ranking (the code checks this). Many systems therefore normalise vectors on insertion. Inner-product search on vectors of varying length (<b>maximum inner-product search</b>, used in recommendation) can be reduced to Euclidean search by adding one coordinate (exercise 4).</p>
+    <p><b>Exact search</b> computes all $n$ similarities: $O(nd)$ time per query. For $n = 10^9$ and $d = 768$ that is $7.7 \times 10^{11}$ multiply–adds, about 8 seconds at $10^{11}$ per second, and the vectors take 3 TB as 32-bit floats. Brute force is still the right choice for up to about a million vectors, especially on a GPU, and it is how indexes are evaluated.</p>
+    <p>In low dimensions, space-partitioning trees (k-d trees, ball trees) find nearest neighbours in about logarithmic time by pruning regions that can't contain anything closer than the best found so far. In high dimensions this pruning fails. A ball around the query, of radius equal to the nearest-neighbour distance, intersects almost every cell, and for data without structure, distances <b>concentrate</b>: the nearest and farthest points are at nearly the same distance (see <Ref to="math/geometry/high-dimensional-geometry#the-curse-of-dimensionality">the curse of dimensionality</Ref>, and the rigour section). Worst-case exact $k$-NN in high dimensions is believed to need nearly linear time per query. Vector databases therefore solve <b>approximate</b> nearest-neighbour (ANN) search: return most of the true neighbours, fast. This works because real embeddings are far from random: they lie near clusters and low-dimensional manifolds, which indexes exploit.</p>
+  </section>
+
+  <section id="inverted-file-and-quantisation-indexes">
+    <h2>Inverted-file and quantisation indexes</h2>
+    <p><b>Inverted-file index (IVF).</b> Run k-means on the vectors to get $c$ centroids, and store each vector in the list of its nearest centroid (the name comes from the inverted lists of text search, with centroids playing the role of words). A query computes its similarity to the $c$ centroids, picks the $p$ nearest (the parameter <b>nprobe</b>), and scans only their lists. With balanced lists of size $n/c$, a query computes</p>
+    <div class="eq">$$c + p\,\frac{n}{c}$$</div>
+    <p>distances, minimised at $c = \sqrt{pn}$ with cost $2\sqrt{pn}$: for $n = 10^9$ and $p = 16$, about 250,000 distances instead of a billion. A true neighbour is missed when it falls in a list whose centroid isn't among the $p$ nearest, typically because it lies just across a cell boundary from the query. In the code (20,000 clustered vectors in 64 dimensions, 100 lists), probing 1, 4 and 16 lists gives recall@10 of 0.789, 0.996 and 1.000 while scanning 1.4%, 4.4% and 16.9% of the vectors. The tour's figure shows the same in two dimensions.</p>
+    <p><b>Product quantisation (PQ)</b> (Jégou, Douze and Schmid, 2011) attacks memory. Split each vector into $m$ sub-vectors of $d/m$ dimensions, $x = (x^1, \dots, x^m)$. For each $j$, learn a codebook of $K$ centroids (usually $K = 256$) by k-means on the $j$-th sub-vectors, and store $x$ as the $m$ indices of the nearest centroid in each codebook: $m$ bytes. The reconstruction is $\hat x = (c^1(x^1), \dots, c^m(x^m))$, one of $K^m$ possible points ($2^{64}$ for $m = 8$), described by codebooks of only $K d$ numbers. In the code, 64 floats (256 bytes) become 8 bytes.</p>
+    <p>Distances use <b>asymmetric distance computation</b>: the query is kept exact, and for each $j$ a table $T_j[i] = \lVert q^j - c^j_i \rVert^2$ is computed for all $K$ centroids, costing $Kd$ operations once per query. Then</p>
+    <div class="eq">$$\lVert q - \hat x \rVert^2 = \sum_{j=1}^{m} T_j\big[\text{code}_j(x)\big]$$</div>
+    <p>costs $m$ table lookups per vector instead of $d$ multiply–adds, and the codes of millions of vectors fit in cache or GPU memory. Because the estimates are approximate, PQ is used to produce a shortlist that is then <b>re-ranked</b> with exact vectors (kept on disk or in cheaper memory). The code's PQ with a shortlist of 100 recovers 63% of the true top 10, from 32 times less memory; finer codes (more bytes) or larger shortlists raise that. In practice IVF and PQ are combined (<b>IVF-PQ</b>): IVF picks the lists, and PQ encodes the residuals $x - c_{\text{list}}$, which are smaller and quantise better. This is the core of Faiss and of most billion-scale systems.</p>
+  </section>
+
+  <section id="graph-indexes">
+    <h2>Graph indexes</h2>
+    <p>A <b>proximity graph</b> connects each vector to some of its near neighbours. To search, start at an entry point and repeatedly move to a neighbour closer to the query: greedy routing. Pure greedy search stops at a local minimum, a vertex none of whose neighbours is closer, so practical indexes use <b>beam search</b> (best-first search with a bounded result list): keep a candidate queue and a list of the best $ef$ vertices found, repeatedly expand the closest unexpanded candidate by computing distances to its neighbours, and stop when the closest candidate is farther than the worst of the best $ef$. The parameter $ef$ trades speed for recall.</p>
+    <p>Two properties make greedy search work. Short edges to true near neighbours let it home in at the end, and some long edges let it cross the space in few hops at the start, as in <b>small-world</b> networks. The code builds a graph with 12 in-cluster neighbours and 4 random long links per vector; with $ef$ = 10, 40 and 160 it reaches recall@10 of 0.629, 0.851 and 0.995, computing distances to 2.1%, 4.1% and 9.0% of the vectors. Without the long links, a search that starts in the wrong cluster has no edge leading out of it, and recall collapses.</p>
+    <p><b>HNSW</b> (hierarchical navigable small world; Malkov and Yashunin) organises this systematically. Each vector is assigned a top level drawn from a geometric distribution, so level $\ell$ contains a fraction about $M^{-\ell}$ of the vectors, like a skip list. Each level is a proximity graph on its vectors, with at most $M$ links per vertex (typically 16 to 64), chosen by a heuristic that prefers diverse directions over redundant close neighbours. A search starts at the top level's entry point, greedily descends through the sparse upper levels, which act as long-range links, and runs a beam search with width $ef$ on the bottom level, which contains everything. Insertion runs the same search to find the new vector's neighbours at each of its levels. HNSW gives excellent recall–speed trade-offs and supports incremental inserts, but keeps full vectors and links in memory (for $d = 768$, about 3 KB per vector plus links), and deletions are awkward. Disk-based graph indexes such as DiskANN (Vamana) keep compressed vectors in memory and the graph and full vectors on SSD.</p>
+    <p>Unlike IVF, graph indexes have few useful worst-case guarantees: their performance is empirical, measured on benchmark datasets. That makes careful benchmarking essential.</p>
+  </section>
+
+  <section id="recall-versus-latency">
+    <h2>Recall versus latency</h2>
+    <p>The standard accuracy measure is <b>recall@$k$</b>: the fraction of the true $k$ nearest neighbours (found by exact search) that the index returns among its $k$ results, averaged over queries. Speed is measured as <b>queries per second</b> (QPS) at a given recall, or latency percentiles (p50, p99) for single queries. A method is described by its whole <b>Pareto curve</b>, recall against QPS as its search parameter (nprobe, $ef$) varies, along with memory per vector, build time, and how it handles updates. Benchmarks such as ANN-Benchmarks (Aumüller et al.) run all methods on the same datasets and hardware; graph indexes usually lead at high recall in memory, IVF-PQ when memory is tight or for GPU batch search.</p>
+    <p>Three practical points matter as much as the index.</p>
+    <ul>
+      <li><b>Filtering.</b> Real queries combine similarity with metadata ("nearest documents from 2024 in English"). Filtering after the search can return too few results; filtering before it breaks the index's assumptions. Systems integrate filters into the traversal, or keep separate indexes for selective filters.</li>
+      <li><b>Recall is relative to the embedding.</b> An index that finds 99% of the nearest vectors is useless if the embedding doesn't put the right documents near the query. In <Ref to="ml/llm/retrieval#rerank">retrieval pipelines</Ref>, a cheap approximate search returns a hundred candidates and a more expensive model re-ranks them, so recall@100 of the index matters more than its precision.</li>
+      <li><b>Hybrid search.</b> Exact keyword matches (names, codes) are often missed by embeddings and found by classical text search (BM25); many systems run both and merge the results.</li>
+    </ul>
+    <p>A "vector database" can be a dedicated system (Milvus, Weaviate, Qdrant, Pinecone), a library (Faiss, hnswlib, ScaNN), or an extension to an existing database, such as pgvector for PostgreSQL, where a vector index is one more <a href="/computing/databases/query-processing-and-indexes/">access path</a> the optimiser can choose.</p>
+  </section>
+
+  <section id="ann-theory">
+    <h2>Rigour: distance concentration and quantisation error</h2>
+    <p class="muted"><b>Depth D3.</b> Why distances concentrate for unstructured data, and how far a quantised distance can be from the truth, with the guarantee that a re-ranked shortlist contains the true nearest neighbour.</p>
+    <div class="result">
+      <div class="label">Proposition 1 (concentration)</div>
+      <p>Let $x, y \in \mathbb{R}^d$ be independent, each with independent, identically distributed coordinates of variance $\sigma^2$ and finite fourth moment. Write $Z_i = (x_i - y_i)^2$, with mean $2\sigma^2$ and variance $\tau^2$. Then $D^2 = \lVert x - y \rVert^2$ has mean $2\sigma^2 d$ and, for every $t &gt; 0$,</p>
+      <div class="eq">$$\Pr\left[\,\left|\frac{D^2}{2\sigma^2 d} - 1\right| \ge t\,\right] \le \frac{\tau^2}{4\sigma^4\, d\, t^2}.$$</div>
+    </div>
+    <p><i>Proof.</i> $E[(x_i - y_i)^2] = \mathrm{Var}(x_i - y_i) = 2\sigma^2$ since the means cancel, so $E[D^2] = 2\sigma^2 d$. The $Z_i$ are independent, so $\mathrm{Var}(D^2) = d\tau^2$, finite by the fourth-moment assumption. Chebyshev's inequality applied to $D^2 / (2\sigma^2 d)$, whose variance is $\tau^2 / (4\sigma^4 d)$, gives the bound. $\blacksquare$</p>
+    <p>So the relative spread of squared distances is of order $1/\sqrt{d}$. For standard Gaussian coordinates, $\sigma^2 = 1$ and $x_i - y_i \sim N(0, 2)$, so $\tau^2 = \mathrm{Var}(Z_i) = 2 \cdot 2^2 = 8$ and the relative standard deviation is $\sqrt{8d}/(2d) = \sqrt{2/d}$: 5.1% at $d = 768$. Gaussian tails are much lighter than Chebyshev's bound, of the form $2e^{-c\,d\,t^2}$ for small $t$, so by a union bound all $n$ distances from a query lie within a factor $1 \pm t$ of the mean once $d \gtrsim \ln n / t^2$. Then the nearest point is barely nearer than the farthest, and any index that prunes by distance must look at almost everything. The same concentration is what makes the <Ref to="math/geometry/high-dimensional-geometry#johnson-lindenstrauss">Johnson–Lindenstrauss</Ref> lemma work. Real embeddings escape it because their effective dimension is far lower than $d$, which is an empirical fact, not a theorem, and is why ANN methods are judged by benchmarks.</p>
+    <p>Now quantisation. Let $x \mapsto \hat x$ be any quantiser, with error $\varepsilon(x) = \lVert x - \hat x \rVert$.</p>
+    <div class="result">
+      <div class="label">Proposition 2 (asymmetric distance error)</div>
+      <p>For every query $q$, $\big|\, \lVert q - x \rVert - \lVert q - \hat x \rVert \,\big| \le \varepsilon(x)$. For a product quantiser, $\lVert q - \hat x \rVert^2 = \sum_j \lVert q^j - c^j(x^j) \rVert^2$ and $\varepsilon(x)^2 = \sum_j \lVert x^j - c^j(x^j) \rVert^2$, so both the estimate and its error decompose over the sub-vectors.</p>
+    </div>
+    <p><i>Proof.</i> By the triangle inequality, $\lVert q - x \rVert \le \lVert q - \hat x \rVert + \lVert \hat x - x \rVert$ and $\lVert q - \hat x \rVert \le \lVert q - x \rVert + \lVert x - \hat x \rVert$. For a product quantiser, $\hat x$ is the concatenation of the $c^j(x^j)$, and squared Euclidean norms of concatenations are sums of the squared norms of the pieces. $\blacksquare$</p>
+    <p>The decomposition is why PQ's codebooks can be trained independently: the mean squared error $E\,\varepsilon(x)^2$ is the sum of the $m$ sub-quantisers' errors, and each is minimised by k-means on its own sub-vectors. It also shows the cost of the trade: with $m$ sub-vectors and $K$ centroids each, the error of each piece behaves like that of a $K$-point quantiser in $d/m$ dimensions, which falls slowly as $K$ grows when $d/m$ is large.</p>
+    <div class="result">
+      <div class="label">Corollary (re-ranking)</div>
+      <p>Suppose every stored vector has $\varepsilon(x) \le \varepsilon$. Let $x^*$ be a nearest neighbour of $q$, at distance $r^*$. Every vector ranked above $x^*$ by estimated distance has true distance at most $r^* + 2\varepsilon$. Hence if fewer than $L$ vectors other than $x^*$ lie within distance $r^* + 2\varepsilon$ of $q$, then $x^*$ is among the $L$ best by estimated distance, and exact re-ranking of that shortlist returns it.</p>
+    </div>
+    <p><i>Proof.</i> By Proposition 2, the estimate for $x^*$ is at most $r^* + \varepsilon$. If $x$ has true distance greater than $r^* + 2\varepsilon$, its estimate exceeds $r^* + 2\varepsilon - \varepsilon = r^* + \varepsilon$, so it ranks below $x^*$. So only vectors within $r^* + 2\varepsilon$ can rank above $x^*$; if there are fewer than $L$ of them, $x^*$ has rank at most $L$. Re-ranking computes exact distances for the shortlist, and $x^*$, being nearest overall, comes first. $\blacksquare$</p>
+    <p>The two results meet here. The shortlist must hold every vector within $2\varepsilon$ of the nearest-neighbour distance, and Proposition 1 says that for unstructured data that is nearly every vector. For clustered data with a clear nearest neighbour, the shell is thin and short shortlists suffice. The guarantee is worst-case in $\varepsilon$; in practice errors partly cancel, and shortlists can be smaller than the corollary demands.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Twenty thousand clustered unit vectors in 64 dimensions with exact search as ground truth; an IVF index at three nprobe settings; product quantisation to 8 bytes with asymmetric distances and re-ranking; and beam search on a proximity graph with short and long links. It needs numpy and takes about ten seconds.</p>
+<pre><code>import heapq, math, time
+import numpy as np
+
+rng = np.random.default_rng(0)
+# Clustered data, like real embeddings: 20,000 vectors in 64 dimensions around 50 centres, unit length.
+d, n, nq, k = 64, 20_000, 200, 10
+centres = rng.normal(size=(50, d))
+X = centres[rng.integers(50, size=n)] + 0.6 * rng.normal(size=(n, d))
+X /= np.linalg.norm(X, axis=1, keepdims=True)
+Q = centres[rng.integers(50, size=nq)] + 0.6 * rng.normal(size=(nq, d))
+Q /= np.linalg.norm(Q, axis=1, keepdims=True)
+
+# 1. Exact search. For unit vectors, cosine similarity orders neighbours exactly as Euclidean distance does.
+truth = np.argsort(-Q @ X.T, axis=1)[:, :k]
+eu = np.argsort(((Q[:, None, :] - X[None, :20, :]) ** 2).sum(-1), axis=1)
+co = np.argsort(-(Q @ X[:20].T), axis=1)
+print("cosine and Euclidean rankings agree on unit vectors:", bool((eu == co).all()))
+recall = lambda found: np.mean([len(set(f) &amp; set(t)) / k for f, t in zip(found, truth)])
+
+# 2. IVF: k-means into lists, search only the nprobe nearest lists.
+def kmeans(X, c, iters=10):
+    C = X[rng.choice(len(X), c, replace=False)]
+    for _ in range(iters):
+        a = np.argmax(X @ C.T, axis=1)
+        C = np.stack([X[a == j].mean(0) if (a == j).any() else C[j] for j in range(c)])
+        C /= np.linalg.norm(C, axis=1, keepdims=True)
+    return C, np.argmax(X @ C.T, axis=1)
+C, assign = kmeans(X, 100)
+lists = [np.flatnonzero(assign == j) for j in range(100)]
+for nprobe in [1, 4, 16]:
+    found, scanned = [], 0
+    for q in Q:
+        cand = np.concatenate([lists[j] for j in np.argsort(-(C @ q))[:nprobe]])
+        scanned += len(cand); found.append(cand[np.argsort(-(X[cand] @ q))[:k]])
+    print(f"IVF, 100 lists, nprobe {nprobe:&gt;2}: recall@10 {recall(found):.3f}, scanning {scanned / nq / n:.1%} of vectors")
+
+# 3. Product quantisation: 8 sub-vectors of 8 dims, 256 centroids each, so a vector is stored in 8 bytes.
+m, ks, sub = 8, 256, d // 8
+books, codes = [], np.zeros((n, m), dtype=np.uint8)
+for j in range(m):
+    S = X[:, j * sub:(j + 1) * sub]
+    T = S[rng.choice(n, 5000, replace=False)]                               # train on a sample
+    B = T[rng.choice(len(T), ks, replace=False)]
+    for _ in range(6):
+        a = np.argmin(((T[:, None, :] - B[None]) ** 2).sum(-1), axis=1)
+        B = np.stack([T[a == c].mean(0) if (a == c).any() else B[c] for c in range(ks)])
+    books.append(B); codes[:, j] = np.argmin(((S[:, None, :] - B[None]) ** 2).sum(-1), axis=1)
+found = []
+for q in Q:                      # asymmetric distance: a table of q's dot products with every centroid
+    tab = np.stack([books[j] @ q[j * sub:(j + 1) * sub] for j in range(m)])   # m x 256
+    approx = tab[np.arange(m), codes].sum(1)
+    cand = np.argsort(-approx)[:100]                                         # re-rank the top 100 exactly
+    found.append(cand[np.argsort(-(X[cand] @ q))[:k]])
+print(f"PQ: {d * 4} bytes per vector compressed to {m}; recall@10 with exact re-ranking of 100: {recall(found):.3f}")
+
+# 4. A navigable small-world graph (HNSW's bottom layer): greedy beam search from an entry point.
+#    Each vector links to its 12 nearest within its cluster plus 4 random long-range links, in both directions.
+nbrs = [set() for _ in range(n)]
+for i in range(n):
+    pool = lists[assign[i]]; pool = pool[pool != i]
+    for v in list(pool[np.argsort(-(X[pool] @ X[i]))[:12]]) + list(rng.choice(n, 4, replace=False)):
+        if v != i: nbrs[i].add(int(v)); nbrs[int(v)].add(i)
+def beam(q, ef):
+    start = 0; seen = {start}
+    cand = [(-float(X[start] @ q), start)]; best = [(float(X[start] @ q), start)]
+    while cand:
+        negs, u = heapq.heappop(cand)
+        if -negs &lt; best[0][0] and len(best) &gt;= ef: break
+        for v in nbrs[u]:
+            if v in seen: continue
+            seen.add(v); s = float(X[v] @ q)
+            if len(best) &lt; ef or s &gt; best[0][0]:
+                heapq.heappush(cand, (-s, v)); heapq.heappush(best, (s, v))
+                if len(best) &gt; ef: heapq.heappop(best)
+    return [v for _, v in sorted(best, reverse=True)[:k]], len(seen)
+for ef in [10, 40, 160]:
+    res = [beam(q, ef) for q in Q]
+    print(f"graph search, ef {ef:&gt;3}: recall@10 {recall([r[0] for r in res]):.3f}, visiting {np.mean([r[1] for r in res]) / n:.1%} of vectors")
+
+# cosine and Euclidean rankings agree on unit vectors: True
+# IVF, 100 lists, nprobe  1: recall@10 0.789, scanning 1.4% of vectors
+# IVF, 100 lists, nprobe  4: recall@10 0.996, scanning 4.4% of vectors
+# IVF, 100 lists, nprobe 16: recall@10 1.000, scanning 16.9% of vectors
+# PQ: 256 bytes per vector compressed to 8; recall@10 with exact re-ranking of 100: 0.629
+# graph search, ef  10: recall@10 0.629, visiting 2.1% of vectors
+# graph search, ef  40: recall@10 0.851, visiting 4.1% of vectors
+# graph search, ef 160: recall@10 0.995, visiting 9.0% of vectors</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Let $q = (1, 0)$, $x_1 = (2, 0.5)$ and $x_2 = (0.9, 0)$. Which is nearer to $q$ by inner product, by cosine similarity and by Euclidean distance? What does this say about normalising embeddings?</li>
+      <li><span class="tag warm-up">warm-up</span> How much memory do $10^8$ vectors of dimension 768 need as 32-bit floats, as 16-bit floats, and as PQ codes of 96 bytes?</li>
+      <li><span class="tag core">core</span> For IVF with $n = 10^9$ vectors, find the number of lists $c$ that minimises the number of distance computations when probing $p = 1$ and $p = 16$ lists, and the minimum costs. Why do real systems often use more lists than this?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Let $R \ge \max_i \lVert x_i \rVert$. Map $x \mapsto x' = \big(x, \sqrt{R^2 - \lVert x \rVert^2}\big)$ and $q \mapsto q' = (q, 0)$. Show that $\lVert q' - x' \rVert^2 = \lVert q \rVert^2 + R^2 - 2\, q \cdot x$, so that nearest-neighbour search on the $x'$ solves maximum inner-product search on the $x$.</li>
+      <li><span class="tag core">core</span> A query's true top 10 are vectors 1 to 10. An index returns 1, 2, 3, 5, 8, 13, 21, 4, 6, 40. What is recall@10? If another query gets recall 1.0, what is the mean recall@10?</li>
+      <li><span class="tag core">core</span> For PQ with $d = 64$, $m = 8$ and $K = 256$: how many distinct reconstructions are possible, how much memory do the codebooks take as 32-bit floats, and how many operations does building the distance tables cost per query, compared with exact distances to 10,000 vectors?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> For $x, y$ with independent standard Gaussian coordinates, show that $E\lVert x - y \rVert^2 = 2d$ and $\mathrm{Var}\lVert x - y \rVert^2 = 8d$. Use Chebyshev's inequality to bound the probability that $\lVert x - y \rVert^2$ is more than 20% from its mean when $d = 768$.</li>
+      <li><span class="tag hard">hard</span> The Johnson–Lindenstrauss lemma in its common form says $k \ge 4 \ln n / (\varepsilon^2/2 - \varepsilon^3/3)$ random dimensions preserve all pairwise distances among $n$ points within a factor $1 \pm \varepsilon$. Compute $k$ for $n = 10^6$ and $\varepsilon = 0.1$. What does the answer tell you about using random projection to shrink 768-dimensional embeddings, and why does PCA often do much better on real embeddings?</li>
+      <li><span class="tag code">code</span> Combine the code's IVF and PQ into IVF-PQ: encode residuals $x - c_{\text{list}(x)}$ with PQ, search nprobe lists with asymmetric distances on the residuals ($q - c_{\text{list}}$), and re-rank a shortlist exactly. Plot recall@10 against the fraction of vectors scanned for several nprobe and shortlist sizes, and compare memory with plain IVF.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Inner product: $q \cdot x_1 = 2$, $q \cdot x_2 = 0.9$, so $x_1$. Cosine: $x_1$ gives $2/\sqrt{4.25} \approx 0.970$, $x_2$ gives 1, so $x_2$. Euclidean: $\lVert q - x_1 \rVert = \sqrt{1.25} \approx 1.118$, $\lVert q - x_2 \rVert = 0.1$, so $x_2$. Without normalisation the measures disagree, and inner product favours long vectors; normalising makes all three agree, so the choice of measure must match how the embedding model was trained.</p>
+        <p><b>2.</b> $10^8 \times 768 \times 4$ bytes = 307 GB; half that, 154 GB, as 16-bit floats; $10^8 \times 96$ bytes = 9.6 GB as PQ codes.</p>
+        <p><b>3.</b> The cost $c + pn/c$ is minimised at $c = \sqrt{pn}$ with value $2\sqrt{pn}$: for $p = 1$, $c \approx 31{,}600$ and about 63,000 distances; for $p = 16$, $c \approx 126{,}500$ and about 253,000. Real systems use more lists because list sizes are uneven (k-means cells vary, and big lists dominate the cost), because centroid search can itself be accelerated with a small index (an HNSW over the centroids), and because smaller lists give finer residuals for PQ.</p>
+        <p><b>4.</b> $\lVert q' - x' \rVert^2 = \lVert q - x \rVert^2 + (0 - \sqrt{R^2 - \lVert x \rVert^2})^2 = \lVert q \rVert^2 + \lVert x \rVert^2 - 2\, q \cdot x + R^2 - \lVert x \rVert^2 = \lVert q \rVert^2 + R^2 - 2\, q \cdot x$. For a fixed query, $\lVert q \rVert^2 + R^2$ is constant, so the nearest $x'$ is the one with the largest $q \cdot x$.</p>
+        <p><b>5.</b> The returned set contains 1, 2, 3, 4, 5, 6 and 8 from the true top 10: recall@10 = 7/10 = 0.7. Averaged with a query at 1.0: 0.85.</p>
+        <p><b>6.</b> $256^8 = 2^{64} \approx 1.8 \times 10^{19}$ reconstructions. Codebooks: $8 \times 256 \times 8 = 16{,}384$ floats, 64 KB. Tables: $256$ centroids $\times 64$ dimensions in total $= 16{,}384$ multiply–adds once per query; exact distances to 10,000 vectors cost $640{,}000$, and PQ then costs $8$ lookups per vector, $80{,}000$ in all.</p>
+        <p><b>7.</b> $x_i - y_i \sim N(0, 2)$, so $Z_i = (x_i - y_i)^2 = 2 W_i$ with $W_i \sim \chi^2_1$, mean 1 and variance 2. Hence $E Z_i = 2$, $\mathrm{Var} Z_i = 4 \times 2 = 8$, and summing $d$ independent terms gives mean $2d$ and variance $8d$. Chebyshev: $\Pr[|D^2 - 2d| \ge 0.2 \cdot 2d] \le 8d / (0.4 d)^2 = 50/d \approx 0.065$ for $d = 768$. (The true probability is about $10^{-4}$: Chebyshev is loose for Gaussian tails.)</p>
+        <p><b>8.</b> $4 \ln(10^6) = 55.3$ and $\varepsilon^2/2 - \varepsilon^3/3 = 0.004667$, so $k \ge 11{,}842$: more than the original 768 dimensions. The worst-case guarantee is useless at this scale; random projection to fewer dimensions will distort some distances by more than 10%. PCA does better because real embeddings concentrate their variance in relatively few directions, which a data-dependent projection finds and a random one ignores.</p>
+        <p><b>9.</b> Open-ended. Expect IVF-PQ to reach the recall of plain IVF at a similar scan fraction once the shortlist is a few times $k$, while storing 8 bytes per vector instead of 256.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Jégou, Douze and Schmid, "Product quantization for nearest neighbor search"</b> (2011).</li>
+      <li><b>Malkov and Yashunin, "Efficient and robust approximate nearest neighbor search using hierarchical navigable small world graphs"</b> (2020; preprint 2016).</li>
+      <li><b>Johnson, Douze and Jégou, "Billion-scale similarity search with GPUs"</b> (2021; preprint 2017), the Faiss paper.</li>
+      <li><b>Aumüller, Bernhardsson and Faithfull, "ANN-Benchmarks"</b> (2020), and its website for current results.</li>
+      <li><b>Lewis et al., "Retrieval-augmented generation for knowledge-intensive NLP tasks"</b> (2020), the application.</li>
+    </ul>
+  </section>
+</article>

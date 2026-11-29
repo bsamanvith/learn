@@ -1,0 +1,109 @@
+<header class="lesson-head">
+  <div class="eyebrow">Calculus · Several variables</div>
+  <h1>The multivariable chain rule</h1>
+  <p class="lede">A neural network is a long chain of simple maps, and training needs the derivative of the loss with respect to every weight. The chain rule says how: near any point, each map is a matrix (its Jacobian), and the derivative of the chain is the product of those matrices. Multiply them from the loss backwards and you have backpropagation.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Shrink h until the curved grid goes straight.</span><span><b>Builds on:</b> <a href="/math/calculus/gradients/">gradients</a>, <a href="/math/linalg/matrices-as-maps/">matrices as maps</a> · <b>Feeds:</b> <a href="/ml/nn/backpropagation/">backpropagation</a>, <a href="/computing/autodiff/forward-and-reverse-mode/">forward and reverse mode</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>A walk across a hot plate</h2>
+    <p class="say">The temperature on a plate is $T(x, y) = x^2y$. You walk around the unit circle, $(x, y) = (\cos t, \sin t)$.</p>
+    <p class="q">How fast is your temperature changing at $t = \pi/4$? Can you answer without writing $T$ as a function of $t$?</p>
+    <p class="say" data-step>Yes: add up "how fast $T$ changes with $x$, times how fast $x$ changes", and the same for $y$:
+      $\frac{dT}{dt} = \frac{\partial T}{\partial x}\frac{dx}{dt} + \frac{\partial T}{\partial y}\frac{dy}{dt} = 2xy\cdot(-\sin t) + x^2\cdot\cos t$. At $t = \pi/4$ that is $-\tfrac{\sqrt2}{2} + \tfrac{\sqrt2}{4} = -\tfrac{\sqrt2}{4} \approx -0.354$. Writing $T = \cos^2t\sin t$ and differentiating gives the same number. That sum is a row vector times a column vector: a matrix product.</p>
+  </section>
+
+  <section id="total-derivative" class="slide">
+    <h2>Zoom in far enough and every smooth map is a matrix</h2>
+    <p class="say">A map $f: \mathbb R^n \to \mathbb R^m$ is <b>differentiable</b> at $\mathbf x$ when one matrix predicts every small change:</p>
+    <div class="eq">$$f(\mathbf x + \mathbf h) = f(\mathbf x) + Df(\mathbf x)\,\mathbf h + o(\lVert\mathbf h\rVert), \qquad Df(\mathbf x) = \Big[\frac{\partial f_i}{\partial x_j}\Big] \in \mathbb R^{m\times n} .$$</div>
+    <figure class="plate" data-scene="linmap">
+      <div class="stage">
+        <canvas aria-label="Left: a small grid around a point p. Right: its image under a nonlinear map, solid, and under the Jacobian at p, dashed; as the grid shrinks the two agree"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="m">
+            <button type="button" data-v="square">z²</button>
+            <button type="button" data-v="polar">polar</button>
+            <button type="button" data-v="layer">tanh layer</button>
+            <button type="button" data-v="wave">wave</button>
+          </div>
+          <div class="sliders">
+            <label for="lm-h">log₁₀ h <input id="lm-h" type="range" data-k="lh" min="-3" max="0.2" step="0.05"><output data-out="lh"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>At $h = 1$ the image grid is bent. Shrink $h$ and the bending vanishes faster than the grid shrinks: the relative error falls in proportion to $h$. What is left is a grid of parallelograms, the image of a grid under the matrix $Df(\mathbf x)$. Its determinant is how much the map scales small areas.</p>
+  </section>
+
+  <section id="chain" class="slide">
+    <h2>Composing maps multiplies their matrices</h2>
+    <p class="say">If $f$ is nearly the matrix $A = Df(\mathbf x)$ near $\mathbf x$, and $g$ is nearly $B = Dg(f(\mathbf x))$ near $f(\mathbf x)$, then $g\circ f$ is nearly $BA$ near $\mathbf x$.</p>
+    <div class="result" data-step>
+      <div class="label">Chain rule</div>
+      <div class="eq">$$D(g\circ f)(\mathbf x) = Dg\big(f(\mathbf x)\big)\;Df(\mathbf x), \qquad \frac{\partial z_i}{\partial x_j} = \sum_k\frac{\partial z_i}{\partial y_k}\,\frac{\partial y_k}{\partial x_j} .$$</div>
+      <p>The shapes check themselves: $(p\times m)(m\times n) = p\times n$. The second form is the same product written out entry by entry. The hot-plate sum was a $1\times2$ matrix times a $2\times1$ matrix.</p>
+    </div>
+    <p class="say" data-step>A two-layer network $\mathbf x \mapsto \mathbf z = W_1\mathbf x \mapsto \mathbf h = \tanh\mathbf z \mapsto y = \mathbf w_2^\top\mathbf h \mapsto L = \tfrac12y^2$ has derivative $\frac{\partial L}{\partial\mathbf x} = y\;\mathbf w_2^\top\operatorname{diag}(1 - \mathbf h^2)\,W_1$: four Jacobians, one per map, in order.</p>
+  </section>
+
+  <section id="paths" class="slide">
+    <h2>Sums over paths, and the backward sweep</h2>
+    <p class="say">Draw the computation as a graph. Each edge carries a local partial derivative. Then $\partial z/\partial x$ is the sum over every path from $x$ to $z$ of the product of the edges along it. Here $z = a\sin b$ with $a = xy$ and $b = x + y$:</p>
+    <figure class="plate" data-scene="pathsum">
+      <div class="stage">
+        <canvas aria-label="A computation graph with inputs x and y, intermediate nodes a = xy and b = x + y, and output z = a sin b; edges are labelled with their partial derivatives"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="wrt">
+            <button type="button" data-v="x">paths from x</button>
+            <button type="button" data-v="y">paths from y</button>
+            <button type="button" data-v="adj">backward sweep</button>
+          </div>
+          <div class="sliders">
+            <label for="ps-x">x <input id="ps-x" type="range" data-k="x" min="-2" max="2" step="0.01"><output data-out="x"></output></label>
+            <label for="ps-y">y <input id="ps-y" type="range" data-k="y" min="-2" max="2" step="0.01"><output data-out="y"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The number of paths can grow exponentially with depth, but nobody lists them. The <b>backward sweep</b> gives each node an <i>adjoint</i> $\bar v = \partial z/\partial v$, computed from the nodes after it: $\bar v = \sum_{w}\bar w\,\partial w/\partial v$ over the edges leaving $v$. One sweep, one visit per edge, and every input's derivative comes out together.</p>
+  </section>
+
+  <section id="order" class="slide">
+    <h2>Which end do you start from?</h2>
+    <p class="say">The derivative of a chain $\mathbb R^n \to \dots \to \mathbb R^m$ is a product $J_D\cdots J_2J_1$. Matrix multiplication is associative, so any bracketing gives the same answer, at very different costs:</p>
+    <figure class="plate" data-scene="fwdrev">
+      <div class="stage">
+        <canvas aria-label="The chain of Jacobian matrices drawn as rectangles, and a bar chart of the multiplications needed to multiply them right to left, left to right, and in the best order"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <button type="button" data-preset="loss">a loss: 10⁶ in, 1 out</button>
+            <button type="button" data-preset="square">square</button>
+            <button type="button" data-preset="wide">1 in, 10⁴ out</button>
+          </div>
+          <div class="sliders">
+            <label for="fr-n">log₁₀ inputs <input id="fr-n" type="range" data-k="ln" min="0" max="6" step="0.1"><output data-out="ln"></output></label>
+            <label for="fr-w">log₁₀ width <input id="fr-w" type="range" data-k="lw" min="0" max="4" step="0.1"><output data-out="lw"></output></label>
+            <label for="fr-m">log₁₀ outputs <input id="fr-m" type="range" data-k="lm" min="0" max="6" step="0.1"><output data-out="lm"></output></label>
+            <label for="fr-d">layers <input id="fr-d" type="range" data-k="depth" min="2" max="8" step="1"><output data-out="depth"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step><b>Forward mode</b> (right to left) carries an $n$-column block forward: cost about $n$ times one evaluation. <b>Reverse mode</b> (left to right) carries an $m$-row block backward: about $m$ evaluations. A loss has $m = 1$, so its gradient with respect to a billion weights costs a small constant times one forward pass. That fact is why deep learning works at all.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. $f(x, y) = (xy, x + y)$ and $g(u, v) = u^2 + v$. Find $D(g\circ f)$ at $(1, 2)$ as a product.</summary><div><p>$Df = \begin{pmatrix} y & x \\ 1 & 1\end{pmatrix} = \begin{pmatrix} 2 & 1 \\ 1 & 1\end{pmatrix}$, $Dg = (2u, 1) = (4, 1)$ at $f = (2, 3)$. Product $(4\cdot2 + 1,\ 4\cdot1 + 1) = (9, 5)$. Check: $g\circ f = x^2y^2 + x + y$ has gradient $(2xy^2 + 1, 2x^2y + 1) = (9, 5)$.</p></div></details>
+    <details><summary>2. Polar coordinates $(r, \theta) \mapsto (r\cos\theta, r\sin\theta)$. Jacobian and its determinant?</summary><div><p>$\begin{pmatrix}\cos\theta & -r\sin\theta \\ \sin\theta & r\cos\theta\end{pmatrix}$, determinant $r$: the "$r\,dr\,d\theta$" of polar integrals.</p></div></details>
+    <details><summary>3. In $z = a\sin b$, $a = xy$, $b = x + y$, how many paths lead from $x$ to $z$? Write $\partial z/\partial x$.</summary><div><p>Two: $y\sin b + a\cos b$.</p></div></details>
+    <details><summary>4. A map $\mathbb R^{10^6} \to \mathbb R$ costs one second to evaluate. Roughly how long does its full gradient take in reverse mode, and in forward mode?</summary><div><p>Reverse: a few seconds (a small constant times one evaluation). Forward: about $10^6$ evaluations, so weeks.</p></div></details>
+    <p class="say">Next: <a href="/math/calculus/jacobians-and-hessians/">Jacobians and Hessians</a>, then <a href="/math/calculus/matrix-calculus/">matrix calculus</a> for the gradients of whole layers. Deeper: Hubbard and Hubbard §1.7–1.9; Griewank and Walther, <i>Evaluating Derivatives</i>, ch. 3–4.</p>
+  </section>
+</article>

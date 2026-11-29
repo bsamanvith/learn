@@ -1165,4 +1165,166 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ======================================================================================
+  // Video understanding
+  // ======================================================================================
+
+  // Tour: the aperture problem. A grating moves with velocity v; through a circular aperture only the component
+  // of v along the grating's normal is visible, and every velocity on the constraint line looks the same.
+  L.register("aperture", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { dir: 60, pattern: "edge" }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    let t = 0;
+    const phi = 20 * Math.PI / 180, n = [Math.cos(phi), Math.sin(phi)], speed = 26;
+    function draw(dt) {
+      t += (dt || 16) / 1000;
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.5 : 0.46);
+      const th = S.dir * Math.PI / 180, v = [speed * Math.cos(th), -speed * Math.sin(th)];
+      const cx = nr ? W / 2 : W * 0.3, cy = nr ? H * 0.27 : H / 2, R = Math.min(nr ? W * 0.38 : W * 0.26, (nr ? H * 0.2 : H * 0.42));
+      const off = [v[0] * t, v[1] * t], sp = 22;
+      k.save(); k.beginPath(); k.arc(cx, cy, R, 0, 7); k.clip();
+      k.fillStyle = alpha(C.ink, 0.05); k.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+      k.strokeStyle = C.ink; k.lineWidth = 6;
+      const grating = (nn, o) => { const d0 = (o[0] * nn[0] + o[1] * nn[1]) % sp; for (let q = -20; q <= 20; q++) { const d = q * sp + d0, px = cx + nn[0] * d, py = cy + nn[1] * d; k.beginPath(); k.moveTo(px - nn[1] * 3 * R, py + nn[0] * 3 * R); k.lineTo(px + nn[1] * 3 * R, py - nn[0] * 3 * R); k.stroke(); } };
+      const nv = [n[0], -n[1]];
+      grating(nv, off);
+      if (S.pattern === "plaid") { k.strokeStyle = alpha(C.accent, 0.8); grating([nv[1], -nv[0]], off); }
+      k.restore();
+      k.strokeStyle = C.line; k.lineWidth = 2; k.beginPath(); k.arc(cx, cy, R, 0, 7); k.stroke();
+      label(k, S.pattern === "plaid" ? "two gratings: the motion is determined" : "a moving grating seen through a hole", nr ? 8 : cx - R, 16, { size: 11 });
+      // velocity space
+      const vx = nr ? W / 2 : W * 0.75, vy = nr ? H * 0.72 : H / 2, sc = nr ? H * 0.2 / 40 : Math.min(W * 0.4, H) * 0.014;
+      k.strokeStyle = alpha(C.ink, 0.25); k.lineWidth = 1; k.beginPath(); k.moveTo(vx - 40 * sc, vy); k.lineTo(vx + 40 * sc, vy); k.moveTo(vx, vy - 40 * sc); k.lineTo(vx, vy + 40 * sc); k.stroke();
+      label(k, "velocity space: true (orange) and normal (teal)", nr ? 8 : Math.round(W * 0.55), nr ? Math.round(H * 0.52) - 6 : 16, { size: 11 });
+      const vn = v[0] * nv[0] + v[1] * nv[1], tip = [vx + sc * vn * nv[0], vy + sc * vn * nv[1]];
+      const arrow = (x1, y1, x2, y2, col, w = 2.2) => { k.strokeStyle = col; k.fillStyle = col; k.lineWidth = w; k.beginPath(); k.moveTo(x1, y1); k.lineTo(x2, y2); k.stroke(); const a = Math.atan2(y2 - y1, x2 - x1); k.beginPath(); k.moveTo(x2, y2); k.lineTo(x2 - 8 * Math.cos(a - 0.4), y2 - 8 * Math.sin(a - 0.4)); k.lineTo(x2 - 8 * Math.cos(a + 0.4), y2 - 8 * Math.sin(a + 0.4)); k.closePath(); k.fill(); };
+      if (S.pattern === "edge") { k.strokeStyle = C.muted; k.setLineDash([5, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(tip[0] - nv[1] * 45 * sc, tip[1] + nv[0] * 45 * sc); k.lineTo(tip[0] + nv[1] * 45 * sc, tip[1] - nv[0] * 45 * sc); k.stroke(); k.setLineDash([]); }
+      arrow(vx, vy, vx + sc * v[0], vy + sc * v[1], C.accent);
+      arrow(vx, vy, tip[0], tip[1], C.data);
+      out.innerHTML = `true velocity (orange) at ${Math.round(S.dir)}° · normal component (teal): ${fmt(vn, 1)} px/s` + (S.pattern === "edge" ? " · every velocity on the dashed constraint line produces exactly the same image in the hole: turn the direction slider and watch the stripes, which barely change" : " · with two orientations the two constraint lines cross at a single point: the motion is determined");
+    }
+    return { el: root, tick(dt) { draw(dt); } };
+  });
+
+  // Text: Lucas–Kanade flow on two synthetic frames (a textured blob and a straight edge), in a grid of windows,
+  // coloured by the smaller eigenvalue of each window's structure tensor.
+  L.register("lk-flow", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { u: 0.6, v: -0.4, noise: 0.002, solve: "minnorm" }; knobs(root, S, 3); wire(root, S, {}, () => {});
+    const N = 64;
+    const scene = (dx, dy, r) => Array.from({ length: N }, (_, i) => Float64Array.from({ length: N }, (_, j) => {
+      const x = j - dx, y = i - dy;
+      return Math.exp(-((x - 20) ** 2 + (y - 20) ** 2) / 30) + 1 / (1 + Math.exp(-(x + 0.5 * y - 70) / 1.5)) + (r ? S.noise * gauss(r) : 0);
+    }));
+    function draw() {
+      const r = rng(4), I1 = scene(0, 0, r), I2 = scene(S.u, S.v, r);
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.05 : 0.5), cell = Math.floor(Math.min(W - 16, H - 30) / N), ox = Math.round((W - cell * N) / 2), oy = 24;
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { k.fillStyle = alpha(C.ink, 0.05 + 0.5 * clamp(I1[i][j], 0, 1)); k.fillRect(ox + j * cell, oy + i * cell, cell, cell); }
+      label(k, nr ? "Lucas–Kanade flow per 9×9 window (×10)" : "frame 1, with the Lucas–Kanade flow of each 9×9 window (×10)", nr ? 8 : ox, 16, { size: 11 });
+      const g = (A, i, j) => A[clamp(i, 0, N - 1)][clamp(j, 0, N - 1)];
+      let worst = 0, nGood = 0, nEdge = 0;
+      for (let cy = 6; cy < N - 4; cy += 6) for (let cx = 6; cx < N - 4; cx += 6) {
+        let a = 0, b = 0, c = 0, p = 0, q = 0;
+        for (let i = cy - 4; i <= cy + 4; i++) for (let j = cx - 4; j <= cx + 4; j++) {
+          const ix = (g(I1, i, j + 1) - g(I1, i, j - 1) + g(I2, i, j + 1) - g(I2, i, j - 1)) / 4, iy = (g(I1, i + 1, j) - g(I1, i - 1, j) + g(I2, i + 1, j) - g(I2, i - 1, j)) / 4, it = I2[i][j] - I1[i][j];
+          a += ix * ix; b += ix * iy; c += iy * iy; p -= ix * it; q -= iy * it;
+        }
+        // eigen-decomposition of [[a, b], [b, c]]
+        const tr = a + c, det = a * c - b * b, disc = Math.sqrt(Math.max(tr * tr / 4 - det, 0)), l1 = tr / 2 + disc, l2 = tr / 2 - disc;
+        if (l1 < 1e-3) continue;
+        const e1 = Math.abs(b) > 1e-12 ? [l1 - c, b] : (a >= c ? [1, 0] : [0, 1]), nn = Math.hypot(...e1), u1 = [e1[0] / nn, e1[1] / nn], u2 = [-u1[1], u1[0]];
+        let f = [0, 0];
+        const add = (uu, l) => { const s2 = (uu[0] * p + uu[1] * q) / l; f = [f[0] + s2 * uu[0], f[1] + s2 * uu[1]]; };
+        add(u1, l1); if (S.solve === "full" ? l2 > 1e-12 : l2 > 1e-3) add(u2, l2);
+        const conf = clamp(Math.log10(l2 / 1e-5) / 5, 0, 1), col = l2 > 1e-3 ? C.accent : C.data;
+        if (l2 > 1e-3) nGood++; else nEdge++;
+        worst = Math.max(worst, Math.hypot(f[0], f[1]));
+        const x0 = ox + (cx + 0.5) * cell, y0 = oy + (cy + 0.5) * cell, x1 = x0 + 10 * f[0] * cell, y1 = y0 + 10 * f[1] * cell;
+        k.strokeStyle = alpha(col, 0.35 + 0.65 * conf); k.lineWidth = 2; k.beginPath(); k.moveTo(x0, y0); k.lineTo(clamp(x1, 0, W), clamp(y1, 0, H)); k.stroke(); dot(k, x0, y0, 1.8, col);
+      }
+      out.innerHTML = `true flow (${fmt(S.u, 2)}, ${fmt(S.v, 2)}) · <span style="color:${C.accent}">orange</span>: both eigenvalues large (${nGood} windows), full flow recovered · <span style="color:${C.data}">teal</span>: one eigenvalue near 0 (${nEdge} windows on the edge), ` + (S.solve === "full" ? `inverted anyway: with noise ${fmt(S.noise, 3)} the longest arrow is ${fmt(worst, 1)} px, nonsense along the edge` : "only the normal flow is recovered: arrows point across the edge, whatever the true direction") + " · flat windows get no arrow";
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Playground: two trackers on the same noisy, unlabelled detections of objects that cross. A: each track takes
+  // the detection nearest its last position. B: constant-velocity Kalman prediction plus best assignment.
+  L.register("tracker-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { noise: 0.15, miss: 0.15, speed: 1, playing: 1 }; knobs(root, S, 2);
+    const NO = 3, BOX = 10;
+    let r, objs, trA, trB, step, swA, swB, ownA, ownB, trailsA, trailsB, dets;
+    const reset = () => {
+      r = rng(21); step = 0; swA = swB = 0;
+      objs = [[1, 2, 0.22, 0.13], [9, 3, -0.2, 0.1], [5, 9, 0.05, -0.24]];
+      const init = () => objs.map(o => ({ x: [o[0], o[1], o[2], o[3]], P: [[0.1, 0, 0, 0], [0, 0.1, 0, 0], [0, 0, 0.1, 0], [0, 0, 0, 0.1]] }));
+      trA = init(); trB = init(); ownA = [0, 1, 2]; ownB = [0, 1, 2]; trailsA = [[], [], []]; trailsB = [[], [], []]; dets = [];
+    };
+    wire(root, S, { reset, play: () => { S.playing = S.playing ? 0 : 1; root.querySelector("[data-act=play]").textContent = S.playing ? "Pause" : "Run"; } });
+    reset();
+    const mm = (A, B) => A.map(row => B[0].map((_, j) => row.reduce((s2, v, q) => s2 + v * B[q][j], 0)));
+    const T_ = A => A[0].map((_, j) => A.map(row => row[j]));
+    const F = [[1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1]];
+    const perms = n => n <= 1 ? [[0]] : perms(n - 1).flatMap(p => Array.from({ length: n }, (_, i) => [...p.slice(0, i), n - 1, ...p.slice(i)]));
+    function assign(pred, d) {   // tracks -> detection index (or -1), minimising total distance, with a gate
+      let best = Infinity, bestA = pred.map(() => -1);
+      const nd = d.length;
+      // try every injective map from tracks to detections-or-none
+      const rec = (i, used, cost, cur) => {
+        if (cost >= best) return;
+        if (i === pred.length) { best = cost; bestA = cur.slice(); return; }
+        for (let j = -1; j < nd; j++) {
+          if (j >= 0 && used.has(j)) continue;
+          const c = j < 0 ? 1.5 : Math.hypot(pred[i][0] - d[j][0], pred[i][1] - d[j][1]);
+          if (j >= 0 && c > 2.5) continue;
+          if (j >= 0) used.add(j); cur[i] = j; rec(i + 1, used, cost + c, cur); if (j >= 0) used.delete(j);
+        }
+      };
+      rec(0, new Set(), 0, new Array(pred.length).fill(-1));
+      return bestA;
+    }
+    function tick1() {
+      // move the objects, bouncing off the walls
+      objs.forEach(o => { o[0] += o[2] * S.speed; o[1] += o[3] * S.speed; if (o[0] < 0 || o[0] > BOX) o[2] *= -1; if (o[1] < 0 || o[1] > BOX) o[3] *= -1; });
+      dets = objs.filter(() => r() > S.miss).map(o => [o[0] + S.noise * gauss(r), o[1] + S.noise * gauss(r)]);
+      dets.sort(() => r() - 0.5);
+      // A: nearest detection to the last position
+      const aA = assign(trA.map(t => t.x), dets); trA.forEach((t, i) => { if (aA[i] >= 0) t.x = [dets[aA[i]][0], dets[aA[i]][1], 0, 0]; });
+      // B: Kalman predict, assign, update
+      trB.forEach(t => { t.x = F.map(row => row.reduce((s2, v, q) => s2 + v * t.x[q], 0)); t.P = mm(mm(F, t.P), T_(F)).map((row, i) => row.map((v, j) => v + (i === j ? 0.002 : 0))); });
+      const aB = assign(trB.map(t => t.x), dets);
+      trB.forEach((t, i) => {
+        if (aB[i] < 0) return;
+        const z = dets[aB[i]], Rn = S.noise * S.noise + 1e-4, Sm = [[t.P[0][0] + Rn, t.P[0][1]], [t.P[1][0], t.P[1][1] + Rn]], dt = Sm[0][0] * Sm[1][1] - Sm[0][1] * Sm[1][0];
+        const Si = [[Sm[1][1] / dt, -Sm[0][1] / dt], [-Sm[1][0] / dt, Sm[0][0] / dt]], K = t.P.map(row => [row[0] * Si[0][0] + row[1] * Si[1][0], row[0] * Si[0][1] + row[1] * Si[1][1]]);
+        const y = [z[0] - t.x[0], z[1] - t.x[1]]; t.x = t.x.map((v, q) => v + K[q][0] * y[0] + K[q][1] * y[1]);
+        t.P = t.P.map((row, a) => row.map((v, b) => v - K[a][0] * t.P[0][b] - K[a][1] * t.P[1][b]));
+      });
+      // identity bookkeeping: which true object is each track on?
+      const own = tr => tr.map(t => { let bi = 0, bd = Infinity; objs.forEach((o, q) => { const d = Math.hypot(o[0] - t.x[0], o[1] - t.x[1]); if (d < bd) { bd = d; bi = q; } }); return bi; });
+      const oA = own(trA), oB = own(trB);
+      oA.forEach((v, i) => { if (v !== ownA[i]) swA++; }); oB.forEach((v, i) => { if (v !== ownB[i]) swB++; }); ownA = oA; ownB = oB;
+      trA.forEach((t, i) => { trailsA[i].push([t.x[0], t.x[1]]); if (trailsA[i].length > 40) trailsA[i].shift(); });
+      trB.forEach((t, i) => { trailsB[i].push([t.x[0], t.x[1]]); if (trailsB[i].length > 40) trailsB[i].shift(); });
+      step++;
+    }
+    let acc = 0;
+    function draw(dt) {
+      if (S.playing) { acc += dt || 16; while (acc > 60) { tick1(); acc -= 60; } }
+      const pn = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.9 }), k = pn.k;
+      const TC = [C.accent, C.data, C.ink];
+      [[pn.a, trailsA, trA, "A: nearest detection", swA], [pn.b, trailsB, trB, narrowOf(cv) ? "B: Kalman + assignment" : "B: Kalman prediction + assignment", swB]].forEach(([P, trails, tr, name, sw]) => {
+        const side = Math.min(P.w - 10, P.h - 30), B = box(-0.5, BOX + 0.5, -0.5, BOX + 0.5, P.x + (P.w - side) / 2, P.y + 24, side, side);
+        k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(B.left, B.top, B.width, B.height);
+        label(k, `${name} · ${sw} switches`, P.x + 4, P.y + 14, { size: 11 });
+        dets.forEach(d => dot(k, B.X(d[0]), B.Y(d[1]), 3, alpha(C.ink, 0.35)));
+        objs.forEach(o => { k.strokeStyle = alpha(C.ink, 0.5); k.lineWidth = 1; k.beginPath(); k.arc(B.X(o[0]), B.Y(o[1]), 7, 0, 7); k.stroke(); });
+        trails.forEach((tl, i) => { if (tl.length > 1) path(k, B, tl, alpha(TC[i], 0.7), 2); });
+        tr.forEach((t, i) => dot(k, B.X(t.x[0]), B.Y(t.x[1]), 4.5, TC[i]));
+      });
+      out.innerHTML = `step ${step} · identity switches (a track jumping to a different object): <b>A ${swA}</b>, <b>B ${swB}</b> · circles: true objects; grey dots: this step's detections (unlabelled, noise ${fmt(S.noise, 2)}, ${Math.round(100 * S.miss)}% missed); coloured: the three tracks and their trails`;
+    }
+    return { el: root, tick(dt) { draw(dt); } };
+  });
 })();

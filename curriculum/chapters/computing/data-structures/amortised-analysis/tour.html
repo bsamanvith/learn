@@ -1,0 +1,74 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>Paying for expensive steps in advance</h1>
+  <p class="lede">A dynamic array's append is usually one write and occasionally a copy of everything. Saying "O(1) on average" needs care: average over what? Amortised analysis bounds the total cost of <i>every</i> sequence of operations. This tour builds its three methods, ending with the potential function, the tool behind splay trees and union–find.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/data-structures/arrays-and-lists#arrays-and-dynamic-arrays">dynamic arrays</Ref> · <b>Next:</b> <a href="/computing/data-structures/hash-tables/">hash tables</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-counter" class="slide">
+    <h2>A counter that sometimes flips every bit</h2>
+    <p class="say">A 10-bit binary counter starts at 0. Incrementing flips the trailing 1s to 0 and the next 0 to 1. Going from 511 to 512 flips 10 bits.</p>
+    <p class="q" data-step>Count to 1,000. Is the total number of bit flips nearer 1,000, 2,000 or 10,000?</p>
+    <p class="say" data-step>1,994. The last bit flips every time, the next every second time, the next every fourth: $1000 + 500 + 250 + \dots < 2000$. The worst single increment costs 10, yet the <i>average</i> over any run from zero is below 2. That gap, between worst case per operation and worst case per sequence, is what this chapter is about.</p>
+  </section>
+
+  <section id="aggregate-analysis" class="slide">
+    <h2>Method 1: add up the whole sequence</h2>
+    <p class="say"><b>Aggregate analysis</b>: find an upper bound $T(n)$ on the total cost of any $n$ operations, and call $T(n)/n$ the amortised cost of each.</p>
+    <p class="say" data-step>Counter: bit $i$ flips $\lfloor n/2^i\rfloor$ times in $n$ increments, so the total is $\sum_i\lfloor n/2^i\rfloor < 2n$. Dynamic array: the copies are $1 + 2 + 4 + \dots < 2n$, plus $n$ writes, so under $3n$.</p>
+    <p class="say" data-step>This is not an average over random inputs and not an expectation. It is a worst-case guarantee for every sequence, divided by its length. The catch: one bound for all operations, so it struggles when there are several kinds.</p>
+  </section>
+
+  <section id="the-accounting-method" class="slide">
+    <h2>Method 2: charge a fee, bank the change</h2>
+    <p class="say"><b>Accounting</b>: charge each operation a fixed fee. When the fee exceeds the true cost, store the difference as credit on some part of the structure. Expensive steps spend stored credit. If credit never goes negative, total fees bound total cost.</p>
+    <p class="say" data-step>Counter: charge 2 per increment. Setting a bit to 1 costs 1, and the other 1 sits on that bit as credit. Every 1 bit carries a credit, so resetting trailing 1s to 0 is already paid for. Fee 2, so $n$ increments cost at most $2n$.</p>
+    <p class="say" data-step>Dynamic array: charge 3 per append. One pays the write, one prepays this item's next copy, and one prepays the copy of an item from the older half, which was already copied once and has no credit left.</p>
+  </section>
+
+  <section id="the-potential-method" class="slide">
+    <h2>Method 3: a potential on the whole state</h2>
+    <p class="say">Instead of credits on pieces, keep one number $\Phi(\text{state}) \ge 0$, like stored energy. Define <b>amortised cost</b> $\hat c = c + \Phi_{\text{after}} - \Phi_{\text{before}}$.</p>
+    <figure class="plate" data-scene="cs-potential" data-step>
+      <div class="stage">
+        <canvas aria-label="The data structure's state above a chart: a bar for each operation's actual cost, a line for the potential, and a dot for each amortised cost."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="ds" role="group" aria-label="Structure"><button type="button" data-v="counter">binary counter</button><button type="button" data-v="array">dynamic array</button><button type="button" data-v="stack">multipop stack</button></div>
+            <button type="button" data-act="op" class="primary">One operation</button>
+            <button type="button" data-act="op8">Eight</button>
+            <button type="button" data-act="play">Play</button>
+            <button type="button" data-act="reset">Start over</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Sum over a sequence and the $\Phi$ terms telescope: $\sum c = \sum\hat c - \Phi_n + \Phi_0$. If $\Phi_0 = 0$ and $\Phi \ge 0$, the actual total is at most the amortised total. The art is choosing $\Phi$ so that every $\hat c$ is small: for the counter, $\Phi$ = number of 1 bits gives $\hat c \le 2$.</p>
+  </section>
+
+  <section id="examples" class="slide">
+    <h2>A table that grows and shrinks</h2>
+    <p class="say">A dynamic array that also gives memory back must not halve at half full: a few pushes and pops around the boundary would keep resizing, each resize copying half the table. Halve at <b>one quarter</b> full instead.</p>
+    <div class="result" data-step><span class="label">Claim</span><p>With $\Phi = |2\cdot\text{size} - \text{capacity}|$ (roughly), every push and pop has amortised cost at most 3.</p></div>
+    <p class="say" data-step>Right after any resize the table is exactly half full, so $\Phi = 0$. Each cheap push or pop changes $\Phi$ by at most 2, so its amortised cost is at most 3. A resize happens only when $\Phi$ has built up to about the number of items it copies, and $\Phi$ drops to 0, paying for the copy. The text has the exact potential and every case.</p>
+  </section>
+
+  <section id="famous-bounds" class="slide">
+    <h2>What potentials buy: two famous bounds</h2>
+    <p class="say"><b>Splay trees</b> (Sleator and Tarjan, 1985) move every accessed key to the root with rotations and store no balance information at all. With $\Phi = \sum_v\log_2(\text{size of } v\text{'s subtree})$, each access costs $O(\log n)$ amortised, though a single access can take $n$ steps.</p>
+    <p class="say" data-step><b>Union–find</b> with union by rank and path compression costs $O(\alpha(n))$ amortised per operation, where $\alpha$ is the inverse Ackermann function, at most 4 in practice. It powers Kruskal's minimum spanning tree algorithm; see <a href="/computing/data-structures/union-find/">union–find</a>.</p>
+    <p class="say" data-step>The limit: amortised bounds say nothing about a single operation. A real-time controller or a game frame that can't afford one $O(n)$ pause needs worst-case structures, or an incremental resize that moves a few items per operation.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. How many bit flips do 64 increments from zero cost?</summary><div><p>$\sum_i\lfloor 64/2^i\rfloor = 64 + 32 + \dots + 1 = 127 = 2\cdot64 - 1$.</p></div></details>
+    <details><summary>2. With $\Phi$ = number of 1 bits, what is the amortised cost of an increment that resets $t$ trailing 1s?</summary><div><p>Actual $t + 1$; $\Delta\Phi = 1 - t$; amortised $2$.</p></div></details>
+    <details><summary>3. Why must $\Phi$ never drop below $\Phi_0$?</summary><div><p>Because $\sum c = \sum\hat c - (\Phi_n - \Phi_0)$; if $\Phi_n < \Phi_0$ the actual total could exceed the amortised total.</p></div></details>
+    <details><summary>4. Is "amortised $O(1)$" the same as "expected $O(1)$"?</summary><div><p>No. Amortised is a worst-case bound on totals over any sequence, with no randomness. Expected averages over random choices.</p></div></details>
+    <p class="say">Next: <a href="/computing/data-structures/hash-tables/">hash tables</a>, which resize like dynamic arrays and are amortised and expected at once.</p>
+  </section>
+</article>

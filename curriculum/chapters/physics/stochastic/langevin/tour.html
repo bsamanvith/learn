@@ -1,0 +1,93 @@
+<header class="lesson-head">
+  <div class="eyebrow">Physics · Stochastic processes</div>
+  <h1>Langevin dynamics</h1>
+  <p class="lede">Take Newton's law, add friction, add random kicks whose size is fixed by the friction and the temperature, and you get an equation whose long-run behaviour is the Boltzmann distribution. Throw away the inertia and it becomes gradient descent plus noise, which is exactly how score-based diffusion models and energy-based models draw samples. This tour builds the equation and runs it.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Drag the sliders.</span><span><b>Builds on:</b> <a href="/physics/stochastic/brownian-motion/">Brownian motion</a>, <a href="/math/ode/sdes-and-ito/">SDEs</a>, <a href="/math/ode/fokker-planck/">Fokker–Planck</a> · <b>Feeds:</b> <a href="/ml/generative/score-and-guidance/">score-based models</a>, <a href="/ml/generative/diffusion/">diffusion</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Gradient descent that doesn't settle down</h2>
+    <p class="say">Gradient descent on an energy $U(x)$ rolls downhill and stops at the bottom. That finds the <i>most likely</i> point of $p(x) \propto e^{-U(x)}$, but it can't give you a <i>sample</i> from $p$.</p>
+    <p class="q" data-step>What small change to "step downhill" would make the iterates wander around the bottom in exactly the proportions $e^{-U}$ prescribes?</p>
+    <p class="say" data-step>Add Gaussian noise, of exactly the right size:</p>
+    <div class="eq" data-step>$$x \leftarrow x - \eta\,\nabla U(x) + \sqrt{2\eta}\,\xi, \qquad \xi \sim N(0, I).$$</div>
+    <p class="say" data-step>Run it long enough and $x$ is distributed as $e^{-U(x)}$. In ML language $-\nabla U = \nabla\log p$ is the <b>score</b>, so this is $x \leftarrow x + \eta\nabla\log p(x) + \sqrt{2\eta}\,\xi$: you only need the score, never the normaliser. Paul Langevin wrote the physical version in 1908, for a grain in a fluid.</p>
+  </section>
+
+  <section id="equation" class="slide">
+    <h2>The Langevin equation</h2>
+    <p class="say">A particle of mass $m$ in a potential $U$, in a fluid. Three forces act: the potential's $-\nabla U$, the fluid's drag $-\gamma v$, and the fluid's random kicks, modelled as white noise:</p>
+    <div class="eq" data-step>$$dx = v\,dt, \qquad m\,dv = -\nabla U(x)\,dt - \gamma v\,dt + \sqrt{2\gamma kT}\,dW_t .$$</div>
+    <p class="say" data-step>$dW_t$ is the increment of a <a href="/physics/stochastic/brownian-motion/">Wiener process</a>, of size $\sqrt{dt}$, so this is a stochastic differential equation (<a href="/math/ode/sdes-and-ito/">SDE</a>). With $\gamma = 0$ it is Newton's law: energy is conserved and the particle orbits forever. With $\gamma > 0$ and no noise, friction drains energy until it stops at a minimum. With both, energy flows in and out, and balances at temperature $T$.</p>
+  </section>
+
+  <section id="fluctuation-dissipation" class="slide">
+    <h2>Fluctuation–dissipation: why the noise is $\sqrt{2\gamma kT}$</h2>
+    <p class="say">Particles start together at rest, far from the bottom of a harmonic well. Watch the cloud in phase space $(x, v)$, and the average kinetic and potential energies.</p>
+    <figure class="plate" data-scene="sl-phase">
+      <div class="stage">
+        <canvas aria-label="Left: a cloud of particles in the position-velocity plane relaxing to a round Gaussian, with dashed circles at one and two thermal widths. Right: average kinetic and potential energy against time, approaching one half kT."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="lg-g">friction γ <input id="lg-g" type="range" data-k="gamma" min="0" max="3" step="0.05"><output data-out="gamma"></output></label>
+            <label for="lg-t">kT <input id="lg-t" type="range" data-k="kT" min="0.1" max="1.5" step="0.05"><output data-out="kT"></output></label>
+            <div class="seg" data-opt="noise" role="group" aria-label="Noise"><button type="button" data-v="on">noise on</button><button type="button" data-v="off">friction only</button></div>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Set $\gamma = 0$: the cloud just rotates, Hamiltonian motion. Friction only: everything spirals into the origin, temperature zero. Both: the cloud settles into a round blob with $\langle\frac12mv^2\rangle = \langle\frac12kx^2\rangle = \frac12kT$, whatever $\gamma$ is. The friction sets <i>how fast</i> it gets there; the ratio of noise² to friction sets <i>where</i> it ends. Make the noise $\sigma\,dW$ and the end state has $\langle mv^2\rangle = \sigma^2/2\gamma$, which is $kT$ only if $\sigma^2 = 2\gamma kT$. This is <a href="/physics/stochastic/brownian-motion/">Einstein's relation</a> in its general form.</p>
+  </section>
+
+  <section id="overdamped" class="slide">
+    <h2>The overdamped limit</h2>
+    <p class="say">For a grain in water, the velocity forgets itself in $\tau = m/\gamma \sim 10^{-7}$ s, far faster than the potential changes. Then the inertia term $m\,dv$ is negligible next to friction, and we can set it to zero:</p>
+    <div class="eq" data-step>$$0 = -\nabla U\,dt - \gamma\,dx + \sqrt{2\gamma kT}\,dW \quad\Longrightarrow\quad dx = -\frac{\nabla U}{\gamma}\,dt + \sqrt{\frac{2kT}{\gamma}}\,dW .$$</div>
+    <p class="say" data-step>This is the <b>overdamped</b> (Brownian, Smoluchowski) Langevin equation: gradient flow plus noise, with diffusion coefficient $D = kT/\gamma$. Rescale time by $\gamma$ and set $kT = 1$: $dx = -\nabla U\,dt + \sqrt2\,dW$. Its Euler step with step size $\eta$ is the update on the first slide.</p>
+  </section>
+
+  <section id="equilibrium" class="slide">
+    <h2>Reaching equilibrium</h2>
+    <p class="say">A double well, $U(x) = (x^2 - 1)^2$, barrier height 1. All 3,000 particles start in the left well. Watch four of them on the left, and the histogram of all of them on the right.</p>
+    <figure class="plate" data-scene="sl-wells">
+      <div class="stage">
+        <canvas aria-label="Left: positions of four tagged particles over time, hopping between wells at plus and minus one. Right: histogram of all particles against the Boltzmann density, with the potential drawn dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="lg-kt">kT <input id="lg-kt" type="range" data-k="kT" min="0.12" max="1.2" step="0.01"><output data-out="kT"></output></label>
+            <label for="lg-s">log₁₀ speed <input id="lg-s" type="range" data-k="speed" min="0" max="2" step="0.1"><output data-out="speed"></output></label>
+            <button type="button" data-act="reset">Restart in the left well</button>
+            <button type="button" data-act="pause">Pause</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The histogram fills the left well in no time, then slowly leaks into the right one until each holds half, matching $e^{-U/kT}/Z$. The <a href="/math/ode/fokker-planck/">Fokker–Planck equation</a> proves this is where every starting density ends up. The slow part is crossing the barrier: hops happen at the <b>Kramers rate</b> $\propto e^{-\Delta U/kT}$. Lower $kT$ to 0.15 and the right well stays empty for a long time. Multimodal distributions are hard to sample for exactly this reason.</p>
+  </section>
+
+  <section id="sampling" class="slide">
+    <h2>Langevin sampling in ML</h2>
+    <p class="say">Replace $-\nabla U$ with $\nabla\log p$ and the overdamped update becomes the workhorse of modern sampling:</p>
+    <ul class="say" data-step>
+      <li><b>Unadjusted Langevin (ULA):</b> $x \leftarrow x + \eta\nabla\log p(x) + \sqrt{2\eta}\,\xi$. Discretisation makes it slightly wrong: for a standard normal it samples variance $1/(1 - \eta/2)$, not 1.</li>
+      <li><b>MALA:</b> treat the ULA step as a proposal and accept or reject it with Metropolis–Hastings. Exact, at the cost of $\log p$ up to a constant.</li>
+      <li><b>SGLD</b> (Welling and Teh, 2011): use a minibatch estimate of $\nabla\log p(\theta\mid\text{data})$ for Bayesian neural networks. SGD plus the right noise samples the posterior.</li>
+      <li><b>Score-based generative models</b> (Song and Ermon, 2019): learn the score $s_\theta(x) \approx \nabla\log p_\sigma(x)$ of noised data, then run Langevin with it at decreasing noise levels. Reverse-time diffusion samplers are the continuous-time version.</li>
+    </ul>
+    <p class="say" data-step>None of them ever computes the <a href="/physics/thermal/partition-functions/">partition function</a>. That is the whole point. The playground lets you watch ULA's bias appear as you raise the step size, and MALA remove it.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What happens to the Langevin equation's stationary state if you double the noise variance but keep $\gamma$ fixed?</summary><div><p>It thermalises at twice the temperature: $\langle mv^2\rangle = \sigma^2/2\gamma$ doubles.</p></div></details>
+    <details><summary>2. Write the overdamped equation and its diffusion coefficient.</summary><div><p>$dx = -\nabla U/\gamma\,dt + \sqrt{2kT/\gamma}\,dW$, with $D = kT/\gamma$.</p></div></details>
+    <details><summary>3. Why doesn't Langevin sampling need $Z$?</summary><div><p>It only uses $\nabla\log p = -\nabla U/kT$, and $\nabla\log Z = 0$ because $Z$ doesn't depend on $x$.</p></div></details>
+    <details><summary>4. Why is a double well with a high barrier slow to sample?</summary><div><p>Crossing needs a rare fluctuation of size $\Delta U$; the rate is $\propto e^{-\Delta U/kT}$ (Kramers), so the mixing time grows exponentially with the barrier.</p></div></details>
+    <p class="say">Next: <a href="/physics/stochastic/time-reversal/">time reversal</a>, where running Langevin dynamics backwards turns noise into data. Playground: ULA versus MALA in two dimensions.</p>
+  </section>
+</article>

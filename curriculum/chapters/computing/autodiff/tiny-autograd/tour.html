@@ -1,0 +1,78 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computing for ML</div>
+  <h1>Autograd in fifty lines</h1>
+  <p class="lede">A tensor that remembers how it was made, a backward function per operation, and a loop over the graph in the right order. That is all PyTorch's autograd is at heart, and the chapter builds one that trains a network. This tour covers the three things people get wrong: the order of the backward pass, why gradients add, and how broadcasting turns into a sum. It ends with the dot-product test, which proves a backward function is right.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/autodiff/forward-and-reverse-mode">reverse mode</Ref>, <Ref to="computing/algorithms/graph-search">depth-first search</Ref> · <b>Next:</b> <a href="/ml/nn/mlp/">the multilayer perceptron</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-value" class="slide">
+    <h2>A number that remembers where it came from</h2>
+    <p class="say">Each result stores three things: its data, its parents, and a function that turns the gradient arriving at it into one gradient per parent. For $z = x \cdot y$:</p>
+    <div class="eq" data-step>$$\texttt{backward}(\bar z) = (\bar z\, y,\ \ \bar z\, x).$$</div>
+    <p class="say" data-step>Running ordinary code on these objects builds the graph as a side effect. Nothing is compiled; the graph is whatever the code did this time, branches and loops included. This is the "dynamic graph" design of eager PyTorch, and it is <Ref to="computing/autodiff/forward-and-reverse-mode">reverse mode</Ref> with the tape stored as pointers.</p>
+    <p class="q" data-step>The loss calls <code>backward()</code>. What must happen before a node calls its own backward function?</p>
+    <p class="say" data-step>Every node that used it must already have sent its contribution. Otherwise it passes on an incomplete gradient.</p>
+  </section>
+
+  <section id="tour-order" class="slide">
+    <h2>The order: reverse topological</h2>
+    <p class="say">A <b>topological order</b> lists every node after all of its parents. Reversed, it lists every node after all of its children, which is exactly the condition from the last slide.</p>
+    <p class="say" data-step>Get one with <Ref to="computing/algorithms/graph-search">depth-first search</Ref> from the loss: visit all parents first, then append the node (postorder). The chapter proves that this postorder is topological whenever the graph is acyclic, which a recorded computation always is.</p>
+    <p class="say" data-step>Two plausible alternatives fail. Breadth-first from the loss can reach a node by a short path before a longer path has delivered its share. Depth-first <b>pre</b>order passes a node's gradient on as soon as it is first reached. The chapter's playground runs all three on random graphs and marks the wrong gradients in red.</p>
+  </section>
+
+  <section id="tour-add" class="slide">
+    <h2>Why it is += and never =</h2>
+    <p class="say">Take $f = x\cdot x$. The graph has one node $x$ feeding both inputs of a product. The product's backward returns $(\bar f\,x,\ \bar f\,x)$, two contributions for the same node.</p>
+    <p class="q" data-step>If the code stored each with <code>x.grad = g</code>, what would it report for $df/dx$?</p>
+    <p class="say" data-step>$x$, half the right answer $2x$. The multivariable chain rule sums over every use of a variable, so the code must <b>accumulate</b>: <code>x.grad += g</code>.</p>
+    <p class="say" data-step>The same rule is why the training loop calls <code>zero_grad()</code> each step. Gradients from the previous step would otherwise pile up in the same <code>+=</code>.</p>
+  </section>
+
+  <section id="tour-broadcast" class="slide">
+    <h2>Broadcasting copies, so its backward sums</h2>
+    <p class="say">Adding a bias row $\mathbf b$ to every row of a batch, or a column to every column, copies entries. Each copy is a separate use, so by the last slide the gradients of the copies add. Change the shapes and tap an entry of a gradient.</p>
+    <figure class="plate" data-scene="broadcast-grad">
+      <div class="stage">
+        <canvas aria-label="A column A and a row B are broadcast and added into a grid Y. Below, an upstream gradient grid G, and the gradients of A and B as its row sums and column sums. Tapping an entry highlights the entries of G it sums."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="bg-m">rows m <input id="bg-m" type="range" data-k="m" min="1" max="5" step="1"><output data-out="m"></output></label>
+            <label for="bg-n">columns n <input id="bg-n" type="range" data-k="n" min="1" max="6" step="1"><output data-out="n"></output></label>
+            <button type="button" data-act="reroll">New gradient</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>So the backward of a broadcast <b>sums over the broadcast axes</b>; the chapter's <code>unbroadcast</code> does that in four lines. Forgetting it gives a gradient of the wrong shape, which is the lucky case: if the shapes happen to agree, it silently gives wrong numbers.</p>
+  </section>
+
+  <section id="tour-matmul" class="slide">
+    <h2>Matrix multiply: let the shapes tell you</h2>
+    <p class="say">For $Y = XW$ with $X \in \mathbb R^{N\times k}$, $W \in \mathbb R^{k\times m}$ and upstream gradient $G = \bar Y \in \mathbb R^{N\times m}$:</p>
+    <div class="eq" data-step>$$\bar X = G\,W^\top \in \mathbb R^{N\times k}, \qquad \bar W = X^\top G \in \mathbb R^{k\times m} .$$</div>
+    <p class="say" data-step>Each is the only product of $G$ with the other factor that has the right shape. To check one entry, $Y_{ij} = \sum_l X_{il}W_{lj}$, so $\partial L/\partial W_{lj} = \sum_i X_{il}G_{ij} = (X^\top G)_{lj}$.</p>
+    <p class="say" data-step>With add, multiply, matmul, relu and a fused cross-entropy, the chapter's 50-line engine trains a two-layer network on two half-moons from 63% to 100% accuracy. That network is the <Ref to="ml/nn/mlp">multilayer perceptron</Ref>.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Rigour: the dot-product test</h2>
+    <div class="result"><span class="label">Claim</span><p>A backward function $\mathbf u \mapsto B(\mathbf u)$ is the correct VJP of a primitive with Jacobian $J$ if and only if $\langle \mathbf u, J\mathbf v\rangle = \langle B(\mathbf u), \mathbf v\rangle$ for all $\mathbf u$ and $\mathbf v$.</p></div>
+    <p class="say" data-step><b>Proof.</b> The correct VJP is $B(\mathbf u) = J^\top\mathbf u$, and $\langle\mathbf u, J\mathbf v\rangle = \langle J^\top\mathbf u, \mathbf v\rangle$ holds for all $\mathbf v$. Conversely, if the identity holds for all $\mathbf v$, then $\langle B(\mathbf u) - J^\top\mathbf u, \mathbf v\rangle = 0$ for every $\mathbf v$, and taking $\mathbf v = B(\mathbf u) - J^\top\mathbf u$ shows the difference is zero. $\blacksquare$</p>
+    <p class="say" data-step>In practice, draw random $\mathbf u$ and $\mathbf v$, get $J\mathbf v$ from a central difference $(F(\mathbf x + h\mathbf v) - F(\mathbf x - h\mathbf v))/2h$, and compare the two numbers. A transposed matrix or a missing sum shows up at once. Checked entry by entry against finite differences, the chapter's engine has a worst relative error of $3\times10^{-8}$.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Each op stores its parents and a backward function from the output's gradient to its inputs' gradients.</li>
+      <li data-step>Run backward in reverse topological order, from DFS postorder, and accumulate with <code>+=</code>.</li>
+      <li data-step>A copy's backward is a sum: broadcasting sums over the stretched axes. Matmul's backward is $GW^\top$ and $X^\top G$.</li>
+      <li data-step>Test each backward with $\langle\mathbf u, J\mathbf v\rangle = \langle B(\mathbf u), \mathbf v\rangle$. Next: <a href="/ml/nn/mlp/">the multilayer perceptron</a>.</li>
+    </ul>
+  </section>
+
+</article>

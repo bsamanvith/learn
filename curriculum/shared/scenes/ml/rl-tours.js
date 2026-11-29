@@ -290,10 +290,10 @@
     const choice = h => S.mode === "flat" ? argmax(h.N0.map((n, i) => n ? h.W0[i] / n : -1)) : argmax(h.N0);
     function draw() {
       const k2 = `${S.c}|${S.mode}|${seed}`; if (k2 !== key) { key = k2; compute(); t = 1; }
-      const h = hist[t], P = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.25 }), k = P.k, a = P.a;
+      const h = hist[t], P = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.45 }), k = P.k, a = P.a;
       const cols = [C.data, C.accent, C.muted];
       label(k, `the search tree after ${t} simulation${t === 1 ? "" : "s"}`, a.x + 6, a.y + 8, { size: 12, color: C.ink, base: "middle" });
-      const y0 = a.y + 40, y1 = a.y + a.h * 0.46, y2 = a.y + a.h - 46, rx = a.x + a.w / 2;
+      const y0 = a.y + 36, y1 = a.y + a.h * 0.5, y2 = a.y + a.h - (P.narrow ? 70 : 56), rx = a.x + a.w / 2, fs = P.narrow ? 10 : 11;
       const cx = i => a.x + a.w * (i + 0.5) / 3, lx = (i, j) => a.x + a.w * (i * 3 + j + 0.5) / 9;
       const wid = n => 1 + 9 * Math.sqrt(n / Math.max(1, t));
       for (let i = 0; i < 3; i++) {
@@ -304,24 +304,27 @@
       for (let i = 0; i < 3; i++) {
         dot(k, cx(i), y1, 7, cols[i], null);
         const m = h.N0[i] ? fmt(h.W0[i] / h.N0[i], 2) : "–";
-        label(k, `${NAMES[i]}  N ${h.N0[i]}  mean ${m}`, cx(i), y1 - 14, { align: "center", size: 11, color: C.ink });
+        k.fillStyle = alpha(C.panel, 0.88); k.fillRect(cx(i) - 38, y1 - 37, 76, 30);
+        label(k, `${NAMES[i]} · N ${h.N0[i]}`, cx(i), y1 - 28, { align: "center", size: fs, color: C.ink }); label(k, `mean ${m}`, cx(i), y1 - 14, { align: "center", size: fs });
         for (let j = 0; j < 3; j++) {
           const x = lx(i, j), worst = LEAF[i][j] === Math.min(...LEAF[i]);
-          k.fillStyle = worst ? alpha(cols[i], 0.25) : "transparent"; k.strokeStyle = C.muted; k.lineWidth = 1; k.beginPath(); k.rect(x - 15, y2 + 2, 30, 18); k.fill(); k.stroke();
-          label(k, fmt(LEAF[i][j], 2), x, y2 + 11, { align: "center", base: "middle", size: 10.5, color: C.ink });
+          k.fillStyle = worst ? alpha(cols[i], 0.25) : "transparent"; k.strokeStyle = C.muted; k.lineWidth = 1; const bw = Math.min(30, a.w / 9 - 5); k.beginPath(); k.rect(x - bw / 2, y2 + 2, bw, 18); k.fill(); k.stroke();
+          label(k, fmt(LEAF[i][j], 2), x, y2 + 11, { align: "center", base: "middle", size: P.narrow ? 9.5 : 10.5, color: C.ink });
           label(k, String(h.N1[i][j]), x, y2 + 32, { align: "center", base: "middle", size: 10 });
         }
       }
-      label(k, "opponent replies", a.x + 6, (y1 + y2) / 2, { base: "middle", size: 11 });
-      label(k, "P(you win); shaded = opponent's best reply; below: visits", a.x + a.w / 2, a.y + a.h - 2, { align: "center", size: 10.5 });
-      const B = boxIn(P.b, 0, Math.log10(M), 0, 1, 40, 26, 14, 34);
+      if (P.narrow) { label(k, "leaf: P(you win); shaded: opponent's best reply", a.x + a.w / 2, a.y + a.h - 16, { align: "center", size: 10 }); label(k, "numbers below the leaves: visits", a.x + a.w / 2, a.y + a.h - 2, { align: "center", size: 10 }); }
+      else label(k, "leaf: P(you win) · shaded: best reply · below: visits", a.x + a.w / 2, a.y + a.h - 2, { align: "center", size: 10.5 });
+      const B = boxIn(P.b, 0, Math.log10(M), 0, 1, 40, 26, 22, 34);
       axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 0.5, 1], fx: v => String(10 ** v), fy: v => fmt(v, 1), xl: "simulations (log scale) →", grid: true });
       label(k, "share of root visits", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
       for (let i = 0; i < 3; i++) {
         const pts = []; for (let s2 = 1; s2 <= t; s2++) pts.push([Math.log10(s2), hist[s2].N0[i] / s2]);
         path(k, B, pts, cols[i], 2.2);
-        label(k, NAMES[i] + (i === 1 ? " (minimax)" : ""), B.X(Math.log10(t)) - 4, B.Y(h.N0[i] / t) - 7, { align: "right", size: 11, color: cols[i] });
       }
+      const ly = [0, 1, 2].map(i => [B.Y(h.N0[i] / t) - 7, i]).sort((p, q) => p[0] - q[0]);
+      for (let j = 1; j < 3; j++) ly[j][0] = Math.max(ly[j][0], ly[j - 1][0] + 13);
+      ly.forEach(([y, i]) => label(k, NAMES[i], B.X(Math.log10(t)) + 5, y + 7, { size: 11, color: cols[i], base: "middle" }));
       const ch = choice(h);
       out.innerHTML = `after <b>${t}</b> simulations the search plays <b>${NAMES[ch]}</b> ${S.mode === "flat" ? "(highest mean)" : "(most visits)"} · minimax move B, value 0.5 · A averages 0.72 over random replies, but the opponent answers it with 0.3${S.mode === "flat" ? " · flat Monte Carlo never learns the reply, so it falls for A" : ""}`;
     }

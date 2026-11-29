@@ -644,4 +644,108 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Speculative decoding · plain decoding against draft-and-verify, on a time axis ----------
+  L.register("spec-race", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.8, g: 4, c: 0.05, seed: 1, tween: null, gFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["g"], 2);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const TMAX = 14;   // in units of one target forward pass
+    function run() {
+      const r = L.rng(S.seed * 31337), g = Math.round(S.g), segs = []; let t = 0, toks = 0, passes = 0;
+      while (t < TMAX) {
+        const d0 = t; t += g * S.c;                       // drafting
+        let k = 0; while (k < g && r() < S.a) k++;        // accepted drafts
+        segs.push({ d0, v0: t, v1: t + 1, k, g, rej: k < g }); t += 1; passes++;
+        toks += k + 1;
+      }
+      return { segs, toks, passes };
+    }
+    function draw() {
+      const { segs } = run(), g = Math.round(S.g);
+      const { k, W, H } = shape(cv, 0.34, 0.95), narrow = W < 600;
+      const Bx = box(0, TMAX, 0, 2, narrow ? 8 : 92, 34, W - (narrow ? 16 : 104), H - 76);
+      const laneH = Bx.height / 2 - 14, y1 = Bx.top + 4, y2 = Bx.top + Bx.height / 2 + 10;
+      label(k, "plain decoding: one token per pass", narrow ? Bx.left : Bx.left, y1 - 8, { size: 11 });
+      label(k, "speculative: draft, then verify in one pass", Bx.left, y2 - 8, { size: 11 });
+      let plain = 0;
+      for (let i = 0; i < TMAX; i++) { k.fillStyle = alpha(C.data, 0.85); k.fillRect(Bx.X(i) + 1, y1, Bx.X(i + 1) - Bx.X(i) - 2, laneH); plain++;
+        label(k, "1", (Bx.X(i) + Bx.X(i + 1)) / 2, y1 + laneH / 2, { align: "center", base: "middle", size: 11, color: C.panel }); }
+      let spec = 0;
+      for (const sg of segs) {
+        if (sg.d0 >= TMAX) break;
+        if (sg.v0 > sg.d0) { k.fillStyle = alpha(C.ink, 0.25); k.fillRect(Bx.X(sg.d0), y2, Math.max(1, Bx.X(Math.min(TMAX, sg.v0)) - Bx.X(sg.d0)), laneH); }
+        if (sg.v0 >= TMAX) break;
+        const x0 = Bx.X(sg.v0) + 1, x1 = Bx.X(Math.min(TMAX, sg.v1)) - 1, w = (x1 - x0) / (sg.g + 1);
+        for (let j = 0; j <= sg.g; j++) {
+          const col = j < sg.k ? C.good : j === sg.k ? C.accent : alpha(C.bad, 0.25);
+          k.fillStyle = col; k.fillRect(x0 + j * w + 0.5, y2, Math.max(1, w - 1), laneH);
+        }
+        if (sg.v1 <= TMAX) spec += sg.k + 1;
+        if (!narrow || sg.g <= 4) label(k, String(sg.k + 1), (x0 + x1) / 2, y2 + laneH + 12, { align: "center", size: 10 });
+      }
+      for (let i = 0; i <= TMAX; i += 2) label(k, String(i), Bx.X(i), Bx.top + Bx.height + 14, { align: i === 0 ? "left" : i === TMAX ? "right" : "center", size: 11 });
+      label(k, "time, in target forward passes", Bx.left + Bx.width / 2, Bx.top + Bx.height + 30, { align: "center", size: 11 });
+      if (!narrow) { label(k, "plain", Bx.left - 10, y1 + laneH / 2, { align: "right", base: "middle", size: 11 }); label(k, "speculative", Bx.left - 10, y2 + laneH / 2, { align: "right", base: "middle", size: 11 }); }
+      const E = (1 - S.a ** (g + 1)) / (1 - S.a), sp = E / (1 + g * S.c);
+      out.innerHTML = `acceptance rate α = <b>${fmt(S.a, 2)}</b>, γ = <b>${g}</b> drafted tokens, draft cost ${fmt(S.c, 2)} of a target pass each · <span style="color:${C.good}">■</span> accepted <span style="color:${C.accent}">■</span> the target's own token (correction or bonus) · grey: drafting · in this run: <b>${plain}</b> tokens plain, <b>${spec}</b> speculative · expected tokens per pass (1 − α^(γ+1))/(1 − α) = <b>${fmt(E, 2)}</b>, speed-up <b>${fmt(sp, 2)}×</b>`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Speculative decoding playground · the acceptance rule on one token ----------
+  L.register("accept-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lam: 0.5, seed: 4, tween: null };
+    const show = knobs(root, S, 2);
+    const V = 10; let hist = new Array(V).fill(0), n = 0, acc = 0, key = "";
+    const reset = () => { hist = new Array(V).fill(0); n = 0; acc = 0; };
+    function dists() {
+      const r = L.rng(S.seed * 2654435761 % 1e9);
+      const z = Array.from({ length: V }, (_, i) => 2.2 - 0.45 * i + 0.5 * (r() - 0.5)), e = z.map(Math.exp), Z = e.reduce((a, b) => a + b, 0);
+      const p = e.map(x => x / Z);
+      const zq = z.map(x => x + 2.2 * (r() - 0.5)), eq = zq.map(Math.exp), Zq = eq.reduce((a, b) => a + b, 0), qd = eq.map(x => x / Zq);
+      const q = p.map((pi, i) => S.lam * pi + (1 - S.lam) * qd[i]);
+      return { p, q };
+    }
+    function sample(m) {
+      const { p, q } = dists(), r = L.rng(Math.floor(Math.random() * 1e9));
+      const pick = w => { let u = r() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < w.length; i++) { u -= w[i]; if (u <= 0) return i; } return w.length - 1; };
+      const res = p.map((pi, i) => Math.max(0, pi - q[i]));
+      for (let j = 0; j < m; j++) {
+        const x = pick(q);
+        if (r() < Math.min(1, p[x] / q[x])) { hist[x]++; acc++; } else hist[pick(res)]++;
+        n++;
+      }
+    }
+    wire(root, S, { s100: () => sample(100), s10k: () => sample(10000), reset, regen: () => { S.seed++; reset(); } });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    function draw() {
+      const { p, q } = dists(), a = p.reduce((s, pi, i) => s + Math.min(pi, q[i]), 0);
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.3, gap: 30 }), k = P.k;
+      const top = Math.max(...p, ...q) * 1.12;
+      const A = boxIn(P.a, 0, V, 0, top, 40, 30, 8, 30);
+      axes(k, A, { ys: [0, 0.1, 0.2, 0.3, 0.4].filter(y => y <= top), fy: y => fmt(y, 1), grid: true });
+      for (let i = 0; i < V; i++) {
+        const x0 = A.X(i + 0.1), x1 = A.X(i + 0.9), m = Math.min(p[i], q[i]);
+        k.fillStyle = alpha(C.good, 0.75); k.fillRect(x0, A.Y(m), x1 - x0, A.Y(0) - A.Y(m));
+        if (p[i] > q[i]) { k.fillStyle = alpha(C.accent, 0.8); k.fillRect(x0, A.Y(p[i]), x1 - x0, A.Y(m) - A.Y(p[i])); }
+        if (q[i] > p[i]) { k.fillStyle = alpha(C.bad, 0.3); k.fillRect(x0, A.Y(q[i]), x1 - x0, A.Y(m) - A.Y(q[i])); }
+        k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(x0, A.Y(p[i])); k.lineTo(x1, A.Y(p[i])); k.stroke();
+      }
+      swatches(k, [["min(p, q): accepted", alpha(C.good, 0.75)], ["(p − q)₊: resampled", alpha(C.accent, 0.8)], ["(q − p)₊: rejected", alpha(C.bad, 0.3)]], P.a.x, P.a.y + 8, P.a.w);
+      const B = boxIn(P.b, 0, V, 0, top, 40, 30, 8, 30);
+      axes(k, B, { ys: [0, 0.1, 0.2, 0.3, 0.4].filter(y => y <= top), fy: y => fmt(y, 1), grid: true });
+      for (let i = 0; i < V; i++) {
+        const f = n ? hist[i] / n : 0, x0 = B.X(i + 0.15), x1 = B.X(i + 0.85);
+        k.fillStyle = alpha(C.data, 0.8); k.fillRect(x0, B.Y(f), x1 - x0, B.Y(0) - B.Y(f));
+        k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(x0 - 2, B.Y(p[i])); k.lineTo(x1 + 2, B.Y(p[i])); k.stroke();
+      }
+      label(k, `output frequencies after ${n.toLocaleString()} samples; black ticks: p`, B.left, P.b.y + 12, { size: 11 });
+      const tv = n ? 0.5 * p.reduce((s, pi, i) => s + Math.abs(pi - hist[i] / n), 0) : null;
+      out.innerHTML = `target p (black lines) and draft q · acceptance rate α = Σ min(p, q) = <b>${fmt(a, 3)}</b> = 1 − TV(p, q) · ${n ? `accepted ${fmt(100 * acc / n, 1)}% of draws · distance of the output frequencies from p: TV = <b>${fmt(tv, 4)}</b>${n >= 10000 ? ` (pure sampling noise at this size is about ${fmt(0.5 * p.reduce((s, pi) => s + Math.sqrt(2 * pi * (1 - pi) / (Math.PI * n)), 0), 4)})` : ""}` : "draw some samples"}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

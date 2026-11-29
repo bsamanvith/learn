@@ -1,0 +1,152 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>The pretraining recipe: optimisers, schedules, stability and transfer</h1>
+  <p class="lede">Scaling laws say how big a model to train and on how much data. They do not say how to train it. This chapter covers the rest of the recipe: AdamW and why its weight decay is decoupled, Muon and why orthogonalised updates are steepest descent in the right norm, the critical batch size and where it comes from, learning-rate schedules and the warmup-stable-decay shape, μP and why it makes learning rates transfer across widths, and the tricks that keep a months-long run from diverging.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>, <Ref to="math/optimisation/momentum-and-adam">momentum and Adam</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>The Llama 3 405B run used 16,000 GPUs for weeks; in one 54-day stretch the team logged 466 job interruptions. Its learning rate ($8\times10^{-5}$), batch schedule (4M tokens, then 8M, then 16M), warmup, decay and initialisation were all fixed before the first step, because nobody can afford a second try. Yet a learning rate that is a factor of two too high can make a run diverge, and one that is too low wastes a fraction of the budget. How do labs choose a recipe they can only run once?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a ship's voyage planned in a model basin</h2>
+    <p>Naval architects test hull shapes on scale models in a tank, then build the ship. That only works if the physics is scaled correctly, so that what is optimal for the model is optimal for the ship. Pretraining works the same way. Most choices are made on small models, and the recipe is designed so that they transfer: μP makes the best learning rate independent of width, the critical batch says how far the batch can grow before it wastes data, and a warmup-stable-decay schedule means the length of the voyage need not be fixed in advance. The remaining tricks are ballast: they keep the run stable when something unexpected happens.</p>
+  </section>
+
+  <section id="optimisers-at-scale">
+    <h2>Optimisers at scale</h2>
+    <p>Adam keeps exponential averages $m_t$ of the gradient and $v_t$ of its square, and steps by $-\eta\,\hat m_t/(\sqrt{\hat v_t} + \epsilon)$ coordinate by coordinate (see <Ref to="math/optimisation/momentum-and-adam">momentum and Adam</Ref>). Typical LLM settings are $\beta_1 = 0.9$, $\beta_2 = 0.95$ (lower than the default 0.999, so that $v$ reacts faster to changes), $\epsilon = 10^{-8}$, gradient clipping at norm 1 and weight decay 0.1.</p>
+    <p><b>Decoupled weight decay.</b> Adding $\tfrac{\lambda}{2}\lVert w\rVert^2$ to the loss puts $\lambda w$ into the gradient, and Adam then divides it by $\sqrt{v}$. Loshchilov and Hutter (2019) proposed instead to shrink the weights directly, outside the adaptive step:</p>
+    <div class="eq">$$w_{t+1} = (1 - \eta\lambda)\,w_t - \eta\,\frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon}.$$</div>
+    <div class="result"><span class="label">Proposition 1 (AdamW as an average of updates)</span>
+      <p>Write $u_t$ $= \hat m_t/(\sqrt{\hat v_t}+\epsilon)$. Under AdamW with constant $\eta$ and $\lambda$,</p>
+      <div class="eq">$$w_T = (1 - \eta\lambda)^T w_0 - \eta\sum_{t=0}^{T-1}(1-\eta\lambda)^{T-1-t}u_t.$$</div>
+      <p>So the weights forget their initialisation and old updates on a timescale of $\tau = 1/(\eta\lambda)$ steps, the same for every coordinate. With Adam plus L2, the decay of coordinate $i$ is instead $\eta\lambda/(\sqrt{v_i}+\epsilon)$ per step, weakest where gradients are largest.</p>
+    </div>
+    <p><b>Proof.</b> Unroll $w_{t+1} = (1-\eta\lambda)w_t - \eta u_t$ by induction on $T$. For Adam plus L2, the decay term $\lambda w_i$ enters the gradient, and once the gradient is dominated by the data term, the second-moment estimate $v_i$ is set by the data gradient, so the decay is scaled by $1/(\sqrt{v_i}+\epsilon)$. $\blacksquare$</p>
+    <p>The timescale view (Wang and Aitchison, 2024) explains how to set $\lambda$: $\tau$ should be a fixed fraction of the run, so with $\eta = 3\times10^{-4}$ and $\lambda = 0.1$, $\tau \approx 33{,}000$ steps. In the code, two coordinates whose gradients differ in scale by a factor of 100 end at $[0.509, 0.505]$ under AdamW and at $[0.425, 0.531]$ under Adam plus L2: the L2 pull is swamped on the coordinate with large gradients.</p>
+    <p><b>Orthogonalised updates.</b> Adam treats a weight matrix as a bag of numbers. Shampoo (Gupta et al., 2018) and its successor SOAP precondition with the matrix's row and column statistics. Muon (Jordan et al., 2024) is the simplest member of the family: take the momentum matrix $M = U\Sigma V^\top$ and step along $UV^\top$, which keeps the singular directions and sets every singular value to one.</p>
+    <div class="result"><span class="label">Proposition 2 (the polar factor is steepest descent in the spectral norm)</span>
+      <p>For $G \in \mathbb R^{m\times n}$ with compact SVD $G = U\Sigma V^\top$,</p>
+      <div class="eq">$$\max_{\lVert O\rVert_\text{op} \le 1}\ \langle G, O\rangle = \lVert G\rVert_* = \sum_i \sigma_i(G),$$</div>
+      <p>attained at $O = UV^\top$. Hence the first-order step that decreases the loss most among steps of spectral norm at most $\eta$ is $\Delta W = -\eta\,UV^\top$.</p>
+    </div>
+    <p><b>Proof.</b> Von Neumann's trace inequality gives $\langle G, O\rangle$ $= \mathrm{tr}(G^\top O) \le \sum_i \sigma_i(G)\sigma_i(O)$, and $\sigma_i(O) \le \lVert O\rVert_\text{op} \le 1$, so $\langle G, O\rangle \le \sum_i\sigma_i(G)$. For $O = UV^\top$, $\langle G, UV^\top\rangle$ $= \mathrm{tr}(V\Sigma U^\top UV^\top)$ $= \mathrm{tr}(\Sigma)$ $= \sum_i\sigma_i(G)$, and $\lVert UV^\top\rVert_\text{op} = 1$. The first-order change in loss from $\Delta W$ is $\langle G, \Delta W\rangle$, which is minimised over $\lVert\Delta W\rVert_\text{op} \le \eta$ by $-\eta UV^\top$. $\blacksquare$</p>
+    <p>Why the spectral norm? A linear layer maps inputs to outputs, and $\lVert\Delta W\rVert_\text{op}$ bounds how much the update can change any output, $\lVert\Delta W x\rVert \le \lVert\Delta W\rVert_\text{op}\lVert x\rVert$. Gradients of transformer layers are nearly low-rank, so plain gradient steps spend almost all their size on a few directions; orthogonalising gives the rare directions equal weight.</p>
+    <p>An SVD per step is too slow on GPUs, so Muon applies an odd matrix polynomial $X \mapsto aX + b\,XX^\top X + c\,(XX^\top)^2X$, five times, to $X_0 = M/\lVert M\rVert_F$. Each application maps every singular value $\sigma$ to $a\sigma + b\sigma^3 + c\sigma^5$ and leaves the singular vectors alone. With $(a, b, c) = (3.4445, -4.7750, 2.0315)$, small singular values grow by a factor of about 3.4 per step; the iteration does not converge to exactly one but oscillates in a band around it. In the code, a $64\times32$ gradient with singular values from 0.06 to 51.5 comes out with singular values between 0.31 and 1.20; its inner product with $G$ is 256.9, against the optimum 294.9 and 169.1 for the normalised gradient $G/\lVert G\rVert_\text{op}$.</p>
+    <p>Muon is applied to hidden weight matrices only; embeddings, the output layer, norms and biases still use AdamW. Liu et al. (2025) scaled it with weight decay and per-matrix update scaling and found it about twice as compute-efficient as AdamW; Moonshot's trillion-parameter Kimi K2 was trained with a variant of it.</p>
+  </section>
+
+  <section id="batch-size">
+    <h2>Batch size and the critical batch</h2>
+    <p>A larger batch gives a less noisy gradient, so each step can be larger and fewer steps are needed. But the batch costs data and compute in proportion to its size. McCandlish et al. (2018) derived where the benefit runs out from a quadratic model of the loss around the current parameters.</p>
+    <div class="result"><span class="label">Proposition 3 (the noise scale)</span>
+      <p>Let the loss near $\theta$ be $L(\theta - \Delta) \approx L(\theta) - G^\top\Delta + \tfrac12\Delta^\top H\Delta$, and let the batch gradient $g$ have mean $G$ and covariance $\Sigma/B$, where $\Sigma$ is the per-example gradient covariance. The step $\Delta = \varepsilon g$ that decreases the expected loss most has</p>
+      <div class="eq">$$\varepsilon_\text{opt}(B) = \frac{\varepsilon_\text{max}}{1 + B_\text{noise}/B},\qquad \Delta L_\text{opt}(B) = \frac{\Delta L_\text{max}}{1 + B_\text{noise}/B},$$</div>
+      <div class="eq">$$B_\text{noise} = \frac{\mathrm{tr}(H\Sigma)}{G^\top HG},$$</div>
+      <p>where $\varepsilon_\text{max}$ $= \lVert G\rVert^2/(G^\top HG)$ and $\Delta L_\text{max}$ $= \tfrac12\lVert G\rVert^4/(G^\top HG)$ are the values with the exact gradient.</p>
+    </div>
+    <p><b>Proof.</b> $\mathbb E[g^\top Hg]$ $= G^\top HG + \mathrm{tr}(H\Sigma)/B$, so the expected decrease is $\varepsilon\lVert G\rVert^2 - \tfrac{\varepsilon^2}{2}\big(G^\top HG + \mathrm{tr}(H\Sigma)/B\big)$. This concave quadratic in $\varepsilon$ is maximised at $\varepsilon$ $= \lVert G\rVert^2/(G^\top HG + \mathrm{tr}(H\Sigma)/B)$, with maximum $\tfrac12\lVert G\rVert^4/(G^\top HG + \mathrm{tr}(H\Sigma)/B)$. Dividing numerator and denominator by $G^\top HG$ gives both formulas. $\blacksquare$</p>
+    <p>If every step makes progress $\Delta L_\text{max}/(1 + B_\text{noise}/B)$, reaching a given loss takes $S = S_\text{min}(1 + B_\text{noise}/B)$ steps and $E$ $= BS$ $= E_\text{min}(1 + B/B_\text{noise})$ examples, where $E_\text{min}$ $= S_\text{min}B_\text{noise}$. Eliminating $B$:</p>
+    <div class="eq">$$\Big(\frac{S}{S_\text{min}} - 1\Big)\Big(\frac{E}{E_\text{min}} - 1\Big) = 1.$$</div>
+    <p>Far below $B_\text{noise}$, doubling the batch nearly halves the steps at no extra data. Far above it, doubling the batch nearly doubles the data for the same number of steps. The <i>critical batch</i> $B_\text{crit}$ $= E_\text{min}/S_\text{min}$ $= B_\text{noise}$ is the knee, where both are twice their minimum. When $H$ is close to a multiple of the identity, $B_\text{noise}$ reduces to the <i>simple noise scale</i> $\mathrm{tr}(\Sigma)/\lVert G\rVert^2$, which can be measured during training from gradient norms at two batch sizes.</p>
+    <p>In the code, noisy linear regression in 50 dimensions needs 1,808 steps at batch 1, 489 at 4, 109 at 16, 39 at 64, 14 at 256 and 8 at 1,024 (each at its best learning rate) to reach a target loss; fitting $S_\text{min}(1 + B_\text{noise}/B)$ gives $S_\text{min} \approx 10$ and $B_\text{noise} \approx 172$. Batch 1,024 uses 4.5 times as many examples as batch 1 to save 99.6% of the steps.</p>
+    <p>As the loss falls, $\lVert G\rVert$ shrinks while $\Sigma$ does not, so $B_\text{noise}$ grows during training. That is why large runs ramp the batch up: Llama 3 405B started at 4M tokens per batch, doubled to 8M after 252M tokens and to 16M after 2.87T tokens. Zhang et al. (2024) measured critical batches in language-model pretraining and found that they grow mainly with the amount of data trained on, and much less with model size.</p>
+  </section>
+
+  <section id="learning-rate-schedules">
+    <h2>Learning-rate schedules</h2>
+    <p>Every large run starts with a <b>warmup</b>: the learning rate rises linearly from near zero over the first few thousand steps. Early on Adam's second-moment estimates are poor and the loss surface is sharp, and a full-size step can blow up the run; warmup gives both time to settle. After warmup, why decay at all? The noise in stochastic gradients sets a floor that depends on the learning rate.</p>
+    <div class="result"><span class="label">Proposition 4 (the noise floor)</span>
+      <p>On a quadratic with curvature $h$, let $w_{t+1} = w_t - \eta(hw_t + \xi_t)$ with independent noise of mean zero and variance $s^2$, and $0 < \eta h < 2$. Then</p>
+      <div class="eq">$$\mathbb E[w_t^2] \to \frac{\eta s^2}{h(2 - \eta h)},$$</div>
+      <p>so the loss settles at</p>
+      <div class="eq">$$\tfrac12 h\,\mathbb E[w_t^2] \to \frac{\eta s^2}{2(2 - \eta h)} \approx \frac{\eta s^2}{4}.$$</div>
+    </div>
+    <p><b>Proof.</b> Squaring and taking expectations, with $\xi_t$ independent of $w_t$: $\mathbb E[w_{t+1}^2]$ $= (1 - \eta h)^2\,\mathbb E[w_t^2] + \eta^2s^2$. Since $|1 - \eta h| < 1$, this linear recursion converges to its fixed point $\eta^2s^2/\big(1 - (1-\eta h)^2\big)$ $= \eta^2s^2/\big(\eta h(2 - \eta h)\big)$. $\blacksquare$</p>
+    <p>A constant learning rate thus makes fast progress but stalls at a loss proportional to $\eta$; lowering $\eta$ lowers the floor, and the loss follows it down within about $1/(\eta h)$ steps. In the code (20 directions with curvature from 0.05 to 1, peak rate 0.5, 3,000 steps, averaged over 500 runs), a constant rate ends at 0.398, with noise variance $s_i^2 = h_i/4$, matching the predicted floor $\sum_i \eta s_i^2/(2(2 - \eta h_i))$ $= 0.398$.</p>
+    <p><b>Cosine.</b> The standard schedule since GPT-3 decays as $\eta_t$ $= \eta_\text{min} + \tfrac12(\eta_\text{max} - \eta_\text{min})\big(1 + \cos(\pi t/T)\big)$, often to $\eta_\text{min} = 0.1\,\eta_\text{max}$. It has a flaw: $T$ must be fixed in advance, because a checkpoint halfway through is still at a high learning rate and has not had its loss brought down. Comparing models trained for different lengths needs a separate run for each.</p>
+    <p><b>Warmup-stable-decay (WSD).</b> MiniCPM (Hu et al., 2024) and others hold the peak rate for most of training and decay only at the end, over the last 10 to 20% of steps. Hägele et al. (2024) found that WSD with a 20% cooldown matches cosine, slightly better with a $1 - \sqrt{x}$ decay shape than a linear one. Because the stable phase does not depend on the total length, one stable run can be branched into short cooldowns at several points, giving a whole family of finished models, and extended if more data or compute arrives.</p>
+    <p>In the code, final losses after 3,000 steps are: cosine to 10% of the peak 0.035, cosine to zero 0.0058, WSD with a 10% linear decay 0.032, 20% linear decay 0.022, and 20% $1 - \sqrt{x}$ decay 0.017. In this toy, cosine to zero still wins at full length, because it spends longer at low rates and this quadratic has slow directions that need a long cooldown; on language models the gap closes at about a 20% cooldown. Two lessons are visible even here: decaying close to zero matters (the floor is proportional to the final rate), and so does the length of the decay. And stopping at step 1,500 of a planned 3,000, the cosine run is still at a high rate and sits at 0.18, while a WSD run with a 300-step decay at that point reaches 0.031.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/pretraining-recipe/scenes/schedule-lab.html">Schedule lab: cosine against warmup-stable-decay, and stopping early</a></p></blockquote>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>With $\eta = 3\times10^{-4}$ and weight decay $\lambda = 0.1$, on what timescale does AdamW forget old updates?</summary><p>$1/(\eta\lambda) \approx 33{,}000$ steps.</p></details>
+    <details><summary>At a batch of $B_\text{noise}/4$, how many times the minimum number of steps and of examples does training need?</summary><p>Steps $1 + 4 = 5$ times the minimum; examples $1 + 1/4 = 1.25$ times.</p></details>
+    <details><summary>Halving a constant learning rate changes the stationary loss of noisy SGD on a quadratic by roughly what factor?</summary><p>About half: the floor is $\eta s^2/(2(2-\eta h)) \approx \eta s^2/4$.</p></details>
+  </section>
+
+  <section id="mup">
+    <h2>Hyperparameter transfer with μP</h2>
+    <p>Learning rates are tuned by sweeping, which is affordable only on small models. In the standard parametrisation (every weight initialised with variance $1/\text{fan-in}$ and one global learning rate), the best Adam learning rate drops steadily as the width $n$ grows, so a sweep at width 256 says little about width 8,192. The <i>maximal update parametrisation</i> (μP; Yang and Hu, 2021) fixes this by scaling each layer's initialisation and learning rate with width so that every layer's activations change by $\Theta(1)$ per step, whatever the width. The key calculation is about correlations.</p>
+    <div class="result"><span class="label">Proposition 5 (why hidden-layer learning rates must scale as 1/width)</span>
+      <p>Let $W \in \mathbb R^{n\times n}$ be a hidden layer with input $x$ whose $n$ entries are $\Theta(1)$. A random initialisation with entries of variance $1/n$ gives $(Wx)_i = \Theta(1)$. An Adam-like update of the form $\Delta W$ $= \eta\,\mathrm{sign}(\delta)\,\mathrm{sign}(x)^\top$, the sign of the rank-one gradient $\delta x^\top$, gives $(\Delta W x)_i$ $= \pm\eta\lVert x\rVert_1$ $= \Theta(\eta n)$. So $\Delta W x$ stays $\Theta(1)$ as $n$ grows only if $\eta = \Theta(1/n)$.</p>
+    </div>
+    <p><b>Proof.</b> $(Wx)_i = \sum_j W_{ij}x_j$ is a sum of $n$ independent terms of mean zero and variance $x_j^2/n$, so its variance is $\lVert x\rVert^2/n = \Theta(1)$ (the central limit theorem: random signs cancel). But $(\Delta W x)_i$ $= \eta\,\mathrm{sign}(\delta_i)\sum_j \mathrm{sign}(x_j)x_j$ $= \pm\eta\sum_j|x_j|$, a sum of $n$ terms of the same sign, which is $\Theta(n)$ (the law of large numbers: aligned terms add up). $\blacksquare$</p>
+    <p>The update is aligned with the very input it is applied to, because it was computed from that input; random initial weights are not. That is the whole asymmetry. Working through every layer type gives the μP rules for Adam: input-layer weights keep variance $1/\text{fan-in}$ and a width-independent learning rate; hidden weights keep variance $1/n$ but get learning rate $\propto 1/n$; the output layer gets initial variance $\propto 1/n^2$ (or zero) and learning rate $\propto 1/n$; and attention uses $q\cdot k/d$ instead of $q\cdot k/\sqrt d$. Yang et al. (2022) tuned a 40M-parameter proxy and transferred its hyperparameters to a 6.7B GPT-3, which then matched the published 13B model.</p>
+    <p>In the code, a three-layer tanh network trained with Adam at widths 64, 256 and 1,024: under the standard parametrisation the best learning rate moves from $2^{-6}$ to $2^{-7}$ to $2^{-10}$; under μP it barely moves, at $2^{-6}$, $2^{-7}$, $2^{-7}$, and the loss at the best rate improves with width (0.0079, 0.0042, 0.0026). Many labs now use μP or a close relative (Cerebras-GPT, MiniCPM and others publish theirs), and depth-wise extensions scale residual branches by $1/\sqrt{\text{depth}}$ so that rates also transfer across depth.</p>
+  </section>
+
+  <section id="stability">
+    <h2>Training stability</h2>
+    <p>Large runs suffer <i>loss spikes</i>: the loss jumps suddenly, sometimes recovering, sometimes diverging. PaLM saw about 20 spikes in its 540B run and handled them by restarting from a checkpoint about 100 steps earlier and skipping 200 to 500 batches. Wortsman et al. (2023) reproduced the main instabilities in small models trained at high learning rates, which made them cheap to study. Two causes stand out.</p>
+    <p><b>Attention logit growth.</b> The attention logits $q\cdot k/\sqrt d$ can grow without bound during training, until softmax becomes one-hot and its gradient vanishes (Dehghani et al., 2023, saw this in a 22B vision transformer). The fix is QK-norm: normalise queries and keys before the dot product.</p>
+    <div class="result"><span class="label">Proposition 6 (QK-norm bounds the attention logits)</span>
+      <p>If $q = \gamma_q\odot\hat q$ and $k = \gamma_k\odot\hat k$, where $\hat q, \hat k \in \mathbb R^d$ are RMS-normalised ($\lVert\hat q\rVert$ $= \lVert\hat k\rVert$ $= \sqrt d$) and $\gamma_q, \gamma_k$ are learned gains, then</p>
+      <div class="eq">$$\Big|\frac{q\cdot k}{\sqrt d}\Big| \le \sqrt d\,\lVert\gamma_q\rVert_\infty\lVert\gamma_k\rVert_\infty,$$</div>
+      <p>whatever the input and the projection weights.</p>
+    </div>
+    <p><b>Proof.</b> Write $g = \lVert\gamma_q\rVert_\infty\lVert\gamma_k\rVert_\infty$. Then $|q\cdot k|$ $= |\sum_i\gamma_{q,i}\gamma_{k,i}\hat q_i\hat k_i|$ $\le g\sum_i|\hat q_i\hat k_i|$, and by Cauchy–Schwarz $\sum_i|\hat q_i\hat k_i| \le \lVert\hat q\rVert\lVert\hat k\rVert$ $= d$. So $|q\cdot k| \le gd$; divide by $\sqrt d$. $\blacksquare$</p>
+    <p>The logits can now grow only through the gains, which are few, slow-moving and easy to watch.</p>
+    <p><b>Output logit divergence and z-loss.</b> The softmax over the vocabulary is unchanged by adding a constant to all logits, so nothing in the loss stops the logits from drifting together to large values. In low precision that is dangerous: bfloat16 has 8 significant bits, so near 1 it can represent steps of $2^{-7} \approx 0.0078$, near 30 steps of 0.125, near 300 steps of 2 and near 3,000 steps of 16, at which point logits that should differ are rounded together. PaLM added a <i>z-loss</i> $10^{-4}\log^2 Z$, where $Z = \sum_j e^{z_j}$, which pins $\log Z$ near zero and keeps the logits in a well-represented range.</p>
+    <p><b>Other measures.</b> Gradient clipping at norm 1; a small Adam $\epsilon$ (when gradients become smaller than $\epsilon$, updates shrink, which looks like a learning-rate decay nobody asked for); removing biases; and keeping the residual stream, the softmax and the optimiser states in fp32 even when matrix multiplications run in bf16 or fp8 (see <Ref to="computing/systems/sharded-training">sharded training</Ref> for how the states are split across devices).</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Tuning at one width and scaling without μP.</b> In the standard parametrisation the best rate at width 8,192 is far below the one found at 256, and the large run either diverges or crawls.</li>
+      <li><b>Comparing checkpoints of a cosine run.</b> A mid-run checkpoint of a cosine schedule has not been annealed; it is not the model you would get by training for that long.</li>
+      <li><b>Batch beyond the critical batch.</b> Past $B_\text{noise}$, more GPUs buy almost no wall-clock time and cost proportionally more data.</li>
+      <li><b>Weight decay set without regard to the learning rate.</b> AdamW's effective timescale is $1/(\eta\lambda)$; changing $\eta$ changes the regularisation.</li>
+      <li><b>Treating a loss spike as noise.</b> Spikes that recover often foreshadow ones that do not; watch attention-logit and output-logit norms.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/pretraining-recipe.py</code> compares Adam plus L2 with AdamW, runs Muon's Newton–Schulz iteration and checks Proposition 2, measures steps to a target loss against batch size and fits the critical batch, compares cosine and WSD schedules on a noisy quadratic (with the noise floor of Proposition 4), sweeps learning rates for an MLP at three widths under the standard parametrisation and μP, and prints bfloat16's spacing at different logit sizes. It runs in about two minutes.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/pretraining-recipe/scenes/schedule-lab.html">Schedule lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/pretraining-and-scaling">Pretraining and scaling</Ref>: how big and how long; this chapter is how.</li>
+      <li>← <Ref to="math/optimisation/momentum-and-adam">Momentum and Adam</Ref>: the optimiser underneath.</li>
+      <li>← <Ref to="ml/nn/training-deep-networks">Training deep networks</Ref>: initialisation, normalisation and schedules at small scale.</li>
+      <li>→ <Ref to="ml/llm/training/pretraining-data">Pretraining data</Ref>: what the recipe consumes.</li>
+      <li>→ <Ref to="computing/systems/sharded-training">Sharded training</Ref>: running the recipe across thousands of GPUs.</li>
+      <li>→ <Ref to="ml/llm/training/mid-training">Mid-training</Ref>: what goes into the decay phase.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Loshchilov and Hutter, <i>Decoupled Weight Decay Regularization</i> (2019).</li>
+      <li>McCandlish et al., <i>An Empirical Model of Large-Batch Training</i> (2018).</li>
+      <li>Jordan et al., <i>Muon: An optimizer for hidden layers in neural networks</i> (2024), and Liu et al., <i>Muon is Scalable for LLM Training</i> (2025).</li>
+      <li>Hägele et al., <i>Scaling Laws and Compute-Optimal Training Beyond Fixed Training Durations</i> (2024).</li>
+      <li>Yang et al., <i>Tensor Programs V: Tuning Large Neural Networks via Zero-Shot Hyperparameter Transfer</i> (2022).</li>
+      <li>Wortsman et al., <i>Small-scale proxies for large-scale Transformer training instabilities</i> (2023).</li>
+    </ul>
+  </section>
+
+</article>

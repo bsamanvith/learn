@@ -1,0 +1,332 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Policy optimisation</div>
+  <h1>Maximum-entropy RL and soft actor–critic</h1>
+  <p class="lede">Ordinary RL looks for the single best action in every state. Maximum-entropy RL also rewards the policy for staying random wherever randomness costs little. The optimal policy then becomes a Boltzmann distribution over action values, and the max in the Bellman equation softens into a log-sum-exp. This chapter derives the soft Bellman equations and the soft policy improvement theorem, then builds soft actor–critic from them. SAC is an off-policy actor–critic with twin Q-networks, a reparametrised squashed-Gaussian policy and a self-tuning temperature, and it is a robust default for continuous control. Its zero-temperature relatives, DDPG and TD3, differentiate the critic through a deterministic actor. The code solves a gridworld exactly at several temperatures and trains SAC and TD3 from scratch on the pendulum swing-up.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/policy/policy-gradients/">Policy gradients and actor–critic</a>, <a href="/rl/value/dqn/">Function approximation and DQN</a>, <a href="/physics/thermal/boltzmann-distribution/">the Boltzmann distribution</a></span><span><b>Math pulled in:</b> entropy, the Gibbs variational principle, log-sum-exp as a smooth max, contraction mappings, the reparametrisation trick, change of variables for densities, the deterministic policy gradient theorem</span></div>
+</header>
+
+<article class="lesson">
+  <section id="idea">
+    <h2>The idea</h2>
+    <p>The agents of <a href="/rl/policy/policy-gradients/">policy gradients</a> and <a href="/rl/policy/trust-regions-and-ppo/">PPO</a> learn on-policy: each batch of experience is used for a few updates and thrown away. That is expensive when experience is expensive, as it is on a real robot. The agents of <a href="/rl/value/dqn/">DQN</a> reuse experience from a replay buffer, but they need an argmax over actions, which is not available when the action is a vector of joint torques. The methods of this chapter combine the two: an actor that proposes continuous actions, and critics trained off-policy from a replay buffer.</p>
+    <p>The second ingredient is a change of objective. Instead of maximising the return alone, maximise the return plus the entropy of the policy, weighted by a temperature $\alpha$. Where several actions are about equally good, the optimal policy now spreads its probability over all of them instead of picking one arbitrarily. That keeps exploring, makes the learned behaviour robust to small changes in the world, and, as it turns out, makes the optimisation much better behaved. The price is one more knob, $\alpha$, which sets the exchange rate between reward and randomness, and SAC learns that knob too.</p>
+  </section>
+
+  <section id="max-ent-objective">
+    <h2>The maximum-entropy objective</h2>
+    <p>For a policy $\pi$, write $\mathcal H(\pi(\cdot\mid s)) = -\mathbb E_{a\sim\pi(\cdot\mid s)}[\log\pi(a\mid s)]$ for the entropy of its action distribution in state $s$ (<a href="/math/information/entropy-and-kl/">entropy and KL divergence</a>). The maximum-entropy objective is</p>
+    <div class="eq">$$J_\alpha(\pi) = \mathbb E_{\tau\sim\pi}\Big[\sum_t\gamma^t\big(R_{t+1} + \alpha\,\mathcal H(\pi(\cdot\mid S_t))\big)\Big].$$</div>
+    <p>Each step pays the reward plus $\alpha$ times the entropy of the policy at the state it is in. With $\alpha = 0$ it is the ordinary objective. With $\alpha &gt; 0$ a deterministic policy forgoes a bonus of up to $\alpha\log|\mathcal A|$ per step, the entropy of the uniform distribution over $|\mathcal A|$ actions. The bonus is not an exploration trick added to the update; it is part of the problem being solved, and it changes the answer.</p>
+    <p>The single-state version of the problem is a classical identity. Given values $Q(a)$ for the actions, which distribution $\pi$ maximises $\mathbb E_\pi[Q] + \alpha\mathcal H(\pi)$? Let $Z = \sum_a e^{Q(a)/\alpha}$ and $\pi^\star(a) = e^{Q(a)/\alpha}/Z$. Then for any $\pi$,</p>
+    <div class="eq">$$\mathbb E_\pi[Q] + \alpha\mathcal H(\pi) = \sum_a\pi(a)\big(Q(a) - \alpha\log\pi(a)\big) = \alpha\log Z - \alpha\sum_a\pi(a)\log\frac{\pi(a)}{\pi^\star(a)} = \alpha\log Z - \alpha D_\text{KL}(\pi\,\|\,\pi^\star),$$</div>
+    <p>using $Q(a) = \alpha\log\pi^\star(a) + \alpha\log Z$. The KL divergence is nonnegative and zero only at $\pi = \pi^\star$, so:</p>
+    <div class="result">
+      <div class="label">Gibbs variational principle</div>
+      <p>$$\max_\pi\Big(\mathbb E_{a\sim\pi}[Q(a)] + \alpha\mathcal H(\pi)\Big) = \alpha\log\sum_ae^{Q(a)/\alpha},\qquad\text{attained only at}\quad\pi^\star(a) = \frac{e^{Q(a)/\alpha}}{\sum_be^{Q(b)/\alpha}}.$$</p>
+    </div>
+    <p>This is the <a href="/physics/thermal/boltzmann-distribution/">Boltzmann distribution</a> with energy $-Q$ and temperature $\alpha$, and $\alpha\log Z$ is minus its free energy: a physical system at temperature $T$ minimises $E - TS$, and the policy maximises $\mathbb E[Q] + \alpha\mathcal H$, which is the same trade with the signs turned round. As $\alpha\to0$ the distribution concentrates on the maximisers of $Q$ and $\alpha\log Z\to\max_aQ(a)$. In general $\max_aQ(a)\le\alpha\log Z\le\max_aQ(a) + \alpha\log|\mathcal A|$, because $Z$ lies between its largest term and $|\mathcal A|$ times it. So <b>log-sum-exp is a smooth maximum</b>, within $\alpha\log|\mathcal A|$ of the true one.</p>
+    <figure class="plate wide" data-scene="soft-boltzmann">
+      <div class="stage">
+        <canvas aria-label="Left: a two-peaked action-value curve and the Boltzmann policy over actions at temperature alpha. Right: a five-by-five gridworld with soft-optimal policy arrows at the same temperature"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sb-alpha">temperature α <input id="sb-alpha" type="range" data-k="alpha" min="0.005" max="0.15" step="0.005"><output data-out="alpha"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> On the left, one state with a continuous action and two good actions, one slightly better. At a low temperature the policy sits on the higher peak; as $\alpha$ grows it puts real probability on the lower peak too, and then spreads over everything. The soft value is always above $\max Q$. On the right, the chapter's gridworld solved by soft value iteration at the same $\alpha$. At low temperatures the policy splits evenly between up and right, because every shortest path is equally good. Past about $\alpha = 0.03$ the entropy bonus starts to compete with the step cost, and from about $\alpha = 0.07$ it is worth more than getting to the goal.</p>
+  </section>
+
+  <section id="soft-bellman">
+    <h2>Soft Bellman equations</h2>
+    <p>Apply the principle at every state. Define the <b>soft</b> action value as the reward now plus the discounted soft value next, and the soft value as the best achievable single-state trade-off:</p>
+    <div class="eq">$$Q^\star(s, a) = r(s, a) + \gamma\,\mathbb E_{s'}\big[V^\star(s')\big],\qquad V^\star(s) = \alpha\log\sum_a\exp\big(Q^\star(s, a)/\alpha\big),$$</div>
+    <div class="eq">$$\pi^\star(a\mid s) = \exp\Big(\frac{Q^\star(s, a) - V^\star(s)}{\alpha}\Big).$$</div>
+    <p>The max of the ordinary Bellman optimality equation has become a log-sum-exp, and the greedy policy has become a Boltzmann policy. The fixed point exists and is unique for the same reason as before (<a href="/rl/foundations/dynamic-programming/">dynamic programming</a>): the soft backup is a $\gamma$-contraction in the sup norm. Log-sum-exp is 1-Lipschitz in that norm, since adding at most $c$ to every $Q(a)$ adds at most $c$ to $\alpha\log Z$, so $\|TQ_1 - TQ_2\|_\infty\le\gamma\|Q_1 - Q_2\|_\infty$ (exercise 2). Soft value iteration converges from any start.</p>
+    <p>Iterating the bound $\max\le$ log-sum-exp $\le\max + \alpha\log|\mathcal A|$ through the contraction gives</p>
+    <div class="eq">$$V^\star_{\alpha = 0}(s)\;\le\;V^\star_\alpha(s)\;\le\;V^\star_{\alpha = 0}(s) + \frac{\alpha\log|\mathcal A|}{1 - \gamma},$$</div>
+    <p>so the soft optimal values converge to the ordinary ones as $\alpha\to0$ (exercise 3). The soft values include the entropy bonus, so they are not the returns the policy earns in reward alone. The code checks all of this on a $5\times5$ grid with the goal ($+1$) in the top right corner, the start in the bottom left, a cost of $0.04$ per step and $\gamma = 0.95$:</p>
+    <table>
+      <thead><tr><th>$\alpha$</th><th>soft $V(\text{start})$</th><th>bound</th><th>entropy at start</th><th>$P(\text{up}) = P(\text{right})$</th><th>reward-only return</th><th>expected steps</th></tr></thead>
+      <tbody>
+        <tr><td>0</td><td>0.457</td><td></td><td>0</td><td>greedy</td><td>0.457</td><td>8</td></tr>
+        <tr><td>0.001</td><td>0.461</td><td>0.485</td><td>0.693</td><td>0.500</td><td>0.457</td><td>8</td></tr>
+        <tr><td>0.01</td><td>0.494</td><td>0.734</td><td>0.714</td><td>0.498</td><td>0.457</td><td>8.01</td></tr>
+        <tr><td>0.03</td><td>0.585</td><td>1.289</td><td>1.192</td><td>0.401</td><td>0.407</td><td>8.82</td></tr>
+        <tr><td>0.05</td><td>0.758</td><td>1.843</td><td>1.374</td><td>0.289</td><td>0.144</td><td>14.1</td></tr>
+        <tr><td>0.1</td><td>1.961</td><td>3.230</td><td>1.386</td><td>0.249</td><td>−0.800</td><td>273,000</td></tr>
+      </tbody>
+    </table>
+    <p>Three things show. First, at a tiny temperature the soft policy already differs from the greedy one in a useful way: it puts probability 1/2 on up and 1/2 on right, entropy $\log2 = 0.693$, because both lead to shortest paths, while the greedy policy picks one arbitrarily. The reward it earns is unchanged. Second, the soft values stay inside the bound and approach $V^\star$ as $\alpha\to0$. Third, the temperature is a real modelling choice. Once $\alpha\log4$, the largest entropy bonus per step, exceeds the step cost of $0.04$, wandering pays: at $\alpha = 0.1$ each random step is worth up to $0.139 - 0.04 = 0.099$, forever, which is $0.099/(1 - 0.95) = 1.97$, more than the goal's $+1$. The soft optimal policy is then almost uniform and essentially never arrives. With $\alpha$ fixed, the right temperature depends on the scale of the rewards, which is why SAC tunes it.</p>
+  </section>
+
+  <section id="soft-policy-iteration">
+    <h2>Soft policy iteration</h2>
+    <p>Soft actor–critic is built on policy iteration, not value iteration, so that it can work with an explicit policy network. For a fixed policy $\pi$, soft policy evaluation computes</p>
+    <div class="eq">$$Q^\pi(s, a) = r(s, a) + \gamma\,\mathbb E_{s'}\big[V^\pi(s')\big],\qquad V^\pi(s) = \mathbb E_{a\sim\pi}\big[Q^\pi(s, a) - \alpha\log\pi(a\mid s)\big],$$</div>
+    <p>the expected reward plus entropy bonus of following $\pi$. Soft policy improvement replaces $\pi$, in every state, by the member of a policy class $\Pi$ closest to the Boltzmann distribution of its soft values:</p>
+    <div class="eq">$$\pi_\text{new}(\cdot\mid s) = \arg\min_{\pi'\in\Pi}D_\text{KL}\Big(\pi'(\cdot\mid s)\,\Big\|\,\frac{\exp(Q^{\pi}(s, \cdot)/\alpha)}{Z(s)}\Big).$$</div>
+    <div class="result">
+      <div class="label">Soft policy improvement (Haarnoja et al., 2018)</div>
+      <p>$Q^{\pi_\text{new}}(s, a)\ge Q^{\pi}(s, a)$ for all $s, a$. Alternating evaluation and improvement converges, within the class $\Pi$, to a policy no other member of $\Pi$ improves on; if $\Pi$ contains $\pi^\star$, to $\pi^\star$.</p>
+    </div>
+    <p><b>Proof.</b> By the identity of the previous section, minimising the KL divergence over $\pi'$ is the same as maximising $\mathbb E_{\pi'}[Q^\pi(s, \cdot) - \alpha\log\pi'(\cdot\mid s)]$, and $\pi$ itself is a candidate, so</p>
+    <div class="eq">$$\mathbb E_{a\sim\pi_\text{new}}\big[Q^\pi(s, a) - \alpha\log\pi_\text{new}(a\mid s)\big]\ge\mathbb E_{a\sim\pi}\big[Q^\pi(s, a) - \alpha\log\pi(a\mid s)\big] = V^\pi(s).$$</div>
+    <p>Now unroll: $Q^\pi(s, a) = r + \gamma\mathbb E[V^\pi(s')]\le r + \gamma\mathbb E\big[\mathbb E_{\pi_\text{new}}[Q^\pi(s', a') - \alpha\log\pi_\text{new}(a'\mid s')]\big]$, and expand $Q^\pi(s', a')$ the same way, again and again. The limit is the soft return of $\pi_\text{new}$, which is $Q^{\pi_\text{new}}(s, a)$. $\square$</p>
+    <p>It is the policy improvement theorem of <a href="/rl/foundations/dynamic-programming/">dynamic programming</a>, with "greedy" replaced by "Boltzmann" and with the projection onto a policy class built in. With function approximation and stochastic gradients, SAC takes one gradient step on each of these two problems at a time.</p>
+  </section>
+
+  <section id="sac">
+    <h2>Soft actor–critic</h2>
+    <p>SAC (Haarnoja, Zhou, Abbeel and Levine, 2018) keeps a replay buffer $\mathcal D$ of transitions, two Q-networks $Q_{\phi_1}, Q_{\phi_2}$ with slowly moving target copies $Q_{\bar\phi_1}, Q_{\bar\phi_2}$, and a stochastic policy $\pi_\theta$. Each step it acts with $a\sim\pi_\theta(\cdot\mid s)$, stores the transition, samples a minibatch, and makes three updates.</p>
+    <p><b>Critics.</b> Each $Q_{\phi_j}$ regresses on the soft target</p>
+    <div class="eq">$$y = r + \gamma\Big(\min_{j = 1, 2}Q_{\bar\phi_j}(s', a') - \alpha\log\pi_\theta(a'\mid s')\Big),\qquad a'\sim\pi_\theta(\cdot\mid s'),$$</div>
+    <p>with a fresh action from the current policy at the next state: the target is a one-sample estimate of $r + \gamma V^\pi(s')$, so it does not matter which policy collected the transition. That is why SAC can learn off-policy. Taking the smaller of two critics counters the overestimation that the max causes in Q-learning (<a href="/rl/value/sarsa-and-q-learning/">double Q-learning</a>): the actor seeks out actions where the critic is too optimistic, and the minimum of two independently trained critics is less often wrong in that direction. After each update the targets move by Polyak averaging, $\bar\phi\leftarrow(1 - \tau)\bar\phi + \tau\phi$ with $\tau = 0.005$.</p>
+    <p><b>Actor.</b> The improvement step minimises the KL divergence to $\exp(Q/\alpha)/Z$; dropping the constant $\log Z$, this is</p>
+    <div class="eq">$$L_\pi(\theta) = \mathbb E_{s\sim\mathcal D,\,a\sim\pi_\theta}\Big[\alpha\log\pi_\theta(a\mid s) - \min_jQ_{\phi_j}(s, a)\Big].$$</div>
+    <p>The expectation is over the policy's own actions, so its gradient would normally need the score-function estimator of <a href="/rl/policy/policy-gradients/">policy gradients</a>. Here the critic is differentiable in $a$, so SAC uses the <b>reparametrisation trick</b> instead: write the action as a deterministic function of the state, the parameters and independent noise,</p>
+    <div class="eq">$$u = \mu_\theta(s) + \sigma_\theta(s)\odot\varepsilon,\quad\varepsilon\sim\mathcal N(0, I),\qquad a = a_\text{max}\tanh(u),$$</div>
+    <p>and differentiate through it: $\nabla_\theta L_\pi = \mathbb E_{s, \varepsilon}\big[\nabla_\theta\big(\alpha\log\pi_\theta(a\mid s) - Q(s, a)\big)\big]$ with $a = a_\theta(s, \varepsilon)$. The gradient of $Q$ now flows into the actor through $\partial Q/\partial a$, which carries far more information per sample than a scalar return times a score (exercise 5 compares the variances).</p>
+    <p>The $\tanh$ squashes the Gaussian into the box of allowed actions, and the density must be corrected for it by the change-of-variables formula. Each coordinate of $a$ is a monotone function of the matching coordinate of $u$, with $da_i/du_i = a_\text{max}(1 - \tanh^2u_i)$, so</p>
+    <div class="eq">$$\log\pi_\theta(a\mid s) = \log\mathcal N\big(u;\mu_\theta(s), \sigma_\theta(s)^2\big) - \sum_i\log\Big(a_\text{max}\big(1 - \tanh^2u_i\big)\Big).$$</div>
+    <p>Without the correction the "entropy" would ignore the squashing and reward pushing $u$ to huge values, where $\tanh$ is flat and all actions are pinned at the limits.</p>
+    <p><b>Temperature.</b> A fixed $\alpha$ is a hyperparameter that depends on the reward scale and should change during training: high early, to explore, and lower later. The second SAC paper (Haarnoja et al., 2018b) instead fixes a target entropy $\bar{\mathcal H}$ and treats the entropy constraint $\mathbb E[-\log\pi]\ge\bar{\mathcal H}$ with $\alpha$ as its Lagrange multiplier, updated by gradient descent on</p>
+    <div class="eq">$$L(\alpha) = \mathbb E_{s\sim\mathcal D,\,a\sim\pi}\big[-\alpha\big(\log\pi(a\mid s) + \bar{\mathcal H}\big)\big],$$</div>
+    <p>usually in the variable $\log\alpha$, with $\bar{\mathcal H} = -\dim\mathcal A$ by convention. If the policy's entropy is below the target, $\log\pi + \bar{\mathcal H}$ is positive on average and $\alpha$ rises; if it is above, $\alpha$ falls. The policy stays as random as the target asks, whatever the scale of the rewards.</p>
+  </section>
+
+  <section id="deterministic">
+    <h2>Deterministic policy gradients</h2>
+    <p>Let the temperature go to zero and the optimal policy becomes deterministic. For a deterministic policy $a = \mu_\theta(s)$ there is a gradient theorem of its own:</p>
+    <div class="result">
+      <div class="label">Deterministic policy gradient theorem (Silver et al., 2014)</div>
+      <p>$$\nabla_\theta J(\mu_\theta) = \mathbb E_{s\sim\eta^\mu}\Big[\nabla_\theta\mu_\theta(s)^\top\,\nabla_aQ^\mu(s, a)\big|_{a = \mu_\theta(s)}\Big].$$</p>
+    </div>
+    <p>Move the action in the direction that raises the critic's value, and push that change back into the parameters through the chain rule. It is the limit of the stochastic policy gradient as the policy's spread goes to zero, and like the policy gradient theorem it contains no derivative of the state distribution. The expectation is over states only, not actions, which is why deterministic policy gradients can be estimated off-policy without importance weights.</p>
+    <p><b>DDPG</b> (Lillicrap et al., 2016) is this update with deep networks, a replay buffer, target networks and Gaussian exploration noise added to the actions. It works, but it is brittle: the actor exploits every error in the critic, and the critic's errors grow. <b>TD3</b> (Fujimoto, van Hoof and Meger, 2018) adds three fixes. It takes the minimum of two critics in the target (clipped double Q-learning, which SAC adopted). It updates the actor and the targets only every second critic update, so the actor follows a critic that has had time to settle. And it adds clipped noise to the target action, $a' = \mu_{\bar\theta}(s') + \mathrm{clip}(\epsilon, -c, c)$, so the target averages the critic over a small neighbourhood instead of trusting a sharp peak. SAC's entropy term does the last job automatically, since its target actions are sampled from a policy with a learned spread.</p>
+  </section>
+
+  <section id="pendulum">
+    <h2>SAC and TD3 on the pendulum, from scratch</h2>
+    <p>The code implements both methods in numpy on the pendulum swing-up: a pole hangs from a motor that can apply a torque between $-2$ and $2$, too weak to lift it directly. The agent has to swing it up and balance it. The reward is $-(\vartheta^2 + 0.1\dot\vartheta^2 + 0.001u^2)$ per step, with $\vartheta$ the angle from upright, for episodes of 200 steps, so 0 is perfect and a hanging pole costs about 2,000. Both agents use two ReLU critics with two hidden layers of 64, an actor of the same size, Adam at $10^{-3}$, batches of 128, $\gamma = 0.99$, $\tau = 0.005$, one update per environment step after 1,000 random steps, and 15,000 steps in all (75 episodes), three seeds each. SAC learns $\alpha$ with target entropy $-1$; TD3 explores with Gaussian noise of standard deviation 0.2 and smooths its targets with noise of 0.4 clipped at 1.</p>
+    <p>SAC's last ten episodes averaged −118, −121 and −123 over the three seeds, and the ten-episode average first rose above −200 at episodes 25, 48 and 40. Its temperature fell from 1 to about 0.035. TD3 ended at −157, −170 and −157 and first passed −200 at episodes 44, 51 and 57. A return of −120 over 200 steps means the pole is brought up within a second or two and then held almost perfectly. Both learn the task from 15,000 environment steps, reusing every transition many times from the replay buffer; the on-policy agent of <a href="/rl/policy/trust-regions-and-ppo/">PPO</a> used each of its CartPole transitions for only ten epochs. On this run SAC was both faster and better at the end. Three seeds on one small task are not a benchmark, and the SAC papers' own argument for it on the MuJoCo locomotion tasks is less its peak score than its stability across seeds and settings.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 solves the gridworld by soft value iteration at several temperatures and evaluates each soft-optimal policy's reward-only return and expected episode length exactly, by solving linear equations. Part 2 is SAC and TD3 on the pendulum: a small ReLU network class with a backward pass that also returns the gradient with respect to the input (needed for $\partial Q/\partial a$), the replay buffer, and the two agents.</p>
+<pre><code># Maximum-entropy RL and soft actor-critic, from scratch with numpy.
+import numpy as np, time
+
+# ---- Part 1: soft value iteration on a gridworld, exactly. A 5 x 5 grid, start at the bottom left,
+# goal (+1, episode ends) at the top right; every other step costs 0.04; four moves, walls stop you;
+# gamma = 0.95. Soft Bellman: Q(s, a) = r + gamma V(s'), V(s) = alpha log sum_a exp(Q(s, a)/alpha),
+# pi(a|s) = exp((Q(s, a) - V(s))/alpha). alpha -&gt; 0 gives ordinary value iteration.
+N, G, STEP, GAMMA = 5, (0, 4), -0.04, 0.95
+MOVES = [(-1, 0), (0, 1), (1, 0), (0, -1)]          # up, right, down, left; row 0 is the top
+cells = [(r, c) for r in range(N) for c in range(N)]
+idx = {s: i for i, s in enumerate(cells)}
+START = idx[(4, 0)]
+nxt = np.zeros((N * N, 4), int); rew = np.zeros((N * N, 4))
+for s in cells:
+    for a, (dr, dc) in enumerate(MOVES):
+        r2, c2 = s[0] + dr, s[1] + dc
+        s2 = (r2, c2) if 0 &lt;= r2 &lt; N and 0 &lt;= c2 &lt; N else s
+        nxt[idx[s], a] = idx[s2]; rew[idx[s], a] = 1.0 if s2 == G else STEP
+term = np.array([s == G for s in cells])
+
+def soft_vi(alpha, iters=3000):
+    V = np.zeros(N * N)
+    for _ in range(iters):
+        Q = rew + GAMMA * np.where(term[nxt], 0.0, V[nxt])
+        if alpha == 0:
+            V = Q.max(1)
+        else:
+            m = Q.max(1); V = m + alpha * np.log(np.exp((Q - m[:, None]) / alpha).sum(1))
+        V[term] = 0.0
+    if alpha:
+        z = (Q - Q.max(1, keepdims=True)) / alpha; pi = np.exp(z); pi /= pi.sum(1, keepdims=True)
+    else:
+        pi = np.eye(4)[Q.argmax(1)]
+    return V, Q, pi
+
+def evaluate(pi):
+    """Expected ordinary (reward-only) return from the start, and the expected number of steps."""
+    P = np.zeros((N * N, N * N)); R = (pi * rew).sum(1)
+    for s in range(N * N):
+        if not term[s]:
+            for a in range(4): P[s, nxt[s, a]] += pi[s, a]
+    P[term] = 0; R[term] = 0
+    J = np.linalg.solve(np.eye(N * N) - GAMMA * P, R)
+    T = np.linalg.solve(np.eye(N * N) - P, np.where(term, 0.0, 1.0))
+    return J[START], T[START]
+
+V0, _, pi0 = soft_vi(0)
+print(f"alpha = 0 (ordinary value iteration): V*(start) = {V0[START]:.4f}; greedy policy takes {evaluate(pi0)[1]:.0f} steps")
+for alpha in [0.001, 0.01, 0.02, 0.03, 0.05, 0.1]:
+    V, Q, pi = soft_vi(alpha)
+    H = -(pi * np.log(pi)).sum(1)
+    J, T = evaluate(pi)
+    print(f"alpha = {alpha:&lt;5}: soft V(start) = {V[START]:+.4f} (bound V* + alpha log 4 / (1 - gamma) = {V0[START] + alpha * np.log(4) / (1 - GAMMA):+.4f});"
+          f" entropy at start {H[START]:.3f} nats; P(up), P(right) at start {pi[START, 0]:.3f}, {pi[START, 1]:.3f};"
+          f" reward-only return {J:+.4f}, expected steps {T:.3g}")
+
+# ---- Part 2: SAC and TD3 on Pendulum, from scratch. Swing a pendulum up and hold it: reward
+# -(theta^2 + 0.1 thetadot^2 + 0.001 u^2), torque u in [-2, 2], 200 steps per episode, observation
+# (cos theta, sin theta, thetadot). Both use two Q-networks, a replay buffer, Polyak-averaged targets.
+class Pendulum:
+    def __init__(self, rng): self.rng = rng
+    def reset(self):
+        self.th, self.thd, self.t = self.rng.uniform(-np.pi, np.pi), self.rng.uniform(-1, 1), 0
+        return self.obs()
+    def obs(self): return np.array([np.cos(self.th), np.sin(self.th), self.thd])
+    def step(self, u):
+        u = float(np.clip(u, -2, 2)); th = ((self.th + np.pi) % (2 * np.pi)) - np.pi
+        r = -(th ** 2 + 0.1 * self.thd ** 2 + 0.001 * u ** 2)
+        self.thd = np.clip(self.thd + (15.0 * np.sin(self.th) + 3.0 * u) * 0.05, -8, 8)
+        self.th += self.thd * 0.05; self.t += 1
+        return self.obs(), r, self.t &gt;= 200
+
+class Net:
+    """ReLU MLP with Adam; backward returns the gradient with respect to the input too."""
+    def __init__(self, sizes, rng, lr):
+        self.P = []
+        for a, b in zip(sizes[:-1], sizes[1:]):
+            self.P += [rng.normal(0, 1, (a, b)) * np.sqrt(2 / a), np.zeros(b)]
+        self.P[-2] *= 0.1
+        self.m = [np.zeros_like(p) for p in self.P]; self.v = [np.zeros_like(p) for p in self.P]; self.k = 0; self.lr = lr
+    def forward(self, x):
+        self.h = [x]
+        for i in range(0, len(self.P), 2):
+            x = x @ self.P[i] + self.P[i + 1]
+            if i &lt; len(self.P) - 2: x = np.maximum(x, 0)
+            self.h.append(x)
+        return x
+    def backward(self, g):
+        grads = [None] * len(self.P)
+        for i in range(len(self.P) - 2, -1, -2):
+            grads[i] = self.h[i // 2].T @ g; grads[i + 1] = g.sum(0)
+            g = g @ self.P[i].T
+            if i: g = g * (self.h[i // 2] &gt; 0)
+        return grads, g
+    def adam(self, grads):
+        self.k += 1
+        for j, (p, gr) in enumerate(zip(self.P, grads)):
+            self.m[j] = 0.9 * self.m[j] + 0.1 * gr; self.v[j] = 0.999 * self.v[j] + 0.001 * gr ** 2
+            p -= self.lr * (self.m[j] / (1 - 0.9 ** self.k)) / (np.sqrt(self.v[j] / (1 - 0.999 ** self.k)) + 1e-8)
+    def copy(self):
+        c = Net.__new__(Net); c.P = [p.copy() for p in self.P]; return c
+    def polyak(self, src, tau):
+        for p, q in zip(self.P, src.P): p *= 1 - tau; p += tau * q
+
+def q_update(Q, s, a, y):
+    q = Q.forward(np.hstack([s, a]))[:, 0]
+    grads, _ = Q.backward(((q - y) / len(y))[:, None]); Q.adam(grads)
+
+def dq_da(Q, s, a):
+    Q.forward(np.hstack([s, a])); _, gin = Q.backward(np.ones((len(s), 1)) / len(s))
+    return gin[:, 3:] * len(s)
+
+def run(algo, seed, steps=15000, start=1000, batch=128, gamma=0.99, tau=0.005, lr=1e-3):
+    rng = np.random.default_rng(seed); env = Pendulum(rng)
+    hid = [3 + 1, 64, 64, 1]
+    Q1, Q2 = Net(hid, rng, lr), Net(hid, rng, lr); T1, T2 = Q1.copy(), Q2.copy()
+    actor = Net([3, 64, 64, 2 if algo == "sac" else 1], rng, lr); actor_t = actor.copy()
+    log_alpha, H_target, alphas = 0.0, -1.0, []
+    S, A, R, S2 = (np.zeros((steps, k)) for k in (3, 1, 1, 3))
+    def sac_act(s, eps):
+        out = actor.forward(s); mu, ls = out[:, :1], np.clip(out[:, 1:], -5, 2)
+        std = np.exp(ls); u = mu + std * eps; t = np.tanh(u)
+        logp = (-0.5 * eps ** 2 - ls - 0.5 * np.log(2 * np.pi) - np.log(2 * (1 - t ** 2) + 1e-6)).sum(1)
+        return 2 * t, logp, (mu, ls, std, u, t, out)
+    s = env.reset(); ret, returns = 0.0, []
+    for i in range(steps):
+        if i &lt; start: a = rng.uniform(-2, 2, 1)
+        elif algo == "sac": a = sac_act(s[None], rng.normal(size=(1, 1)))[0][0]
+        else: a = np.clip(2 * np.tanh(actor.forward(s[None])[0]) + rng.normal(0, 0.2, 1), -2, 2)
+        s2, r, done = env.step(a[0]); S[i], A[i], R[i], S2[i] = s, a, r, s2; ret += r; s = s2
+        if done: returns.append(ret); ret = 0.0; s = env.reset()
+        if i &lt; start: continue
+        j = rng.integers(0, i + 1, batch); sb, ab, rb, s2b = S[j], A[j], R[j, 0], S2[j]
+        alpha = np.exp(log_alpha)
+        if algo == "sac":
+            a2, lp2, _ = sac_act(s2b, rng.normal(size=(batch, 1)))
+            q2 = np.minimum(T1.forward(np.hstack([s2b, a2])), T2.forward(np.hstack([s2b, a2])))[:, 0]
+            y = rb + gamma * (q2 - alpha * lp2)            # soft target: subtract alpha log pi
+        else:
+            noise = np.clip(rng.normal(0, 0.4, (batch, 1)), -1, 1)   # target policy smoothing
+            a2 = np.clip(2 * np.tanh(actor_t.forward(s2b)) + noise, -2, 2)
+            y = rb + gamma * np.minimum(T1.forward(np.hstack([s2b, a2])), T2.forward(np.hstack([s2b, a2])))[:, 0]
+        q_update(Q1, sb, ab, y); q_update(Q2, sb, ab, y)
+        if algo == "sac":
+            eps = rng.normal(size=(batch, 1)); a_new, lp, (mu, ls, std, u, t, out) = sac_act(sb, eps)
+            q1 = Q1.forward(np.hstack([sb, a_new])); q2 = Q2.forward(np.hstack([sb, a_new]))
+            use1 = (q1 &lt;= q2)
+            g_a = np.where(use1, dq_da(Q1, sb, a_new), dq_da(Q2, sb, a_new))
+            dL_du = alpha * 2 * t - g_a * 2 * (1 - t ** 2)          # L = alpha log pi - min Q, reparametrised
+            dmu, dls = dL_du, -alpha + dL_du * std * eps
+            dls = dls * ((out[:, 1:] &gt; -5) &amp; (out[:, 1:] &lt; 2))
+            actor.forward(sb); grads, _ = actor.backward(np.hstack([dmu, dls]) / batch); actor.adam(grads)
+            log_alpha -= lr * -(lp + H_target).mean()               # automatic temperature
+            alphas.append(alpha)
+            T1.polyak(Q1, tau); T2.polyak(Q2, tau)
+        elif i % 2 == 0:                                            # TD3: delayed actor and target updates
+            z = actor.forward(sb); a_new = 2 * np.tanh(z)
+            g_a = dq_da(Q1, sb, a_new)
+            actor.forward(sb); grads, _ = actor.backward(-g_a * 2 * (1 - np.tanh(z) ** 2) / batch); actor.adam(grads)
+            T1.polyak(Q1, tau); T2.polyak(Q2, tau); actor_t.polyak(actor, tau)
+    return returns, alphas
+
+for algo in ["sac", "td3"]:
+    res = []
+    t0 = time.time()
+    for seed in range(3):
+        rets, alphas = run(algo, seed)
+        res.append(rets)
+    first = [next((k + 1 for k in range(10, len(r)) if np.mean(r[k - 9:k + 1]) &gt; -200), None) for r in res]
+    print(f"{algo.upper()}: mean return of the last 10 of {len(res[0])} episodes per seed:"
+          f" {', '.join(f'{np.mean(r[-10:]):.0f}' for r in res)}; first episode at which the last-10 average exceeds -200: {first}"
+          + (f"; final alpha {alphas[-1]:.3f}" if algo == "sac" else "") + f"  ({time.time() - t0:.0f} s)")
+
+# alpha = 0 (ordinary value iteration): V*(start) = 0.4570; greedy policy takes 8 steps
+# alpha = 0.001: soft V(start) = +0.4607 (bound V* + alpha log 4 / (1 - gamma) = +0.4847); entropy at start 0.693 nats; P(up), P(right) at start 0.500, 0.500; reward-only return +0.4570, expected steps 8
+# alpha = 0.01 : soft V(start) = +0.4942 (bound V* + alpha log 4 / (1 - gamma) = +0.7343); entropy at start 0.714 nats; P(up), P(right) at start 0.498, 0.498; reward-only return +0.4567, expected steps 8.01
+# alpha = 0.02 : soft V(start) = +0.5342 (bound V* + alpha log 4 / (1 - gamma) = +1.0115); entropy at start 0.950 nats; P(up), P(right) at start 0.464, 0.464; reward-only return +0.4464, expected steps 8.17
+# alpha = 0.03 : soft V(start) = +0.5850 (bound V* + alpha log 4 / (1 - gamma) = +1.2888); entropy at start 1.192 nats; P(up), P(right) at start 0.401, 0.401; reward-only return +0.4074, expected steps 8.82
+# alpha = 0.05 : soft V(start) = +0.7578 (bound V* + alpha log 4 / (1 - gamma) = +1.8433); entropy at start 1.374 nats; P(up), P(right) at start 0.289, 0.289; reward-only return +0.1438, expected steps 14.1
+# alpha = 0.1  : soft V(start) = +1.9614 (bound V* + alpha log 4 / (1 - gamma) = +3.2296); entropy at start 1.386 nats; P(up), P(right) at start 0.249, 0.249; reward-only return -0.7999, expected steps 2.73e+05
+# SAC: mean return of the last 10 of 75 episodes per seed: -118, -121, -123; first episode at which the last-10 average exceeds -200: [25, 48, 40]; final alpha 0.035
+# TD3: mean return of the last 10 of 75 episodes per seed: -157, -170, -157; first episode at which the last-10 average exceeds -200: [44, 51, 57]
+</code></pre>
+    <p><b>Reading the output.</b> Part 1 is exact. The soft values sit between $V^\star$ and the bound, the entropy at the start is $\log2$ at low temperature (two equally good first moves), and from $\alpha = 0.05$ the reward-only return falls fast as the entropy bonus starts to pay more than the goal. Part 2 depends on the random seeds; a different set of seeds will move them.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Prove the Gibbs variational principle with a Lagrange multiplier instead of the KL identity: maximise $\sum_a\pi_a(Q_a - \alpha\log\pi_a)$ subject to $\sum_a\pi_a = 1$. Check that the maximum value is $\alpha\log\sum_ae^{Q_a/\alpha}$.</p>
+        <details><summary>Solution</summary><div><p>The Lagrangian $\sum_a\pi_a(Q_a - \alpha\log\pi_a) - \lambda(\sum_a\pi_a - 1)$ has derivative $Q_a - \alpha\log\pi_a - \alpha - \lambda$ in $\pi_a$. Setting it to zero gives $\pi_a = e^{(Q_a - \alpha - \lambda)/\alpha}\propto e^{Q_a/\alpha}$, and normalising gives $\pi_a = e^{Q_a/\alpha}/Z$. The objective is strictly concave (entropy is strictly concave), so this is the unique maximiser. Its value: $Q_a - \alpha\log\pi_a = Q_a - Q_a + \alpha\log Z = \alpha\log Z$ for every $a$, so the weighted sum is $\alpha\log Z$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that $f(\mathbf q) = \alpha\log\sum_ae^{q_a/\alpha}$ satisfies $|f(\mathbf q) - f(\mathbf q')|\le\max_a|q_a - q'_a|$, and deduce that the soft Bellman backup $(TQ)(s, a) = r(s, a) + \gamma\mathbb E_{s'}[f(Q(s', \cdot))]$ is a $\gamma$-contraction in the sup norm.</p>
+        <details><summary>Solution</summary><div><p>$f$ is increasing in each coordinate and $f(\mathbf q + c\mathbf 1) = f(\mathbf q) + c$. With $c = \max_a|q_a - q'_a|$, $\mathbf q'\le\mathbf q + c\mathbf 1$ coordinatewise, so $f(\mathbf q')\le f(\mathbf q) + c$, and symmetrically. (Equivalently, the gradient of $f$ is the softmax, a probability vector, so its $\ell_1$ norm is 1 and $f$ is 1-Lipschitz in $\ell_\infty$.) Then $|(TQ)(s, a) - (TQ')(s, a)|\le\gamma\mathbb E_{s'}|f(Q(s', \cdot)) - f(Q'(s', \cdot))|\le\gamma\|Q - Q'\|_\infty$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that $V^\star_0\le V^\star_\alpha\le V^\star_0 + \alpha\log|\mathcal A|/(1 - \gamma)$, where $V^\star_\alpha$ is the soft optimal value at temperature $\alpha$. Check it against the table for $\alpha = 0.05$.</p>
+        <details><summary>Solution</summary><div><p>Let $T_\alpha$ be the soft backup and $T_0$ the ordinary one. For any $Q$, $T_0Q\le T_\alpha Q\le T_0Q + \gamma\alpha\log|\mathcal A|$, because $\max\le f\le\max + \alpha\log|\mathcal A|$. Start both iterations from the same $Q$. By induction, using that both operators are monotone and shift-equivariant, $T_0^nQ\le T_\alpha^nQ\le T_0^nQ + \gamma\alpha\log|\mathcal A|(1 + \gamma + \dots + \gamma^{n-1})$. Let $n\to\infty$: $Q_0^\star\le Q_\alpha^\star\le Q_0^\star + \gamma\alpha\log|\mathcal A|/(1 - \gamma)$, and applying $\max\le f\le\max + \alpha\log|\mathcal A|$ once more gives the bound on $V$, with total slack $\alpha\log|\mathcal A|(1 + \gamma/(1 - \gamma)) = \alpha\log|\mathcal A|/(1 - \gamma)$. At $\alpha = 0.05$: $0.457\le0.758\le0.457 + 0.05\cdot1.386/0.05 = 1.843$.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> A one-dimensional action is $a = 2\tanh(u)$ with $u\sim\mathcal N(\mu, \sigma^2)$. Derive the density of $a$. Why does the log-density correction push SAC away from $|u|$ large?</p>
+        <details><summary>Solution</summary><div><p>$a$ is a strictly increasing function of $u$ with $da/du = 2(1 - \tanh^2u) = 2 - a^2/2$. By change of variables, $p_a(a) = p_u(u)/|da/du|$, so $\log p_a(a) = \log\mathcal N(u;\mu, \sigma^2) - \log(2(1 - \tanh^2u))$. When $|u|$ is large, $1 - \tanh^2u$ is tiny and $-\log(2(1 - \tanh^2u))$ is large, so $\log\pi$ is large and the entropy $-\mathbb E[\log\pi]$ is very negative: the squashed distribution piles its mass against $\pm2$. The entropy term in SAC's objective therefore penalises saturating the action, which is what the correction is for.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> One state, a Gaussian policy $a = \mu + \sigma\varepsilon$, and $Q(a) = -a^2$. Compare two single-sample estimators of $\partial\,\mathbb E[Q]/\partial\mu$ at $\mu = 0$: the reparametrised $Q'(a) = -2a$ and the score-function $Q(a)(a - \mu)/\sigma^2$. Show both are unbiased and compute their variances.</p>
+        <details><summary>Solution</summary><div><p>$\mathbb E[Q] = -\mu^2 - \sigma^2$, so the true derivative is $-2\mu = 0$. Reparametrised: $-2(\mu + \sigma\varepsilon) = -2\sigma\varepsilon$, mean 0, variance $4\sigma^2$. Score function: $-(\sigma\varepsilon)^2\cdot\sigma\varepsilon/\sigma^2 = -\sigma\varepsilon^3$, mean 0, variance $\sigma^2\mathbb E[\varepsilon^6] = 15\sigma^2$. The score-function estimator is almost four times noisier here even with the true $Q$, and its variance also grows with $|\mu|$ (the $Q$ values multiply the score) unless a baseline is subtracted; the reparametrised one uses the slope of $Q$ directly.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> In the gridworld at $\alpha = 0.1$, the soft value of the start is 1.961 and the policy almost never reaches the goal. Explain the number with a one-line calculation, and find, from the table and the code, roughly the temperature at which reaching the goal stops being worth it.</p>
+        <details><summary>Solution</summary><div><p>A policy that wanders uniformly at random and never reaches the goal earns $-0.04 + \alpha\log4 = 0.0986$ per step, so $0.0986/(1 - 0.95) = 1.97$ in total, almost exactly the soft value: the optimal soft policy is close to that. Wandering pays at all once $\alpha\log4 &gt; 0.04$, i.e. $\alpha &gt; 0.029$, and it beats the goal once its discounted value, $(\alpha\log4 - 0.04)/0.05$, is comparable with the value of reaching the goal, about 1. That happens around $\alpha\approx0.065$ to $0.075$, where the code's expected number of steps from the start rises from 52 to 723.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Show that one gradient step on $L(\alpha) = \mathbb E[-\alpha(\log\pi + \bar{\mathcal H})]$ raises $\alpha$ exactly when the policy's entropy is below the target $\bar{\mathcal H}$.</p>
+        <details><summary>Solution</summary><div><p>$\partial L/\partial\alpha = -\mathbb E[\log\pi + \bar{\mathcal H}] = \mathcal H(\pi) - \bar{\mathcal H}$. Gradient descent changes $\alpha$ by $-\eta(\mathcal H(\pi) - \bar{\mathcal H})$, which is positive when $\mathcal H(\pi) &lt; \bar{\mathcal H}$. (In the variable $\log\alpha$ the gradient is multiplied by $\alpha &gt; 0$, which keeps $\alpha$ positive and does not change the sign.)</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Derive the deterministic policy gradient from the stochastic one in a simple case: a single state, $a\sim\mathcal N(\mu_\theta, \sigma^2)$ and a smooth $Q$. Show that the reparametrised gradient $\mathbb E_\varepsilon[\nabla_\theta\mu_\theta\,Q'(\mu_\theta + \sigma\varepsilon)]$ tends to $\nabla_\theta\mu_\theta\,Q'(\mu_\theta)$ as $\sigma\to0$, while the score-function estimator's variance blows up.</p>
+        <details><summary>Solution</summary><div><p>$Q'(\mu + \sigma\varepsilon) = Q'(\mu) + \sigma\varepsilon Q''(\mu) + O(\sigma^2)$, whose mean is $Q'(\mu) + O(\sigma^2)$, so the reparametrised gradient tends to $\nabla_\theta\mu\,Q'(\mu)$, the deterministic policy gradient, and its variance is $O(\sigma^2)\to0$. The score-function estimator $Q(\mu + \sigma\varepsilon)\varepsilon/\sigma\cdot\nabla_\theta\mu$ has the same mean, but its variance contains $Q(\mu)^2\mathbb E[\varepsilon^2]/\sigma^2$, which diverges as $\sigma\to0$ unless a baseline removes $Q(\mu)$. Deterministic policy gradients exist precisely because the critic's slope is available.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Remove the minimum over two critics from the SAC code (use $Q_1$ alone in the target and in the actor loss) and rerun the three seeds. Then remove automatic temperature tuning and fix $\alpha$ at 0.2, then at 0.01. Report the final returns and explain what each change does.</p>
+        <details><summary>Solution</summary><div><p>In the chapter's runs (same three seeds) the final ten-episode returns were: a single critic −119, −121, −135; $\alpha$ fixed at 0.2: −119, −122, −136; $\alpha$ fixed at 0.01: −120, −125, −124; against −118, −121, −123 for full SAC. On the pendulum none of the three changes matters much: the task is small, one critic overestimates too little to mislead the actor, and the squashed policy's mean action does the swing-up whatever the temperature. The ingredients earn their place on harder problems. Fujimoto et al. measured the single critic's overestimation growing during training on the MuJoCo tasks, and the temperature that works depends on the scale of the rewards, as the gridworld in this chapter shows; tuning it automatically removes a setting that would otherwise need searching for each task. A good exercise beyond this one is to scale the pendulum's reward by 10 and repeat the fixed-$\alpha$ runs.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

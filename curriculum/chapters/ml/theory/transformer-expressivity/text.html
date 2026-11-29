@@ -1,0 +1,116 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>What transformers can compute</h1>
+  <p class="lede">A transformer applies a fixed number of layers to the whole input at once. That makes it fast and parallel, and also limits it: with realistic precision, a fixed-depth transformer is a constant-depth circuit, and there are simple problems, such as composing a long list of permutations, that constant-depth circuits are believed unable to solve. This chapter works out what attention can and cannot express, why soft attention struggles with parity, how chain of thought adds the missing serial depth, and why expressing an algorithm is not the same as learning one that works on longer inputs.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/transformer#idea">the transformer</Ref>, <Ref to="computing/theory/circuit-and-communication-complexity#boolean-circuits">Boolean circuits and AC⁰</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="transformers-as-circuits">
+    <h2>Transformers as circuits</h2>
+    <p>Fix a transformer with $L$ layers and run it on inputs of length $n$. Each layer does a bounded amount of work at each position, and the positions talk to each other only through attention, which is a weighted average. Seen as a computation, it is wide (one column per position) but shallow (a constant number of layers, independent of $n$). Circuit complexity has the right vocabulary for this.</p>
+    <ul>
+      <li><b>AC⁰</b>: circuits of constant depth and polynomial size with unbounded fan-in AND, OR and NOT gates. Parity is not in AC⁰ (Furst, Saxe and Sipser; Håstad).</li>
+      <li><b>TC⁰</b>: the same, plus MAJORITY (threshold) gates. TC⁰ can add $n$ numbers, multiply, divide and count, so it contains parity and majority.</li>
+      <li><b>NC¹</b>: circuits of depth $O(\log n)$ with fan-in 2. It contains TC⁰, and whether the two are equal is open. Barrington's theorem: computing the product of $n$ permutations of five elements (the word problem for $S_5$) is NC¹-complete.</li>
+    </ul>
+    <p>The question "what can a transformer compute?" depends on the precision of its numbers and the type of attention. Hahn (2020) and later work showed that with <i>hard</i> attention (each position attends to the single highest-scoring position) a transformer is in AC⁰, so it can't compute parity. Merrill and Sabharwal (2023) showed that with soft attention and $O(\log n)$ bits of precision, which is the realistic setting since a model must at least be able to represent positions up to $n$, a fixed-depth transformer can be simulated by log-space-uniform TC⁰ circuits. The reason is that each layer is built from operations TC⁰ can do in constant depth: sums of $n$ numbers of $O(\log n)$ bits (attention's weighted average), products, and approximate exponentials.</p>
+    <p>The consequence is a conditional impossibility. If TC⁰ ≠ NC¹, as most complexity theorists believe, no fixed-depth log-precision transformer can solve an NC¹-complete problem: tracking the state of a permutation puzzle over $n$ moves, evaluating a Boolean formula, or following an arbitrary finite automaton over a long input. Merrill and Sabharwal call this the parallelism trade-off: the property that makes transformers fast to train, processing all positions in parallel through a few layers, is the property that limits them.</p>
+    <p>How much depth do these problems need? Liu et al. (2023) showed that a transformer with $O(\log T)$ layers can simulate any finite automaton on $T$ steps, by composing transitions in a balanced tree (a parallel prefix scan), and that automata whose transition group is solvable can be simulated in depth independent of $T$. The chapter's code checks the tree: the product of $T = 10\,000$ random elements of $S_5$, computed in $\lceil\log_2 T\rceil = 14$ rounds of pairwise products, agrees with the serial product. For a commutative group such as $\mathbb Z_5$, order does not matter at all: the answer is a function of how often each element occurs, and one averaging head computes those counts. For $S_5$, reordering the same 12 random elements gave 57 different products in 200 shuffles.</p>
+  </section>
+
+  <section id="formal-languages">
+    <h2>Formal languages</h2>
+    <p>Formal languages give sharper, testable questions. A transformer "recognises" a language if, reading a string, its output says whether the string is in the language, for every length.</p>
+    <ul>
+      <li><b>Counting is natural.</b> Uniform attention over the prefix computes the fraction of ones, $k/n$, in one head. MAJORITY (more ones than zeros) is then a threshold on that number. Counting languages such as $a^nb^n$ need little more: compare the counts of $a$ and $b$, and check with one more head that no $a$ follows a $b$.</li>
+      <li><b>Parity is awkward.</b> Parity needs $k \bmod 2$, which is $\frac12(1 - \cos\pi k)$, a function that oscillates $n$ times as $k/n$ goes from 0 to 1. Chiang and Cholak (2022) built a soft-attention transformer that recognises parity at every length, using the position $i/n$ and a layer-norm trick to sharpen the output. But the construction reads $k/n$ to accuracy better than $1/n$, and the code shows what happens with finite precision: rounding $k/n$ to $b$ bits, majority stays correct for every $n$ up to $10^5$ (except near ties), while parity drops to chance once $n$ is past roughly $2^{b}$: with 8 bits, parity accuracy is 1.0 at $n = 100$ and 0.49 at $n = 1000$; with 12 bits it lasts to $n = 1000$ and fails at $10\,000$.</li>
+      <li><b>Hierarchical structure.</b> Balanced brackets (Dyck languages) of bounded depth can be recognised by fixed-depth transformers, but unbounded nesting runs into the same circuit limits as automata.</li>
+    </ul>
+    <p>Expressible is not the same as learnable. Delétang et al. (2023) trained many models on tasks across the Chomsky hierarchy and tested them on strings longer than any seen in training. Transformers failed to generalise on parity, modular arithmetic and several other regular tasks that an LSTM learns easily, and none of the standard architectures got past the context-free level without an external stack or tape. The construction exists; gradient descent doesn't find it, or finds a solution that only works at the training lengths.</p>
+    <p>At the other end, the theoretical ceiling is high: Pérez et al. (2019) showed that transformers with hard attention, unbounded precision and as many decoding steps as needed are Turing complete. That result, and the TC⁰ bound, are both correct; they differ in their assumptions about precision and about whether the model may write intermediate outputs.</p>
+  </section>
+
+  <section id="chain-of-thought-adds-depth">
+    <h2>Chain of thought adds depth</h2>
+    <p>A decoder that writes tokens before its answer runs the whole network once per token, and each new token can read everything written so far. So $T$ tokens of chain of thought turn an $L$-layer network into a computation of depth about $LT$. This is the theoretical sense in which "thinking step by step" helps: it buys serial computation that a single forward pass lacks.</p>
+    <p>Three results make this precise.</p>
+    <ul>
+      <li><b>Merrill and Sabharwal (2024).</b> With $O(\log n)$ chain-of-thought steps, a transformer gains little (it stays within logspace); with $O(n)$ steps, it recognises every regular language, so it can track any automaton; with polynomially many steps (and a suitable normalisation) it recognises exactly the class P.</li>
+      <li><b>Feng et al. (2023).</b> Evaluating arithmetic expressions and solving linear equations cannot be done in one pass by bounded-depth log-precision transformers unless their size grows super-polynomially (assuming TC⁰ ≠ NC¹), but constant-size transformers that write out intermediate steps can do both.</li>
+      <li><b>Li et al. (2024).</b> Constant-depth transformers with constant precision are in AC⁰; with $T$ steps of chain of thought they can evaluate any Boolean circuit of size $T$, so problems that are inherently serial become solvable.</li>
+    </ul>
+    <p>The $S_5$ example shows why. Without chain of thought, a transformer must compose $n$ permutations in a fixed number of layers. With chain of thought, it writes the running product after each move: each step composes one known permutation with one new one, a constant-size lookup that one layer can do. The serial work moves from the network's depth into the length of the output.</p>
+    <p>Two cautions. These results say chain of thought <i>can</i> add power, not that a trained model uses it well. And the gain costs time: $T$ steps take $T$ forward passes, which is the trade-off behind reasoning models that spend more tokens at test time.</p>
+  </section>
+
+  <section id="length-generalisation">
+    <h2>Length generalisation</h2>
+    <p>A model trained on additions of up to 20 digits that fails on 30 digits has learned something, but not the addition algorithm. Length generalisation is the practical face of expressivity, and it depends on details the circuit bounds ignore.</p>
+    <p><b>Positional encodings.</b> Learned absolute position embeddings have nothing trained beyond the longest training input, so extrapolation fails by construction. Relative schemes (T5's biases, ALiBi, rotary embeddings) depend only on offsets, which helps but doesn't settle it. Kazemnejad et al. (2023) found that small decoder-only models with <i>no</i> positional encoding (NoPE) generalised to longer inputs better than any of these on their reasoning and arithmetic tasks. NoPE still knows positions: with a causal mask, a head that attends uniformly to everything before it, with a start token carrying value 1, receives exactly $1/i$ at position $i$. The code confirms it, giving 1.000, 0.500, 0.333, 0.250, … This is the <Ref to="ml/arch/transformer#positions">positional information</Ref> a causal transformer gets for free.</p>
+    <p><b>Programs.</b> Weiss et al. (2021) introduced RASP, a programming language whose primitives are the operations a transformer layer can do: <code>select</code> (an attention pattern from a comparison of queries and keys) and <code>aggregate</code> (average the selected values), plus elementwise maps. Programs compile to transformer weights, and the number of layers a RASP program needs predicts the depth a trained transformer needs. Zhou et al. (2023) conjectured that transformers length-generalise on a task when it has a short program in RASP-L, a restricted version, and showed that reformatting tasks to have such programs (for example adding index hints to addition) turns failure into success.</p>
+  </section>
+
+  <section id="soft-attention-sensitivity">
+    <h2>Rigour: soft attention is insensitive</h2>
+    <p>The TC⁰ bound depends on an unproved separation. Here is an unconditional limitation of soft attention, after Hahn (2020).</p>
+    <p><b>Setting.</b> Each layer computes, at each position $i$, scores $s_{ik} = q(h_i)\cdot k(h_k)$, weights $a_{ik} = e^{s_{ik}}/\sum_m e^{s_{im}}$, the average $o_i = \sum_k a_{ik}v(h_k)$, and then $h_i' = F(h_i, o_i)$. Assume all representations stay in a bounded set on which $q$, $k$, $v$ and $F$ are $\lambda$-Lipschitz, $|s_{ik}| \le B$ and $\|v\| \le V$. (Layer normalisation with variance bounded away from zero, and bounded weights, give this.)</p>
+    <p><b>Lemma 1.</b> Every attention weight satisfies $a_{ik} \le e^{2B}/n$. <i>Proof.</i> $e^{s_{ik}} \le e^B$ and the denominator is at least $ne^{-B}$. ∎</p>
+    <p><b>Lemma 2.</b> Change the input token at position $j$. Then after every layer $\ell$ there is a constant $c_\ell$, independent of $n$, with $\|\Delta h_i^{(\ell)}\| \le c_\ell/n$ for every $i \ne j$ (and $\|\Delta h_j^{(\ell)}\| \le c_\ell$).</p>
+    <p><i>Proof.</i> Induction on $\ell$; at the input only position $j$ changes. Suppose the claim holds before a layer and fix $i \ne j$. Write $\Delta o_i = \sum_k a_{ik}'\,\Delta v_k + \sum_k \Delta a_{ik}\,v_k$.</p>
+    <ul>
+      <li>The first sum is at most $a'_{ij}\lambda c + \sum_{k\ne j}a'_{ik}\lambda c/n \le (e^{2B} + 1)\lambda c/n$, by Lemma 1 for the term $k = j$.</li>
+      <li>For the second, $\|\sum_k\Delta a_{ik}v_k\| \le V\|\Delta a_i\|_1$. For $k \ne j$ the score change is $|\Delta s_{ik}| \le \varepsilon = O(1/n)$, since both $h_i$ and $h_k$ moved by $O(1/n)$; for $k = j$ it is at most $2B$. Write $a'_{ik} = a_{ik}e^{\Delta s_{ik}}/Z$ with $Z = \sum_m a_{im}e^{\Delta s_{im}}$. Since $a_{ij} \le e^{2B}/n$, $|\log Z| \le \varepsilon + O(1/n)$. Then $\|\Delta a_i\|_1 \le \sum_{k\ne j}a_{ik}\,|e^{\Delta s_{ik}}/Z - 1| + a_{ij} + a'_{ij} = O(1/n)$.</li>
+    </ul>
+    <p>So $\|\Delta o_i\| = O(1/n)$, and $\|\Delta h_i'\| \le \lambda(\|\Delta h_i\| + \|\Delta o_i\|) = O(1/n)$. At position $j$ everything is bounded, so $\|\Delta h_j'\| = O(1)$. ∎</p>
+    <p><b>Consequence for parity.</b> Read the output at the last position, $z(x) = r(h_n^{(L)})$ with $r$ Lipschitz. Flipping any bit $j &lt; n$ changes $z$ by at most $\delta = C/n$, but flips the parity label. For logistic loss $\ell(z) = \log(1 + e^{-yz})$ on the pair $x$, $x \oplus e_j$, the sum of the two losses is at least $\min_z[\log(1 + e^{-z}) + \log(1 + e^{z - \delta})] = 2\log(1 + e^{-\delta/2}) \ge 2\log 2 - \delta/2$. Averaging over pairs, the expected loss is at least $\log 2 - C/(4n)$: as $n$ grows, the transformer does no better than guessing. The code measures the sensitivity in a random two-layer soft-attention model: the mean change at the last position is 0.834, 0.166, 0.044 and 0.010 for $n = 16, 64, 256, 1024$, a fitted exponent of $-1.05$.</p>
+    <p>Chiang and Cholak's parity transformer escapes the lemma because layer normalisation is not uniformly Lipschitz: applied to a vector whose variance is $O(1/n)$, it scales an $O(1/n)$ difference up to $O(1)$. That is also why the construction is fragile: it depends on cancellations at precision $1/n$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/transformer-expressivity.py</code> runs in a few seconds. The precision experiment needs only a rounded mean:</p>
+<pre><code>k = np.arange(n + 1); m = np.round(k / n * 2 ** b) / 2 ** b   # one uniform head, b bits
+maj = np.mean((m &gt; 0.5) == (k &gt; n / 2))
+par = np.mean((np.cos(np.pi * n * m) &lt; 0) == (k % 2 == 1))</code></pre>
+<pre><code>1. n =    16: 0.83432 ... n =  1024: 0.01039   fitted exponent -1.045 (theory -1)
+2. b =  8: n=100: maj 1.000 par 1.000 | n=1000: maj 0.999 par 0.489
+   b = 12: n=1000: maj 1.000 par 1.000 | n=10000: maj 1.000 par 0.410
+3. T = 10000: balanced tree needs 14 rounds (ceil log2 T = 14), agrees with the serial product: True
+4. uniform causal attention to a start token: position i receives 1.000, 0.500, 0.333, 0.250, ... = 1/i</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/theory/transformer-expressivity/scenes/sensitivity.html">Flip one token</a> runs a random soft-attention transformer, flips the token you choose, and shows how much every position's representation moves, layer by layer.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Ignoring the assumptions.</b> "Transformers are Turing complete" and "transformers are in TC⁰" are both theorems. They assume different precision and whether intermediate tokens are allowed.</li>
+      <li><b>Reading a conditional bound as unconditional.</b> The TC⁰ limit on $S_5$ composition assumes TC⁰ ≠ NC¹, which is unproved.</li>
+      <li><b>Equating expressible with learnable.</b> A construction proves a weight setting exists, not that training finds it or that it extrapolates.</li>
+      <li><b>Forgetting that depth grows with size in practice.</b> Asymptotic limits in $n$ matter for long, structured inputs; at fixed practical lengths a deep model may simply have enough layers.</li>
+      <li><b>Crediting chain of thought with more than depth.</b> The theory shows extra serial computation; whether a model's written reasoning faithfully reflects that computation is a separate question.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/transformer#idea">The transformer</Ref>: attention as a weighted average, and why it parallelises.</li>
+      <li>← <Ref to="computing/theory/circuit-and-communication-complexity#boolean-circuits">Circuit complexity</Ref>: AC⁰, TC⁰, NC¹ and the parity lower bound.</li>
+      <li>→ <a href="/ml/llm/in-context-learning-and-reasoning/">In-context learning and reasoning</a>: chain of thought in practice.</li>
+      <li>→ <a href="/ml/llm/long-context/">Long context</a>: positional encodings and extrapolation.</li>
+      <li>↔ <a href="/ml/interp/circuits/">Circuits</a> in interpretability: the algorithms trained transformers actually implement.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Strobl, Merrill, Weiss, Chiang and Angluin, "What formal languages can transformers express? A survey"</b> (2024): the map of results by assumption.</li>
+      <li><b>Merrill and Sabharwal, "The parallelism tradeoff"</b> (2023), and <b>"The expressive power of transformers with chain of thought"</b> (2024).</li>
+      <li><b>Hahn, "Theoretical limitations of self-attention in neural sequence models"</b> (2020).</li>
+      <li><b>Liu et al., "Transformers learn shortcuts to automata"</b> (2023).</li>
+      <li><b>Weiss, Goldberg and Yahav, "Thinking like transformers"</b> (2021): RASP.</li>
+    </ul>
+  </section>
+</article>

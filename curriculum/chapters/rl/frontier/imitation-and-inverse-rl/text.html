@@ -1,0 +1,268 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Frontiers</div>
+  <h1>Imitation and inverse reinforcement learning</h1>
+  <p class="lede">Writing down a reward is often harder than showing what you want. A driver can drive and a surgeon can operate, but neither can write the function their behaviour maximises. Imitation learning learns from demonstrations instead. The simplest version, behaviour cloning, is supervised learning, and it fails in a characteristic way: a small mistake takes the learner to a state no demonstration covered, where it makes bigger mistakes, so the error grows with the square of the horizon. DAgger fixes this by asking the expert to label the learner's own states. Inverse RL goes further and recovers the reward itself, which then generalises to states the expert never visited. This chapter derives the compounding-error bound, maximum-entropy inverse RL, adversarial imitation and the link to learning rewards from human preferences. The code measures compounding error exactly on a road, and recovers a terrain reward from a handful of demonstrations.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/policy/policy-gradients/">Policy gradients and actor–critic</a>, <a href="/rl/foundations/mdps-and-bellman/">MDPs and the Bellman equations</a></span><span><b>Math pulled in:</b> distribution shift, union bounds, no-regret online learning, the maximum-entropy principle and its dual, feature expectations, occupancy measures, the Jensen–Shannon divergence, the Bradley–Terry model</span></div>
+</header>
+
+<article class="lesson">
+  <section id="idea">
+    <h2>The idea</h2>
+    <p>An expert policy $\pi_E$ is available only through demonstrations: trajectories $(s_0, a_0, s_1, a_1, \dots)$ of the expert acting in the environment (<a href="/rl/foundations/mdps-and-bellman/">an MDP</a>, here without a reward). The goal is a policy that performs as well as the expert, measured by a cost or reward the learner cannot see. Two strategies follow. Copy the actions, which is imitation in the narrow sense. Or infer what the expert was trying to achieve and then optimise that, which is inverse reinforcement learning. The first is simpler; the second generalises further, because a reward is usually a more compact and more transferable description of a task than a policy is.</p>
+  </section>
+
+  <section id="behaviour-cloning">
+    <h2>Behaviour cloning</h2>
+    <p><b>Behaviour cloning</b> fits $\pi_\theta(a\mid s)$ to the expert's state–action pairs by maximum likelihood, exactly as a classifier is fitted to labelled data. It was the first approach to learned driving: ALVINN steered a van from camera images in the late 1980s, and NVIDIA's end-to-end network did so on public roads in 2016.</p>
+    <p>The flaw is that supervised learning assumes the test inputs come from the training distribution, and here they do not. The training states are the expert's; the test states are the learner's, and the learner's own mistakes decide where it goes. Let the expert's per-step cost be in $[0, 1]$, let $T$ be the horizon, and suppose the learner disagrees with the expert with probability at most $\epsilon$ in states drawn from the expert's distribution at each time.</p>
+    <div class="result">
+      <div class="label">Compounding error (Ross and Bagnell, 2010)</div>
+      <p>$J(\pi)\le J(\pi_E) + T^2\epsilon$, and there are problems where the cost really grows like $\epsilon T^2$.</p>
+    </div>
+    <p><b>Proof.</b> Couple the learner and the expert so that they take the same action whenever the learner agrees with the expert. Until the first disagreement the two trajectories coincide, and the learner's state at time $t$ has the expert's distribution. By a union bound, the probability that a disagreement has happened before time $t$ is at most $t\epsilon$. On the event that none has, the learner pays what the expert pays; otherwise it pays at most 1 more. So its expected cost at time $t$ exceeds the expert's by at most $t\epsilon$, and summing over $t &lt; T$ gives at most $T^2\epsilon/2\le T^2\epsilon$. $\square$</p>
+    <p>The bound is tight when one mistake can never be undone, because after it the learner is in states where it has never seen what to do. Part 1 of the code builds exactly that: a road with 21 lanes, an expert that always steers back to the centre, so that its demonstrations show only the centre lane, and a learner that errs with probability $\epsilon = 0.01$ wherever it has labels and steers outwards into the ditch wherever it has none. Its expected number of steps off the centre is $\sum_{t &lt; T}\big(1 - (1 - \epsilon)^t\big)$, which is about $\epsilon T^2/2$ while $\epsilon T$ is small:</p>
+    <table>
+      <thead><tr><th>horizon $T$</th><th>behaviour cloning</th><th>$\epsilon T^2$</th><th>DAgger, 5 rounds</th><th>$\epsilon T$</th></tr></thead>
+      <tbody>
+        <tr><td>10</td><td>0.44</td><td>1</td><td>0.09</td><td>0.1</td></tr>
+        <tr><td>30</td><td>3.97</td><td>9</td><td>0.29</td><td>0.3</td></tr>
+        <tr><td>100</td><td>36.6</td><td>100</td><td>0.99</td><td>1</td></tr>
+        <tr><td>300</td><td>204.9</td><td>900</td><td>3.00</td><td>3</td></tr>
+      </tbody>
+    </table>
+    <figure class="plate wide" data-scene="compounding">
+      <div class="stage">
+        <canvas aria-label="Left: the probability of each lane over time for a behaviour-cloned driving policy, spreading into the ditches. Right: expected steps off the centre lane against the horizon, for behaviour cloning and DAgger"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="cp-eps">per-step error ε <input id="cp-eps" type="range" data-k="eps" min="0.001" max="0.05" step="0.001"><output data-out="eps"></output></label>
+            <label for="cp-T">horizon T <input id="cp-T" type="range" data-k="T" min="20" max="500" step="10"><output data-out="T"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> On the left, each column is the distribution over lanes at one time for the behaviour-cloned policy: probability leaks out of the centre at rate $\epsilon$ and never comes back. On the right, its cost curve bends upward like $\epsilon T^2/2$ (dashed), while DAgger's stays a straight line of slope about $\epsilon$. Doubling the horizon roughly quadruples behaviour cloning's cost and doubles DAgger's.</p>
+    <p>Practical fixes for behaviour cloning work by putting recovery states into the data. NVIDIA's driving network was trained with images from two extra cameras mounted to the left and right, labelled with a steering correction back towards the centre, which shows the network off-centre states that the human driver never visited.</p>
+  </section>
+
+  <section id="dagger">
+    <h2>DAgger</h2>
+    <p><b>DAgger</b> (Dataset Aggregation; Ross, Gordon and Bagnell, 2011) gets those recovery labels systematically, by asking the expert. Start with $\pi_1$ trained on the demonstrations. In round $i$, run $\pi_i$, record the states it visits, ask the expert what it would have done in each, add these labelled states to the dataset, and train $\pi_{i+1}$ on everything collected so far. The data now comes from the learner's own state distribution, which is the distribution it will be tested on.</p>
+    <p>The analysis treats the rounds as an online learning game: in round $i$ the "adversary" picks the loss of the learner's distribution $d_{\pi_i}$, and training on the aggregate is follow-the-leader, a no-regret algorithm for strongly convex losses. If the best policy in the class has average error $\epsilon_N$ on the aggregated distribution after $N$ rounds, and a single deviation from the expert costs at most $u$ extra in total (the problem is recoverable), then some policy among $\pi_1, \dots, \pi_N$ has</p>
+    <div class="eq">$$J(\pi)\le J(\pi_E) + uT\epsilon_N + O\Big(\frac{\log N}{N}\Big)T\quad\text{(roughly)}:$$</div>
+    <p>linear in $T$, as in supervised learning. In the road experiment each mistake costs one step off the centre before the learner, which now knows what to do there, steers back, and the cost is $\epsilon T$ almost exactly. The price is an expert who can be queried in arbitrary states, often online, which is expensive with people and impossible with a fixed log. When the expert is a program (a planner with privileged information, or a slow optimal controller), DAgger is cheap and widely used.</p>
+  </section>
+
+  <section id="irl">
+    <h2>Inverse RL</h2>
+    <p><b>Inverse reinforcement learning</b> (Ng and Russell, 2000) asks for a reward $r$ under which the expert is optimal. Stated that way the problem is ill-posed. The reward $r = 0$ makes every policy optimal. Scaling $r$ by a positive constant, or adding a shaping term $\gamma\Phi(s') - \Phi(s)$, changes no optimal policy (<a href="/rl/foundations/mdps-and-bellman/">MDPs</a>; Ng, Harada and Russell, 1999). And with finite data, many rewards explain the same behaviour. Two ideas make it workable.</p>
+    <p><b>Feature matching</b> (Abbeel and Ng, 2004). Suppose the reward is linear in known features, $r_w(s) = w^\top\phi(s)$, and write $\mu(\pi) = \mathbb E_\pi[\sum_t\gamma^t\phi(S_t)]$ for a policy's discounted feature expectations, so that $J_w(\pi) = w^\top\mu(\pi)$. If a policy matches the expert's feature expectations, it matches the expert's return under every reward in the class: $|J_w(\pi) - J_w(\pi_E)|\le\|w\|\,\|\mu(\pi) - \mu(\pi_E)\|$. So it is enough to match $\mu$; there is no need to find the true $w$.</p>
+    <p><b>Maximum entropy</b> (Ziebart, Maas, Bagnell and Dey, 2008). Many policies, or distributions over trajectories, match the expert's features. Choose the one with maximum entropy, the one that commits to nothing beyond the constraints, which is Jaynes's principle. For deterministic dynamics the maximum-entropy distribution with fixed feature expectations is exponential in the features:</p>
+    <div class="eq">$$p_w(\tau)\propto\exp\Big(\sum_tw^\top\phi(s_t)\Big),$$</div>
+    <p>and the dual of the constrained problem is maximum likelihood of the demonstrations under this family, whose gradient is</p>
+    <div class="eq">$$\nabla_w\frac1M\sum_{i = 1}^M\log p_w(\tau_i) = \underbrace{\frac1M\sum_i\sum_t\phi(s^i_t)}_{\text{expert's features}} - \underbrace{\mathbb E_{\tau\sim p_w}\Big[\sum_t\phi(s_t)\Big]}_{\text{model's features}}.$$</div>
+    <p>The second term is computed with the soft value iteration of <a href="/rl/policy/soft-actor-critic/">soft actor–critic</a>: the trajectory distribution $p_w$ is generated by the soft-optimal policy $\pi(a\mid s)\propto\exp Q^\text{soft}_w(s, a)$ for reward $r_w$, so one backward pass computes the policy and one forward pass the expected state visitation. The demonstrator is modelled as noisily rational: better trajectories are exponentially more likely, but nothing is impossible, which also makes the method robust to occasional mistakes in the demonstrations.</p>
+    <p>Part 2 of the code runs this on an $8\times8$ grid with roads (reward 0), grass ($-0.3$), ponds ($-2$) and a goal ($+2$), horizon 16, starting anywhere. Demonstrations come from the max-ent optimal policy for the true reward. IRL learns the four weights (road fixed at 0, since rewards are identified only up to a shift); behaviour cloning copies the most frequent action in each demonstrated state and acts at random elsewhere. Each policy is scored by its true return from a uniformly random start; the optimum is 16.46.</p>
+    <table>
+      <thead><tr><th>demonstrations</th><th>states seen</th><th>learned (grass, pond, goal)</th><th>optimal policy for the learned reward</th><th>behaviour cloning</th></tr></thead>
+      <tbody>
+        <tr><td>5</td><td>34%</td><td>(−0.25, −7.44, 2.03)</td><td>16.35</td><td>2.23</td></tr>
+        <tr><td>20</td><td>84%</td><td>(−0.24, −0.57, 1.63)</td><td>16.46</td><td>11.79</td></tr>
+        <tr><td>100</td><td>98%</td><td>(−0.40, −1.37, 1.90)</td><td>16.46</td><td>15.92</td></tr>
+        <tr><td>500</td><td>100%</td><td>(−0.33, −1.43, 1.96)</td><td>16.46</td><td>16.14</td></tr>
+      </tbody>
+    </table>
+    <p>With five demonstrations behaviour cloning has seen a third of the states and is lost in the rest. The reward, with four numbers to learn, is already right in sign and order, and the policy that optimises it is within 1% of the optimum everywhere on the grid, including the two thirds of it that no demonstration visited. The pond weight is badly off at first ($-7.4$ against $-2$): the experts avoid ponds, and any sufficiently negative weight explains that equally well, so the data barely constrains it. It does not matter for behaviour, and it shows that recovering the reward exactly and recovering good behaviour are different goals.</p>
+  </section>
+
+  <section id="gail">
+    <h2>Adversarial imitation</h2>
+    <p>Max-ent IRL has an inner loop that solves an RL problem for every reward update, which is impractical with neural networks and unknown dynamics. Ho and Ermon (2016) showed that IRL followed by RL can be collapsed into a single problem over <b>occupancy measures</b> $\rho_\pi(s, a)$, the discounted frequencies of state–action pairs under $\pi$. With a particular regulariser on the cost, the composite problem becomes</p>
+    <div class="eq">$$\min_\pi\max_D\;\mathbb E_{\rho_\pi}\big[\log D(s, a)\big] + \mathbb E_{\rho_E}\big[\log(1 - D(s, a))\big] - \lambda\mathcal H(\pi),$$</div>
+    <p>a <a href="/ml/generative/gans/">GAN</a> whose "images" are state–action pairs. The discriminator $D$ learns to tell the policy's pairs from the expert's; the policy is trained by RL (TRPO in the paper) with cost $\log D(s, a)$, so it is rewarded for being mistaken for the expert. For a fixed policy the best discriminator is $D^\star = \rho_\pi/(\rho_\pi + \rho_E)$, and substituting it turns the objective into $2\,D_\text{JS}(\rho_\pi\,\|\,\rho_E) - \log4$: GAIL minimises the Jensen–Shannon divergence between the learner's and the expert's occupancy measures. Matching occupancy measures, not per-state actions, is what protects it from compounding error: the learner is penalised for reaching states the expert does not reach, not only for its actions in states the expert does reach.</p>
+    <p>GAIL's discriminator is not a reward that transfers: at the optimum it is constant. <b>AIRL</b> (Fu, Luo and Levine, 2018) gives the discriminator the special form $D = e^{f(s, a)}/(e^{f(s, a)} + \pi(a\mid s))$, under which $f$ recovers the reward up to shaping and can be reused in a changed environment. <b>Guided cost learning</b> (Finn, Levine and Abbeel, 2016) made max-ent IRL with neural network costs practical by sampling.</p>
+  </section>
+
+  <section id="rlhf-link">
+    <h2>Preferences as demonstrations</h2>
+    <p>Demonstrations are one kind of evidence about a reward. Comparisons are another, and often easier to give: a person who cannot perform a backflip, or write a perfect answer, can still say which of two attempts is better. Christiano et al. (2017) learned a reward model $\hat r_\psi$ from such comparisons with the <b>Bradley–Terry</b> model,</p>
+    <div class="eq">$$P(\tau_1\succ\tau_2) = \frac{\exp\sum_t\hat r_\psi(s^1_t, a^1_t)}{\exp\sum_t\hat r_\psi(s^1_t, a^1_t) + \exp\sum_t\hat r_\psi(s^2_t, a^2_t)} = \sigma\big(\hat R_\psi(\tau_1) - \hat R_\psi(\tau_2)\big),$$</div>
+    <p>fitted by logistic regression on the labelled pairs, and trained an RL agent on $\hat r_\psi$ while collecting more comparisons. It is the same noisily-rational model as max-ent IRL, with the choice set shrunk to two trajectories. The same recipe, with a language model as the policy and responses as trajectories, is the reward-modelling step of RLHF (<a href="/ml/llm/alignment/">fine-tuning and alignment</a>), and the failure modes are those of inverse RL: the reward is identified only up to what the comparisons distinguish, and the policy will exploit wherever it is wrong.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 propagates the exact distribution over lanes for a behaviour-cloned policy and for DAgger, whose labelled lanes grow with each round of running the current policy. Part 2 implements maximum-entropy IRL with finite-horizon soft value iteration (the backward pass) and expected state visitation (the forward pass), samples demonstrations from the max-ent expert, and compares the policy that is optimal for the learned reward with behaviour cloning on the true reward.</p>
+<pre><code># Imitation and inverse reinforcement learning, from scratch: compounding error, DAgger, max-ent IRL.
+import numpy as np
+
+# ---- Part 1: compounding error. A car drives for T steps on a road with lanes -K..K. Each step it
+# moves one lane left, stays, or moves one lane right, and pays 1 for every step it is off the centre
+# lane. The expert always steers towards the centre, so its demonstrations only ever show the centre.
+# A learned policy copies the expert's action with probability 1 - eps in every lane it has labels
+# for, and otherwise takes one of the two other actions at random. In a lane it has no labels for,
+# its features extrapolate the wrong way and it keeps steering outwards, until it is in the ditch at
+# the edge of the road, where it stays. Costs are computed exactly by propagating the distribution.
+K = 10
+def expected_cost(labelled, eps, T):
+    n = 2 * K + 1; p = np.zeros(n); p[K] = 1.0; cost = 0.0
+    for t in range(T):
+        cost += 1 - p[K]
+        q = np.zeros(n)
+        for i in range(n):
+            if p[i] == 0: continue
+            lane = i - K; good = -np.sign(lane)               # expert action: towards the centre
+            if labelled[i]:
+                probs = {a: (1 - eps if a == good else eps / 2) for a in (-1, 0, 1)}
+            else:
+                probs = {int(np.sign(lane)): 1.0}                # unlabelled: drift outwards
+            for a, pa in probs.items():
+                q[min(max(i + a, 0), n - 1)] += p[i] * pa
+        p = q
+    return cost
+
+def dagger_labels(eps, T, rounds):
+    """DAgger: each round, run the current policy, and add expert labels for every lane it visits
+    with probability at least 1e-3 (the expected-state version of collecting new data)."""
+    labelled = np.zeros(2 * K + 1, bool); labelled[K] = True
+    for _ in range(rounds):
+        n = 2 * K + 1; p = np.zeros(n); p[K] = 1.0; seen = p &gt; 0
+        for t in range(T):
+            q = np.zeros(n)
+            for i in range(n):
+                if p[i] == 0: continue
+                good = -np.sign(i - K)
+                probs = {a: (1 - eps if a == good else eps / 2) for a in (-1, 0, 1)} if labelled[i] else {int(np.sign(i - K)): 1.0}
+                for a, pa in probs.items(): q[min(max(i + a, 0), n - 1)] += p[i] * pa
+            p = q; seen |= p &gt; 1e-3
+        labelled |= seen
+    return labelled
+
+eps = 0.01
+print(f"per-step error eps = {eps}; cost = expected number of steps off the centre lane")
+for T in [10, 30, 100, 300]:
+    bc = expected_cost(np.eye(2 * K + 1, dtype=bool)[K], eps, T)
+    dg = expected_cost(dagger_labels(eps, T, 5), eps, T)
+    print(f"T = {T:3d}: behaviour cloning {bc:7.2f} (eps T^2 = {eps * T * T:6.1f}); DAgger after 5 rounds {dg:5.2f} (eps T = {eps * T:4.1f})")
+
+# ---- Part 2: maximum-entropy inverse RL on an 8 x 8 grid with three terrains: road (reward 0), grass
+# (-0.3) and a pond (-2), plus a goal cell (+2); r(s) = w . phi(s) with phi a one-hot of the terrain
+# and the goal. The expert is the max-ent optimal policy for horizon 16 under the true w, starting
+# anywhere; demonstrations are sampled from it. IRL fits w by matching feature counts; behaviour
+# cloning copies the most frequent demonstrated action per state and acts randomly elsewhere.
+N, H = 8, 16
+MOVES = [(-1, 0), (0, 1), (1, 0), (0, -1), (0, 0)]
+terrain = np.zeros((N, N), int)                               # 0 road, 1 grass, 2 pond, 3 goal
+terrain[:, :] = 1; terrain[3, :] = 0; terrain[:, 5] = 0      # a road across and a road down
+terrain[5:8, 1:4] = 2; terrain[0:2, 0:3] = 2; terrain[0, 7] = 3
+S, A = N * N, len(MOVES)
+nxt = np.zeros((S, A), int)
+for r in range(N):
+    for c in range(N):
+        for a, (dr, dc) in enumerate(MOVES):
+            r2, c2 = r + dr, c + dc
+            nxt[r * N + c, a] = (r2 * N + c2) if 0 &lt;= r2 &lt; N and 0 &lt;= c2 &lt; N else r * N + c
+phi = np.eye(4)[terrain.ravel()]
+w_true = np.array([0.0, -0.3, -2.0, 2.0])
+start = np.ones(S) / S
+
+def soft_policy(w):
+    """Finite-horizon soft value iteration: pi_t(a|s) = exp(Q_t(s, a) - V_t(s))."""
+    r = phi @ w; V = np.zeros(S); pis = []
+    for t in range(H):
+        Q = r[:, None] + V[nxt]
+        m = Q.max(1); V = m + np.log(np.exp(Q - m[:, None]).sum(1))
+        pis.append(np.exp(Q - V[:, None]))
+    return pis[::-1]                                          # pis[t] for t = 0..H-1
+
+def visitation(pis):
+    d = start.copy(); D = np.zeros(S)
+    for t in range(H):
+        D += d; dn = np.zeros(S)
+        for a in range(A): np.add.at(dn, nxt[:, a], d * pis[t][:, a])
+        d = dn
+    return D
+
+def true_return(pis):
+    """Expected sum of true rewards over the horizon, from the uniform start, for a time-varying policy."""
+    return visitation(pis) @ (phi @ w_true)
+
+def greedy(pis):
+    return [np.eye(A)[p.argmax(1)] for p in pis]
+
+expert = soft_policy(w_true)
+rng = np.random.default_rng(0)
+def demos(m):
+    trajs = []
+    for _ in range(m):
+        s = rng.choice(S, p=start); tr = []
+        for t in range(H):
+            a = rng.choice(A, p=expert[t][s]); tr.append((s, a)); s = nxt[s, a]
+        trajs.append(tr)
+    return trajs
+
+def optimal(w):
+    r = phi @ w; V = np.zeros(S); pis = []
+    for t in range(H):
+        Q = r[:, None] + V[nxt]; V = Q.max(1); pis.append(np.eye(A)[Q.argmax(1)])
+    return pis[::-1]
+print(f"optimal policy for the true reward: true return {true_return(optimal(w_true)):.3f}")
+print(f"expert (max-ent optimal under the true reward): true return {true_return(expert):.3f}; its greedy version {true_return(greedy(expert)):.3f};"
+      f" uniform random policy {true_return([np.ones((S, A)) / A] * H):.3f}")
+for m in [5, 20, 100, 500]:
+    D = demos(m)
+    f_exp = sum(phi[s] for tr in D for s, a in tr) / m
+    w = np.zeros(4)
+    for it in range(300):                                     # gradient ascent on the demonstrations' log-likelihood
+        f_pol = visitation(soft_policy(w)) @ phi
+        w += 0.05 * (f_exp - f_pol)
+    w_learned = w - w[0]                                      # rewards are identified only up to a shift; fix road = 0
+    cnt = np.zeros((S, A))
+    for tr in D:
+        for s, a in tr: cnt[s, a] += 1
+    bc = np.where(cnt.sum(1, keepdims=True) &gt; 0, np.eye(A)[cnt.argmax(1)], 1 / A)
+    seen = (cnt.sum(1) &gt; 0).mean()
+    print(f"{m:3d} demonstrations (states covered {100 * seen:3.0f}%): IRL reward (road, grass, pond, goal) = {np.round(w_learned, 2)};"
+          f" true return of the optimal policy for the learned reward {true_return(optimal(w)):.3f}; behaviour cloning {true_return([bc] * H):.3f}")
+
+# per-step error eps = 0.01; cost = expected number of steps off the centre lane
+# T =  10: behaviour cloning    0.44 (eps T^2 =    1.0); DAgger after 5 rounds  0.09 (eps T =  0.1)
+# T =  30: behaviour cloning    3.97 (eps T^2 =    9.0); DAgger after 5 rounds  0.29 (eps T =  0.3)
+# T = 100: behaviour cloning   36.60 (eps T^2 =  100.0); DAgger after 5 rounds  0.99 (eps T =  1.0)
+# T = 300: behaviour cloning  204.90 (eps T^2 =  900.0); DAgger after 5 rounds  3.00 (eps T =  3.0)
+# optimal policy for the true reward: true return 16.456
+# expert (max-ent optimal under the true reward): true return 13.304; its greedy version 16.103; uniform random policy -9.475
+#   5 demonstrations (states covered  34%): IRL reward (road, grass, pond, goal) = [ 0.   -0.25 -7.44  2.03]; true return of the optimal policy for the learned reward 16.347; behaviour cloning 2.233
+#  20 demonstrations (states covered  84%): IRL reward (road, grass, pond, goal) = [ 0.   -0.24 -0.57  1.63]; true return of the optimal policy for the learned reward 16.456; behaviour cloning 11.791
+# 100 demonstrations (states covered  98%): IRL reward (road, grass, pond, goal) = [ 0.   -0.4  -1.37  1.9 ]; true return of the optimal policy for the learned reward 16.456; behaviour cloning 15.919
+# 500 demonstrations (states covered 100%): IRL reward (road, grass, pond, goal) = [ 0.   -0.33 -1.43  1.96]; true return of the optimal policy for the learned reward 16.456; behaviour cloning 16.144
+</code></pre>
+    <p><b>Reading the output.</b> Part 1 is exact. In Part 2 the expert's own soft policy scores 13.3, less than the optimum, because it is deliberately noisy; the IRL policy is the optimal policy for its learned reward and so can score higher than the demonstrator. Different random demonstrations would move the learned weights, especially the pond's, which the data barely constrains.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Prove the compounding-error bound $J(\pi)\le J(\pi_E) + T^2\epsilon$ for costs in $[0, 1]$, assuming the learner disagrees with the expert with probability at most $\epsilon$ in the expert's state distribution at every time.</p>
+        <details><summary>Solution</summary><div><p>Couple the two runs so that the learner copies the expert whenever it agrees with it. Let $E_t$ be the event of at least one disagreement before time $t$. While no disagreement has occurred, the learner's state at each time has the expert's distribution, so the probability of a disagreement at step $k$, given none before, is at most $\epsilon$; hence $P(E_t)\le t\epsilon$ by a union bound. On $E_t^c$ the learner's state and action at time $t$ equal the expert's; on $E_t$ its cost is at most 1 more. So $\mathbb E[c_t(\pi)]\le\mathbb E[c_t(\pi_E)] + t\epsilon$, and $\sum_{t = 0}^{T-1}t\epsilon = \epsilon T(T - 1)/2\le\epsilon T^2$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> For the road of Part 1, show that behaviour cloning's expected cost is exactly $\sum_{t = 0}^{T - 1}\big(1 - (1 - \epsilon)^t\big) = T - \frac{1 - (1 - \epsilon)^T}{\epsilon}$, and check it against the table at $T = 100$. Expand for small $\epsilon T$.</p>
+        <details><summary>Solution</summary><div><p>The cloned policy is in the centre at time $t$ only if it has made no mistake yet, probability $(1 - \epsilon)^t$; after a mistake it never returns (unlabelled lanes drift outwards). Each step not in the centre costs 1, so the cost is $\sum_t(1 - (1 - \epsilon)^t)$, a geometric sum. At $T = 100$, $\epsilon = 0.01$: $100 - (1 - 0.99^{100})/0.01 = 100 - 63.40 = 36.60$, as in the table. For small $\epsilon T$, $(1 - \epsilon)^T\approx1 - \epsilon T + \epsilon^2T^2/2$, so the cost is $\approx\epsilon T^2/2$.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag warm-up">warm-up</span> Give three distinct reasons why "find a reward under which the expert is optimal" has many solutions.</p>
+        <details><summary>Solution</summary><div><p>(1) The zero reward, or any constant, makes every policy optimal. (2) Positive scaling $r\mapsto cr$ and potential-based shaping $r\mapsto r + \gamma\Phi(s') - \Phi(s)$ leave every optimal policy unchanged. (3) With finite demonstrations, rewards that differ only in states or actions the expert never visits or takes are indistinguishable, like the pond weight in Part 2. Feature matching and maximum entropy resolve the first two by fixing what is to be matched and choosing the least committed model.</p></div></details></li>
+      <li><p><span class="tag core">core</span> For deterministic dynamics, take $p_w(\tau) = \exp(w^\top f(\tau))/Z(w)$ with $f(\tau) = \sum_t\phi(s_t)$. Derive the gradient of the average log-likelihood of $M$ demonstrations, and show that at a maximum the model matches the demonstrations' feature counts.</p>
+        <details><summary>Solution</summary><div><p>$\log p_w(\tau) = w^\top f(\tau) - \log Z(w)$ and $\nabla_w\log Z = \sum_\tau f(\tau)e^{w^\top f(\tau)}/Z = \mathbb E_{p_w}[f]$. So the gradient is $\frac1M\sum_if(\tau_i) - \mathbb E_{p_w}[f]$. The log-likelihood is concave in $w$ (log-partition functions are convex), so it is maximised where the gradient vanishes: the model's expected features equal the demonstrations' average. That is the feature-matching constraint, which is why maximum likelihood here is the dual of the maximum-entropy problem.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Prove that if $r_w(s) = w^\top\phi(s)$ then $|J_w(\pi) - J_w(\pi_E)|\le\|w\|_2\,\|\mu(\pi) - \mu(\pi_E)\|_2$.</p>
+        <details><summary>Solution</summary><div><p>$J_w(\pi) = \mathbb E_\pi[\sum_t\gamma^tw^\top\phi(S_t)] = w^\top\mu(\pi)$ by linearity of expectation. So $J_w(\pi) - J_w(\pi_E) = w^\top(\mu(\pi) - \mu(\pi_E))$, and Cauchy–Schwarz gives the bound. Matching feature expectations therefore matches the return for every reward in the class at once, with the true $w$ never needed.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> In GAIL's objective, fix the policy and find the discriminator that maximises $\mathbb E_{\rho_\pi}[\log D] + \mathbb E_{\rho_E}[\log(1 - D)]$ pointwise. Show that the resulting value is $2D_\text{JS}(\rho_\pi\,\|\,\rho_E) - \log4$ when $\rho_\pi$ and $\rho_E$ are normalised.</p>
+        <details><summary>Solution</summary><div><p>At each $(s, a)$, maximise $\rho_\pi\log D + \rho_E\log(1 - D)$ over $D\in(0, 1)$: the derivative $\rho_\pi/D - \rho_E/(1 - D)$ vanishes at $D^\star = \rho_\pi/(\rho_\pi + \rho_E)$. Substituting, with $m = (\rho_\pi + \rho_E)/2$: $\sum\rho_\pi\log\frac{\rho_\pi}{2m} + \sum\rho_E\log\frac{\rho_E}{2m} = D_\text{KL}(\rho_\pi\,\|\,m) + D_\text{KL}(\rho_E\,\|\,m) - 2\log2 = 2D_\text{JS} - \log4$. The policy minimises this, so it is driven to $\rho_\pi = \rho_E$, where $D^\star = \frac12$ everywhere and carries no information about a reward.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Write the loss for fitting a Bradley–Terry reward model to comparisons $(\tau^+, \tau^-)$ with $\tau^+$ preferred. Show that adding a constant to $\hat r$ at every step of every trajectory of a fixed length leaves the loss unchanged. What does that imply?</p>
+        <details><summary>Solution</summary><div><p>$\mathcal L(\psi) = -\sum\log\sigma(\hat R_\psi(\tau^+) - \hat R_\psi(\tau^-))$, logistic regression on the difference of returns. Adding $c$ per step adds $cT$ to both returns, which cancels in the difference. So comparisons identify the reward only up to such shifts (and only along the directions the compared pairs differ in); a constant offset has to be fixed by convention, as with the road weight in Part 2, and the reward's values on responses unlike any compared pair are unconstrained, which a policy optimising them can exploit.</p></div></details></li>
+      <li><p><span class="tag code">code</span> In Part 2, replace the four terrain features by one feature per cell (64 weights) and rerun IRL with 5, 20 and 100 demonstrations. Compare the true return of the optimal policy for the learned reward with the table. What does the result say about choosing features?</p>
+        <details><summary>Solution</summary><div><p>In the chapter's run (same demonstrations, 300 gradient steps) the per-cell reward gave true returns of 15.46, 14.21 and 16.08 with 5, 20 and 100 demonstrations, against 16.35, 16.46 and 16.46 for the terrain reward and 2.23, 11.79 and 15.92 for behaviour cloning. The per-cell reward still beats cloning by far with few demonstrations, because it is still a reward: the planner carries it to states nobody demonstrated. Cells the model visits but the experts do not are pushed down, cells the experts favour are pushed up, so the learned reward says "stay where the experts went and go to the goal", and planning finds a way there from anywhere. But it is noisier and worse than the four-feature reward, which ties all grass cells and all pond cells together and so learns their values from every visit to any of them. The generalisation of inverse RL comes from the reward's parametrisation, the same way it does for a policy or a value function, plus the planner that turns a reward into behaviour in unseen states.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

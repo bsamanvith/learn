@@ -1,0 +1,263 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Frontiers</div>
+  <h1>Multi-agent RL and game theory</h1>
+  <p class="lede">Every chapter so far had one learner in a fixed world. Put two learners in the same world and each becomes part of the other's environment, and that environment changes as the other learns. The guarantees of single-agent RL stop applying, and even the goal needs redefining: against an opponent who adapts, there is no single best policy, only policies that are best against each other. Game theory supplies the goal, the Nash equilibrium, and the minimax theorem says when it is a sensible one. This chapter covers matrix games and their equilibria, the regret-minimising learners whose average play converges to equilibrium, counterfactual regret minimisation, which solved poker, self-play and population training, which produced AlphaZero and AlphaStar, and the cooperative setting, where agents share a reward but still fail to coordinate. It ends with games played in natural language. The code shows learners cycling around an equilibrium they find only on average, solves Kuhn poker with CFR, and shows two independent learners settling for the worst cooperative outcome of three.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/foundations/mdps-and-bellman/">MDPs and the Bellman equations</a>, <a href="/math/optimisation/duality/">Lagrangian duality</a></span><span><b>Math pulled in:</b> mixed strategies, Nash equilibria, the minimax theorem and LP duality, external regret and the Hedge bound, counterfactual regret, best responses and exploitability, value factorisation</span></div>
+</header>
+
+<article class="lesson">
+  <section id="games">
+    <h2>Normal-form and extensive-form games</h2>
+    <p>A <b>normal-form game</b> has players $i = 1, \dots, n$, each with a finite set of actions, and a payoff $u_i(a_1, \dots, a_n)$ for each player and each joint action. A <b>mixed strategy</b> $x_i$ is a probability distribution over player $i$'s actions, and payoffs extend to mixed strategies by taking expectations. A strategy profile $(x_1, \dots, x_n)$ is a <b>Nash equilibrium</b> if no player can gain by changing strategy while the others keep theirs:</p>
+    <div class="eq">$$u_i(x_i, x_{-i}) \ge u_i(x'_i, x_{-i}) \quad\text{for every player } i \text{ and every strategy } x'_i .$$</div>
+    <p>Nash (1950) proved that every finite game has one in mixed strategies. Equivalently, each $x_i$ is a <b>best response</b> to the others: it puts weight only on actions whose payoff against $x_{-i}$ is maximal. A fully mixed equilibrium therefore makes every opponent indifferent between all their actions, which is how one finds it.</p>
+    <p><b>Two-player zero-sum games.</b> When $u_2 = -u_1$, the game is a matrix $A$ of payoffs to the row player, who gets $x^\top Ay$. The row player can guarantee $\max_x\min_y x^\top Ay$ and the column player can hold the row player to $\min_y\max_x x^\top Ay$. The <b>minimax theorem</b> (von Neumann, 1928) says these are equal,</p>
+    <div class="eq">$$\max_{x\in\Delta}\min_{y\in\Delta}x^\top Ay = \min_{y\in\Delta}\max_{x\in\Delta}x^\top Ay = v,$$</div>
+    <p>and it is an instance of linear programming duality (<a href="/math/optimisation/duality/">Lagrangian duality</a>): the row player's problem, maximise $t$ subject to $(A^\top x)_j \ge t$ for all $j$ and $x\in\Delta$, has the column player's problem as its dual. So the zero-sum case is special in three ways. The value $v$ is unique; the equilibrium strategies are interchangeable, so a player can play their half of any equilibrium without coordinating; and an equilibrium strategy is safe: it earns at least $v$ against anything. That is why "find the Nash equilibrium" is the right goal in chess, Go and heads-up poker, and why it is a much weaker goal elsewhere.</p>
+    <p>The code's example is rock-paper-scissors in which winning with rock against scissors pays 2 instead of 1:</p>
+    <div class="eq">$$A = \begin{pmatrix}0 & -1 & 2\\ 1 & 0 & -1\\ -1 & 1 & 0\end{pmatrix}, \qquad x^* = \big(\tfrac14, \tfrac5{12}, \tfrac13\big), \quad y^* = \big(\tfrac13, \tfrac5{12}, \tfrac14\big), \quad v = \tfrac1{12}.$$</div>
+    <p>The column player's $y^*$ solves $Ay^* = v\mathbf 1$: against it, the row player earns $\frac1{12}$ with every action. Notice that the bonus for rock makes the row player play rock <i>less</i> than a third of the time: the opponent fears rock, plays paper more, and paper beats rock.</p>
+    <p><b>Extensive-form games</b> are game trees: players move in turn, chance moves deal cards, and an <b>information set</b> groups the histories a player cannot tell apart because they do not see the opponent's cards. A strategy picks a distribution over actions at each information set. <b>Markov games</b> (stochastic games) are the multi-agent version of <a href="/rl/foundations/mdps-and-bellman/">MDPs</a>: a state, a joint action, a transition and one reward per player. Zero-sum Markov games have a minimax Bellman equation in which the max over actions becomes the value of a matrix game at each state.</p>
+  </section>
+
+  <section id="regret">
+    <h2>Regret minimisation</h2>
+    <p>Suppose a player chooses mixed strategies $x_1, x_2, \dots$ while some adversary chooses the payoff vectors $u_t$ (action $a$ earns $u_t(a)$ at round $t$). Its <b>external regret</b> after $T$ rounds is the gap to the best single action in hindsight,</p>
+    <div class="eq">$$R_T = \max_a\sum_{t=1}^T u_t(a) - \sum_{t=1}^T x_t^\top u_t .$$</div>
+    <p>A learner is <b>no-regret</b> if $R_T/T\to0$ whatever the adversary does. <b>Hedge</b> (multiplicative weights, the full-information version of the <a href="/rl/foundations/bandits/">bandit</a> algorithm Exp3) plays $x_{t+1}(a)\propto\exp(\eta\sum_{s\le t}u_s(a))$. For payoffs in $[0, 1]$ and $n$ actions it guarantees $R_T\le\frac{\ln n}\eta + \frac{\eta T}8$, which is $\sqrt{(T\ln n)/2}$ at the best $\eta$. <b>Regret matching</b> (Hart and Mas-Colell, 2000) plays each action in proportion to its positive cumulative regret $\big(\sum_s u_s(a) - x_s^\top u_s\big)^+$, needs no step size, and has $R_T = O(\sqrt{nT})$ for bounded payoffs.</p>
+    <p><b>The folk theorem of self-play.</b> If two no-regret learners play a zero-sum game against each other, their <i>average</i> strategies converge to a Nash equilibrium. Write $\bar x, \bar y$ for the averages and $\epsilon_1, \epsilon_2$ for the two players' average regrets. The row player's regret says $\max_x x^\top A\bar y\le\frac1T\sum_t x_t^\top Ay_t + \epsilon_1$, and the column player's says $\min_y\bar x^\top Ay\ge\frac1T\sum_t x_t^\top Ay_t - \epsilon_2$. Subtracting,</p>
+    <div class="eq">$$\max_x x^\top A\bar y - \min_y\bar x^\top Ay \le \epsilon_1 + \epsilon_2 \to 0 .$$</div>
+    <p>The left side, the total that both players could gain by switching to a best response, is called the <b>exploitability</b> of $(\bar x, \bar y)$, and it is 0 exactly at an equilibrium. Nothing here says that the strategies actually played converge, and in general they do not. Part 1 of the code runs three learners in self-play on the rock-paper-scissors game above:</p>
+    <table>
+      <thead><tr><th>exploitability after $T$ rounds</th><th colspan="2">$T = 100$</th><th colspan="2">$T = 1{,}000$</th><th colspan="2">$T = 20{,}000$</th></tr>
+      <tr><th></th><th>current</th><th>average</th><th>current</th><th>average</th><th>current</th><th>average</th></tr></thead>
+      <tbody>
+        <tr><td>Hedge, $\eta = 0.1$</td><td>0.242</td><td>0.026</td><td>1.538</td><td>0.033</td><td>1.962</td><td>0.014</td></tr>
+        <tr><td>regret matching</td><td>1.900</td><td>0.188</td><td>2.000</td><td>0.071</td><td>2.000</td><td>0.016</td></tr>
+        <tr><td>fictitious play</td><td>2.000</td><td>0.233</td><td>2.000</td><td>0.067</td><td>3.000</td><td>0.014</td></tr>
+      </tbody>
+    </table>
+    <p>The strategies actually played spiral outwards to the corners of the simplex and stay there, cycling rock, paper, scissors, while the averages close in on $x^*$. <b>Fictitious play</b> (Brown, 1951), which best-responds to the opponent's empirical average, is not no-regret against an arbitrary adversary, but in two-player zero-sum games its averages still converge (Robinson, 1951). The spiral is a general feature: Hedge in self-play on a zero-sum game with a fully mixed equilibrium moves away from it on average, and getting the last iterate to converge takes modified algorithms, such as optimistic Hedge, that look one step ahead.</p>
+    <figure class="plate wide" data-scene="rps-dynamics" data-rule="hedge">
+      <div class="stage">
+        <canvas aria-label="The row player's strategy in rock-paper-scissors on a triangle, its trail spiralling outwards while its running average approaches the equilibrium, and the exploitability of both against rounds"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="rule"><button type="button" data-v="hedge">Hedge</button><button type="button" data-v="rm">Regret matching</button><button type="button" data-v="fp">Fictitious play</button></div>
+          <div class="sliders">
+            <label for="rd-eta">Hedge rate η <input id="rd-eta" type="range" data-k="eta" min="0.01" max="1" step="0.01"><output data-out="eta"></output></label>
+            <button type="button" data-act="replay">Replay</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The blue trail is the strategy being played, and it circles the equilibrium × on ever wider orbits until it runs along the edges. The orange average spirals in. Lower η slows Hedge down, so its orbits widen more slowly and the average gets closer: at $\eta = 0.01$ the code's average reaches exploitability 0.0017 after 20,000 rounds, against 0.014 at $\eta = 0.1$. With a fixed η the average's error does not go to zero, because the regret bound $\frac{\ln n}\eta + \frac{\eta T}8$ divided by $T$ tends to $\eta/8$ times the squared payoff range; the theory's η shrinks like $1/\sqrt T$. Regret matching and fictitious play jump between pure strategies, so their current exploitability sits at its maximum while the average converges.</p>
+    <p><b>Counterfactual regret minimisation.</b> Running Hedge over all the pure strategies of a game tree is hopeless: a player with $k$ information sets and two actions at each has $2^k$ of them. CFR (Zinkevich et al., 2007) puts a separate regret minimiser at every information set. For player $i$ at information set $I$, the <b>counterfactual value</b> of action $a$ is the expected payoff after taking $a$ at $I$, weighting each history $h\in I$ by the probability that the opponent and chance reach it, $\pi^\sigma_{-i}(h)$, as if player $i$ had played to reach $I$:</p>
+    <div class="eq">$$v_i(\sigma, I, a) = \sum_{h\in I}\pi^\sigma_{-i}(h)\,u_i(\sigma, ha), \qquad r_T(I, a) = \sum_{t=1}^T\Big(v_i(\sigma_t, I, a) - \sum_b\sigma_t(I, b)\,v_i(\sigma_t, I, b)\Big).$$</div>
+    <p>Each information set runs regret matching on its own cumulative counterfactual regrets $r_T(I, \cdot)$. The key theorem is that a player's overall regret is at most the sum of the positive counterfactual regrets over its information sets, so if each local minimiser has small regret, the player does too, and by the folk theorem the average strategies, each information set's averaged with weight $\pi^\sigma_i$, converge to an equilibrium. Exploitability falls like $O(1/\sqrt T)$ in theory and usually faster in practice.</p>
+    <p>Part 2 of the code applies it to <b>Kuhn poker</b>: three cards J, Q, K, one each, an ante of 1, and a single round in which a player can check, bet 1, call or fold. Kuhn (1950) solved it by hand. The game is worth $-\frac1{18}$ to the first player, and in every equilibrium the first player bets a jack, as a bluff, with some probability $\alpha\in[0, \frac13]$, bets a king with probability $3\alpha$, never bets a queen, and calls a bet with a queen with probability $\alpha + \frac13$; the second player bluffs with a jack after a check one time in three and calls with a queen one time in three. After 10, 100, 1,000 and 10,000 iterations of CFR the average strategies' exploitability is 0.091, 0.023, 0.0065 and 0.0015, the value of the average strategies is −0.0555, and CFR has picked its own $\alpha = 0.216$: the jack is bet with probability 0.216, the king with 0.668 against $3\alpha = 0.648$, the queen is called with 0.554 against 0.549, and the second player's bluff and call frequencies are 0.336 and 0.337. CFR found the textbook solution, including the bluffs, from the rules alone.</p>
+    <p>Scaled up, with sampling (Monte Carlo CFR), abstraction of similar hands and the CFR$^+$ variant, the same algorithm essentially solved heads-up limit Texas hold'em (Bowling et al., 2015), and with real-time search on top it beat top professionals at heads-up no-limit (Libratus; Brown and Sandholm, 2018) and at six-player no-limit (Pluribus; Brown and Sandholm, 2019), the first superhuman result in a major game with more than two players.</p>
+  </section>
+
+  <section id="self-play">
+    <h2>Self-play</h2>
+    <p>In a two-player zero-sum game an agent can generate its own opponents by playing against copies of itself. <a href="/rl/planning/alphazero/">AlphaZero</a> does this: each new network is trained on games of the current network against itself. In a game like chess, where strength is largely transitive (if A beats B and B beats C, A tends to beat C), beating yesterday's self is real progress. In a game with cycles, it is not. Self-play that always best-responds to the latest version is exactly the cycling in the table above: rock is beaten by paper, which is beaten by scissors, which is beaten by rock, and the agent can go round for ever while forgetting how to beat strategies it has left behind.</p>
+    <p>The remedies are the game-theoretic ones: respond to a <i>mixture</i> of past opponents rather than the latest. <b>Fictitious self-play</b> learns an approximate best response to the average of past policies, which neural fictitious self-play (Heinrich and Silver, 2016) implements with an RL agent for the best response and a supervised network for the average. <b>PSRO</b> (policy-space response oracles; Lanctot et al., 2017) keeps a population of policies, computes the payoff matrix among them, solves that "meta-game" for an equilibrium mixture, trains a new policy by RL to best-respond to the mixture, and adds it; this is the double-oracle algorithm with RL as the oracle. <b>AlphaStar</b> (Vinyals et al., 2019) reached Grandmaster level in StarCraft II with a league built on the same idea: main agents trained against a mixture of all past players, prioritised towards those they lose to, plus <i>exploiter</i> agents whose only job is to find the main agents' weaknesses.</p>
+  </section>
+
+  <section id="marl">
+    <h2>Cooperative multi-agent RL</h2>
+    <p>In a cooperative game all agents share the reward, so the best joint action is well defined, and the difficulty is reaching it with agents that each control only their own action and, often, see only part of the state (a Dec-POMDP). The simplest approach treats the others as part of the environment and runs a single-agent learner per agent, <b>independent Q-learning</b>. Its problem is <b>non-stationarity</b>: as the others learn, the reward an agent gets for an action changes, so its targets keep moving, and the convergence guarantees of Q-learning no longer apply.</p>
+    <p>Even in a one-step game this causes trouble. Part 3 of the code plays the <b>climbing game</b> (Claus and Boutilier, 1998), in which two players get the same payoff:</p>
+    <div class="eq">$$G = \begin{pmatrix}11 & -30 & 0\\ -30 & 7 & 6\\ 0 & 0 & 5\end{pmatrix}.$$</div>
+    <p>The best joint action, both playing $a$, pays 11, but if either player plays $a$ while the other explores it risks −30. Two independent ε-greedy learners (ε = 0.1, step size 0.1, 5,000 rounds) see action $a$'s average payoff dragged down by those penalties and learn to avoid it: of 200 runs, only 32 ended at $(a, a)$, 13 at $(b, c)$, which pays 6, and 155 at $(c, c)$, which pays 5, the safest and worst of the three diagonal outcomes. A single learner over the nine joint actions found $(a, a)$ in all 200 runs. So did optimistic ("lenient") independent learners, which update only on rewards above their current estimate, assuming that a low reward was the partner's fault, in 199 of 200; leniency, however, is badly fooled when the rewards themselves are noisy.</p>
+    <p>A joint learner does not scale: the joint action space grows exponentially with the number of agents, and in deployment each agent must act on its own observations. The standard compromise is <b>centralised training with decentralised execution</b> (CTDE). During training, a critic may use the global state and all agents' actions; at execution each agent's policy uses only what it sees.</p>
+    <ul>
+      <li><b>MADDPG</b> (Lowe et al., 2017) gives each agent a DDPG actor on its own observation and a critic $Q_i(s, a_1, \dots, a_n)$ on everything. Given all actions, the environment is stationary again from the critic's point of view.</li>
+      <li><b>COMA</b> (Foerster et al., 2018) uses one central critic and solves the credit-assignment problem with a <b>counterfactual baseline</b>: agent $i$'s advantage is $Q(s, \mathbf a) - \sum_{a'_i}\pi_i(a'_i\mid o_i)Q(s, (\mathbf a_{-i}, a'_i))$, how much better its action was than its own average, with the others' actions held fixed.</li>
+      <li><b>Value factorisation</b> learns per-agent utilities $Q_i(o_i, a_i)$ whose combination is the team's $Q_\text{tot}$, so that each agent's greedy action is a greedy joint action. VDN (Sunehag et al., 2018) uses the sum $Q_\text{tot} = \sum_iQ_i$. QMIX (Rashid et al., 2018) allows any mixing network with $\partial Q_\text{tot}/\partial Q_i\ge0$, monotone in each utility, which is enough for the decentralised argmaxes to agree with the joint one. The climbing game is a classic example of a payoff that no monotone factorisation can represent (exercise 8).</li>
+    </ul>
+  </section>
+
+  <section id="llm-games">
+    <h2>Language agents in games</h2>
+    <p>Language models have brought game-theoretic training back in new forms. <b>Debate</b> (Irving, Christiano and Amodei, 2018) proposes training two models to argue opposite answers in front of a judge, as a zero-sum game whose equilibrium, the authors argue, is to tell the truth, because a lie can be refuted more easily than defended; it is a proposal for supervising models on questions that people cannot check directly. <b>Cicero</b> (Meta FAIR et al., 2022) plays Diplomacy, a seven-player game of alliances and betrayal conducted entirely through private conversation. It combines a language model with a planner that predicts other players' moves with regularised equilibrium search, and generates messages conditioned on the plan. Across 40 games in an anonymous online league it scored more than double the average human player and ranked in the top 10% of those who played more than one game. And the reward models of RLHF can be seen through the same lens: a policy trained against a learned reward is in a two-player game with it, and reward hacking is the policy finding the reward model's best response.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 solves the modified rock-paper-scissors for its equilibrium and runs Hedge, regret matching and fictitious play against themselves. Part 2 runs vanilla CFR on Kuhn poker, measuring exploitability by enumerating each player's 64 pure strategies. Part 3 plays the climbing game with independent, optimistic and joint learners.</p>
+<pre><code># Multi-agent RL and game theory, from scratch: learning dynamics in a zero-sum matrix game,
+# counterfactual regret minimisation on Kuhn poker, and independent learners in a cooperative game.
+import itertools
+import numpy as np
+
+# ---- Part 1: rock-paper-scissors with a twist. The row player's payoff matrix (the column player gets
+# the negative); winning with rock against scissors pays 2 instead of 1. The equilibrium is fully mixed,
+# so it solves A y = v 1 (column player) and x^T A = v 1^T (row player) with probabilities summing to 1.
+A = np.array([[0., -1., 2.], [1., 0., -1.], [-1., 1., 0.]])
+def solve(M):                       # the mixed strategy p with M^T p constant, and that constant
+    n = len(M); K = np.zeros((n + 1, n + 1)); K[:n, :n] = M.T; K[:n, n] = -1; K[n, :n] = 1
+    sol = np.linalg.solve(K, np.r_[np.zeros(n), 1]); return sol[:n], sol[n]
+x_star, v = solve(A); y_star, _ = solve(-A.T)
+print("equilibrium: row", np.round(x_star, 4), "column", np.round(y_star, 4), "value", round(v, 4))
+def exploitability(x, y):           # how much the two best responses gain against (x, y); 0 at equilibrium
+    return (A.T @ x).min() * -1 + (A @ y).max()
+
+# Three learning rules in self-play, each started from the same slightly perturbed strategies:
+#   hedge: multiplicative weights, x ∝ exp(eta * cumulative payoff), eta = 0.1
+#   regret matching: play in proportion to positive cumulative regret (the rule inside CFR)
+#   fictitious play: best-respond to the opponent's empirical average strategy
+def run(rule, T=20000):
+    x, y = np.array([0.5, 0.25, 0.25]), np.array([0.25, 0.5, 0.25])
+    gx, gy = np.zeros(3), np.zeros(3); rx, ry = np.zeros(3), np.zeros(3)
+    xs, ys = np.zeros(3), np.zeros(3); out = {}
+    cx, cy = x * 1.0, y * 1.0                                   # counts for fictitious play
+    for t in range(1, T + 1):
+        xs += x; ys += y
+        ux, uy = A @ y, -A.T @ x                                # each action's payoff against the other
+        if rule == "hedge":
+            gx += ux; gy += uy
+            x = np.exp(0.1 * (gx - gx.max())); x /= x.sum(); y = np.exp(0.1 * (gy - gy.max())); y /= y.sum()
+        elif rule == "regret matching":
+            rx += ux - x @ ux; ry += uy - y @ uy
+            px, py = np.maximum(rx, 0), np.maximum(ry, 0)
+            x = px / px.sum() if px.sum() &gt; 0 else np.ones(3) / 3; y = py / py.sum() if py.sum() &gt; 0 else np.ones(3) / 3
+        else:
+            x = np.eye(3)[np.argmax(A @ (cy / cy.sum()))]; y = np.eye(3)[np.argmax(-A.T @ (cx / cx.sum()))]
+            cx += x; cy += y
+        if t in (100, 1000, 20000):
+            out[t] = (exploitability(x, y), exploitability(xs / t, ys / t))
+    return out
+print("exploitability of the last strategies / of the average strategies, after T rounds of self-play")
+for rule in ["hedge", "regret matching", "fictitious play"]:
+    o = run(rule)
+    print(f"  {rule:16s}" + "".join(f"  T = {t:5d}: {a:.3f} / {b:.4f}" for t, (a, b) in o.items()))
+
+# ---- Part 2: counterfactual regret minimisation on Kuhn poker. Cards J &lt; Q &lt; K, each player antes 1
+# and gets one card; player 1 checks or bets 1; player 2 checks or bets after a check, calls or folds
+# after a bet; after check-bet, player 1 calls or folds. Twelve information sets, two actions each.
+CARDS = [0, 1, 2]
+def terminal(h): return h in ("pp", "bp", "bb", "pbp", "pbb")
+def payoff(h, c1, c2):              # to player 1
+    if h == "bp": return 1
+    if h == "pbp": return -1
+    stake = 2 if "b" in h and h[-1] == "b" else 1
+    return stake if c1 &gt; c2 else -stake
+regret, strat_sum = {}, {}
+def strategy(I):
+    r = np.maximum(regret.setdefault(I, np.zeros(2)), 0)
+    return r / r.sum() if r.sum() &gt; 0 else np.array([0.5, 0.5])
+def cfr(cards, h, p1, p2):          # returns the value to player 1; p1, p2 are the players' reach probabilities
+    if terminal(h): return payoff(h, *cards)
+    me = len(h) % 2; I = str(cards[me]) + h; s = strategy(I)
+    strat_sum.setdefault(I, np.zeros(2)); strat_sum[I] += (p1 if me == 0 else p2) * s
+    u = np.array([cfr(cards, h + a, p1 * (s[i] if me == 0 else 1), p2 * (s[i] if me == 1 else 1)) for i, a in enumerate("pb")])
+    node = s @ u; sign = 1 if me == 0 else -1
+    regret[I] += (p2 if me == 0 else p1) * sign * (u - node)
+    return node
+def avg(I): s = strat_sum[I]; return s / s.sum()
+def value(sigma1, sigma2):           # expected value to player 1 when both follow given strategies
+    def go(cards, h):
+        if terminal(h): return payoff(h, *cards)
+        me = len(h) % 2; s = (sigma1 if me == 0 else sigma2)(str(cards[me]) + h)
+        return sum(s[i] * go(cards, h + a) for i, a in enumerate("pb"))
+    return np.mean([go(d, "") for d in itertools.permutations(CARDS, 2)])
+SETS = {0: [str(c) + h for c in CARDS for h in ("", "pb")], 1: [str(c) + h for c in CARDS for h in ("p", "b")]}
+def best_response_value(player, sigma):   # enumerate the 2^6 pure strategies of the responding player
+    best = -np.inf
+    for bits in itertools.product([0, 1], repeat=6):
+        pure = {I: np.eye(2)[b] for I, b in zip(SETS[player], bits)}
+        val = value(lambda I: pure[I], sigma) if player == 0 else -value(sigma, lambda I: pure[I])
+        best = max(best, val)
+    return best
+print("CFR on Kuhn poker (game value to player 1 is -1/18 = -0.0556)")
+it = 0
+for target in [10, 100, 1000, 10000]:
+    while it &lt; target:
+        for d in itertools.permutations(CARDS, 2): cfr(d, "", 1.0, 1.0)
+        it += 1
+    e = (best_response_value(0, avg) + best_response_value(1, avg)) / 2
+    print(f"  {target:6d} iterations: value of the average strategies {value(avg, avg):+.4f}, exploitability {e:.4f}")
+J, Q, K = "0", "1", "2"
+print(f"  player 1 bets with J {avg(J)[1]:.3f}, with Q {avg(Q)[1]:.3f}, with K {avg(K)[1]:.3f} (equilibrium: alpha, 0, 3 alpha);"
+      f" calls a bet with Q {avg(Q + 'pb')[1]:.3f} (alpha + 1/3)")
+print(f"  player 2 bets after a check with J {avg(J + 'p')[1]:.3f} (1/3), calls a bet with Q {avg(Q + 'b')[1]:.3f} (1/3)")
+
+# ---- Part 3: the climbing game (Claus and Boutilier, 1998), fully cooperative: both players get the
+# payoff. The best joint action (a, a) pays 11 but sits next to -30s; (b, b) pays 7, (c, c) pays 5.
+G = np.array([[11., -30., 0.], [-30., 7., 6.], [0., 0., 5.]])
+def climb(kind, seed, T=5000, eps=0.1, lr=0.1):
+    rng = np.random.default_rng(seed)
+    if kind == "joint":                                     # one learner over the 9 joint actions
+        Q = np.zeros(9)
+        for t in range(T):
+            j = rng.integers(9) if rng.random() &lt; eps else int(np.argmax(Q))
+            Q[j] += lr * (G[j // 3, j % 3] - Q[j])
+        j = int(np.argmax(Q)); return j // 3, j % 3
+    Q1, Q2 = np.zeros(3), np.zeros(3)
+    for t in range(T):
+        a = rng.integers(3) if rng.random() &lt; eps else int(np.argmax(Q1))
+        b = rng.integers(3) if rng.random() &lt; eps else int(np.argmax(Q2))
+        r = G[a, b]
+        if kind == "independent":
+            Q1[a] += lr * (r - Q1[a]); Q2[b] += lr * (r - Q2[b])
+        else:                                               # optimistic ("lenient") learners: ignore drops
+            if r &gt; Q1[a]: Q1[a] += lr * (r - Q1[a])
+            if r &gt; Q2[b]: Q2[b] += lr * (r - Q2[b])
+    return int(np.argmax(Q1)), int(np.argmax(Q2))
+print("climbing game, 200 runs of 5,000 rounds: number of runs whose greedy joint action ends at each cell")
+for kind in ["independent", "optimistic", "joint"]:
+    ends = [climb(kind, s) for s in range(200)]
+    cells = [(a, b) for a in range(3) for b in range(3) if ends.count((a, b))]
+    print(f"  {kind:12s} " + ", ".join(f"{'abc'[a]}{'abc'[b]} {ends.count((a, b))} (pays {G[a, b]:.0f})" for a, b in cells))
+
+# equilibrium: row [0.25   0.4167 0.3333] column [0.3333 0.4167 0.25  ] value 0.0833
+# exploitability of the last strategies / of the average strategies, after T rounds of self-play
+#   hedge             T =   100: 0.242 / 0.0261  T =  1000: 1.538 / 0.0333  T = 20000: 1.962 / 0.0140
+#   regret matching   T =   100: 1.900 / 0.1877  T =  1000: 2.000 / 0.0709  T = 20000: 2.000 / 0.0158
+#   fictitious play   T =   100: 2.000 / 0.2325  T =  1000: 2.000 / 0.0672  T = 20000: 3.000 / 0.0137
+# CFR on Kuhn poker (game value to player 1 is -1/18 = -0.0556)
+#       10 iterations: value of the average strategies -0.0360, exploitability 0.0911
+#      100 iterations: value of the average strategies -0.0547, exploitability 0.0233
+#     1000 iterations: value of the average strategies -0.0552, exploitability 0.0065
+#    10000 iterations: value of the average strategies -0.0555, exploitability 0.0015
+#   player 1 bets with J 0.216, with Q 0.000, with K 0.668 (equilibrium: alpha, 0, 3 alpha); calls a bet with Q 0.554 (alpha + 1/3)
+#   player 2 bets after a check with J 0.336 (1/3), calls a bet with Q 0.337 (1/3)
+# climbing game, 200 runs of 5,000 rounds: number of runs whose greedy joint action ends at each cell
+#   independent  aa 32 (pays 11), bc 13 (pays 6), cc 155 (pays 5)
+#   optimistic   aa 199 (pays 11), bb 1 (pays 7)
+#   joint        aa 200 (pays 11)
+</code></pre>
+    <p><b>Reading the output.</b> Exploitability in part 1 is in payoff units of the matrix, whose entries run from −1 to 2; in part 2 it is in chips per hand, averaged over the two players. Part 3 counts the runs whose final greedy joint action lands in each cell.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> Verify that $y^* = (\frac13, \frac5{12}, \frac14)$ makes the row player indifferent in the chapter's game, and find the value.</p>
+        <details><summary>Solution</summary><div><p>$Ay^*$: rock $0\cdot\frac13 - \frac5{12} + 2\cdot\frac14 = \frac1{12}$; paper $\frac13 - \frac14 = \frac1{12}$; scissors $-\frac13 + \frac5{12} = \frac1{12}$. All three earn $\frac1{12}$, so $v = \frac1{12}$, and the row player is indifferent, as a fully mixed equilibrium requires.</p></div></details></li>
+      <li><p><span class="tag key">key</span> Prove the folk theorem: if the two players' average regrets after $T$ rounds of a zero-sum game are $\epsilon_1$ and $\epsilon_2$, the average strategies have exploitability at most $\epsilon_1 + \epsilon_2$ and each earns within $\epsilon_1 + \epsilon_2$ of the value.</p>
+        <details><summary>Solution</summary><div><p>Let $\bar u = \frac1T\sum_tx_t^\top Ay_t$. The row player's regret bound, against the fixed comparator $x$: $x^\top A\bar y = \frac1T\sum_tx^\top Ay_t\le\bar u + \epsilon_1$ for all $x$. The column player's (who maximises $-x^\top Ay$): $\bar x^\top Ay\ge\bar u - \epsilon_2$ for all $y$. Hence $\max_xx^\top A\bar y - \min_y\bar x^\top Ay\le\epsilon_1 + \epsilon_2$. For the value: $v = \min_y\max_xx^\top Ay\le\max_xx^\top A\bar y\le\bar u + \epsilon_1$ and $v\ge\min_y\bar x^\top Ay\ge\bar u - \epsilon_2$, so $\bar x$ guarantees $\min_y\bar x^\top Ay\ge\bar u - \epsilon_2\ge v - \epsilon_1 - \epsilon_2$, and similarly for $\bar y$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Derive the Hedge regret bound $R_T\le\frac{\ln n}\eta + \frac{\eta T}8$ for payoffs in $[0, 1]$, using the potential $\Phi_t = \frac1\eta\ln\sum_a e^{\eta G_t(a)}$, where $G_t(a)$ is the cumulative payoff.</p>
+        <details><summary>Solution</summary><div><p>$\Phi_t - \Phi_{t-1} = \frac1\eta\ln\sum_ax_t(a)e^{\eta u_t(a)}$, with $x_t(a)\propto e^{\eta G_{t-1}(a)}$. By Hoeffding's lemma, for a random variable in $[0, 1]$, $\ln\mathbb Ee^{\eta U}\le\eta\mathbb EU + \eta^2/8$, so $\Phi_t - \Phi_{t-1}\le x_t^\top u_t + \eta/8$. Summing, $\Phi_T\le\Phi_0 + \sum_tx_t^\top u_t + \eta T/8$ with $\Phi_0 = \frac{\ln n}\eta$. And $\Phi_T\ge\frac1\eta\ln e^{\eta G_T(a)} = G_T(a)$ for every $a$. So $\max_aG_T(a) - \sum_tx_t^\top u_t\le\frac{\ln n}\eta + \frac{\eta T}8$; choosing $\eta = \sqrt{8\ln n/T}$ gives $\sqrt{(T\ln n)/2}$.</p></div></details></li>
+      <li><p><span class="tag key">key</span> Why does the folk theorem not say that the strategies played converge? Describe what the code's Hedge learners do, and give a reason the current strategies drift outwards.</p>
+        <details><summary>Solution</summary><div><p>The theorem bounds averages only. In the code the current strategies circle the equilibrium on widening orbits until they run along the simplex's edges, with exploitability near its maximum of 2, while the averages converge. Hedge is a discretisation of the replicator dynamics, which in a zero-sum game with an interior equilibrium conserve the sum of the KL divergences from the equilibrium to the current strategies: the continuous orbits are closed cycles. A discrete step of size η leaves the closed orbit on its outside, and one can show that the divergence grows a little every round.</p></div></details></li>
+      <li><p><span class="tag core">core</span> In Kuhn poker, why must the first player sometimes bet with a jack, the worst card? Use the second player's response to explain why the king is bet three times as often as the jack.</p>
+        <details><summary>Solution</summary><div><p>A bet with a jack can only win by making the opponent fold. If the first player never bluffed, a bet would mean a king, and the second player would fold everything except a king, so the king's bets would win only the ante. Bluffing with some frequency makes the second player's queen indifferent between calling and folding, which is what keeps it calling sometimes, and that is where the king's bets earn more. With a queen facing a bet, the second player knows the bettor holds J or K. Folding loses the ante, 1. Calling wins 2 against a jack and loses 2 against a king. If the bettor bets J with probability $\alpha$ and K with probability $\beta$, calling is worth $(2\alpha - 2\beta)/(\alpha + \beta)$ against folding's $-1$, and indifference needs $2\alpha - 2\beta = -\alpha - \beta$, so $\beta = 3\alpha$: in the code $3\times0.216 = 0.648$ against 0.668 found.</p></div></details></li>
+      <li><p><span class="tag code">code</span> The code's CFR uses regret matching at each information set. Replace it with CFR$^+$: clip cumulative regrets at zero after every update ($r\leftarrow\max(r, 0)$), and weight iteration $t$'s strategy by $t$ in the average. Compare exploitability at 100 and 1,000 iterations.</p>
+        <details><summary>Solution</summary><div><p>Change <code>regret[I] += …</code> to <code>regret[I] = np.maximum(regret[I] + …, 0)</code> and multiply the reach weight in <code>strat_sum</code> by the iteration number. In our runs, with both players updated simultaneously, CFR$^+$ reached exploitability 0.0156 at 100 iterations and 0.0051 at 1,000, against CFR's 0.0233 and 0.0065: better, though only modestly on a game this small. Clipping stops an action that looked bad early from needing as many rounds of positive regret to recover as it spent negative, and linear averaging discounts the poor early strategies. On large games, and with the players' updates alternating as in Bowling et al. (2015), the gains are much larger; CFR$^+$ was the algorithm that solved heads-up limit hold'em.</p></div></details></li>
+      <li><p><span class="tag key">key</span> In the climbing game, the partner plays $a$ with probability $1 - \epsilon + \epsilon/3$ and each other action with probability $\epsilon/3$. Find the expected payoff of each of your actions at $\epsilon = 0.1$ and at $\epsilon = 1$ (a partner exploring uniformly). How does this explain the independent learners' behaviour?</p>
+        <details><summary>Solution</summary><div><p>With $p_a = 1 - \frac{2\epsilon}3$ and $p_b = p_c = \frac\epsilon3$: action $a$ earns $11p_a - 30p_b = 11 - \frac{52\epsilon}3$, $b$ earns $-30p_a + 7p_b + 6p_c = -30 + \frac{73\epsilon}3$, $c$ earns $5p_c = \frac{5\epsilon}3$. At $\epsilon = 0.1$: 9.27, −27.6, 0.17, so if the partner already plays $a$, $a$ is best. At $\epsilon = 1$: $a$ earns $-19/3\approx-6.3$, $b$ earns $-17/3\approx-5.7$, $c$ earns $5/3\approx1.7$. Early in learning both players act nearly at random, so each learns that $c$ is the safest action, the partner then plays $c$ too, and $(c, c)$, worth 5, is an equilibrium neither can leave alone. This is <b>relative overgeneralisation</b>: an action is judged by its average over the partner's exploration, not by its value with a coordinated partner.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> VDN fits $Q_\text{tot}(a, b) = Q_1(a) + Q_2(b)$. Fit it to the climbing game by least squares with all nine joint actions weighted equally, and find the greedy joint action. Can any monotone mixing $Q_\text{tot} = f(Q_1(a), Q_2(b))$ represent $G$ exactly?</p>
+        <details><summary>Solution</summary><div><p>For an additive fit with equal weights, $Q_1(a) + Q_2(b) = \text{row mean} + \text{column mean} - \text{grand mean}$. The row means are $-19/3, -17/3, 5/3$ and by symmetry so are the column means, so the greedy joint action is $(c, c)$, worth 5, the same mistake as independent learners. No monotone $f$ represents $G$ exactly either: $G(a, a) = 11 > G(b, a) = -30$ needs $Q_1(a) > Q_1(b)$, given the same $Q_2(a)$ and $f$ increasing in its first argument; but $G(a, b) = -30 < G(b, b) = 7$ needs $Q_1(a) < Q_1(b)$. Monotone factorisations assume each agent's ranking of its actions does not depend on the partner's action, and here it does. Later methods, such as weighted QMIX, relax the monotonicity for this reason.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Why does self-play towards the latest version work in chess and fail in rock-paper-scissors? What does PSRO do differently?</p>
+        <details><summary>Solution</summary><div><p>Best-responding to the latest opponent is fictitious play without the averaging. In a largely transitive game, the best response to a strong player is a stronger one, so the sequence climbs. In a cyclic game, each best response is beaten by the next one, and the sequence goes round the cycle, as the current strategies in the code do, forgetting older strategies along the way. PSRO best-responds to the equilibrium mixture of the whole population, as the average in fictitious play does, so a new policy must beat all the strategies that matter, and the population's equilibrium mixture approaches the game's.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> In a general-sum game, show that a pair of no-regret learners need not converge to a Nash equilibrium even on average. What do their averages converge to instead?</p>
+        <details><summary>Solution</summary><div><p>The folk-theorem argument used $u_2 = -u_1$ to combine the two regret inequalities into one about the same quantity; in general-sum games the inequalities concern different payoffs and do not combine. What the empirical distribution of joint play converges to is the set of <b>coarse correlated equilibria</b>: distributions $\mu$ over joint actions such that no player gains by committing in advance to a fixed action instead of following $\mu$, $\mathbb E_\mu[u_i(\mathbf a)]\ge\mathbb E_\mu[u_i(a'_i, \mathbf a_{-i})]$ for all $a'_i$. That is exactly the statement that each player has zero average external regret. Shapley's 1964 example, a non-zero-sum variant of rock-paper-scissors, has fictitious play cycle forever without approaching its unique Nash equilibrium. With no-<i>internal</i>-regret learners, which compare each action with what they would have got by swapping it for another, the joint play converges to correlated equilibria (Hart and Mas-Colell, 2000).</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

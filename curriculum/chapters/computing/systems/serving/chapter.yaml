@@ -1,27 +1,33 @@
 # Chapter stub written by the curriculum map (phase 2), 2026-11-29. Field guide: curriculum/README.md.
 id: computing/systems/serving
-title: "Serving models: batching, caching and latency"
-idea: "Serving an LLM is a scheduling problem: continuous batching keeps the GPU full, paged KV caches stop memory fragmenting, and speculative decoding buys latency with spare compute."
+title: "Serving models: batching, routing and capacity"
+idea: "Serving is a scheduling problem under random arrivals: dynamic batching trades latency for throughput, two random choices balance load almost perfectly, and capacity must be planned against the tail, not the mean."
 level: deeper
-depths: [D1, D2]
+depths: [D1, D2, D3]
 minutes: 120
-status: stub
+status: written
 topics:
-  - anchor: prefill-decode
-    title: "Prefill and decode"
-    statement: "Prefill processes the prompt in parallel and is compute-bound; decode emits one token at a time and is memory-bound."
-  - anchor: continuous-batching
-    title: "Continuous batching"
-    statement: "New requests join the batch as old ones finish, instead of waiting for the whole batch."
-  - anchor: paged-kv
-    title: "Paged attention"
-    statement: "Storing the KV cache in fixed-size pages, like virtual memory, removes fragmentation (vLLM)."
-  - anchor: speculative
-    title: "Speculative decoding"
-    statement: "A small draft model proposes tokens and the large model verifies them in one pass, with the same output distribution."
   - anchor: metrics
-    title: "Latency and throughput"
-    statement: "Time to first token, time per output token and tokens per second per GPU pull in different directions."
+    title: "Latency, throughput and goodput"
+    statement: "Throughput sets the cost, latency percentiles set the user experience, and goodput counts only requests that meet their SLO."
+  - anchor: continuous-batching
+    title: "Dynamic batching"
+    statement: "Taking everything waiting when the server frees up lets batch size grow with load, raising capacity from 1/(a + b) towards 1/b."
+  - anchor: load-balancing
+    title: "Routing: the power of two choices"
+    statement: "Sampling two replicas and joining the shorter queue cuts the tail of queue lengths from λ^i to λ^(2^i − 1)."
+  - anchor: capacity
+    title: "Capacity planning"
+    statement: "The M/M/c queue shows waiting times exploding as utilisation nears 100%, so services run at 60–80%."
+  - anchor: tail-latency
+    title: "Tail latency at scale"
+    statement: "Fan-out turns rare slow servers into common slow requests; hedged requests cut the tail for a few percent more load."
+  - anchor: prefill-decode
+    title: "How LLM serving specialises this"
+    statement: "Compute-bound prefill and memory-bound decode lead to continuous batching, paged KV caches, speculative decoding and disaggregation."
+  - anchor: serving-theory
+    title: "Rigour: the batching fixed point and two choices"
+    statement: "Mean batch size converges to λa/(1 − λb) iff λb < 1; with d choices the fraction of servers with at least i jobs is λ^((dⁱ − 1)/(d − 1))."
 requires:
   - to: computing/systems/roofline
     why: "Prefill and decode sit on different sides of the roofline."
@@ -30,10 +36,18 @@ applies_in:
   - to: ml/llm/efficiency
     why: "Serving systems implement the efficiency tricks."
 references:
-  - cite: kwon2023-pagedattention
-    where: "§3–4"
-    why: "vLLM and paged attention."
-  - cite: leviathan2023-speculative
-    where: "§3"
-    why: "Speculative decoding and why it is exact."
+  - {cite: harchol-balter2013, why: "Queueing theory for systems, including M/M/c and load balancing.", depth: D1}
+  - {cite: mitzenmacher2001-two-choices, why: "The supermarket model and the power of two choices.", depth: D3}
+  - {cite: dean2013-tail, why: "Tail latency and hedged requests.", depth: D1}
+  - {cite: yu2022-orca, why: "Iteration-level (continuous) batching.", depth: D2}
+  - {cite: kwon2023-pagedattention, where: "§3–4", why: "vLLM and paged attention.", depth: D2}
+  - {cite: zhong2024-distserve, why: "Prefill–decode disaggregation and goodput.", depth: D2}
+  - {cite: zheng2024-sglang, why: "Prefix caching and cache-aware routing.", depth: D2}
+videos:
+  - {url: "https://www.youtube.com/watch?v=5ZlavKF_98U", title: "Fast LLM Serving with vLLM and PagedAttention (Anyscale)", topic: prefill-decode}
+fun_facts:
+  - text: "Dean and Barroso's example: if one server answers within a second 99% of the time but a request must wait for 100 such servers, 63% of requests take longer than a second."
+    source: "https://doi.org/10.1145/2408776.2408794"
+  - text: "vLLM's paper reported 2–4 times the throughput of earlier serving systems at the same latency, mostly from wasting less KV cache memory."
+    source: "https://arxiv.org/abs/2309.06180"
 courses: [computing-for-ml, road-to-llms]

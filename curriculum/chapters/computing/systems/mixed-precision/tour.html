@@ -1,0 +1,59 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Sixteen bits, carefully</h1>
+  <p class="lede">Tensor cores multiply 16-bit numbers many times faster than 32-bit ones, but a 16-bit number keeps only two or three significant digits. This tour shows the three things that go wrong in 16 bits, and the small amount of 32-bit arithmetic that fixes each.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/numerical/floating-point">floating-point arithmetic</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-why" class="slide">
+    <h2>Why 16 bits</h2>
+    <p class="say">An H100 does 989 TFLOP/s in bf16 and 67 in fp32. A 16-bit tensor is also half the bytes, so every memory-bound kernel runs twice as fast.</p>
+    <p class="say" data-step>The price: a relative rounding error of $2^{-8} \approx 0.4\%$ in bf16, against $6\times10^{-8}$ in fp32.</p>
+  </section>
+
+  <section id="tour-formats" class="slide">
+    <h2>Range versus precision</h2>
+    <div class="eq">$$\text{fp16: } 5 \text{ exponent} + 10 \text{ fraction bits} \qquad \text{bf16: } 8 + 7$$</div>
+    <p class="say" data-step>fp16 is more precise but stops at 65,504 and underflows below $6\times10^{-8}$. bf16 has fp32's whole range and less precision.</p>
+  </section>
+
+  <section id="tour-scaling" class="slide">
+    <h2>Problem 1: gradients underflow in fp16</h2>
+    <figure class="plate" data-scene="format-range">
+      <div class="stage">
+        <canvas aria-label="Three horizontal bars showing the magnitudes fp32, bf16 and fp16 can store, on a log axis, with a bell-shaped curve of gradient magnitudes that moves right as the loss scale grows; the parts of the curve below fp16's smallest number and above its largest are shaded."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="fr-s">log₂ loss scale <input id="fr-s" type="range" data-k="ls" min="0" max="28" step="1"><output data-out="ls"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Multiply the loss by $S$ and every gradient is multiplied by $S$. Divide again in fp32 before the update. Dynamic loss scaling halves $S$ on overflow and doubles it after a run of good steps.</p>
+  </section>
+
+  <section id="tour-swamping" class="slide">
+    <h2>Problem 2: small updates vanish</h2>
+    <p class="say">In bf16 the numbers next to 1 are 1 and 1.0078. Adding $10^{-4}$ to 1 rounds back to 1, every time.</p>
+    <p class="say" data-step>So the master copy of the weights stays in fp32, where the update survives. The model reads a bf16 copy. Stochastic rounding is the alternative: it is right on average.</p>
+  </section>
+
+  <section id="tour-accumulate" class="slide">
+    <h2>Problem 3: long sums drift</h2>
+    <p class="say">A dot product of length 4,096 summed in bf16 has a relative error near $10^{-3}$. Summed in fp32 it is $10^{-8}$.</p>
+    <p class="say" data-step>Tensor cores multiply 16-bit inputs and accumulate in fp32. Softmax, norms and the loss are computed in fp32 too.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Compute in 16 bits; keep master weights, accumulators and reductions in fp32.</li>
+      <li data-step>fp16 needs loss scaling, bf16 does not. That is why bf16 won for training.</li>
+      <li data-step>Memory for model state stays at 16 bytes per parameter. Activations and memory traffic halve.</li>
+    </ul>
+  </section>
+
+</article>

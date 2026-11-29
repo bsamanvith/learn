@@ -58,7 +58,7 @@
       axes(k, B, { ys: [lo, (lo + hi) / 2, hi].map(v => +v.toFixed(2)) });
       label(k, `Q*(s, a) at the outlined cell`, B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
       const bw = B.width / 4 * 0.55;
-      Q.forEach((v, ac) => { k.fillStyle = ac === best ? alpha(C.accent, 0.85) : alpha(C.muted, 0.5); k.fillRect(B.X(ac) - bw / 2, Math.min(B.Y(0), B.Y(v)), bw, Math.abs(B.Y(v) - B.Y(0))); label(k, fmt(v, 3), B.X(ac), v >= 0 ? B.Y(v) - 7 : B.Y(v) + 12, { align: "center", size: 11, color: C.ink }); label(k, names[ac], B.X(ac), B.top + B.height + 16, { align: "center", size: 11 }); });
+      Q.forEach((v, ac) => { k.fillStyle = ac === best ? alpha(C.accent, 0.85) : alpha(C.muted, 0.5); k.fillRect(B.X(ac) - bw / 2, Math.min(B.Y(0), B.Y(v)), bw, Math.abs(B.Y(v) - B.Y(0))); const hgt = Math.abs(B.Y(v) - B.Y(0)), inside = hgt > 22; label(k, fmt(v, 3), B.X(ac), inside ? (v >= 0 ? B.Y(v) + 13 : B.Y(v) - 7) : (v >= 0 ? B.Y(v) - 7 : B.Y(v) + 13), { align: "center", size: 11, color: inside && ac === best ? C.panel : C.ink }); label(k, names[ac], B.X(ac), B.top + B.height + 16, { align: "center", size: 11 }); });
       k.strokeStyle = C.ink; k.lineWidth = 1; k.setLineDash([4, 3]); k.beginPath(); k.moveTo(B.left, B.Y(V[si][sj])); k.lineTo(B.left + B.width, B.Y(V[si][sj])); k.stroke(); k.setLineDash([]);
       const o = outcomes(si, sj, best), terms = o.map(([ni, nj, p]) => `${fmt(p, 1)}·${fmt(V[ni][nj], 2)}`).join(" + ");
       out.innerHTML = `best action <b>${names[best]}</b>: Q* = r + γ(${terms}) = ${fmt(S.r, 2)} + ${fmt(S.gamma, 2)}·${fmt(sum(o.map(([ni, nj, p]) => p * V[ni][nj])), 3)} = <b>${fmt(Q[best], 3)}</b> = V*(s), the dashed line · V*(start) = <b>${fmt(V[2][0], 3)}</b>`;

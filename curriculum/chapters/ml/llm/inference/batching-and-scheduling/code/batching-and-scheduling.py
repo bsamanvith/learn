@@ -70,6 +70,13 @@ def serve(rate, cap=64, P=1000, mean_out=200, T=300.0, seed=0):
         toks += len(adm); run += adm
         fin = [x for x in run if x[2] <= 0]; lat += [t - x[0] for x in fin]; run = [x for x in run if x[2] > 0]
     return np.mean(ttft), np.percentile(ttft, 90), toks / t
-for rate in (2, 8, 16, 20, 24):
+for rate in (2, 8, 16, 24, 28, 30, 32):
     m, p90, thr = serve(rate)
     print(f"  {rate:>2} req/s: mean TTFT {m*1e3:7.1f} ms, p90 {p90*1e3:8.1f} ms, throughput {thr:6.0f} tok/s")
+
+print("6. disaggregation: shipping the KV cache")
+for P in (1000, 8000):
+    pre_t = 2 * NM * P / PEAK; kv = P * KV
+    for name, bw in (("NVLink 450 GB/s", 450e9), ("400 Gb/s network", 50e9)):
+        print(f"  P={P}: prefill {pre_t*1e3:.1f} ms, cache {kv/1e6:.0f} MB, transfer over {name} {kv/bw*1e3:.2f} ms ({kv/bw/pre_t:.0%} of prefill)")
+print(f"  transfer/prefill ratio is P-independent: kappa*pi/(2*N*beta_net) = {KV*PEAK/(2*NM*50e9):.3f} at 50 GB/s")

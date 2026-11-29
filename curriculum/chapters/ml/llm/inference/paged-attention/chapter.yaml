@@ -1,30 +1,30 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/paged-attention
 title: Paged attention and prefix caching
-idea: Storing the KV cache in fixed-size blocks with a block table, like virtual memory, removes fragmentation, and sharing blocks between requests turns repeated prompts into cache hits.
+idea: Storing the KV cache in fixed-size blocks behind a block table, like virtual memory, cuts waste from about 70% to under one block per sequence, exactly; and shared blocks with reference counts turn parallel samples, beams and repeated prompts into copy-on-write and prefix-cache hits.
 level: deeper
 depths:
 - D1
 - D2
 - D3
 minutes: 100
-status: stub
+status: written
 topics:
 - anchor: fragmentation
   title: Fragmentation
-  statement: Reserving a contiguous maximum-length cache per request wastes memory to internal and external fragmentation, often most of it.
+  statement: Reserving a contiguous maximum-length cache per request leaves only $(\mathbb E[P] + \tfrac12\mathbb E[O])/L_\text{max}$ of it holding tokens, typically 20–40%.
 - anchor: block-tables
   title: Blocks and block tables
-  statement: PagedAttention maps each sequence's logical token positions to physical blocks through a block table, so memory is allocated one block at a time and waste is under one block per sequence.
+  statement: A block table maps each sequence's logical blocks to any physical blocks; attention through it is exact because attention is a sum over a set, and the waste is under one block, $(b-1)/2$ tokens on average.
 - anchor: copy-on-write
   title: Sharing and copy-on-write
-  statement: Parallel samples and beam search share prefix blocks with reference counts and copy a block only when a branch writes to it.
+  statement: Parallel samples and beams list the same physical blocks with reference counts and copy a block only when a branch writes to it, saving $(n-1)P/(n(P+O))$ of the cache for $n$ samples.
 - anchor: prefix-caching
   title: Prefix caching
-  statement: Hashing blocks by their token prefix, or keeping a radix tree of prefixes, lets a new request reuse the cache of any earlier request with the same system prompt or history.
+  statement: Chained block hashes $h_j = H(h_{j-1}, \text{block } j)$, or a radix tree, identify cached prefixes exactly, letting system prompts and earlier turns skip prefill; collision risk follows the birthday bound.
 - anchor: preemption
   title: Preemption and swapping
-  statement: When memory runs out the scheduler evicts whole sequences, either swapping their blocks to host memory or recomputing them later.
+  statement: On-demand allocation overcommits memory, so the scheduler evicts whole sequences and later swaps their blocks back over PCIe or recomputes them, at comparable per-token costs.
 requires:
 - to: ml/llm/inference/kv-cache
   why: Paging manages the cache's memory.
@@ -35,5 +35,30 @@ requires:
 helps:
 - to: computing/os/virtual-memory
   why: Block tables are page tables for the KV cache.
+- to: ml/llm/decoding-and-sampling
+  why: Parallel sampling and beam search are what copy-on-write shares.
+- to: ml/llm/efficiency
+  why: The overview chapter surveys the techniques this stream derives in depth.
+references:
+- cite: kwon2023-pagedattention
+  why: 'PagedAttention and vLLM: fragmentation measurements, block tables, copy-on-write, swap against recompute.'
+  depth: D1
+- cite: zheng2024-sglang
+  why: 'RadixAttention: prefix caching with a radix tree, and cache-aware scheduling.'
+  depth: D2
+- cite: prabhu2025-vattention
+  why: Contiguous virtual memory with on-demand physical pages, instead of block tables in the kernel.
+  depth: D3
+- cite: denning1970-virtual-memory
+  why: The classic survey of paging, working sets and replacement.
+  depth: D3
+- cite: qin2024-mooncake
+  why: A KV-cache store shared across a whole cluster.
+  depth: D3
+fun_facts:
+- text: Paging was invented for the Atlas computer at the University of Manchester, which ran from 1962 and made a drum look like extra main memory; vLLM applied the same idea to GPU caches sixty years later.
+  source: https://en.wikipedia.org/wiki/Atlas_(computer)
+- text: vLLM measured that the serving systems it replaced used only 20.4% to 38.2% of their KV-cache memory for actual keys and values.
+  source: https://arxiv.org/abs/2309.06180
 courses:
 - llm-inference-and-efficiency

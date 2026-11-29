@@ -1,0 +1,244 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Natural language processing</div>
+  <h1>Text processing: normalisation, regex and tokens</h1>
+  <p class="lede">Every language model, classifier and search engine starts by turning a file of bytes into a list of units it can count. This chapter covers the decisions hidden in that step: how characters are encoded, why two strings that look the same can compare unequal, how regular expressions describe the pieces of text you want, and why splitting text into words is harder than splitting on spaces. It ends with the statistics of the result: word frequencies follow Zipf's law, vocabularies keep growing as Heaps' law says, and the rigour section proves that the second follows from the first.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/programming/programming-fundamentals">programming fundamentals</Ref> (strings, loops, dictionaries)</span><span><b>Math pulled in:</b> finite automata, power laws on log-log axes, expectations of indicator sums, Riemann sums, the Gamma function</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: how many words?</h2>
+    <p>Take the sentence <i>Dr. O'Neil paid $3.50 (a 12.5% tip) in the U.S.</i> Splitting on spaces gives 10 pieces, but two of them are <code>(a</code> and <code>tip)</code>, with brackets stuck to the words, and the full stop of <code>Dr.</code> means something different from the one at the end. Is <code>O'Neil</code> one word or two? Is <code>$3.50</code> a word at all? The same questions come up for every corpus, and each answer changes what a model can learn. A search engine that tokenises <code>U.S.</code> as <code>U</code>, <code>.</code>, <code>S</code>, <code>.</code> can't tell the country from the pronoun <i>us</i> after lower-casing. A sentiment classifier that splits <code>don't</code> into <code>don</code> and <code>'t</code> needs both halves to see the negation.</p>
+    <p>There is no single correct tokenisation. There are conventions (the Penn Treebank's, for instance), and the useful skill is knowing what each convention throws away.</p>
+  </section>
+
+  <section id="unicode-and-normalisation">
+    <h2>Unicode and normalisation</h2>
+    <p><b>Code points.</b> Unicode assigns every character a number, its <b>code point</b>, written <code>U+0041</code> for "A". The space runs from 0 to $\mathtt{10FFFF}_{16} = 1{,}114{,}111$, and about 150,000 code points are assigned: the alphabets and syllabaries of the world's scripts, tens of thousands of CJK ideographs, mathematical symbols and emoji. A string, abstractly, is a sequence of code points.</p>
+    <p><b>Encodings.</b> A file stores bytes, so code points must be encoded. <b>UTF-8</b> (Thompson and Pike, 1992) uses one to four bytes:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>code points</th><th>bytes</th><th>bit pattern</th></tr></thead>
+      <tbody>
+        <tr><td>U+0000–U+007F</td><td>1</td><td><code>0xxxxxxx</code></td></tr>
+        <tr><td>U+0080–U+07FF</td><td>2</td><td><code>110xxxxx 10xxxxxx</code></td></tr>
+        <tr><td>U+0800–U+FFFF</td><td>3</td><td><code>1110xxxx 10xxxxxx 10xxxxxx</code></td></tr>
+        <tr><td>U+10000–U+10FFFF</td><td>4</td><td><code>11110xxx 10xxxxxx 10xxxxxx 10xxxxxx</code></td></tr>
+      </tbody>
+    </table></div>
+    <p>Three properties make it the default. ASCII text is unchanged, byte for byte. The lead byte says how many bytes follow, and continuation bytes always start <code>10</code>, so a reader dropped into the middle of a file finds the next character boundary within three bytes (the code is <b>self-synchronising</b>). And sorting UTF-8 strings bytewise sorts them by code point. UTF-16, used inside JavaScript, Java and Windows, stores most characters in two bytes and the rest, emoji among them, as <b>surrogate pairs</b> of two 16-bit units, which is why <code>"😀".length</code> is 2 in JavaScript.</p>
+    <p><b>What a reader calls a character</b> is a third thing again, a <b>grapheme cluster</b>: "é" can be one code point (U+00E9) or two, a plain <code>e</code> followed by U+0301, the combining acute accent. A thumbs-up with a skin tone is two code points, and a family emoji can be seven, joined by zero-width joiners. So "the length of a string" has at least three answers: graphemes, code points and bytes.</p>
+    <p><b>Normalisation.</b> Because "é" has two spellings, two strings can look identical and compare unequal. Unicode defines canonical forms (UAX #15): <b>NFC</b> composes every sequence that has a precomposed character, <b>NFD</b> decomposes everything into base characters plus combining marks, and the "compatibility" forms <b>NFKC</b> and <b>NFKD</b> also fold characters that differ only in presentation: the ligature "ﬁ" becomes "fi", the circled "①" becomes "1", full-width Latin letters become ordinary ones. NFC is the usual storage form; NFKC is common before search and tokenisation, though it loses distinctions (superscript ² becomes 2).</p>
+    <p><b>Case folding</b> maps text to a caseless form for comparison. It is not lower-casing: German "ß" lower-cases to itself but case-folds to "ss", so that "Straße" and "STRASSE" match. Turkish has a dotted and a dotless i in both cases, so the right mapping depends on the language. <b>Accent stripping</b> (NFD, then delete the combining marks) helps search in English and destroys meaning in Vietnamese or Spanish (<i>año</i> versus <i>ano</i>). Every one of these steps trades distinctions for counts: fewer distinct strings, more examples of each.</p>
+    <figure class="plate" data-scene="utf8-bytes">
+      <div class="stage">
+        <canvas aria-label="Each character of a string drawn as a box with its code point and its UTF-8 bytes below it, with combining marks highlighted."></canvas>
+        <div class="toolbar">
+          <div class="fieldrow"><label for="tp-u8">text</label><input id="tp-u8" type="text" value="café" maxlength="40" spellcheck="false"></div>
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Examples"><button type="button" data-text="café">café</button><button type="button" data-text="café">cafe + ◌́</button><button type="button" data-text="ﬁ ① ²">ﬁ ① ²</button><button type="button" data-text="日本語">日本語</button><button type="button" data-text="😀👍🏽">emoji</button></div>
+            <div class="seg" data-opt="form" role="group" aria-label="Normalisation form"><button type="button" data-v="none">as typed</button><button type="button" data-v="NFC">NFC</button><button type="button" data-v="NFD">NFD</button><button type="button" data-v="NFKC">NFKC</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The first two examples look the same and differ in their code points; NFC makes them equal. NFKC turns the ligature, the circled digit and the superscript into plain characters. The skin-toned emoji is two code points and eight bytes but one grapheme.</p>
+  </section>
+
+  <section id="regular-expressions">
+    <h2>Regular expressions</h2>
+    <p>A <b>regular expression</b> describes a set of strings. Over an alphabet $\Sigma$, the regular expressions are built from three operations on the sets of single characters: <b>concatenation</b> $rs$ (a string from $r$ followed by one from $s$), <b>alternation</b> $r\mid s$ (the union), and the <b>Kleene star</b> $r^*$ (zero or more strings from $r$, concatenated). Everything else in practical syntax is shorthand: <code>r+</code> is $rr^*$, <code>r?</code> is $r\mid\varepsilon$, <code>[a-z]</code> is a 26-way alternation, <code>\d</code>, <code>\w</code> and <code>\s</code> are classes of digits, word characters and spaces, <code>r{2,4}</code> is <code>rr(r(r)?)?</code>, and the anchors <code>^</code>, <code>$</code> and <code>\b</code> match positions (start, end, a word boundary) rather than characters. Round brackets group, and also <b>capture</b> the substring they matched.</p>
+    <p>A tokeniser is a list of patterns tried in order at each position. The code's tokeniser recognises, in this priority: URLs, e-mail addresses, numbers with an optional currency sign, decimal part and percent sign, dotted abbreviations such as <code>U.S.</code>, words with at most one internal apostrophe, and finally any single symbol. Order matters because the engine takes the first alternative that matches at a position: put the single-symbol rule first and <code>$3.50</code> would become <code>$</code>, <code>3</code>, <code>.</code>, <code>50</code>.</p>
+    <p><b>Regular expressions are automata.</b> Kleene's theorem (1956) says a set of strings is described by a regular expression if and only if it is recognised by a <b>finite automaton</b>, a machine with finitely many states that reads one character at a time. Thompson's construction (1968) builds a nondeterministic automaton with at most $2m$ states from an expression of length $m$, one small gadget per operator, by induction on the expression. Simulating it by keeping the <i>set</i> of states it could be in after each character decides membership in $O(mn)$ time for a text of length $n$, and the subset construction turns it into a deterministic automaton that reads each character in constant time (at the price of possibly $2^{2m}$ states). <Ref to="computing/theory/automata-and-regular-languages">Automata and regular languages</Ref> proves these results.</p>
+    <p><b>Backtracking.</b> Most regex libraries (Perl, Python's <code>re</code>, JavaScript, Java) don't simulate the automaton. They try alternatives depth-first and back up on failure, which allows extras such as back-references (<code>(\w+) \1</code> matches a doubled word) that no finite automaton can recognise. The price is that some patterns take exponential time. Matching <code>(a+)+$</code> against <code>aaaa…ab</code> tries every way of splitting the $a$s into groups, $2^{n-1}$ of them, before failing. This is <b>catastrophic backtracking</b>, and an attacker who controls the text can use it to freeze a server (a "ReDoS"). Engines built on automata, such as RE2 and Rust's <code>regex</code>, guarantee linear time by refusing back-references.</p>
+  </section>
+
+  <section id="word-tokenisation">
+    <h2>Word tokenisation</h2>
+    <p>For English, a regex tokeniser with a few dozen rules does well, and the hard cases are the ones in the hook: clitics (<i>don't</i>, <i>O'Neil</i>, <i>dog's</i>), abbreviations that end in a full stop, numbers and prices, hyphenated compounds, URLs, hashtags and emoticons. The Penn Treebank convention splits <i>don't</i> into <i>do</i> and <i>n't</i>, so that the negation is a token of its own. <b>Sentence segmentation</b> has the same problem in another form: a full stop ends a sentence unless it ends an abbreviation, which a classifier with features such as "is the next word capitalised?" decides better than a rule.</p>
+    <p><b>Other languages are harder.</b> Chinese, Japanese and Thai don't put spaces between words, so segmentation is a search for the best split: the greedy "maximum matching" baseline takes the longest dictionary word at each position, and statistical segmenters choose the split with the highest probability under a language model. Turkish and Finnish are <b>agglutinative</b>: one Turkish word can carry what English says in a sentence, so the number of distinct word forms is enormous and most appear once.</p>
+    <p><b>Normalising words.</b> <b>Stemming</b> chops suffixes by rule (the Porter stemmer, 1980, maps <i>connection</i>, <i>connected</i> and <i>connecting</i> to <i>connect</i>, and also <i>university</i> and <i>universe</i> to <i>univers</i>). <b>Lemmatisation</b> maps each word to its dictionary form using a lexicon and the part of speech (<i>better</i> → <i>good</i>, <i>was</i> → <i>be</i>). Both shrink the vocabulary at the cost of distinctions, and both matter less once models learn their own representations.</p>
+    <p><b>Subwords.</b> Modern language models skip words altogether. <b>Byte-pair encoding</b> (Sennrich et al., 2016) starts from characters, or from the 256 byte values, and repeatedly merges the most frequent adjacent pair into a new symbol, until the vocabulary reaches a chosen size, typically 30,000 to 200,000. Frequent words become single tokens, rare words are spelled out in pieces, and no input is ever out of vocabulary. Working on UTF-8 bytes rather than characters also makes the tokeniser independent of the script. <Ref to="ml/llm/language-modelling">Language modelling</Ref> builds the tokeniser and the model on top of it; the reason subwords are needed at all is the subject of the next section.</p>
+  </section>
+
+  <section id="corpora-and-zipfs-law">
+    <h2>Corpora and Zipf's law</h2>
+    <p>Tokenise a large corpus, count each word type, and sort the types by count. Let $f(r)$ be the count of the $r$-th most frequent type. <b>Zipf's law</b> (Zipf, 1935 and 1949) is the empirical observation that</p>
+    <div class="eq">$$f(r) \approx \frac{C}{r^{s}}, \qquad s \approx 1,$$</div>
+    <p>a straight line of slope $-s$ on log-log axes. In English text, "the" is about 6–7% of all tokens, the next few function words a few percent each, and the curve bends only at the extremes. The same law holds, with $s$ near 1, in every language that has been checked, for word frequencies in children's speech, and for many things that aren't language at all (city sizes, website visits). Its cause is still debated (Piantadosi, 2014, reviews the candidates).</p>
+    <p>One simple mechanism produces it. In <b>Simon's model</b> (1955) a text is written one token at a time: with probability $a$ the next token is a brand-new word, and otherwise it repeats a token chosen uniformly from the text so far. A word that has been used $k$ times is then chosen again with probability proportional to $k$, "the rich get richer", and the counts end up with a power law whose rank-frequency slope is $-(1 - a)$. The code simulates it with $a = 0.1$ and measures a slope of $-0.91$.</p>
+    <p>Three consequences shape all of NLP:</p>
+    <ul>
+      <li><b>Most types are rare.</b> In a large corpus, about half of the word types occur exactly once (these are <b>hapax legomena</b>). A model meets most of its vocabulary only a handful of times.</li>
+      <li><b>The vocabulary never stops growing.</b> <b>Heaps' law</b> (Herdan, 1960; Heaps, 1978) says the number of distinct types in the first $n$ tokens grows like $V(n)\approx Kn^\beta$, with $\beta$ between about 0.4 and 0.7 for real text. Any fixed vocabulary leaves some new text out of vocabulary, which is the case for subword tokens.</li>
+      <li><b>A few types are most of the tokens.</b> With $s = 1$ and a vocabulary of $V$ types, the top $k$ types cover a fraction $H_k/H_V$ of the tokens, where $H_k\approx\ln k + 0.577$ is the harmonic number. That is why stop-word lists are short and why counting methods need smoothing for everything else (<a href="/ml/nlp/n-gram-language-models/">n-gram language models</a>).</li>
+    </ul>
+    <figure class="plate" data-scene="zipf-heaps">
+      <div class="stage">
+        <canvas aria-label="Left: word counts against rank on log-log axes, with a dashed line of slope minus s. Right: the number of distinct words against the number of tokens read, on log-log axes, with the expected curve dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="zh-s">Zipf exponent s <input id="zh-s" type="range" data-k="s" min="0.8" max="2" step="0.05"><output data-out="s"></output></label>
+            <label for="zh-n">tokens 10^ <input id="zh-n" type="range" data-k="logn" min="3" max="5.3" step="0.1"><output data-out="logn"></output></label>
+            <button type="button" data-act="regen">New sample</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> At $s = 1.1$ most of the words seen are seen once. Raise $s$ and the vocabulary grows more slowly, at a rate close to $n^{1/s}$: that is the theorem below. Below $s = 1$ the vocabulary grows almost linearly until the finite list of types runs out.</p>
+  </section>
+
+  <section id="zipf-implies-heaps">
+    <h2>Rigour: Zipf's law implies Heaps' law</h2>
+    <p>Model a text as $n$ independent draws from a distribution over infinitely many word types with Zipf probabilities $p_r = r^{-s}/\zeta(s)$, where $s &gt; 1$ and $\zeta(s) = \sum_{r\ge1}r^{-s}$. Let $V(n)$ be the number of distinct types among the $n$ draws.</p>
+    <div class="result">
+      <div class="label">Theorem (Karlin, 1967, in the special case of a pure power law)</div>
+      <div class="eq">$$\Gamma\!\left(1 - \tfrac1s\right)\left(\frac{n}{\zeta(s)}\right)^{1/s} - 1 \ \le\ \mathbb E\,V(n)\ \le\ \Gamma\!\left(1 - \tfrac1s\right)\left(\frac{n}{\zeta(s)}\right)^{1/s} + \frac1e .$$</div>
+      <p>So the expected vocabulary grows like $n^{\beta}$ with Heaps' exponent $\beta = 1/s$, up to an error of at most one word.</p>
+    </div>
+    <p><b>Proof.</b> Write $V(n) = \sum_r\mathbf 1[\text{type } r \text{ appears}]$. Type $r$ is missed by all $n$ draws with probability $(1 - p_r)^n$, so by linearity of expectation</p>
+    <div class="eq">$$\mathbb E\,V(n) = \sum_{r\ge1}\bigl(1 - (1 - p_r)^n\bigr).$$</div>
+    <p><i>Step 1: replace $(1 - p)^n$ by $e^{-np}$.</i> Since $1 - p\le e^{-p}$, each term is at least $1 - e^{-np_r}$. For an upper bound, use $a^n - b^n\le na^{n-1}(a - b)$ for $a\ge b\ge0$ with $a = e^{-p}$, $b = 1 - p$, and $e^{-p} - (1 - p)\le p^2/2$:</p>
+    <div class="eq">$$e^{-np} - (1 - p)^n \le \tfrac12np^2e^{-(n-1)p} = \tfrac12 p\cdot\tfrac{n}{n-1}\,\bigl((n - 1)p\bigr)e^{-(n-1)p} \le \tfrac12 p\cdot\tfrac{n}{n-1}\cdot\tfrac1e \le \frac{p}{e}$$</div>
+    <p>for $n\ge2$, because $xe^{-x}\le1/e$. Summing over $r$, and using $\sum_rp_r = 1$,</p>
+    <div class="eq">$$\Pi(n) \le \mathbb E\,V(n) \le \Pi(n) + \frac1e, \qquad \Pi(n) = \sum_{r\ge1}\bigl(1 - e^{-cr^{-s}}\bigr),\quad c = \frac{n}{\zeta(s)} .$$</div>
+    <p><i>Step 2: compare the sum with an integral.</i> The function $g(x) = 1 - e^{-cx^{-s}}$ is decreasing on $(0, \infty)$ and takes values in $[0, 1]$, so $\int_1^\infty g\le\sum_{r\ge1}g(r)\le\int_0^\infty g$, and $\int_0^1g\le1$. Hence $I - 1\le\Pi(n)\le I$ with $I = \int_0^\infty g(x)\,dx$.</p>
+    <p><i>Step 3: evaluate the integral.</i> Substitute $x = c^{1/s}u$, then $t = u^{-s}$, so $u = t^{-1/s}$ and $du = -\frac1st^{-1/s-1}dt$:</p>
+    <div class="eq">$$I = c^{1/s}\int_0^\infty\bigl(1 - e^{-u^{-s}}\bigr)du = c^{1/s}\int_0^\infty(1 - e^{-t})\,\tfrac1s\,t^{-1/s-1}\,dt .$$</div>
+    <p>Integrate by parts with $d(-t^{-1/s}) = \frac1st^{-1/s-1}dt$. The boundary term $-(1 - e^{-t})t^{-1/s}$ vanishes at both ends (it behaves like $t^{1 - 1/s}\to0$ as $t\to0$, because $s &gt; 1$, and like $t^{-1/s}\to0$ as $t\to\infty$), leaving</p>
+    <div class="eq">$$I = c^{1/s}\int_0^\infty e^{-t}\,t^{-1/s}\,dt = c^{1/s}\,\Gamma\!\left(1 - \tfrac1s\right).$$</div>
+    <p>Combining the three steps gives the theorem. $\blacksquare$</p>
+    <p><b>What it says and doesn't.</b> The steeper the frequency law, the slower the vocabulary grows: $s = 2$ gives $\beta = \frac12$, and as $s\downarrow1$ the exponent rises to 1, a vocabulary that grows almost in proportion to the text. The code checks the bound numerically for $s = 1.5$: the exact expectation and the formula differ by $-0.5$ at every length from $10^4$ to $10^6$, inside the interval $[-1, 1/e]$. Real text isn't independent draws (words come in topics and bursts, so new words arrive in clumps), and its frequency law is only roughly a power law, but the proof explains the link between the two empirical laws. Simon's model is a useful contrast: it coins new words at a constant rate $a$, so its vocabulary grows linearly ($\mathbb E\,V(n) = 1 + a(n - 1)$), even though its counts follow a power law. A power law in the counts alone doesn't fix the growth rate; how the text was generated matters.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Normalisation and encodings with Python's standard library, the chapter's regex tokeniser, a simulation of Simon's model with its Zipf slope and vocabulary growth, and a numerical check of the theorem.</p>
+<pre><code>import re, unicodedata
+import numpy as np
+
+# 1. Bytes, code points and normalisation
+s1 = "café"                      # é as one code point
+s2 = "café"                     # e + combining acute accent
+print(s1 == s2, len(s1), len(s2))
+print(unicodedata.normalize("NFC", s2) == s1)
+print([len(ch.encode("utf-8")) for ch in "aé€😀"])
+print("Straße".lower(), "Straße".casefold(), "STRASSE".casefold() == "Straße".casefold())
+print(unicodedata.normalize("NFKC", "ﬁ ①"))
+
+# 2. A regular-expression tokeniser, tried in order at each position
+TOKEN = re.compile(r"""
+    https?://\S+                 # URLs
+  | [\w.+-]+@\w+(?:\.\w+)+       # e-mail addresses
+  | \$?\d+(?:[.,]\d+)*%?         # numbers, prices, percentages
+  | (?:[A-Z]\.){2,}              # abbreviations like U.S.
+  | \w+(?:'\w+)?                 # words, with one internal apostrophe
+  | [^\w\s]                      # any other single symbol
+""", re.VERBOSE)
+text = "Dr. O'Neil paid $3.50 (a 12.5% tip) in the U.S. -- see https://x.org/a?b=1 or mail o.neil@x.org!"
+toks = TOKEN.findall(text)
+print(len(text.split()), len(toks))
+print(toks)
+
+# 3. Zipf and Heaps: a Simon process. With probability a a brand-new word is
+# coined; otherwise a uniformly random earlier token is repeated, so a word is
+# reused in proportion to how often it has been used (rich get richer).
+rng = np.random.default_rng(0)
+n, a = 200_000, 0.1
+seq = np.empty(n, dtype=np.int64); seq[0] = 0; V = 1; heaps = []
+for t in range(1, n):
+    if rng.random() &lt; a: seq[t] = V; V += 1
+    else: seq[t] = seq[rng.integers(t)]
+    if (t + 1) in (1_000, 10_000, 100_000, 200_000): heaps.append((t + 1, V))
+counts = np.sort(np.bincount(seq))[::-1]
+r = np.arange(1, len(counts) + 1)
+sel = (r &gt;= 10) &amp; (r &lt;= 1000)
+slope = np.polyfit(np.log(r[sel]), np.log(counts[sel]), 1)[0]
+print(f"vocabulary {V}, top count {counts[0]}, hapaxes {np.mean(counts == 1):.3f}")
+print(f"Zipf slope {slope:.2f} (Simon predicts {-(1 - a):.2f})")
+print("Heaps:", heaps)
+
+# 4. Heaps from Zipf: for p_r = r^-s / zeta(s), E[V(n)] = sum_r 1 - (1 - p_r)^n,
+# and the rigour section proves E[V(n)] = Gamma(1 - 1/s) (n / zeta(s))^(1/s) + O(1).
+from math import gamma
+s, R = 1.5, 10**7
+w = np.arange(1, R + 1, dtype=float) ** -s
+tail = (R + 0.5) ** (1 - s) / (s - 1)        # sum over r &gt; R, by an integral
+Z = w.sum() + tail; p = w / Z
+for m in (10**4, 10**5, 10**6):
+    EV = np.sum(-np.expm1(m * np.log1p(-p))) + m * tail / Z   # the far tail is all singletons
+    asym = gamma(1 - 1 / s) * (m / Z) ** (1 / s)
+    print(f"n = {m:&gt;9,}  E[V] = {EV:8.1f}  asymptotic = {asym:8.1f}  difference {EV - asym:+.2f}")
+
+# False 4 5
+# True
+# [1, 2, 3, 4]
+# straße strasse True
+# fi 1
+# 16 21
+# ['Dr', '.', "O'Neil", 'paid', '$3.50', '(', 'a', '12.5%', 'tip', ')', 'in', 'the', 'U.S.', '-', '-', 'see', 'https://x.org/a?b=1', 'or', 'mail', 'o.neil@x.org', '!']
+# vocabulary 20046, top count 50498, hapaxes 0.523
+# Zipf slope -0.91 (Simon predicts -0.90)
+# Heaps: [(1000, 103), (10000, 1049), (100000, 10157), (200000, 20046)]
+# n =    10,000  E[V] =    655.1  asymptotic =    655.5  difference -0.49
+# n =   100,000  E[V] =   3042.3  asymptotic =   3042.8  difference -0.50
+# n = 1,000,000  E[V] =  14122.9  asymptotic =  14123.4  difference -0.50</code></pre>
+    <p class="muted">The two spellings of "café" differ until NFC; UTF-8 needs 1, 2, 3 and 4 bytes for "a", "é", "€" and the emoji; case folding makes "Straße" equal "STRASSE". The tokeniser turns 16 space-separated pieces into 21 tokens, keeps the price, the percentage, the URL, the e-mail address and <code>U.S.</code> whole, and gets two things wrong that a real tokeniser handles with exception lists: <code>Dr.</code> loses its full stop, and the double hyphen splits in two. Simon's model gives a slope of $-0.91$ against the predicted $-0.90$, 52% hapaxes (the model predicts $1/(2 - a) = 0.53$), and a vocabulary that grows linearly, about $0.1n$, as its constant coining rate implies.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Encode "€" (U+20AC) in UTF-8 by hand, as three bytes in hexadecimal.</li>
+      <li><span class="tag warm-up">warm-up</span> Give two strings that are equal after NFKC but not after NFC, and one pair that case folding equates but lower-casing doesn't.</li>
+      <li><span class="tag core">core</span> Why can a UTF-8 decoder that starts reading at an arbitrary byte always find the start of the next character, and within how many bytes? Why is the same not true of UTF-16 if you start at an odd byte?</li>
+      <li><span class="tag core">core</span> Write a regular expression for decimal numbers with optional sign, optional thousands separators (commas every three digits) and an optional fractional part. Which of <code>1,234.5</code>, <code>12,34</code>, <code>-0.5</code>, <code>.5</code> does it accept?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Draw Thompson's construction for $(a\mid b)^*abb$, and simulate the state-set algorithm on the input $aabb$.</li>
+      <li><span class="tag core">core</span> Count the number of ways the backtracking engine can split $a^n$ into the groups of <code>(a+)+</code>, and so show that matching <code>(a+)+$</code> against $a^nb$ takes at least $2^{n-1}$ steps. Rewrite the pattern so that it matches the same strings in linear time.</li>
+      <li><span class="tag core">core</span> With Zipf's law at $s = 1$ over $V = 50{,}000$ types, what fraction of tokens do the 100 most frequent types cover? How many types do you need to cover 90%?</li>
+      <li><span class="tag hard">hard</span> Show that the set of strings $\{ww : w\in\{a,b\}^*\}$ is not regular, using the pumping lemma, and so that back-references go beyond regular expressions.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Hapaxes under Zipf.</b> Let $V_1(n)$ be the number of types seen exactly once in $n$ draws. Show that $\mathbb E\,V_1(n) = \sum_rnp_r(1 - p_r)^{n-1}$, and, by the method of the theorem, that $\mathbb E\,V_1(n)/\mathbb E\,V(n)\to1/s$. What fraction of the vocabulary are hapaxes at $s = 1.1$?</li>
+      <li><span class="tag hard">hard</span> Prove the expected vocabulary of Simon's model: with $V(1) = 1$ and each later token new with probability $a$, $\mathbb E\,V(n) = 1 + a(n - 1)$. Then explain why, conditioned on the counts, the next repeated word is chosen with probability proportional to its count.</li>
+      <li><span class="tag code">code</span> Implement byte-pair encoding: start from the characters of each word in a word-frequency table, repeatedly merge the most frequent adjacent pair, and print the first 20 merges on the text of this chapter. Which whole words become single tokens first?</li>
+      <li><span class="tag code">code</span> Simulate $n = 10^5$ draws from a Zipf law with $s = 1.25$ and measure the fraction of hapaxes. Compare with your answer to exercise 9.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\mathtt{20AC} = 0010\,0000\,1010\,1100$ in binary needs the 3-byte form <code>1110xxxx 10xxxxxx 10xxxxxx</code>, filled with $0010$, $000010$, $101100$: <code>E2 82 AC</code>.</p>
+        <p><b>2.</b> "ﬁ" and "fi" (or "①" and "1", or "x²" and "x2"); NFC leaves compatibility characters alone. "Straße" and "STRASSE": case folding maps ß to ss, lower-casing keeps ß.</p>
+        <p><b>3.</b> Continuation bytes are exactly those starting with the bits <code>10</code>; skip them and the next byte is a lead byte, at most 3 bytes later. UTF-16 units are 16 bits with no marker in each byte, so starting at an odd byte misaligns every unit and nothing in the data says so (only surrogate units are marked, and only at the 16-bit level).</p>
+        <p><b>4.</b> <code>[-+]?\d{1,3}(?:,\d{3})*(?:\.\d+)?</code> together with an alternative <code>[-+]?\d+(?:\.\d+)?</code> for numbers without separators. It accepts <code>1,234.5</code> and <code>-0.5</code>. On <code>12,34</code> it can only match the prefix <code>12</code> (wrap it in anchors to reject the whole string); <code>.5</code> is rejected unless you add <code>\.\d+</code> as an alternative.</p>
+        <p><b>5.</b> The star gadget loops over a two-way split for $a$ and $b$, followed by a chain $a\to b\to b$ to an accepting state. Reading $a, a, b, b$, the state set always contains the loop states; after the first $a$ it also contains "seen $a$", after $ab$ "seen $ab$", and after $abb$ the accepting state. So $aabb$ is accepted.</p>
+        <p><b>6.</b> Splitting $a^n$ into a sequence of nonempty groups is a composition of $n$: choose for each of the $n - 1$ gaps whether to cut, $2^{n-1}$ ways. On $a^nb$ every split fails at the $b$, and the engine tries them all. <code>a+$</code> matches the same strings in one pass.</p>
+        <p><b>7.</b> $H_{100}/H_{50000}\approx(\ln100 + 0.577)/(\ln50000 + 0.577) = 5.19/11.4\approx0.45$. For 90% you need $\ln k + 0.577\approx0.9\times11.4 = 10.3$, so $k\approx e^{9.7}\approx16{,}000$ types: a third of the vocabulary.</p>
+        <p><b>8.</b> If it were regular with pumping length $p$, take $a^pba^pb$. Any split with $|xy|\le p$ has $y = a^k$, $k\ge1$, inside the first block; pumping gives $a^{p+k}ba^pb$, which is not of the form $ww$. The back-reference pattern <code>^(.*)\1$</code> recognises exactly this set.</p>
+        <p><b>9.</b> Type $r$ appears exactly once with probability $np_r(1 - p_r)^{n-1}$; sum by linearity. With $e^{-np}$ in place of $(1 - p)^{n-1}$ (an $O(1)$ change, as in step 1), the sum is approximately $\int_0^\infty cx^{-s}e^{-cx^{-s}}dx$, and the same substitutions give $c^{1/s}\frac1s\int_0^\infty t^{-1/s}e^{-t}dt = c^{1/s}\frac1s\Gamma(1 - \frac1s)$. Dividing by $\mathbb E\,V(n)\sim c^{1/s}\Gamma(1 - \frac1s)$ gives $1/s$. At $s = 1.1$, about 91% of the types seen are hapaxes, in the limit. Real corpora show about half, one sign that real text isn't a pure power law.</p>
+        <p><b>10.</b> $V(n) = 1 + \sum_{t=2}^n\mathbf 1[\text{token } t\text{ is new}]$, and each indicator has expectation $a$. Given the text so far, a repeated token copies a uniformly chosen earlier position, and a word with count $k$ occupies $k$ of the $t - 1$ positions, so it is chosen with probability $(1 - a)k/(t - 1)$.</p>
+        <p><b>11.</b> Expect function words and common short words ("the", "of", "and") to be merged into single tokens within the first few dozen merges, after frequent pairs such as "th", "in", "er" and "e·" (e at the end of a word).</p>
+        <p><b>12.</b> At $s = 1.25$ the limit is $1/s = 0.8$; at $n = 10^5$ the simulation gives a somewhat lower value, because the convergence is slow.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="computing/programming/programming-fundamentals">Programming fundamentals</Ref> supplies strings and dictionaries; <Ref to="computing/theory/automata-and-regular-languages">automata and regular languages</Ref> proves Kleene's theorem and the subset construction.</li>
+      <li>→ <a href="/ml/nlp/n-gram-language-models/">N-gram language models</a> count the tokens made here, and need smoothing because of Zipf's law; <a href="/ml/nlp/text-classification/">text classification</a> turns them into feature vectors.</li>
+      <li>→ <Ref to="ml/llm/language-modelling">Language modelling</Ref> replaces word tokens by learned subword tokens, whose existence Heaps' law justifies.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Jurafsky &amp; Martin, <i>Speech and Language Processing</i></b>, ch. 2 (free online). Regular expressions, tokenisation, normalisation and BPE.</li>
+      <li><b>Unicode Standard Annex #15, "Unicode Normalization Forms"</b>. The definitions of NFC, NFD, NFKC and NFKD.</li>
+      <li><b>Russ Cox, "Regular expression matching can be simple and fast"</b> (2007). Thompson's construction, and why backtracking engines blow up.</li>
+      <li><b>Piantadosi, "Zipf's word frequency law in natural language"</b> (Psychonomic Bulletin &amp; Review, 2014). What the law is, how well it holds, and the proposed explanations.</li>
+      <li><b>Karlin, "Central limit theorems for certain infinite urn schemes"</b> (1967). The general version of the theorem, for regularly varying frequencies.</li>
+    </ul>
+  </section>
+</article>

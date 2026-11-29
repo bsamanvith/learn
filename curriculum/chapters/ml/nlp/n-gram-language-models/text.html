@@ -1,0 +1,284 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Natural language processing</div>
+  <h1>N-gram language models and smoothing</h1>
+  <p class="lede">A language model assigns a probability to every string of words. The oldest working recipe is to predict each word from the few words before it, with probabilities read off from counts in a corpus. It is the first model in this curriculum that generates text, and it runs straight into the problem that shapes all of statistical NLP: most possible word sequences have never been seen, and a model that gives them probability zero is useless. This chapter builds n-gram models, the smoothing methods that fix the zeros, perplexity as the way to compare them, and the limits that neural models were invented to escape. The rigour section proves when counting is optimal and why the fraction of words seen once estimates the probability of everything never seen.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nlp/text-processing">text processing</Ref> (tokens and Zipf's law), <Ref to="math/probability/markov-chains">Markov chains</Ref></span><span><b>Math pulled in:</b> the chain rule of probability, maximum likelihood with a constraint, cross-entropy and Gibbs' inequality, expectations of counts</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: guessing the next word</h2>
+    <p>In 1951 Claude Shannon asked people to guess a hidden English text one letter at a time and counted how many guesses they needed. Good guessers needed few, because English is predictable: after "the United States of" almost everyone guesses "America". From the counts he estimated that printed English carries about one bit per letter, out of the $\log_2 27\approx4.75$ that 26 letters and a space could carry. A <b>language model</b> is a machine that plays Shannon's game: given a context, it gives a probability to every possible next word. The better it plays, the more probability it assigns to the text that actually comes next.</p>
+    <p>Such models were the core of speech recognition and machine translation for thirty years, where they decide between acoustically or literally plausible outputs ("recognise speech" or "wreck a nice beach"). Today's large language models are still language models in exactly this sense. What changed is how the next-word probabilities are computed.</p>
+  </section>
+
+  <section id="the-markov-assumption">
+    <h2>The Markov assumption</h2>
+    <p>By the chain rule of probability, any distribution over sentences $w_1\dots w_T$ factorises into next-word predictions:</p>
+    <div class="eq">$$P(w_1, \dots, w_T) = \prod_{t=1}^{T}P(w_t\mid w_1, \dots, w_{t-1}) .$$</div>
+    <p>The contexts $w_1\dots w_{t-1}$ grow without bound and almost none of them repeat, so no corpus can estimate these conditionals directly. An <b>n-gram model</b> makes the <b>Markov assumption</b> that only the last $n - 1$ words matter:</p>
+    <div class="eq">$$P(w_t\mid w_1, \dots, w_{t-1}) \approx P(w_t\mid w_{t-n+1}, \dots, w_{t-1}) .$$</div>
+    <p>With $n = 1$ (a <b>unigram</b> model) words are independent; $n = 2$ (<b>bigram</b>) conditions on the previous word; $n = 3$ (<b>trigram</b>) on the previous two. The model is a Markov chain whose states are the last $n - 1$ words (<Ref to="math/probability/markov-chains">Markov chains</Ref>). Each sentence is padded with $n - 1$ start symbols <code>&lt;s&gt;</code> so that the first words have a context, and ended with a stop symbol <code>&lt;/s&gt;</code>, so that the model also decides when the sentence ends and the probabilities of all finite sentences sum to 1.</p>
+    <p><b>Counting.</b> Write $h$ for a context of $n - 1$ words and $c(h\,w)$ for the number of times $h$ is followed by $w$ in the training corpus. The <b>maximum-likelihood estimate</b> is the relative frequency</p>
+    <div class="eq">$$P_\text{MLE}(w\mid h) = \frac{c(h\,w)}{c(h\,\cdot)}, \qquad c(h\,\cdot) = \sum_{w'}c(h\,w') ,$$</div>
+    <p>and Proposition 1 below proves that no other assignment gives the training corpus a higher probability. <b>Generating</b> text is sampling from the chain: start from <code>&lt;s&gt;</code>, draw a word from $P(\cdot\mid h)$, shift it into the context, repeat until <code>&lt;/s&gt;</code>. Shannon did this by hand in 1948, opening a book at random to find the next word. A unigram model produces word salad, a bigram model locally plausible pairs, and a 4-gram model trained on enough text produces sentences that are grammatical for a few words at a time and wander in meaning.</p>
+    <p><b>The chapter's toy language.</b> To see exactly what a model gets right, the code and the figures use a small artificial English with 69 words: sentences like "the big dog near the cats chases a letter ." Subjects agree with their verbs (<i>dog chases</i>, <i>dogs chase</i>), and 40% of subjects carry a prepositional phrase whose noun can have the other number. The true rule is simple, but the subject is four words before the verb when the phrase is there.</p>
+  </section>
+
+  <section id="smoothing">
+    <h2>Smoothing</h2>
+    <p>Maximum likelihood gives probability zero to every n-gram not in the training corpus. In the code, every test sentence has a word sequence seen in training at the bigram level, but already at $n = 3$ some test trigram is new, and one zero makes the probability of the whole test set zero. By Zipf's law this isn't a corner case: most n-gram types are rare, and a growing share of the n-grams in new text were never seen. <b>Smoothing</b> takes probability from the seen n-grams and gives it to the unseen ones.</p>
+    <ul>
+      <li><b>Add-one (Laplace)</b>: pretend every n-gram occurred once more than it did, $P(w\mid h) = \frac{c(h\,w) + 1}{c(h\,\cdot) + V}$, with $V$ the vocabulary size. Simple, and badly calibrated for language: with $V = 50{,}000$, a context seen 100 times gives its unseen continuations almost all of the mass. <b>Add-$k$</b> with a small $k$ tuned on held-out data is better, but still treats every unseen word after $h$ as equally likely.</li>
+      <li><b>Good–Turing</b> (Good, 1953, from wartime work with Turing on the Enigma codebooks) estimates the total probability of unseen events as $N_1/N$, the fraction of tokens whose type was seen exactly once, and more generally replaces a count $r$ by $r^* = (r + 1)N_{r+1}/N_r$, where $N_r$ is the number of types seen $r$ times. The rigour section proves the first estimate is nearly unbiased.</li>
+      <li><b>Backoff and interpolation</b> use the shorter context when the longer one has little evidence. <b>Linear interpolation</b> (Jelinek and Mercer, 1980) mixes the orders, $P(w\mid u\,v) = \lambda_3P_\text{MLE}(w\mid u\,v) + \lambda_2P_\text{MLE}(w\mid v) + \lambda_1P_\text{MLE}(w)$, with the $\lambda$s fitted on held-out data. <b>Katz backoff</b> (1987) uses the longest context with a nonzero count, discounted by Good–Turing, and passes the freed mass down.</li>
+      <li><b>Absolute discounting</b> subtracts a fixed $D\approx0.75$ from every nonzero count, a value Good–Turing estimates support, and gives the freed mass to the lower-order model:
+        <div class="eq">$$P_\text{abs}(w\mid h) = \frac{\max(c(h\,w) - D, 0)}{c(h\,\cdot)} + \frac{D\,N_{1+}(h\,\cdot)}{c(h\,\cdot)}\,P(w\mid h') ,$$</div>
+        where $h'$ is $h$ without its first word and $N_{1+}(h\,\cdot)$ is the number of distinct words seen after $h$. The weight on the lower order is exactly the mass removed, so the probabilities still sum to 1.</li>
+      <li><b>Kneser–Ney</b> (1995) changes what the lower-order model measures. "Francisco" is a frequent word, but almost only after "San". When a bigram context is unseen, the question is not "how frequent is <i>Francisco</i>?" but "how likely is <i>Francisco</i> to follow a new word?", and that is measured by the number of distinct words it follows. The lower orders use these <b>continuation counts</b>:
+        <div class="eq">$$P_\text{cont}(w) = \frac{N_{1+}(\cdot\,w)}{N_{1+}(\cdot\,\cdot)} ,$$</div>
+        the number of distinct bigram types ending in $w$, divided by the number of bigram types. Interpolated Kneser–Ney uses absolute discounting at every order with continuation counts below the top; Chen and Goodman's (1999) careful comparison found it, with separate discounts for counts of 1, 2 and 3 or more, the best of all the methods above.</li>
+    </ul>
+    <figure class="plate wide" data-scene="smoothing-lab">
+      <div class="stage">
+        <canvas aria-label="Left: bars of the next-word probabilities after one context word, with outlines for the maximum-likelihood estimates and filled bars for the smoothed ones, unseen words in orange. Right: the held-out perplexity of the bigram model against the smoothing parameter, with the current setting marked."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="ctx" role="group" aria-label="Context word"><button type="button" data-v="red">red</button><button type="button" data-v="near">near</button><button type="button" data-v="chases">chases</button><button type="button" data-v="the">the</button></div>
+            <div class="seg" data-opt="method" role="group" aria-label="Smoothing method"><button type="button" data-v="add">add-k</button><button type="button" data-v="kn">Kneser–Ney</button></div>
+            <label for="sm-k">k = 10^ <input id="sm-k" type="range" data-k="logk" min="-3" max="1.5" step="0.05"><output data-out="logk"></output></label>
+            <label for="sm-d">discount D <input id="sm-d" type="range" data-k="D" min="0.02" max="0.98" step="0.01"><output data-out="D"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> A bigram model trained on 1,500 toy sentences. With add-1 the unseen words after "red" take a large share of the mass and held-out perplexity is poor; shrinking $k$ helps until the rare seen words are starved. Kneser–Ney changes by only a few percent across the whole range of $D$, and its best setting beats the best $k$.</p>
+  </section>
+
+  <section id="perplexity">
+    <h2>Perplexity</h2>
+    <p>A language model is judged by the probability it gives to held-out text $w_1\dots w_N$ (all test sentences joined, with their stop symbols). The per-word <b>cross-entropy</b> and the <b>perplexity</b> are</p>
+    <div class="eq">$$H = -\frac1N\sum_{i=1}^N\log_2 q(w_i\mid h_i), \qquad \operatorname{PP} = 2^{H} = \Bigl(\prod_{i=1}^N q(w_i\mid h_i)\Bigr)^{-1/N} .$$</div>
+    <p>$H$ is the number of bits per word an ideal code built from the model would spend on the test text (<Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>). Perplexity is a <b>branching factor</b>: a model that always spreads its probability uniformly over $k$ words has perplexity exactly $k$, so a perplexity of 100 means the model is, on average, as uncertain as a uniform choice among 100 words. Lower is better. Proposition 2 shows that no model can beat the true distribution's own entropy on average.</p>
+    <p>Three rules make perplexities comparable. Measure on text not used for training or tuning. Use the same vocabulary and tokenisation, since mapping rare words to an <code>&lt;unk&gt;</code> token makes the task easier. And count the stop symbol, or a model could cheat by never ending sentences. Typical numbers on news text with a 20,000-word vocabulary were around 960 for a unigram model, 170 for a bigram and 110 for a trigram model (Jurafsky and Martin's figures for the Wall Street Journal); neural models brought this down by a factor of several.</p>
+    <p>The code's table shows the whole story on the toy language. Unsmoothed models above $n = 2$ have infinite perplexity. Add-1 gets worse as $n$ grows, because longer contexts are rarer and Laplace gives them more mass for the unseen. Kneser–Ney improves up to $n = 4$, where the context covers most of a prepositional phrase, and gets slightly worse at $n = 5$, where the counts become too thin to beat what they cost.</p>
+  </section>
+
+  <section id="limits">
+    <h2>Limits</h2>
+    <p><b>Sparsity grows exponentially.</b> A vocabulary of $V$ words has $V^n$ possible n-grams: $10^{20}$ 4-grams for $V = 10^5$. Most never occur in any corpus, and the ones that do are mostly seen once. Google's 2006 release of n-gram counts from a trillion words of web text kept only 5-grams seen at least 40 times, about 1.2 billion of them. At that scale even crude smoothing works: Brants et al. (2007) found that "stupid backoff", which multiplies the lower-order relative frequency by 0.4 and doesn't normalise, closed most of the gap to Kneser–Ney as the data grew, and was cheap enough to train on two trillion tokens, more than their Kneser–Ney pipeline could handle, where it gave the better translations.</p>
+    <p><b>The context is fixed and short.</b> Anything further back than $n - 1$ words is invisible. The code tests the toy language's subject–verb agreement on sentences where the noun in the prepositional phrase has the other number. Bigram and trigram models choose the right verb form only 16% of the time, worse than chance, because the nearest noun points the wrong way. The 5-gram model's context does include the subject, and still gets only 40% on 20,000 training sentences: most of its 4-word contexts are new, so it backs off to the shorter, misleading ones. With 300,000 sentences it reaches 85%. A model with a longer memory needs disproportionately more data, because every context is counted separately.</p>
+    <p><b>No sharing between similar words.</b> Seeing "the cat sleeps" a thousand times says nothing about "the fox sleeps", because the counts of different words are separate. Bengio et al. (2003) replaced the table by a neural network over word embeddings, $P(w\mid h) = \operatorname{softmax}(f(\mathbf e_{w_{t-n+1}}, \dots, \mathbf e_{w_{t-1}}))_w$, so that similar words get similar vectors and share statistical strength (<a href="/ml/arch/embeddings/">word embeddings</a>). <a href="/ml/arch/rnns/">Recurrent networks</a> then removed the fixed window, and transformers made long contexts trainable at scale (<Ref to="ml/llm/language-modelling">language modelling</Ref>).</p>
+    <p>N-gram models survive where their strengths matter: they are fast, need no training beyond counting, and are easy to inspect. They are used for spelling correction and keyboard prediction, for deduplicating and filtering pretraining data, and as "infini-gram" models over trillions of tokens that look up the longest matching suffix of any context.</p>
+  </section>
+
+  <section id="good-turing">
+    <h2>Rigour: maximum likelihood, the entropy floor and the unseen</h2>
+    <div class="result">
+      <div class="label">Proposition 1 (counting is maximum likelihood)</div>
+      <p>For a fixed context $h$ with counts $c(h\,w)$ and total $c = c(h\,\cdot) &gt; 0$, the distribution $q(\cdot\mid h)$ that maximises the training log-likelihood $\sum_wc(h\,w)\log q(w\mid h)$ is $q(w\mid h) = c(h\,w)/c$.</p>
+    </div>
+    <p><b>Proof.</b> Let $\hat p(w) = c(h\,w)/c$. The log-likelihood is $c\sum_w\hat p(w)\log q(w) = -c\,[H(\hat p) + \operatorname{KL}(\hat p\,\Vert\,q)]$. The entropy doesn't depend on $q$, and Gibbs' inequality says $\operatorname{KL}(\hat p\Vert q)\ge0$ with equality only at $q = \hat p$. The contexts are separate terms of the total log-likelihood, so each is maximised on its own. $\blacksquare$</p>
+    <div class="result">
+      <div class="label">Proposition 2 (the entropy floor)</div>
+      <p>If the test words are drawn from a true conditional distribution $p(\cdot\mid h)$, every model $q$ has expected per-word cross-entropy $\mathbb E_p[-\log_2q(w\mid h)]\ \ge\ \mathbb E_p[-\log_2p(w\mid h)]$, with equality only if $q(\cdot\mid h) = p(\cdot\mid h)$ for almost every context.</p>
+    </div>
+    <p><b>Proof.</b> For each context the difference is $\sum_wp(w\mid h)\log_2\frac{p(w\mid h)}{q(w\mid h)} = \operatorname{KL}(p(\cdot\mid h)\,\Vert\,q(\cdot\mid h))\ge0$; average over contexts. $\blacksquare$</p>
+    <p>So perplexity is bounded below by $2^{H}$ for the source's true conditional entropy $H$, and for a stationary ergodic source and a fixed n-gram model, the ergodic theorem makes the empirical cross-entropy of a long text converge to its expectation. The toy language's true entropy could be computed from its grammar; a model's distance above it is its KL divergence from the truth.</p>
+    <p>Now the zeros. Draw $n$ tokens independently from a distribution $(p_1, p_2, \dots)$ over types. Let $N_1$ be the number of types seen exactly once, and $M_0 = \sum_jp_j\mathbf 1[\text{type } j\text{ unseen}]$ the total probability of the unseen types: the chance that the next token is new.</p>
+    <div class="result">
+      <div class="label">Theorem (Good–Turing estimate of the missing mass)</div>
+      <div class="eq">$$0 \ \le\ \mathbb E\!\left[\frac{N_1}{n}\right] - \mathbb E[M_0] \ \le\ \frac1n .$$</div>
+      <p>Whatever the distribution, the fraction of the sample made of singletons overestimates the probability of a new type by at most $1/n$ on average.</p>
+    </div>
+    <p><b>Proof.</b> Type $j$ is unseen with probability $(1 - p_j)^n$ and seen exactly once with probability $np_j(1 - p_j)^{n-1}$. By linearity of expectation,</p>
+    <div class="eq">$$\mathbb E[M_0] = \sum_jp_j(1 - p_j)^n, \qquad \mathbb E\!\left[\frac{N_1}{n}\right] = \sum_jp_j(1 - p_j)^{n-1} .$$</div>
+    <p>Their difference is $\sum_jp_j(1 - p_j)^{n-1}\bigl[1 - (1 - p_j)\bigr] = \sum_jp_j\cdot p_j(1 - p_j)^{n-1}$, which is nonnegative. The function $x(1 - x)^{n-1}$ on $[0, 1]$ has its maximum at $x = 1/n$, where it equals $\frac1n(1 - \frac1n)^{n-1}\le\frac1n$. Hence the difference is at most $\frac1n\sum_jp_j = \frac1n$. $\blacksquare$</p>
+    <p>The striking part is that the estimate needs no knowledge of the distribution or even of how many types exist. It works because a singleton is "a type that was nearly unseen": the same calculation with $N_{r+1}$ in place of $N_1$ gives Good's adjusted counts $r^*$. McAllester and Schapire (2000) showed further that $N_1/n$ concentrates around $M_0$ with deviations of order $1/\sqrt n$, and the code checks the theorem for a Zipf law over 50,000 types, where the exact gap is $8\times10^{-5}$ at $n = 1{,}000$, far inside the bound. In n-gram smoothing, the theorem says how much probability to hold back for unseen continuations of a context: about the share of its continuations seen once.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A generator for the toy language, a class that counts all orders up to $n$ and computes add-$k$ and interpolated Kneser–Ney probabilities, held-out perplexities, the agreement test, and an exact check of the Good–Turing theorem.</p>
+<pre><code>import numpy as np
+from collections import Counter, defaultdict
+
+# A toy English: subjects agree with their verbs, and a prepositional phrase can
+# sit between them ("the dog near the cats chases ..."), so agreement spans 4 words.
+rng = np.random.default_rng(0)
+NOUNS = {"cat": "cats", "dog": "dogs", "bird": "birds", "child": "children", "teacher": "teachers",
+         "farmer": "farmers", "fox": "foxes", "horse": "horses", "river": "rivers", "house": "houses",
+         "garden": "gardens", "letter": "letters", "tree": "trees", "box": "boxes"}
+ANIMATE = list(NOUNS)[:8]
+DET = {0: ["the", "a", "this", "every"], 1: ["the", "these", "some", "two"]}
+ADJ = ["big", "small", "old", "red", "quiet", "happy"]
+VT = {"sees": "see", "likes": "like", "finds": "find", "chases": "chase", "watches": "watch", "follows": "follow"}
+VI = {"sleeps": "sleep", "runs": "run", "sings": "sing", "waits": "wait"}
+PREP, ADV = ["near", "behind", "with", "under"], ["quietly", "today", "again"]
+pick = lambda xs: xs[rng.integers(len(xs))]
+
+def np_(nouns, pl, adj=0.3):
+    n = pick(nouns)
+    return [pick(DET[pl])] + ([pick(ADJ)] if rng.random() &lt; adj else []) + [NOUNS[n] if pl else n]
+
+def sentence():
+    pl = int(rng.random() &lt; 0.5); s = np_(ANIMATE, pl); info = None
+    if rng.random() &lt; 0.4:
+        pl2 = int(rng.random() &lt; 0.5); s += [pick(PREP)] + np_(list(NOUNS), pl2, adj=0)
+        info = (len(s), pl, pl2)                       # position of the verb, numbers
+    if rng.random() &lt; 0.6:
+        v = pick(list(VT)); s += [VT[v] if pl else v] + np_(list(NOUNS), int(rng.random() &lt; 0.5))
+    else:
+        v = pick(list(VI)); s += [VI[v] if pl else v] + ([pick(ADV)] if rng.random() &lt; 0.3 else [])
+    return s + ["."], info
+
+train = [sentence()[0] for _ in range(20000)]
+test = [sentence() for _ in range(2000)]
+print("vocabulary", len({w for s in train for w in s}), "train tokens", sum(map(len, train)))
+
+class NGram:
+    """Counts for every order up to n, with interpolated Kneser-Ney and add-k estimates."""
+    def __init__(self, sents, n):
+        self.n, self.c, self.ctx, self.follow, self.left, self.mid = n, Counter(), Counter(), defaultdict(set), defaultdict(set), Counter()
+        self.V = sorted({w for s in sents for w in s} | {"&lt;/s&gt;"})
+        for s in sents:
+            t = ["&lt;s&gt;"] * (n - 1) + s + ["&lt;/s&gt;"]
+            for i in range(n - 1, len(t)):
+                for k in range(1, n + 1):
+                    g = tuple(t[i - k + 1:i + 1]); self.c[g] += 1; self.ctx[g[:-1]] += 1; self.follow[g[:-1]].add(g[-1])
+                    if k &gt;= 2: self.left[g[1:]].add(g[0])         # distinct left extensions of g[1:]
+        for g, s in self.left.items(): self.mid[g[:-1]] += len(s)  # sum of continuation counts by context
+
+    def addk(self, w, h, k):
+        return (self.c[h + (w,)] + k) / (self.ctx[h] + k * len(self.V))
+
+    def kn(self, w, h, D=0.75, top=True):
+        if len(h) == 0 and top: return self.c[(w,)] / self.ctx[()]       # a plain unigram model
+        if len(h) == 0:   # continuation probability: how many contexts w completes
+            return len(self.left[(w,)]) / self.mid[()] if self.left[(w,)] else 1 / len(self.V)
+        lower = self.kn(w, h[1:], D, top=False)
+        cnt, tot = (self.c[h + (w,)], self.ctx[h]) if top else (len(self.left[h + (w,)]), self.mid[h])
+        if tot == 0: return lower
+        return max(cnt - D, 0) / tot + D * len(self.follow[h]) / tot * lower
+
+    def prob(self, w, h, method):
+        if method == "mle": return self.c[h + (w,)] / self.ctx[h] if self.ctx[h] else 0.0
+        if method == "add-1": return self.addk(w, h, 1)
+        if method == "add-0.01": return self.addk(w, h, 0.01)
+        return self.kn(w, h)
+
+def perplexity(m, sents, method):
+    ll, N = 0.0, 0
+    for s in sents:
+        t = ["&lt;s&gt;"] * (m.n - 1) + s + ["&lt;/s&gt;"]
+        for i in range(m.n - 1, len(t)):
+            p = m.prob(t[i], tuple(t[i - m.n + 1:i]), method)
+            if p == 0: return float("inf")
+            ll += np.log2(p); N += 1
+    return 2 ** (-ll / N)
+
+def agreement(m, items):
+    """Share of verbs whose correct form gets more probability than the wrong one,
+    on sentences whose prepositional phrase has the other number from the subject."""
+    ok = tot = 0
+    for s, info in items:
+        if info is None or info[1] == info[2]: continue
+        i, pl, _ = info; v = s[i]
+        sg = v if v in VT or v in VI else next(a for a, b in {**VT, **VI}.items() if b == v)
+        wrong = (VT | VI)[sg] if v == sg else sg
+        t = ["&lt;s&gt;"] * (m.n - 1) + s; h = tuple(t[i:i + m.n - 1])      # the n-1 words before the verb
+        ok += m.prob(v, h, "kn") &gt; m.prob(wrong, h, "kn"); tot += 1
+    return ok / tot
+
+models = {n: NGram(train, n) for n in (1, 2, 3, 4, 5)}
+tests = [s for s, _ in test]
+print("test perplexity      MLE   add-1  add-0.01  Kneser-Ney")
+for n, m in models.items():
+    print(f"  n = {n}   " + "  ".join(f"{perplexity(m, tests, meth):8.2f}" for meth in ("mle", "add-1", "add-0.01", "kn")))
+print("agreement across a PP:", "  ".join(f"n={n}: {agreement(m, test):.3f}" for n, m in models.items() if n &gt; 1))
+more = train + [sentence()[0] for _ in range(280000)]
+for N in (100_000, 300_000):
+    print(f"5-gram trained on {N:,} sentences: agreement {agreement(NGram(more[:N], 5), test):.3f}")
+
+# Good-Turing: the probability mass of unseen types is estimated by N1/n, the share of
+# singletons. Exact expectations for a Zipf law over 50,000 types, then one sample.
+p = np.arange(1, 50001, dtype=float) ** -1.1; p /= p.sum()
+for n in (1_000, 10_000, 100_000):
+    EN1 = np.sum(p * (1 - p) ** (n - 1)); EM0 = np.sum(p * (1 - p) ** n)
+    c = np.bincount(rng.choice(len(p), size=n, p=p), minlength=len(p))
+    print(f"n = {n:&gt;7,}  E[N1]/n = {EN1:.4f}  E[unseen mass] = {EM0:.4f}  gap {EN1 - EM0:.2e} &lt;= 1/n = {1 / n:.0e}"
+          f"   one sample: N1/n = {np.sum(c == 1) / n:.4f}, unseen mass {p[c == 0].sum():.4f}")
+
+# vocabulary 69 train tokens 139833
+# test perplexity      MLE   add-1  add-0.01  Kneser-Ney
+#   n = 1      40.62     40.62     40.62     40.62
+#   n = 2       8.38      8.57      8.38      8.41
+#   n = 3        inf     10.00      8.08      7.95
+#   n = 4        inf     16.04     11.60      7.46
+#   n = 5        inf     24.24     16.14      7.64
+# agreement across a PP: n=2: 0.156  n=3: 0.161  n=4: 0.358  n=5: 0.401
+# 5-gram trained on 100,000 sentences: agreement 0.583
+# 5-gram trained on 300,000 sentences: agreement 0.852
+# n =   1,000  E[N1]/n = 0.3766  E[unseen mass] = 0.3765  gap 7.70e-05 &lt;= 1/n = 1e-03   one sample: N1/n = 0.3690, unseen mass 0.3690
+# n =  10,000  E[N1]/n = 0.2168  E[unseen mass] = 0.2168  gap 6.21e-06 &lt;= 1/n = 1e-04   one sample: N1/n = 0.2190, unseen mass 0.2155
+# n = 100,000  E[N1]/n = 0.0902  E[unseen mass] = 0.0902  gap 4.72e-07 &lt;= 1/n = 1e-05   one sample: N1/n = 0.0907, unseen mass 0.0905</code></pre>
+    <p class="muted">Every unigram estimate agrees because every test word was seen in training. Beyond that, unsmoothed models fail outright, add-1 is worse the longer the context, and Kneser–Ney is best at $n = 4$ (perplexity 7.46, against 40.6 for the unigram model). The agreement test shows the fixed window: below $n = 5$ the subject is out of sight and the models follow the nearer noun, and at $n = 5$ the right information is in the context but needs fifteen times more data to be used. The Good–Turing rows show the singleton fraction tracking the unseen mass to within the bound.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A bigram model is trained on the corpus "<code>&lt;s&gt; I am Sam &lt;/s&gt;</code>", "<code>&lt;s&gt; Sam I am &lt;/s&gt;</code>", "<code>&lt;s&gt; I do not like green eggs and ham &lt;/s&gt;</code>". Give the MLE estimates of $P(\text{I}\mid\text{&lt;s&gt;})$, $P(\text{am}\mid\text{I})$ and $P(\text{&lt;/s&gt;}\mid\text{Sam})$, and the probability of "<code>&lt;s&gt; I am Sam &lt;/s&gt;</code>".</li>
+      <li><span class="tag warm-up">warm-up</span> A model assigns probability $1/8$ to every word of a test text. What are its cross-entropy and perplexity? What perplexity does a model that guesses uniformly over a 10,000-word vocabulary get?</li>
+      <li><span class="tag core">core</span> Show that without the stop symbol, the probabilities that a bigram model assigns to all sentences of length exactly $T$ sum to 1 for each $T$, so the probabilities of all sentences sum to infinity. How does <code>&lt;/s&gt;</code> fix this?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> For add-$k$ smoothing in a context seen $c$ times with $s$ distinct followers and vocabulary $V$, compute the total probability given to unseen followers. Evaluate it for $c = 100$, $s = 40$, $V = 50{,}000$ and $k = 1$, and find the $k$ that would give the Good–Turing amount if 25 of the 40 followers were seen once.</li>
+      <li><span class="tag core">core</span> Show that interpolated absolute discounting defines a probability distribution: the probabilities over $w$ sum to 1 when the lower-order model does.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Explain with the "San Francisco" example why Kneser–Ney uses continuation counts in the lower-order model. Construct a tiny corpus where the unigram and continuation probabilities of a word differ by a factor of 10.</li>
+      <li><span class="tag core">core</span> Show that the perplexity of a model on a text is the geometric mean of the inverse probabilities $1/q(w_i\mid h_i)$, and that it is minimised, for a unigram model trained and tested on the same text, by the MLE.</li>
+      <li><span class="tag hard">hard</span> <b>Good's adjusted counts.</b> Show that $\mathbb E[N_{r+1}]\,(r + 1)/n$ approximates the expected total probability of the types seen exactly $r$ times, $\mathbb E\bigl[\sum_jp_j\mathbf 1[c_j = r]\bigr]$, with an error that vanishes as $n\to\infty$ for fixed $r$, and so derive $r^* = (r + 1)N_{r+1}/N_r$.</li>
+      <li><span class="tag hard">hard</span> <b>The bound is tight.</b> Find a distribution for which $\mathbb E[N_1/n] - \mathbb E[M_0]$ is at least $\frac1{4n}$ for large $n$. (Try $n$ types of probability $1/n$ each.)</li>
+      <li><span class="tag hard">hard</span> A trigram model's parameters are the probabilities $P(w\mid u\,v)$. How many are there for $V = 20{,}000$? If the training corpus has $10^9$ tokens, at most what fraction of the possible trigram contexts can have been seen even once?</li>
+      <li><span class="tag code">code</span> Add modified Kneser–Ney to the code, with separate discounts $D_1, D_2, D_{3+}$ set by Chen and Goodman's formula $D_r = r - (r + 1)Y\,N_{r+1}/N_r$ with $Y = N_1/(N_1 + 2N_2)$. How much does the 4-gram perplexity improve?</li>
+      <li><span class="tag code">code</span> Make the toy language harder: let the prepositional phrase take an adjective half of the time, so the subject can be five words before the verb. How do the agreement scores of the 5-gram model change, and what $n$ is now needed?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $P(\text{I}\mid\text{&lt;s&gt;}) = 2/3$, $P(\text{am}\mid\text{I}) = 2/3$, $P(\text{&lt;/s&gt;}\mid\text{Sam}) = 1/2$, and $P(\text{Sam}\mid\text{am}) = 1/2$. The sentence gets $\frac23\cdot\frac23\cdot\frac12\cdot\frac12 = \frac19$.</p>
+        <p><b>2.</b> $H = 3$ bits, perplexity 8. Uniform over 10,000 words: perplexity 10,000.</p>
+        <p><b>3.</b> Summing $\prod_tP(w_t\mid w_{t-1})$ over all $w_T$, then $w_{T-1}$, and so on, each sum over a conditional distribution is 1, so the total over length-$T$ sentences is 1, and over all lengths it diverges. With <code>&lt;/s&gt;</code> in the vocabulary, a sentence of length $T$ means "$T$ words, then <code>&lt;/s&gt;</code>", and these events are disjoint paths of one Markov chain that stops; if the chain stops with probability 1, the sentence probabilities sum to 1.</p>
+        <p><b>4.</b> Unseen mass $= (V - s)k/(c + Vk) = 49{,}960/50{,}100\approx0.997$ for $k = 1$: almost everything goes to words never seen in this context. Good–Turing wants about $N_1/c = 25/100 = 0.25$; solving $(V - s)k/(c + Vk) = 0.25$ gives $k = 25/(49{,}960 - 12{,}500)\approx6.7\times10^{-4}$.</p>
+        <p><b>5.</b> $\sum_w\max(c(h\,w) - D, 0) = c(h\,\cdot) - D\,N_{1+}(h\,\cdot)$, assuming every nonzero count is at least $D$ (true for $D\le1$). Adding $D\,N_{1+}(h\,\cdot)/c(h\,\cdot)\times\sum_wP(w\mid h') = D\,N_{1+}(h\,\cdot)/c(h\,\cdot)$ gives exactly 1.</p>
+        <p><b>6.</b> "Francisco" has a high unigram count but follows only "San", so if a new context like "visited" is unseen, the unigram model would wrongly favour "Francisco". Corpus: "San Francisco" ten times and "a cat", "the cat", …, ten different words before "cat", once each. Then $c(\text{Francisco}) = c(\text{cat}) = 10$, but $N_{1+}(\cdot\,\text{Francisco}) = 1$ and $N_{1+}(\cdot\,\text{cat}) = 10$.</p>
+        <p><b>7.</b> $\operatorname{PP} = 2^{-\frac1N\sum\log_2q_i} = (\prod q_i)^{-1/N}$, the geometric mean of $1/q_i$. Minimising it is maximising $\sum\log q_i$, which by Proposition 1 is achieved by the relative frequencies.</p>
+        <p><b>8.</b> The expected mass of types seen $r$ times is $\sum_jp_j\binom nr p_j^r(1 - p_j)^{n-r}$, and $\frac{r+1}{n}\mathbb E[N_{r+1}] = \frac{r+1}{n}\sum_j\binom n{r+1}p_j^{r+1}(1 - p_j)^{n-r-1}$. Since $\frac{r+1}n\binom n{r+1} = \binom{n-1}r$, the second is $\sum_jp_j\binom{n-1}rp_j^r(1 - p_j)^{n-1-r}$, which differs from the first only in $n$ against $n - 1$. Dividing the mass by the number of such types, $N_r$, and multiplying by $n$ gives the adjusted count $r^* = (r + 1)N_{r+1}/N_r$.</p>
+        <p><b>9.</b> With $p_j = 1/n$ for $n$ types, the gap is $\sum_jp_j^2(1 - p_j)^{n-1} = \frac1n(1 - \frac1n)^{n-1}\to\frac1{en}$, which exceeds $\frac1{4n}$.</p>
+        <p><b>10.</b> $V^3 = 8\times10^{12}$ parameters (minus normalisation). There are $V^2 = 4\times10^8$ contexts, and $10^9$ tokens contain at most $10^9$ context occurrences, so all contexts could in principle be seen, but by Zipf's law the actual coverage is far smaller; the trigram types themselves are at most $10^9/(8\times10^{12})\approx0.01\%$ of the possible ones.</p>
+        <p><b>11.</b> Expect a small improvement, a few percent in perplexity; the toy language has few singleton counts at $n = 4$, so the discounts matter less than on real text.</p>
+        <p><b>12.</b> When the phrase has an adjective, a 5-gram context ("near the big cats") again excludes the subject, so the 5-gram's agreement drops; $n = 6$ is needed to reach the subject, with even more data.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nlp/text-processing">Text processing</Ref> supplies the tokens and Zipf's law, which is why smoothing is unavoidable; <Ref to="math/probability/markov-chains">Markov chains</Ref> is the model class.</li>
+      <li>← <Ref to="math/information/entropy-and-kl">Entropy and KL divergence</Ref> gives cross-entropy and Gibbs' inequality, the basis of perplexity and of both propositions.</li>
+      <li>→ <a href="/ml/arch/embeddings/">Word embeddings</a> and <a href="/ml/arch/rnns/">recurrent networks</a> replace counts with shared representations and an unbounded context; <Ref to="ml/llm/language-modelling">language modelling</Ref> scales the same objective to transformers.</li>
+      <li>→ <a href="/ml/nlp/text-classification/">Text classification</a> uses the same counts per class, and Laplace smoothing again, in naive Bayes.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Jurafsky &amp; Martin, <i>Speech and Language Processing</i></b>, ch. 3 (free online). N-grams, perplexity and smoothing, with worked examples.</li>
+      <li><b>Chen &amp; Goodman, "An empirical study of smoothing techniques for language modeling"</b> (Computer Speech &amp; Language, 1999). The definitive comparison, and the derivation of modified Kneser–Ney.</li>
+      <li><b>Good, "The population frequencies of species and the estimation of population parameters"</b> (Biometrika, 1953).</li>
+      <li><b>Teh, "A hierarchical Bayesian language model based on Pitman–Yor processes"</b> (ACL 2006). Kneser–Ney recovered as approximate inference in a Bayesian model.</li>
+      <li><b>Bengio et al., "A neural probabilistic language model"</b> (JMLR, 2003). The step from counts to embeddings.</li>
+    </ul>
+  </section>
+</article>

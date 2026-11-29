@@ -1,0 +1,210 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Computer architecture</div>
+  <h1>Digital logic</h1>
+  <p class="lede">A computer is built from switches that compute tiny Boolean functions. This chapter shows that one kind of gate suffices for every function, builds an adder and measures its speed by the depth of its longest path, proves that carries can be computed in logarithmic depth because they form a prefix computation over an associative operator, adds feedback to get memory and a clock, and explains why one adder serves both signed and unsigned numbers.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/proof/logic-and-proof">propositional logic and induction</Ref></span><span><b>Used in:</b> <a href="/computing/architecture/instruction-sets/">instruction sets</a>, <a href="/computing/architecture/pipelines/">pipelines</a>, <a href="/computing/architecture/parallel-hardware/">parallel hardware</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="boolean-algebra-and-gates">
+    <h2>Boolean algebra and gates</h2>
+    <p>A <b>Boolean function</b> of $n$ inputs is a map $f : \{0,1\}^n \to \{0,1\}$. There are $2^{2^n}$ of them: 16 of two inputs, 256 of three. A <b>gate</b> is a physical device computing one small function: AND ($ab$), OR ($a \vee b$, sometimes written $a + b$), NOT ($\bar a$), XOR ($a \oplus b$), NAND ($\overline{ab}$) and NOR ($\overline{a \vee b}$). In CMOS, the technology of every modern chip, a NAND or NOR gate is a few transistors acting as switches (four for a two-input NAND), and AND is a NAND followed by a NOT.</p>
+    <p>The laws of <Ref to="math/proof/logic-and-proof">propositional logic</Ref> are the laws of gates: $\wedge$ and $\vee$ are commutative, associative and distribute over each other, $a\bar a = 0$, $a \vee \bar a = 1$, and De Morgan's laws hold: $\overline{ab} = \bar a \vee \bar b$ and $\overline{a \vee b} = \bar a\,\bar b$. Two circuits compute the same function exactly when these laws transform one into the other, or, more simply, when their truth tables agree on all $2^n$ rows.</p>
+    <div class="result">
+      <div class="label">Theorem (functional completeness)</div>
+      <p>Every Boolean function can be built from AND, OR and NOT. Every Boolean function can be built from NAND alone.</p>
+    </div>
+    <p><i>Proof.</i> For a row $x = (x_1, \dots, x_n)$ of the truth table, the <b>minterm</b> $m_x = \ell_1\ell_2\cdots\ell_n$, with $\ell_i = y_i$ if $x_i = 1$ and $\ell_i = \bar y_i$ if $x_i = 0$, is 1 at input $y$ exactly when $y = x$. So $f(y) = \bigvee_{x : f(x) = 1} m_x(y)$: the right side is 1 exactly when $y$ is one of the rows where $f$ is 1. (For the constant 0 function, use $y_1\bar y_1$.) This disjunctive normal form uses only AND, OR and NOT. For the second claim it suffices to build those three from NAND, writing $\uparrow$ for NAND: $\bar a = a \uparrow a$; $ab = \overline{a \uparrow b} = (a\uparrow b)\uparrow(a \uparrow b)$; and $a \vee b = \overline{\bar a\,\bar b} = \bar a \uparrow \bar b$ by De Morgan. $\blacksquare$</p>
+    <p>The same argument with the roles of AND and OR exchanged shows NOR is universal too. Not every set of gates is: AND and OR alone are not complete, because a circuit of ANDs and ORs is <b>monotone</b> (raising an input from 0 to 1 can never lower the output), and NOT is not monotone. The proof is an induction on the circuit (exercise 4).</p>
+    <p>The sum of minterms is usually far from the smallest circuit. Majority of three, $\operatorname{maj}(a, b, c)$, has four minterms, but equals $ab \vee bc \vee ca$. Finding minimum circuits is hard in general (minimising a DNF is NP-hard), so hardware tools use heuristics; Karnaugh maps do it by hand for up to four or five inputs. Shannon showed in 1949 that almost every function of $n$ inputs needs about $2^n/n$ gates, so the functions we use, like addition, are special.</p>
+  </section>
+
+  <section id="combinational-circuits">
+    <h2>Combinational circuits</h2>
+    <p>A <b>combinational circuit</b> is a directed acyclic graph of gates: inputs at the sources, outputs at the sinks, no loops. It computes a fixed function of its inputs, and once the inputs stop changing, the outputs settle after a time set by the <b>depth</b>, the number of gates on the longest input-to-output path, times the delay of a gate. Its cost is its <b>size</b>, the number of gates.</p>
+    <p><b>The multiplexer.</b> A 2-to-1 mux selects one of two inputs: $\operatorname{mux}(s, a, b) = \bar s a \vee s b$. Trees of muxes select one of $2^k$ inputs with $k$ select bits; this is how a register file is read and how a CPU chooses where an operand comes from. A <b>decoder</b> does the reverse, turning $k$ bits into a one-hot choice among $2^k$ wires.</p>
+    <p><b>The full adder.</b> Adding two binary numbers column by column, column $i$ receives bits $a_i, b_i$ and a carry $c_i$, and produces</p>
+    <div class="eq">$$s_i = a_i \oplus b_i \oplus c_i, \qquad c_{i+1} = \operatorname{maj}(a_i, b_i, c_i) = a_ib_i \vee (a_i \oplus b_i)\,c_i .$$</div>
+    <p>This is correct because $a_i + b_i + c_i \in \{0, 1, 2, 3\}$ equals $2c_{i+1} + s_i$ with these definitions (check the eight rows). Chaining $n$ full adders gives the <b>ripple-carry adder</b>, and by induction on $i$, $\sum_{j&lt;i} 2^j(a_j + b_j) + c_0 = 2^i c_i + \sum_{j&lt;i} 2^j s_j$, which at $i = n$ says the $n$ sum bits and the final carry are the binary sum.</p>
+    <p><b>Its depth.</b> Write $g_i = a_ib_i$ and $p_i = a_i \oplus b_i$, both one gate deep. Then $c_{i+1} = g_i \vee p_ic_i$ is two more gates after $c_i$. So $c_i$ is ready at depth $2i + 1$, and the carry out of an $n$-bit adder at $2n + 1$: 17 for 8 bits and 129 for 64. The chapter's code builds this adder from NAND-derived gates and checks it on all 65,536 pairs of bytes. At a few tens of picoseconds per gate, a 64-bit ripple adder would take several nanoseconds, several clock cycles of a modern CPU, for one addition. The tour's live figure shows the carry crawling from right to left.</p>
+  </section>
+
+  <section id="prefix-adders">
+    <h2>Rigour: carries as a prefix computation</h2>
+    <p class="muted"><b>Depth D3.</b> Why carries can be computed in logarithmic depth, and why nothing can do better.</p>
+    <p>For a block of columns $j..i$ (with $j \le i$) define its <b>group generate</b> $G_{i:j}$ (the block produces a carry out even with carry in 0) and <b>group propagate</b> $P_{i:j}$ (a carry in passes all the way through). For one column, $(G_{i:i}, P_{i:i}) = (g_i, p_i)$. Define the operator on pairs</p>
+    <div class="eq">$$(g, p) \circ (g', p') = (g \vee p\,g',\ p\,p') .$$</div>
+    <div class="result">
+      <div class="label">Lemma</div>
+      <p>(a) For $j \le m &lt; i$, $(G_{i:j}, P_{i:j}) = (G_{i:m+1}, P_{i:m+1}) \circ (G_{m:j}, P_{m:j})$. (b) $\circ$ is associative. (c) The carry into column $i$ is $c_i = G_{i-1:0} \vee P_{i-1:0}\,c_0$.</p>
+    </div>
+    <p><i>Proof.</i> (a) The combined block passes a carry through exactly when both halves do, so $P_{i:j} = P_{i:m+1}P_{m:j}$. It generates a carry exactly when the high half generates one, or the low half generates one and the high half propagates it: $G_{i:j} = G_{i:m+1} \vee P_{i:m+1}G_{m:j}$. (b) Expand both sides: $((g_1,p_1)\circ(g_2,p_2))\circ(g_3,p_3) = (g_1 \vee p_1g_2 \vee p_1p_2g_3,\ p_1p_2p_3) = (g_1,p_1)\circ((g_2,p_2)\circ(g_3,p_3))$. (c) Induction on $i$ using $c_{i+1} = g_i \vee p_i c_i$ and (a). $\blacksquare$</p>
+    <p>So with $c_0 = 0$, the carries are the <b>prefixes</b> $x_{i-1} \circ x_{i-2} \circ \cdots \circ x_0$ of the sequence $x_k = (g_k, p_k)$. Associativity lets us bracket a prefix any way we like, in particular as a balanced tree. The <b>Kogge–Stone</b> construction computes all of them at once: at level $\ell = 0, 1, 2, \dots$, every position $i$ combines its current value with the value at position $i - 2^\ell$ (if it exists). After level $\ell$, position $i$ holds the combination of the $2^{\ell + 1}$ positions ending at $i$ (induction on $\ell$), so after $\lceil \log_2 n\rceil$ levels it holds the whole prefix. Each level is an AND–OR pair, so the carry out is ready at depth $2\lceil\log_2 n\rceil + 1$: 7 for 8 bits and 13 for 64, against 17 and 129. The price is size: Kogge–Stone uses about $n\log_2 n$ combine cells, against $n$ for ripple. Other prefix networks (Brent–Kung, Sklansky, Han–Carlson) trade depth, size and wiring differently.</p>
+    <div class="result">
+      <div class="label">Theorem (lower bound)</div>
+      <p>Any circuit of fan-in-2 gates that computes the carry out of an $n$-bit adder has depth at least $\log_2(2n)$.</p>
+    </div>
+    <p><i>Proof.</i> The carry out depends on every one of the $2n$ input bits: for any $i$, set $a_j = 1, b_j = 0$ for all $j \ne i$ (so every other column propagates) and $b_i = 0$; then $c_n = a_i$. A fan-in-2 circuit of depth $d$ has an output that depends on at most $2^d$ inputs (induction on $d$). So $2^d \ge 2n$. $\blacksquare$ Prefix adders meet this bound up to a constant factor, so addition is a solved problem in this model. The same scan pattern appears far from adders: GPU stream compaction, the parallel scan of <a href="/ml/arch/state-space-models/">state-space models</a>, and any linear recurrence $h_t = a_th_{t-1} + b_t$, because affine maps compose associatively.</p>
+  </section>
+
+  <section id="sequential-circuits">
+    <h2>Sequential circuits</h2>
+    <p>Add a loop and a circuit can remember. Two NOR gates, each feeding the other, $Q = \overline{R \vee \bar Q'}$ and $\bar Q' = \overline{S \vee Q}$, form an <b>SR latch</b>. With $S = R = 0$ it has two stable states, $Q = 0$ and $Q = 1$, and stays in whichever it is in: one bit of memory. Raising $S$ forces $Q = 1$, raising $R$ forces $Q = 0$, and raising both is forbidden, because releasing them together leaves the latch in a race whose winner depends on analogue details.</p>
+    <p>A <b>D latch</b> adds an enable: while the clock is high, $Q$ follows the data input $D$; while it is low, $Q$ holds. Two D latches in series, enabled on opposite clock phases, make an <b>edge-triggered D flip-flop</b>: $Q$ takes the value $D$ had at the instant the clock rises, and holds it for the whole cycle. A <b>register</b> is $n$ flip-flops sharing a clock.</p>
+    <p>A synchronous circuit is registers with combinational logic between them. At each clock edge every register captures what the logic computed from the previous register values. This makes the whole machine a <b>finite-state machine</b>: state $s_{t+1} = \delta(s_t, x_t)$ and output $y_t = \lambda(s_t, x_t)$, with $\delta$ and $\lambda$ implemented by the logic. Correctness needs two timing conditions on every register-to-register path:</p>
+    <div class="eq">$$\underbrace{t_\text{clk→q} + t_\text{logic,max} + t_\text{setup} \le T_\text{clk}}_\text{setup: the new value arrives in time} \qquad \underbrace{t_\text{clk→q} + t_\text{logic,min} \ge t_\text{hold}}_\text{hold: the old value isn't overwritten too soon} .$$</div>
+    <p>The setup condition is why the depth of the previous section matters: the slowest path between two registers, the <b>critical path</b>, sets the clock frequency of the whole chip. Splitting a long path with registers in the middle is <a href="/computing/architecture/pipelines/">pipelining</a>. The hold condition does not depend on the clock at all, which is why a hold violation cannot be fixed by slowing the clock down.</p>
+  </section>
+
+  <section id="number-representations">
+    <h2>Number representations</h2>
+    <p><b>Unsigned.</b> Bits $b_{n-1}\dots b_0$ represent $u = \sum_i 2^ib_i \in [0, 2^n)$. The adder computes $(u + v) \bmod 2^n$ and reports the carry out $\lfloor (u + v)/2^n\rfloor$.</p>
+    <p><b>Two's complement.</b> The same bits represent $s = -2^{n-1}b_{n-1} + \sum_{i&lt;n-1}2^ib_i \in [-2^{n-1}, 2^{n-1})$. Then $s \equiv u \pmod{2^n}$, since they differ by $2^n b_{n-1}$.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>(a) The $n$-bit adder, applied to the bit patterns of two's complement numbers $x$ and $y$, outputs the pattern of $x + y$ whenever $x + y \in [-2^{n-1}, 2^{n-1})$. (b) This range condition fails exactly when $x$ and $y$ have the same sign bit and the output's sign bit differs. (c) The pattern of $-x$ is $\bar x + 1$.</p>
+    </div>
+    <p><i>Proof.</i> (a) The adder outputs the unique pattern congruent to $x + y$ modulo $2^n$, and each residue class has exactly one two's complement representative in $[-2^{n-1}, 2^{n-1})$, so if $x + y$ lies in that interval it is the output. (b) If the signs differ, $x + y$ lies between $x$ and $y$ and is in range, and the result is correct. If both are non-negative, $0 \le x + y \le 2^n - 2$; it is out of range iff $x + y \ge 2^{n-1}$, and then the output, $x + y - 2^n$, is negative. Symmetrically for two negatives. (c) $x + \bar x$ is the all-ones pattern, which is $-1$, so $\bar x + 1 = -x$ modulo $2^n$. $\blacksquare$</p>
+    <p>So a CPU needs one adder for both kinds of number, plus two flags: carry out (unsigned overflow) and the sign rule (signed overflow). Subtraction $x - y$ is $x + \bar y + 1$: invert $y$ and set $c_0 = 1$. The code checks the edge cases: $100 + 27 = 127$ fits, $100 + 28$ wraps to $-128$, and $-128 + (-1)$ wraps to $127$. The <a href="/computing/architecture/instruction-sets/">instruction set</a> chapter shows how these flags surface (or, in RISC-V, deliberately don't). The playground's wheel makes the modular picture literal: $n$-bit arithmetic is walking around a circle of $2^n$ points.</p>
+    <p><b>Floating point.</b> IEEE 754 single precision stores a sign $s$, an 8-bit exponent $e$ and a 23-bit fraction $f$, and for $0 &lt; e &lt; 255$ represents $(-1)^s \times 1.f \times 2^{e - 127}$. The leading 1 is implicit, so there are 24 significant bits. $e = 0$ encodes zero and the subnormals, which fill the gap near zero evenly; $e = 255$ encodes $\pm\infty$ and NaN. Between consecutive powers of two the representable numbers are evenly spaced, so the relative rounding error of any operation, correctly rounded as the standard requires, is at most $u = 2^{-24} \approx 6\times10^{-8}$ (and $2^{-53}$ in double precision). Decimal 0.1 is $1.6 \times 2^{-4}$ and 1.6 has an infinite binary expansion, so float32 stores $0.100000001490116\ldots$; in double precision, $0.1 + 0.2$ is $0.30000000000000004$. A floating-point adder must align exponents with a shifter, add the significands, renormalise and round, so it is several times larger and slower than an integer adder. The lower-precision formats of ML (bfloat16, FP8) are the same design with fewer bits; see <a href="/computing/systems/mixed-precision/">mixed precision</a>.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Gates from NAND, a full adder and an 8-bit ripple-carry adder checked against Python's <code>+</code> on every pair of bytes, the depth of ripple and prefix carries, a Kogge–Stone prefix adder built from the $\circ$ operator, two's complement overflow, and the bits of 0.1 in float32.</p>
+<pre><code>import itertools, struct
+
+def NAND(a, b): return 1 - (a &amp; b)
+def NOT(a):     return NAND(a, a)
+def AND(a, b):  return NOT(NAND(a, b))
+def OR(a, b):   return NAND(NOT(a), NOT(b))
+def XOR(a, b):  t = NAND(a, b); return NAND(NAND(a, t), NAND(b, t))
+
+# 1. NAND is universal: check the derived gates on every input
+for name, g, ref in [("NOT", lambda a, b: NOT(a), lambda a, b: 1 - a), ("AND", AND, lambda a, b: a &amp; b),
+                     ("OR", OR, lambda a, b: a | b), ("XOR", XOR, lambda a, b: a ^ b)]:
+    ok = all(g(a, b) == ref(a, b) for a, b in itertools.product((0, 1), repeat=2))
+    print(f"{name} from NAND: {'ok' if ok else 'WRONG'}")
+
+# 2. A full adder and an n-bit ripple-carry adder, with a delay model: every gate costs 1
+def full_adder(a, b, c):
+    s1 = XOR(a, b)
+    return XOR(s1, c), OR(AND(a, b), AND(s1, c))
+
+def ripple(x, y, n=8, c=0):
+    s = 0
+    for i in range(n):
+        bit, c = full_adder((x &gt;&gt; i) &amp; 1, (y &gt;&gt; i) &amp; 1, c)
+        s |= bit &lt;&lt; i
+    return s, c
+
+ok = all(ripple(x, y) == ((x + y) &amp; 255, (x + y) &gt;&gt; 8) for x in range(256) for y in range(256))
+print(f"8-bit ripple adder correct on all 65536 pairs: {ok}")
+
+# Critical path in gate delays: carry ripples through 2 gates per bit (AND then OR) after the first XOR
+def ripple_depth(n): return 1 + 2 * n          # generate/propagate layer, then n carry stages of AND-OR
+def prefix_depth(n):
+    d, span = 0, 1
+    while span &lt; n: d += 1; span *= 2           # Kogge-Stone: log2(n) combine levels
+    return 1 + 2 * d                            # g/p layer, each level an AND-OR
+for n in (8, 16, 32, 64):
+    print(f"n = {n:2d}: ripple carry depth {ripple_depth(n):3d} gates, prefix (Kogge-Stone) depth {prefix_depth(n):2d} gates")
+
+# 3. Carries as a prefix scan: (g, p) pairs combine associatively
+def combine(hi, lo):  # hi = (g, p) of the upper block, lo of the lower block
+    return hi[0] | (hi[1] &amp; lo[0]), hi[1] &amp; lo[1]
+def prefix_adder(x, y, n=8):
+    gp = [(((x &gt;&gt; i) &amp; (y &gt;&gt; i)) &amp; 1, (((x &gt;&gt; i) ^ (y &gt;&gt; i)) &amp; 1)) for i in range(n)]
+    pre = gp[:]
+    d = 1
+    while d &lt; n:                                 # Kogge-Stone: each level combines with the block d below
+        pre = [combine(pre[i], pre[i - d]) if i &gt;= d else pre[i] for i in range(n)]
+        d *= 2
+    carries = [0] + [g for g, _ in pre]          # carry into bit i is the group generate of bits &lt; i
+    s = sum(((gp[i][1] ^ carries[i]) &lt;&lt; i) for i in range(n))
+    return s, carries[n]
+ok = all(prefix_adder(x, y) == ((x + y) &amp; 255, (x + y) &gt;&gt; 8) for x in range(256) for y in range(256))
+print(f"8-bit prefix adder correct on all pairs: {ok}")
+
+# 4. Two's complement: n-bit arithmetic is arithmetic mod 2^n
+def signed(v, n=8): return v - (1 &lt;&lt; n) if v &gt;&gt; (n - 1) else v
+for a, b in [(100, 27), (100, 28), (-5, 3), (-128, -1)]:
+    s, _ = ripple(a &amp; 255, b &amp; 255)
+    ov = (signed(a &amp; 255) &gt;= 0) == (signed(b &amp; 255) &gt;= 0) and (signed(s) &gt;= 0) != (signed(a &amp; 255) &gt;= 0)
+    print(f"{a:5d} + {b:3d}: bits {s:08b} = {signed(s):5d} signed, {s:3d} unsigned, overflow {ov}")
+neg = (~37 + 1) &amp; 255
+print(f"-37 = ~37 + 1 = {neg:08b}, and 37 + that = {(37 + neg) &amp; 255} mod 256")
+
+# 5. IEEE 754 single precision: 0.1 is not exactly representable
+bits = struct.unpack("&gt;I", struct.pack("&gt;f", 0.1))[0]
+sgn, exp, frac = bits &gt;&gt; 31, (bits &gt;&gt; 23) &amp; 255, bits &amp; ((1 &lt;&lt; 23) - 1)
+val = (1 + frac / 2**23) * 2.0 ** (exp - 127)
+print(f"0.1 as float32: sign {sgn} exponent {exp:08b} ({exp - 127}) fraction {frac:023b}")
+print(f"stored value = {val:.20f}")
+print(f"float64: 0.1 + 0.2 == 0.3 is {0.1 + 0.2 == 0.3}  (0.1 + 0.2 = {0.1 + 0.2!r})")
+
+# NOT from NAND: ok
+# AND from NAND: ok
+# OR from NAND: ok
+# XOR from NAND: ok
+# 8-bit ripple adder correct on all 65536 pairs: True
+# n =  8: ripple carry depth  17 gates, prefix (Kogge-Stone) depth  7 gates
+# n = 16: ripple carry depth  33 gates, prefix (Kogge-Stone) depth  9 gates
+# n = 32: ripple carry depth  65 gates, prefix (Kogge-Stone) depth 11 gates
+# n = 64: ripple carry depth 129 gates, prefix (Kogge-Stone) depth 13 gates
+# 8-bit prefix adder correct on all pairs: True
+#   100 +  27: bits 01111111 =   127 signed, 127 unsigned, overflow False
+#   100 +  28: bits 10000000 =  -128 signed, 128 unsigned, overflow True
+#    -5 +   3: bits 11111110 =    -2 signed, 254 unsigned, overflow False
+#  -128 +  -1: bits 01111111 =   127 signed, 127 unsigned, overflow True
+# -37 = ~37 + 1 = 11011011, and 37 + that = 0 mod 256
+# 0.1 as float32: sign 0 exponent 01111011 (-4) fraction 10011001100110011001101
+# stored value = 0.10000000149011611938
+# float64: 0.1 + 0.2 == 0.3 is False  (0.1 + 0.2 = 0.30000000000000004)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Write the truth table of $f(a, b, c) = a \oplus b \oplus c$, its sum of minterms, and count its gates. Then build it from two XOR gates.</li>
+      <li><span class="tag warm-up">warm-up</span> Convert $-77$, $-1$ and $-128$ to 8-bit two's complement, and $11110110_2$ back to decimal.</li>
+      <li><span class="tag core">core</span> Build NOT, AND and OR from NOR gates only.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove that every circuit built from AND and OR gates computes a monotone function, and conclude that $\{\wedge, \vee\}$ is not functionally complete.</li>
+      <li><span class="tag core">core</span> Design a 4-to-1 multiplexer from 2-to-1 multiplexers, and write its Boolean formula.</li>
+      <li><span class="tag core">core</span> Compute $(g, p)$ for each column of $a = 1011_2$, $b = 0110_2$, then the carries $c_1, \dots, c_4$ using $\circ$. Check against ordinary addition.</li>
+      <li><span class="tag core">core</span> A path has $t_\text{clk→q} = 50$ ps, $t_\text{setup} = 30$ ps, and logic of depth 20 gates at 25 ps each. What is the maximum clock frequency? If you insert a register in the middle of the logic, what is it now, and what has it cost?</li>
+      <li><span class="tag core">core</span> Show that an 8-bit unsigned add overflows exactly when the carry out is 1, and give two signed 8-bit numbers whose sum has carry out 1 but no signed overflow.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that the Kogge–Stone network computes every prefix after $\lceil\log_2 n\rceil$ levels, and count its combine cells exactly for $n = 2^k$.</li>
+      <li><span class="tag hard">hard</span> The recurrence $h_t = a_th_{t-1} + b_t$ is the update of a linear RNN. Show that the maps $h \mapsto ah + b$ compose associatively, write the composition rule for pairs $(a, b)$, and explain how to compute all $h_1, \dots, h_T$ in $O(\log T)$ parallel steps.</li>
+      <li><span class="tag hard">hard</span> What is the smallest positive float32 normal number, the smallest subnormal, and the gap between 1 and the next float32? Why do subnormals guarantee that $x - y = 0$ implies $x = y$?</li>
+      <li><span class="tag code">code</span> Extend the code to a 32-bit Kogge–Stone adder and test it on a million random pairs. Then count its combine cells and compare with $n\log_2 n - n + 1$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $f = 1$ on rows 001, 010, 100, 111: $f = \bar a\bar bc \vee \bar ab\bar c \vee a\bar b\bar c \vee abc$, four 3-input ANDs, one 4-input OR and three NOTs. Two XOR gates do it: $(a \oplus b) \oplus c$. Parity is a function whose DNF is exponentially large (every minterm is needed), which is one reason DNF is a poor circuit.</p>
+        <p><b>2.</b> $-77 = 256 - 77 = 179 = 10110011_2$; $-1 = 11111111_2$; $-128 = 10000000_2$. $11110110_2 = -128 + 64 + 32 + 16 + 4 + 2 = -10$.</p>
+        <p><b>3.</b> With $\downarrow$ for NOR: $\bar a = a \downarrow a$, $a \vee b = (a \downarrow b) \downarrow (a \downarrow b)$, $ab = \bar a \downarrow \bar b$ by De Morgan.</p>
+        <p><b>4.</b> Order inputs coordinatewise. Induction on the circuit: an input wire is monotone, and if $f, g$ are monotone then so are $f \wedge g$ and $f \vee g$, since raising an input cannot lower $f$ or $g$, and AND and OR are increasing in each argument. NOT is not monotone ($\bar 0 = 1 &gt; 0 = \bar 1$), so it cannot be built.</p>
+        <p><b>5.</b> Two muxes on select bit $s_0$ choose between $x_0, x_1$ and between $x_2, x_3$; a third on $s_1$ chooses between their outputs. Formula: $\bar s_1\bar s_0x_0 \vee \bar s_1s_0x_1 \vee s_1\bar s_0x_2 \vee s_1s_0x_3$.</p>
+        <p><b>6.</b> Columns 0 to 3: $a_i = 1,1,0,1$ and $b_i = 0,1,1,0$, so $(g, p) = (0,1), (1,0), (0,1), (0,1)$. Then $c_1 = g_0 = 0$, $c_2 = g_1 \vee p_1c_1 = 1$, $c_3 = g_2 \vee p_2c_2 = 1$, $c_4 = g_3 \vee p_3c_3 = 1$. Sum bits $p_i \oplus c_i = 1, 0, 0, 0$, so the sum is $10001_2 = 17 = 11 + 6$.</p>
+        <p><b>7.</b> $T \ge 50 + 500 + 30 = 580$ ps, so about 1.72 GHz. Splitting the logic into two halves of 250 ps gives $T \ge 330$ ps, about 3.03 GHz. The cost: a register (area, power, and its own $t_\text{clk→q} + t_\text{setup}$ overhead, which is why the speed-up is $1.76\times$, not $2\times$), and every result now takes two cycles to come out: latency rises from 580 to 660 ps while throughput nearly doubles.</p>
+        <p><b>8.</b> Unsigned $u + v \le 2 \cdot 255 = 510$; the 8-bit result is $u + v$ if $u + v &lt; 256$ and $u + v - 256$ with carry 1 otherwise. Example: $-1 + 1$: $11111111 + 00000001 = 1\,00000000$, carry out 1, result 0, no signed overflow.</p>
+        <p><b>9.</b> Claim: after level $\ell$, position $i$ holds $x_i \circ \cdots \circ x_{\max(0, i - 2^{\ell+1} + 1)}$. True for $\ell = 0$ by construction; at level $\ell + 1$, position $i$ combines its block of length $2^{\ell+1}$ with the block of the same length ending at $i - 2^{\ell+1}$, giving length $2^{\ell+2}$ by associativity. When $2^{\ell + 1} \ge n$ every position holds its full prefix. Level $\ell$ has $n - 2^\ell$ cells, so the total is $\sum_{\ell=0}^{k-1}(n - 2^\ell) = nk - (n - 1) = n\log_2 n - n + 1$.</p>
+        <p><b>10.</b> $(a_2, b_2) \circ (a_1, b_1)$, meaning "apply 1 then 2", is $h \mapsto a_2(a_1h + b_1) + b_2$, the pair $(a_2a_1,\ a_2b_1 + b_2)$. Composition of functions is associative, so any scan algorithm (Kogge–Stone, Brent–Kung) computes all prefix compositions in $O(\log T)$ levels, and $h_t$ is the $t$-th prefix applied to $h_0$. This is the parallel scan used to train linear-recurrent and state-space models.</p>
+        <p><b>11.</b> Smallest normal: $2^{-126} \approx 1.18\times10^{-38}$. Smallest subnormal: $2^{-149} \approx 1.4\times10^{-45}$. Gap above 1: $2^{-23} \approx 1.19\times10^{-7}$. Without subnormals two distinct tiny normals could have a difference below $2^{-126}$ that flushes to 0; with them, the difference of any two floats in the subnormal range is exactly representable (gradual underflow), so $x \ne y$ implies $x - y \ne 0$.</p>
+        <p><b>12.</b> Replace 8 by 32 in <code>prefix_adder</code> and compare with <code>(x + y) % 2**32</code> on random pairs. The cell count for $n = 32$ is $32\cdot5 - 31 = 129$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Nisan &amp; Schocken, <i>The Elements of Computing Systems</i></b> (2nd ed., 2021), ch. 1–3, and the free <a href="https://www.nand2tetris.org/">Nand2Tetris</a> course. You build every gate, the adder and the registers yourself from NAND.</li>
+      <li><b>Harris &amp; Harris, <i>Digital Design and Computer Architecture, RISC-V Edition</i></b> (2021), ch. 1–3 and 5. Boolean algebra, timing, finite-state machines and arithmetic circuits, including prefix adders.</li>
+      <li><b>Kogge &amp; Stone, "A parallel algorithm for the efficient solution of a general class of recurrence equations"</b> (IEEE Trans. Computers, 1973). The prefix construction, stated for general recurrences.</li>
+      <li><b>Goldberg, "What every computer scientist should know about floating-point arithmetic"</b> (ACM Computing Surveys, 1991). Rounding error and IEEE 754.</li>
+    </ul>
+  </section>
+</article>

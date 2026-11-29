@@ -1,0 +1,204 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Computer architecture</div>
+  <h1>Parallel hardware: SIMD, multicore and accelerators</h1>
+  <p class="lede">Since the mid-2000s, almost all growth in computing speed has come from parallelism the programmer can see. This chapter covers the four forms it takes: vector (SIMD) instructions inside a core, many cores sharing memory, GPUs that run tens of thousands of threads, and systolic matrix engines such as TPUs and tensor cores. It quantifies each with a simple law, and ends by proving what sequential consistency forbids and how real chips, with their store buffers, break it.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/architecture/caches-and-memory-hierarchy">caches and coherence</Ref>; helpful: <a href="/computing/architecture/pipelines/">pipelines and the dataflow limit</a></span><span><b>Used in:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and their memory</Ref>, <a href="/computing/systems/roofline/">roofline analysis</a>, <a href="/computing/os/concurrency-and-synchronisation/">concurrency and synchronisation</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="simd-and-vector-units">
+    <h2>SIMD and vector units</h2>
+    <p>Why parallelism? The dynamic power of CMOS logic is about $\alpha C V^2 f$ (activity, capacitance, supply voltage squared, frequency). From the 1970s to about 2005, <b>Dennard scaling</b> let each process generation shrink transistors, lower $V$ and raise $f$ at constant power density. Then leakage current stopped $V$ from falling, clock rates plateaued near 3 to 5 GHz, and the <a href="/computing/architecture/pipelines/">dataflow limit</a> capped what one thread could extract from wider out-of-order cores. Transistor counts kept growing, so the extra transistors went into parallel units that software must use explicitly.</p>
+    <p>The first form is <b>SIMD</b> (single instruction, multiple data). A vector register holds several elements: 128 bits (SSE, Arm NEON: 4 floats), 256 bits (AVX2: 8 floats) or 512 bits (AVX-512: 16 floats). One instruction operates on every lane, so a core with two 512-bit fused multiply-add units does $2 \times 16 \times 2 = 64$ float32 flops per cycle. Arm SVE and RISC-V V go further with <b>vector-length-agnostic</b> code: the program asks the hardware how many lanes it has and loops accordingly.</p>
+    <p>SIMD rewards data that is contiguous and processed uniformly. A dot product $\sum_i x_iy_i$ becomes 8 (or 16) independent partial sums, one per lane, advanced together, then added at the end. Because floating-point addition is not associative, this gives a slightly different result: on $2^{20}$ random float32 pairs the code's 8-lane sum is $-979.6093$ where the float64 reference is $-979.6073$. (The lane-wise order is not worse than the sequential one; it is just different. Compilers vectorise reductions only when you allow reassociation.) Branches are the enemy: an <code>if</code> per element must become a <b>mask</b>, computing both sides and blending, and irregular access needs gather and scatter instructions that are much slower than contiguous loads. This is why array programming (NumPy, PyTorch) is fast: each operation is a long uniform loop the library has vectorised once.</p>
+  </section>
+
+  <section id="multicore-and-memory-models">
+    <h2>Multicore and memory models</h2>
+    <p>A <b>multicore</b> chip puts several complete cores on one die, each with private L1 and L2 caches, sharing an L3 and the memory controllers, with <a href="/computing/architecture/caches-and-memory-hierarchy/">cache coherence</a> keeping their copies consistent. Programs use them through threads (<a href="/computing/os/processes-and-threads/">processes and threads</a>). Many servers are also <b>NUMA</b>: memory attached to another socket is slower, so where data lives matters.</p>
+    <p><b>Amdahl's law.</b> If a fraction $f$ of a program's single-core run time is inherently serial and the rest parallelises perfectly over $p$ cores, the time becomes $f + (1-f)/p$, so</p>
+    <div class="eq">$$S(p) = \frac{1}{f + (1-f)/p}, \qquad S(p) \le \frac1f .$$</div>
+    <p>With $f = 0.05$: $5.9\times$ on 8 cores, $15.4\times$ on 64, $19.6\times$ on 1,024, never past 20. In practice synchronisation and memory bandwidth make it worse. <b>Gustafson's law</b> is the counterpoint: if the parallel part grows with the machine (a bigger simulation, a bigger batch) while the serial part stays fixed, the scaled speed-up is $f + (1-f)p$, linear in $p$. Training large models lives in Gustafson's world, which is why it scales to thousands of chips.</p>
+    <p><b>Memory models.</b> Coherence guarantees that all cores agree on the order of writes to <i>each single</i> location. It says nothing about the order in which a core's accesses to <i>different</i> locations become visible to others, and real hardware reorders them for speed. The <b>memory consistency model</b> is the part of the ISA that specifies what is allowed:</p>
+    <ul>
+      <li><b>Sequential consistency</b> (SC; Lamport 1979): the result is as if all cores' operations ran in some single interleaving that respects each core's program order. Simple, and no mainstream processor provides it by default.</li>
+      <li><b>Total store order</b> (TSO; x86, SPARC): each core's stores go into a FIFO <b>store buffer</b> and reach memory later, in order; a core's loads see its own buffered stores. A later load may therefore overtake an earlier store to a different address. Nothing else is reordered.</li>
+      <li><b>Relaxed</b> models (Arm, POWER, RISC-V's RVWMO): loads and stores to different addresses may become visible in almost any order unless a dependency, a fence or an acquire/release access orders them.</li>
+    </ul>
+    <p>Two <b>litmus tests</b> show the difference. In <b>store buffering</b> (thread 0: <code>x = 1; r1 = y</code>; thread 1: <code>y = 1; r2 = x</code>), the outcome $r_1 = r_2 = 0$ is impossible under SC and allowed under TSO. In <b>message passing</b> (thread 0: <code>data = 1; flag = 1</code>; thread 1: <code>r1 = flag; r2 = data</code>), seeing the flag but not the data, $r_1 = 1, r_2 = 0$, is forbidden by SC and TSO and allowed by relaxed models. The code enumerates every execution of both tests under all three models; the playground lets you find a witness for each allowed outcome. Programming languages define their own models (C++ and Rust atomics, the Java memory model) and compile them to the hardware's with fences.</p>
+  </section>
+
+  <section id="gpus">
+    <h2>GPUs</h2>
+    <p>A CPU core is designed for <b>latency</b>: make one thread's instructions finish as soon as possible, with big caches, prediction and out-of-order execution. A GPU is designed for <b>throughput</b>: spend the transistors on arithmetic, and tolerate latency by having so much independent work that some is always ready.</p>
+    <p>An NVIDIA GPU has on the order of 100 <b>streaming multiprocessors</b> (SMs). A kernel launch creates a grid of thread <b>blocks</b>; each block runs on one SM and its threads can cooperate through fast on-chip <b>shared memory</b> and barriers. The SM groups threads into <b>warps</b> of 32 that execute in lockstep: one instruction is fetched and issued for all 32, each on its own registers. NVIDIA calls this <b>SIMT</b> (single instruction, multiple threads): SIMD with the lanes presented as threads. An SM keeps dozens of warps resident, with their registers in a huge register file (256 KiB per SM), so switching warps is free. When one warp stalls on a 500-cycle memory load, the scheduler issues from another. The fraction of the maximum warps an SM holds is its <b>occupancy</b>.</p>
+    <p>Two costs follow from lockstep execution. <b>Divergence</b>: if threads of a warp disagree on a branch, the warp executes both paths in turn, masking off inactive threads; with two 10-cycle paths it spends 20 cycles whether 1 or 16 of the 32 threads branch, so efficiency drops to 50% (the code tabulates this). <b>Coalescing</b>: when the 32 threads load consecutive addresses, the hardware merges them into a few wide memory transactions; scattered addresses cost one transaction each. GPU memory is <b>HBM</b>, a few TB/s, against a CPU's ~100 GB/s, but per flop it is still scarce: a modern GPU does several hundred flops per byte it can read, which is why kernels must reuse data in registers and shared memory. That design discipline is the subject of <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref>.</p>
+  </section>
+
+  <section id="systolic-arrays-and-tensor-cores">
+    <h2>Systolic arrays and tensor cores</h2>
+    <p>A dense layer or attention is a matrix product, $2mnk$ flops on $mk + kn + mn$ numbers. General-purpose units spend most of their energy fetching instructions and moving operands through register files, not multiplying. A <b>systolic array</b> (Kung and Leiserson, 1978) removes that overhead: a grid of simple multiply-accumulate cells, each connected only to its neighbours, through which data is pumped in lockstep.</p>
+    <p><b>Output-stationary schedule.</b> Cell $(i, j)$ of an $n\times n$ grid holds an accumulator for $C_{ij}$. Row $i$ of $A$ enters the left edge of row $i$ delayed by $i$ steps, and column $j$ of $B$ enters the top of column $j$ delayed by $j$ steps. Every step, each cell multiplies the $A$ value arriving from the left by the $B$ value arriving from above, adds the product to its accumulator, and passes $A$ right and $B$ down.</p>
+    <div class="result">
+      <div class="label">Claim</div>
+      <p>With steps numbered from 1, cell $(i, j)$ receives $A_{ik}$ and $B_{kj}$ together at step $t = i + j + k + 1$, so it accumulates exactly $\sum_k A_{ik}B_{kj} = C_{ij}$, and the whole product is done after $3n - 2$ steps.</p>
+    </div>
+    <p><i>Proof.</i> $A_{ik}$ is the $k$-th element of row $i$'s stream, which starts $i$ steps late, so it enters cell $(i, 0)$ at step $i + k + 1$ and moves one cell right per step: it is at cell $(i, j)$ at step $i + j + k + 1$. Symmetrically $B_{kj}$ enters $(0, j)$ at step $j + k + 1$ and reaches $(i, j)$ at step $i + j + k + 1$. So the pair that meets at $(i, j)$ at step $t$ is $(A_{ik}, B_{kj})$ with $k = t - 1 - i - j$, one valid $k$ per step for $n$ consecutive steps and none otherwise. The last product, at cell $(n-1, n-1)$ with $k = n - 1$, is at step $3n - 2$. $\blacksquare$</p>
+    <p>The $n^2$ cells perform $n^3$ multiply-adds in $3n - 2$ steps, about one third utilisation for a single product, but streams of tiles are pipelined back to back so the array stays nearly full. The decisive property is memory traffic: each element of $A$ and $B$ is read from memory once and then reused by $n$ cells, the <a href="/computing/architecture/caches-and-memory-hierarchy/">blocking</a> argument implemented in wires. Google's first TPU was a $256\times256$ array of 8-bit cells (65,536 MACs); later TPUs use several $128\times128$ arrays in bfloat16. NVIDIA's <b>tensor cores</b> (since Volta, 2017) are small matrix engines inside each SM: one warp-level instruction multiplies small tiles (for example $16\times8\times16$) in reduced precision with float32 accumulation, giving an order of magnitude more throughput than the ordinary arithmetic units. The trend continues with narrower formats (FP8, FP4) because the energy of a multiplier grows roughly with the square of its width; see <a href="/computing/systems/mixed-precision/">mixed precision</a>.</p>
+  </section>
+
+  <section id="sequential-consistency">
+    <h2>Rigour: sequential consistency and fences</h2>
+    <p class="muted"><b>Depth D3.</b> Prove what SC forbids, show TSO allows it, and show what a fence restores.</p>
+    <p><b>Definitions.</b> An execution under SC is a total order $&lt;$ on all memory operations that extends each thread's program order, in which every load returns the value of the latest store to its address before it in $&lt;$ (or the initial 0). Under TSO, each store has two events, its <i>issue</i> (into the thread's FIFO buffer, in program order) and its <i>commit</i> (to memory, in issue order per thread); a load returns the latest buffered store of its own thread to that address if there is one, and otherwise the latest committed store before it.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>(a) Under SC, store buffering cannot end with $r_1 = r_2 = 0$. (b) Under TSO it can. (c) Under TSO with a fence between each thread's store and load (a fence waits until the thread's buffer is empty), it cannot. (d) Under TSO, message passing cannot end with $r_1 = 1, r_2 = 0$.</p>
+    </div>
+    <p><i>Proof.</i> Write $S_x$, $L_y$ for thread 0's store and load and $S_y$, $L_x$ for thread 1's. (a) Program order gives $S_x &lt; L_y$ and $S_y &lt; L_x$. $r_1 = 0$ means no store to $y$ precedes $L_y$: $L_y &lt; S_y$. $r_2 = 0$ means $L_x &lt; S_x$. Chaining, $S_x &lt; L_y &lt; S_y &lt; L_x &lt; S_x$, a cycle in a total order: impossible. (b) The execution: both stores issue into their buffers, both loads find nothing in their own buffers and read memory, which is still 0, then both buffers commit. This is the witness the playground shows. (c) With the fence, $S_x$ commits before $L_y$ executes and $S_y$ commits before $L_x$. Order all events by time; the commits and loads then satisfy exactly the constraints of (a) with "commit" for "store", and the same cycle appears. (d) Thread 0's two stores commit in program order (FIFO), so $\text{commit}(S_\text{data})$ precedes $\text{commit}(S_\text{flag})$. TSO executes thread 1's loads in program order, so if $L_\text{flag}$ reads 1, it is after $\text{commit}(S_\text{flag})$, and $L_\text{data}$, later still, reads 1. $\blacksquare$</p>
+    <p>On x86 the fence is <code>mfence</code> (or any locked instruction); on Arm, <code>dmb</code>; on RISC-V, <code>fence</code>. Fences cost tens of cycles because they drain the store buffer, so programmers don't sprinkle them by hand. Instead languages promise the <b>DRF-SC</b> guarantee (Adve and Hill, 1990): if a program has no <b>data races</b> (every pair of conflicting accesses from different threads, at least one a write, is ordered by synchronisation such as locks or atomics), then every execution behaves as if sequentially consistent. The compiler inserts the fences needed at synchronisation operations only. Write correct synchronisation and you may reason with SC; write a data race and, in C and C++, the behaviour is undefined. That is the contract the <a href="/computing/os/concurrency-and-synchronisation/">concurrency</a> chapter relies on.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Exhaustive enumeration of the two litmus tests under SC, TSO (with explicit store buffers) and a simplified relaxed model; a check of the systolic schedule $t = i + j + k + 1$ against NumPy; Amdahl's law; an 8-lane SIMD-style dot product; and the efficiency of a divergent warp.</p>
+<pre><code>import itertools
+import numpy as np
+
+# 1. Litmus tests. Each thread is a list of ("st", var) or ("ld", var, reg); every variable starts at 0, stores write 1.
+SB = [[("st", "x"), ("ld", "y", "r1")], [("st", "y"), ("ld", "x", "r2")]]                # store buffering
+MP = [[("st", "data"), ("st", "flag")], [("ld", "flag", "r1"), ("ld", "data", "r2")]]    # message passing
+
+def run_sc(test):
+    """All interleavings that keep each thread's order (sequential consistency)."""
+    seen = set()
+    def go(pc, mem, reg):
+        if pc == [len(t) for t in test]:
+            seen.add((reg["r1"], reg["r2"])); return
+        for th in (0, 1):
+            if pc[th] &lt; len(test[th]):
+                op, m, r = test[th][pc[th]], dict(mem), dict(reg)
+                if op[0] == "st": m[op[1]] = 1
+                else: r[op[2]] = m.get(op[1], 0)
+                go([p + (i == th) for i, p in enumerate(pc)], m, r)
+    go([0, 0], {}, {"r1": 0, "r2": 0})
+    return seen
+
+def run_tso(test):
+    """x86-TSO: stores enter a per-thread FIFO buffer and drain to memory later; loads check their own buffer first."""
+    seen = set()
+    def go(pc, mem, buf, reg):
+        if pc == [len(t) for t in test] and not any(buf):
+            seen.add((reg["r1"], reg["r2"])); return
+        for th in (0, 1):
+            if pc[th] &lt; len(test[th]):
+                op, b, r = test[th][pc[th]], [list(x) for x in buf], dict(reg)
+                if op[0] == "st": b[th].append(op[1])
+                else: r[op[2]] = 1 if op[1] in b[th] else mem.get(op[1], 0)
+                go([p + (i == th) for i, p in enumerate(pc)], mem, b, r)
+            if buf[th]:                                        # drain the oldest buffered store
+                b, m = [list(x) for x in buf], dict(mem)
+                m[b[th].pop(0)] = 1
+                go(pc, m, b, reg)
+    go([0, 0], {}, [[], []], {"r1": 0, "r2": 0})
+    return seen
+
+def run_relaxed(test):
+    """A simplified weak model: each thread may perform its two independent accesses in either order."""
+    return set().union(*(run_sc([list(a), list(b)]) for a in itertools.permutations(test[0]) for b in itertools.permutations(test[1])))
+
+for name, t in (("store buffering", SB), ("message passing", MP)):
+    for model, f in (("SC", run_sc), ("TSO", run_tso), ("relaxed", run_relaxed)):
+        print(f"{name:16s} {model:8s} allows {sorted(f(t))}")
+
+# 2. An output-stationary systolic array: cell (i, j) adds A[i,k] B[k,j] at step t = i + j + k + 1
+def systolic(A, B):
+    n = len(A); C = np.zeros((n, n), dtype=int)
+    for t in range(1, 3 * n - 1):
+        for i in range(n):
+            for j in range(n):
+                k = t - 1 - i - j
+                if 0 &lt;= k &lt; n: C[i, j] += A[i, k] * B[k, j]
+    return C, 3 * n - 2
+rng = np.random.default_rng(0)
+for n in (3, 4, 16):
+    A, B = rng.integers(0, 5, (n, n)), rng.integers(0, 5, (n, n))
+    C, steps = systolic(A, B)
+    print(f"n = {n:2d}: systolic C == A @ B: {bool((C == A @ B).all())}, {steps} steps for {n**3} multiply-adds on {n*n} cells")
+
+# 3. Amdahl's law: speed-up on p cores when a fraction f of the work is serial
+for f in (0.01, 0.05, 0.1):
+    print(f"serial fraction {f:.2f}: " + "  ".join(f"p={p}: {1 / (f + (1 - f) / p):6.2f}" for p in (8, 64, 1024)) + f"  (limit {1 / f:.0f})")
+
+# 4. SIMD: the same dot product, one element at a time and 8 lanes at a time
+x, y = rng.standard_normal(1 &lt;&lt; 20).astype(np.float32), rng.standard_normal(1 &lt;&lt; 20).astype(np.float32)
+lanes = (x.reshape(-1, 8) * y.reshape(-1, 8)).sum(axis=0)       # 8 partial sums, like an AVX register
+print(f"dot product: 8-lane result {lanes.sum():.4f}, float64 reference {np.dot(x.astype(np.float64), y.astype(np.float64)):.4f}")
+
+# 5. Warp divergence: 32 threads; a branch whose two sides each cost 10 cycles
+for n_taken in (0, 1, 16, 32):
+    t = (10 if n_taken else 0) + (10 if n_taken &lt; 32 else 0)
+    print(f"{n_taken:2d} of 32 threads take the branch: the warp spends {t} cycles, efficiency {320 / (32 * t):.0%}")
+
+# store buffering  SC       allows [(0, 1), (1, 0), (1, 1)]
+# store buffering  TSO      allows [(0, 0), (0, 1), (1, 0), (1, 1)]
+# store buffering  relaxed  allows [(0, 0), (0, 1), (1, 0), (1, 1)]
+# message passing  SC       allows [(0, 0), (0, 1), (1, 1)]
+# message passing  TSO      allows [(0, 0), (0, 1), (1, 1)]
+# message passing  relaxed  allows [(0, 0), (0, 1), (1, 0), (1, 1)]
+# n =  3: systolic C == A @ B: True, 7 steps for 27 multiply-adds on 9 cells
+# n =  4: systolic C == A @ B: True, 10 steps for 64 multiply-adds on 16 cells
+# n = 16: systolic C == A @ B: True, 46 steps for 4096 multiply-adds on 256 cells
+# serial fraction 0.01: p=8:   7.48  p=64:  39.26  p=1024:  91.18  (limit 100)
+# serial fraction 0.05: p=8:   5.93  p=64:  15.42  p=1024:  19.64  (limit 20)
+# serial fraction 0.10: p=8:   4.71  p=64:   8.77  p=1024:   9.91  (limit 10)
+# dot product: 8-lane result -979.6093, float64 reference -979.6073
+#  0 of 32 threads take the branch: the warp spends 10 cycles, efficiency 100%
+#  1 of 32 threads take the branch: the warp spends 20 cycles, efficiency 50%
+# 16 of 32 threads take the branch: the warp spends 20 cycles, efficiency 50%
+# 32 of 32 threads take the branch: the warp spends 10 cycles, efficiency 100%</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A core runs at 3 GHz with two AVX-512 FMA units. What is its peak float32 throughput? What is it in float64?</li>
+      <li><span class="tag warm-up">warm-up</span> A program spends 80% of its time in a perfectly parallel loop. What speed-up do 4, 16 and infinitely many cores give?</li>
+      <li><span class="tag core">core</span> Rewrite <code>for i: if a[i] &gt; 0: b[i] = 2*a[i] else: b[i] = 0</code> without a branch, so it vectorises.</li>
+      <li><span class="tag core">core</span> A warp of 32 threads runs <code>if (tid % 4 == 0) A(); else B();</code> where A costs 40 cycles and B 10. What is the warp's time and its efficiency? Reorganise the work so no warp diverges.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive Gustafson's scaled speed-up $f + (1-f)p$, where $f$ is the serial fraction of the time on the $p$-core machine, and reconcile it with Amdahl's law.</li>
+      <li><span class="tag core">core</span> Find an execution of message passing under the relaxed model that ends with $r_1 = 1$, $r_2 = 0$. Where would you put fences, or which accesses would you make release and acquire, to forbid it?</li>
+      <li><span class="tag core">core</span> A GPU has 3 TB/s of memory bandwidth and 1,000 TFLOP/s of bf16 tensor throughput. How many flops per byte must a kernel do to be compute-bound? Is a square matrix multiply of size 4,096 in bf16 above that? Is a matrix–vector product?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Design a weight-stationary systolic array, where cell $(i, j)$ holds $B_{ij}$ fixed and rows of $A$ stream through while partial sums flow down. Give the timing of $A_{rk}$ at cell $(k, j)$ and show the outputs are correct.</li>
+      <li><span class="tag hard">hard</span> Show that the message-passing outcome $r_1 = 1, r_2 = 0$ is impossible under SC, with a proof in the style of the theorem.</li>
+      <li><span class="tag hard">hard</span> Peterson's mutual exclusion algorithm is correct under SC. Show that it fails under TSO, using the store-buffering pattern, and say where one fence fixes it.</li>
+      <li><span class="tag code">code</span> Add the "load buffering" test (thread 0: <code>r1 = x; y = 1</code>; thread 1: <code>r2 = y; x = 1</code>) to the code. Which models allow $r_1 = r_2 = 1$?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $3\times10^9 \times 2 \text{ units} \times 16 \text{ lanes} \times 2 \text{ flops per FMA} = 192$ GFLOP/s in float32; 96 GFLOP/s in float64 (8 lanes).</p>
+        <p><b>2.</b> $f = 0.2$: $1/(0.2 + 0.8/4) = 2.5$, $1/(0.2 + 0.05) = 4$, and at most 5.</p>
+        <p><b>3.</b> <code>b[i] = 2*a[i] * (a[i] &gt; 0)</code>, or <code>b[i] = max(2*a[i], 0)</code>: a compare producing a mask, a multiply and a blend (or a max), with no control flow.</p>
+        <p><b>4.</b> Both sides run: 50 cycles, against an ideal of $(8\cdot40 + 24\cdot10)/32 = 17.5$, so 35% efficiency. Remap work so that each warp handles items of one kind: e.g. give warp 0 all the $\text{tid}\%4 = 0$ items. Then warps run 40 or 10 cycles each, with no divergence.</p>
+        <p><b>5.</b> On the $p$-core machine the run takes time $f + (1 - f)$ (normalised to 1), with the parallel part done by $p$ cores. One core would take $f + (1-f)p$. Their ratio is the scaled speed-up. It doesn't contradict Amdahl: it asks a different question (fixed time, growing problem rather than fixed problem, shrinking time). The serial fraction of the scaled problem's single-core time, $f/(f + (1-f)p)$, shrinks as $p$ grows.</p>
+        <p><b>6.</b> Thread 0's two stores become visible in the order flag, data (or thread 1's loads are performed in the order data, flag). Then <code>r1 = flag</code> can read 1 while <code>r2 = data</code> reads 0. Fix: a store–store fence between thread 0's stores and a load–load fence between thread 1's loads; or make the flag store a <i>release</i> and the flag load an <i>acquire</i>, which is what C++ <code>std::atomic</code> with <code>memory_order_release/acquire</code> compiles to.</p>
+        <p><b>7.</b> $10^{15} / (3\times10^{12}) \approx 333$ flops per byte. Square matmul: $2n^3$ flops on $3n^2 \times 2$ bytes at best, intensity $n/3 \approx 1{,}365$ for $n = 4096$: compute-bound if tiled well. Matrix–vector: about $2n^2$ flops on $2n^2$ bytes, intensity about 1: memory-bound by a factor of 300.</p>
+        <p><b>8.</b> Cell $(k, j)$ holds $B_{kj}$. Feed $A_{rk}$ into the left of row $k$ at step $r + k + 1$; it moves right one cell per step, reaching $(k, j)$ at step $r + k + j + 1$. Partial sums for output $(r, j)$ enter the top of column $j$ at 0 and move down one cell per step, arriving at row $k$ at step $r + j + k + 1$ as well, where the cell adds $A_{rk}B_{kj}$. After row $n - 1$ the sum is $\sum_k A_{rk}B_{kj} = C_{rj}$. Weights are loaded once and reused for every row $r$ of $A$, which suits inference, where weights are fixed and activations stream.</p>
+        <p><b>9.</b> $r_1 = 1$ means $S_\text{flag} &lt; L_\text{flag}$. Program order gives $S_\text{data} &lt; S_\text{flag}$ and $L_\text{flag} &lt; L_\text{data}$. So $S_\text{data} &lt; L_\text{data}$ and $L_\text{data}$ reads 1.</p>
+        <p><b>10.</b> Peterson's entry for thread $i$ is <code>flag[i] = 1; turn = j; while (flag[j] &amp;&amp; turn == j);</code>. Under TSO both threads' stores to <code>flag</code> can sit in their buffers while each reads the other's flag as 0, exactly the store-buffering outcome, so both enter. A full fence after the stores (before the loads in the while loop) forbids it, by part (c) of the theorem.</p>
+        <p><b>11.</b> SC and TSO forbid it (TSO keeps a load before a later store in program order); the simplified relaxed model, which lets each thread swap its two independent accesses, allows it. Real Arm hardware permits it architecturally but it is rarely observed.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Hennessy &amp; Patterson, <i>Computer Architecture: A Quantitative Approach</i></b>, ch. 4, 5 and 7. Data-level parallelism, multicore, and domain-specific architectures including the TPU.</li>
+      <li><b>NVIDIA, <i>CUDA C++ Programming Guide</i></b>, ch. 1–5. The SIMT model, warps, divergence and memory spaces, from the people who designed them.</li>
+      <li><b>Jouppi et al., "In-datacenter performance analysis of a tensor processing unit"</b> (ISCA 2017). Why a systolic array beat CPUs and GPUs for inference.</li>
+      <li><b>Nagarajan, Sorin, Hill &amp; Wood, <i>A Primer on Memory Consistency and Cache Coherence</i></b>, ch. 3–5. SC, TSO and relaxed models, with litmus tests.</li>
+    </ul>
+  </section>
+</article>

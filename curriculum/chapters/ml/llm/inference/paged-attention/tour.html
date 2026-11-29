@@ -1,0 +1,91 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Memory pages for the KV cache</h1>
+  <p class="lede">The number of users a GPU can serve at once is set by how many KV caches fit in its memory. Before 2023, serving systems wasted most of that memory. This tour shows where it went, how storing the cache in small fixed-size blocks (the idea operating systems have used for sixty years) recovers it, and how the same blocks let requests share a common prompt instead of storing and computing it again.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref>, <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Where did the memory go?</h2>
+    <p class="say">In 2023 the vLLM team measured how existing serving systems used the GPU memory set aside for KV caches.</p>
+    <p class="q" data-step>What fraction of it actually held keys and values?</p>
+    <div class="result" data-step>
+      <div class="label">Between 20% and 38%</div>
+      <p>The rest was reserved for tokens that hadn't been generated yet and might never be, or was stranded in gaps too small to use. Since the batch is limited by memory, two thirds of the possible users were being turned away.</p>
+    </div>
+  </section>
+
+  <section id="tour-reserve" class="slide">
+    <h2>Reserving for the worst case</h2>
+    <p class="say">A system that stores each cache in one contiguous piece must decide its size when the request arrives. It doesn't know how long the answer will be, so it reserves the maximum, say 2,048 tokens.</p>
+    <p class="q" data-step>Prompts average 512 tokens and answers 200. At a random moment, what fraction of the reservation holds tokens?</p>
+    <p class="say" data-step>The request holds its prompt plus, on average, half its answer: about 612 tokens out of 2,048, or 30%. The chapter's code measures 29.9%, right in vLLM's range.</p>
+  </section>
+
+  <section id="tour-pages" class="slide">
+    <h2>Blocks instead of slabs</h2>
+    <p class="say"><b>PagedAttention</b> splits each cache into blocks of $b$ tokens, allocates a block only when the sequence needs it, and keeps a <b>block table</b> from logical block number to physical block, exactly like an operating system's page table.</p>
+    <figure class="plate" data-scene="kv-pages">
+      <div class="stage">
+        <canvas aria-label="A grid of memory cells, each holding 8 tokens of KV cache, coloured by the request that owns it. Contiguous reservation leaves most cells reserved but empty; paging fills memory with many more requests."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Allocation"><button type="button" data-v="contiguous">contiguous</button><button type="button" data-v="paged">paged</button><button type="button" data-v="shared">paged + shared prompt</button></div>
+            <label for="kp-b">block size <input id="kp-b" type="range" data-k="lb" min="3" max="8" step="1"><output data-out="lb"></output></label>
+            <button type="button" data-act="regen">New requests</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-waste" class="slide">
+    <h2>What paging still wastes</h2>
+    <p class="say">Only a sequence's last block can be partly empty.</p>
+    <p class="q" data-step>With blocks of 16 tokens, how many tokens per sequence are wasted on average? Why not use blocks of 1?</p>
+    <p class="say" data-step>About $(b-1)/2 = 7.5$, against a 612-token average: about 1%. Blocks of 1 waste nothing, but every token then needs its own table entry and a scattered memory read, and GPUs read memory fastest in large contiguous chunks. vLLM's default of 16 tokens is a compromise.</p>
+  </section>
+
+  <section id="tour-scatter" class="slide">
+    <h2>Does scattering break attention?</h2>
+    <p class="say">A sequence's blocks lie all over memory, in no order. The attention kernel reads the block table and fetches each block from wherever it is.</p>
+    <p class="q" data-step>Why is the output exactly the same as with a contiguous cache?</p>
+    <p class="say" data-step>Attention for a query is $\sum_j \frac{e^{s_j}}{\sum_i e^{s_i}}\mathbf v_j$: a sum over the <i>set</i> of key–value pairs. Each key already carries its position (rotary embeddings are applied before it is cached), so the order in which the pairs are read can't matter. The code checks: identical to the last bit.</p>
+  </section>
+
+  <section id="tour-share" class="slide">
+    <h2>Sharing a prompt</h2>
+    <p class="say">Ask for four different answers to the same 1,000-token prompt, 200 tokens each. Their prompts' caches are identical.</p>
+    <p class="q" data-step>How much memory does sharing the prompt's blocks save?</p>
+    <div class="result" data-step>
+      <div class="label">62.5%</div>
+      <p>Separate caches hold $4\times1200 = 4800$ tokens; shared, $1000 + 4\times200 = 1800$. Each block keeps a reference count. When a sample writes into a shared block (only the prompt's partly filled last block), it first gets its own copy: <b>copy-on-write</b>.</p>
+    </div>
+  </section>
+
+  <section id="tour-prefix" class="slide">
+    <h2>Caching prefixes across requests</h2>
+    <p class="say">Most requests to a chatbot start with the same system prompt, and every turn of a conversation repeats the whole conversation so far. <b>Prefix caching</b> keeps finished requests' blocks and lets a new request reuse any that match.</p>
+    <p class="q" data-step>To look up a block, vLLM hashes the block's tokens together with the hash of the block before it. Why not hash each block's tokens alone?</p>
+    <p class="say" data-step>A token's keys and values depend on every token before it (through all the layers below), not just on the tokens in its block. A block's cache is reusable only if the entire prefix matches, and the chained hash identifies exactly that. With it, a ten-turn chat prefills 5.5 times fewer tokens.</p>
+  </section>
+
+  <section id="tour-preempt" class="slide">
+    <h2>When memory runs out</h2>
+    <p class="say">Allocating on demand means the scheduler can overcommit: sequences grow until there are no free blocks. Then it must <b>preempt</b> a sequence, freeing all of its blocks.</p>
+    <p class="q" data-step>To resume it later, should you copy its blocks to CPU memory and back, or throw them away and recompute them?</p>
+    <p class="say" data-step>Per token, a round trip over PCIe 5 costs about 5 µs of transfer; recomputing costs about 15 µs of GPU time, but in a compute-bound prefill that runs at full efficiency and needs no transfer. Both are used. vLLM found recomputation competitive, because small block transfers use PCIe poorly.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is a block table?</summary><p>A per-sequence array mapping logical block $j$ (tokens $jb$ to $(j+1)b-1$) to the physical block that holds their keys and values.</p></details>
+    <details><summary>Why can two requests share a cached block only if their whole prefixes match?</summary><p>Keys and values at a position depend, through the layers, on every earlier token, so the same block of tokens after a different prefix has a different cache.</p></details>
+    <details><summary>What does paging not fix?</summary><p>The cache's size itself: paging stops waste, but each real token still costs $\kappa$ bytes. Shrinking $\kappa$ needs grouped or latent attention, or quantisation.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/flashattention/">FlashAttention</a>, the kernel that computes attention over these blocks without writing the score matrix to memory.</p>
+  </section>
+
+</article>

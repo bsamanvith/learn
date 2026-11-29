@@ -1,127 +1,70 @@
-// The Atlas layout, computed once at build time with ELK (a layered graph layout: prerequisites to the
-// left, what builds on them to the right, nested boxes for subjects and areas). The page only draws it.
-//
-// Modes: "all" lays out the whole library. A subject mode ("math") makes that subject the trunk: its
-// chapters in their area boxes, plus the chapters from other subjects that feed into it or build on it,
-// grouped by their subject at the side.
-import ELK from "elkjs/lib/elk.bundled.js";
+// The Atlas's data, computed once at build time. The page draws three views from it:
+//   Map    every area as a card in its subject's lane, placed left to right by how deep its chapters sit
+//          (foundations left, frontier right). Links between areas are counted, not drawn one by one.
+//   Area   one area's chapters in columns by prerequisite depth, with what it needs from other areas on
+//          the left and what it leads to on the right.
+//   Path   everything a goal chapter needs that you haven't read, in order.
+// Only "requires" edges with the implied ones removed (A→B→C drops A→C) are drawn; reachability is unchanged.
 import { chapterOf, transitiveReduction } from "@learn/graph";
-import { index, L, areas, subjects, liveSubjects, rank } from "./learn";
+import { index, L, areas, liveSubjects, rank } from "./learn";
 
-export type AtlasNode = { id: string; title: string; x: number; y: number; w: number; h: number; subject: string; colour: string; status: string; area: string };
-export type AtlasBox = { id: string; title: string; x: number; y: number; w: number; h: number; depth: number; colour: string; kind: "subject" | "area" };
-export type AtlasEdge = { from: string; to: string; type: string; points: [number, number][] };
-export type AtlasLayout = { mode: string; title: string; width: number; height: number; nodes: AtlasNode[]; boxes: AtlasBox[]; edges: AtlasEdge[] };
+export type AtlasChapter = { id: string; t: string; a: string; s: string; st: string; m: number; o: number };
+export type AtlasArea = { id: string; t: string; s: string; col: number; n: number; written: number; chapters: string[]; uses: string[] };
+export type AtlasSubject = { id: string; t: string; c: string };
+export type AtlasData = { subjects: AtlasSubject[]; areas: AtlasArea[]; chapters: AtlasChapter[]; edges: [string, string][]; depth: Record<string, number>; cols: number };
 
-const elk = new ELK();
-const NODE_W = 176, NODE_H = 40;
-const charW = 6.6;
-const sizeOf = (title: string) => ({ width: Math.max(110, Math.min(NODE_W, 24 + title.length * charW)), height: NODE_H });
+// Columns on the Map: chapter depth (longest prerequisite chain) bucketed into this many steps.
+export const MAP_COLS = 6;
 
-// Requires edges without the implied ones (A→B→C makes A→C redundant), plus "applies" edges. Chapter level.
-function drawnEdges() {
+let cached: AtlasData | undefined;
+export function atlasData(): AtlasData {
+  if (cached) return cached;
   const seen = new Set<string>();
-  const out: { from: string; to: string; type: string }[] = [];
-  for (const e of [...transitiveReduction(index), ...index.edges.filter((x) => x.type === "applies")]) {
-    const from = chapterOf(e.from), to = chapterOf(e.to);
-    const k = `${from}>${to}`;
+  const edges: [string, string][] = [];
+  for (const e of transitiveReduction(index)) {
+    if (e.type !== "requires") continue;
+    const from = chapterOf(e.from), to = chapterOf(e.to), k = `${from}>${to}`;
     if (from === to || seen.has(k) || !L.chapters.has(from) || !L.chapters.has(to)) continue;
     seen.add(k);
-    out.push({ from, to, type: e.type });
+    edges.push([from, to]);
   }
-  return out;
-}
-
-type ElkNode = { id: string; width?: number; height?: number; x?: number; y?: number; children?: ElkNode[]; edges?: unknown[]; layoutOptions?: Record<string, string>; labels?: { text: string }[] };
-
-const OPTIONS = {
-  "elk.algorithm": "layered",
-  "elk.direction": "RIGHT",
-  "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-  "elk.layered.spacing.nodeNodeBetweenLayers": "56",
-  "elk.spacing.nodeNode": "14",
-  "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-  "elk.layered.crossingMinimization.forceNodeModelOrder": "false",
-  "elk.edgeRouting": "SPLINES",
-  "elk.padding": "[top=34,left=14,bottom=14,right=14]",
-};
-
-async function layout(mode: string, chapterIds: string[], trunk?: string): Promise<AtlasLayout> {
-  const ids = new Set(chapterIds);
-  const edges = drawnEdges().filter((e) => ids.has(e.from) && ids.has(e.to));
-  // Box tree: subject → its areas (only those holding a chapter here) → chapters. In a trunk mode, other
-  // subjects get one flat box each.
-  const boxOf = new Map<string, ElkNode>();
-  const root: ElkNode = { id: "root", children: [], layoutOptions: { ...OPTIONS, "elk.padding": "[top=10,left=10,bottom=10,right=10]" } };
-  const ensure = (boxId: string, parent: ElkNode): ElkNode => {
-    let b = boxOf.get(boxId);
-    if (!b) { b = { id: `box:${boxId}`, children: [], layoutOptions: { "elk.padding": "[top=34,left=14,bottom=14,right=14]" } }; boxOf.set(boxId, b); parent.children!.push(b); }
-    return b;
-  };
-  // Children keep reading order so ELK's tie-breaks follow the library's order.
-  for (const id of [...ids].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0))) {
-    const c = L.chapters.get(id)!;
-    const sid = id.split("/")[0];
-    let parent = ensure(sid, root);
-    if (!trunk || sid === trunk) {
-      const chain: string[] = [];
-      for (let a = areas.get(c.area); a; a = a.parent ? areas.get(a.parent) : undefined) chain.unshift(a.id);
-      for (const a of chain) parent = ensure(a, parent);
-    }
-    parent.children!.push({ id, ...sizeOf(c.title) });
+  // Depth = length of the longest requires chain into a chapter (the graph is acyclic; the validator checks).
+  const preds = new Map<string, string[]>();
+  for (const [f, t] of edges) (preds.get(t) ?? preds.set(t, []).get(t)!).push(f);
+  const depth: Record<string, number> = {};
+  const d = (id: string): number => (depth[id] ??= Math.max(-1, ...(preds.get(id) ?? []).map(d)) + 1);
+  index.chapters.forEach((c) => d(c.id));
+  
+  const chapters: AtlasChapter[] = index.chapters.map((c) => ({ id: c.id, t: c.title, a: c.area, s: c.id.split("/")[0], st: c.status, m: c.minutes, o: rank.get(c.id) ?? 0 }));
+  const live = liveSubjects();
+  const out: AtlasArea[] = [];
+  for (const s of live) for (const a of areas.values()) {
+    if (a.subject.id !== s.id) continue;
+    const own = a.own;
+    if (!own.length) continue;
+    const ds = own.map((id) => depth[id]).sort((x, y) => x - y);
+    // Place an area by its lower-middle chapter, so an area that starts early sits early.
+    const at = ds[Math.floor((ds.length - 1) * 0.35)];
+    out.push({
+      id: a.id, t: a.title, s: s.id, n: own.length, chapters: own,
+      written: own.filter((id) => ["written", "reviewed"].includes(L.chapters.get(id)!.status)).length,
+      col: at, // depth for now; turned into a column below
+      uses: (() => {
+        // The areas in other subjects this area leans on most (by count of prerequisite links), up to three.
+        const n = new Map<string, number>();
+        for (const [f, t] of edges) if (own.includes(t) && f.split("/")[0] !== s.id) { const fa = L.chapters.get(f)!.area; n.set(fa, (n.get(fa) ?? 0) + 1); }
+        return [...n].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([fa]) => areas.get(fa)?.title ?? fa);
+      })(),
+    });
   }
-  root.edges = edges.map((e, i) => ({ id: `e${i}`, sources: [e.from], targets: [e.to] }));
-  const out = await elk.layout(root as never) as unknown as ElkNode & { edges: { id: string; sources: string[]; targets: string[]; sections?: { startPoint: { x: number; y: number }; endPoint: { x: number; y: number }; bendPoints?: { x: number; y: number }[] }[]; container?: string }[] };
-
-  // ELK gives each child's position relative to its parent box; make everything absolute.
-  const nodes: AtlasNode[] = [], boxes: AtlasBox[] = [];
-  const abs = new Map<string, { x: number; y: number }>();
-  const walk = (n: ElkNode, ox: number, oy: number, depth: number) => {
-    for (const ch of n.children ?? []) {
-      const x = ox + (ch.x ?? 0), y = oy + (ch.y ?? 0);
-      abs.set(ch.id, { x, y });
-      if (ch.id.startsWith("box:")) {
-        const bid = ch.id.slice(4);
-        const s = subjects.find((x) => x.id === bid);
-        const colour = (s ?? subjects.find((x) => x.id === bid.split("/")[0])!).colour;
-        boxes.push({ id: bid, title: s?.title ?? areas.get(bid)?.title ?? bid, x, y, w: ch.width!, h: ch.height!, depth, colour, kind: s ? "subject" : "area" });
-        walk(ch, x, y, depth + 1);
-      } else {
-        const c = L.chapters.get(ch.id)!;
-        const s = subjects.find((x) => x.id === ch.id.split("/")[0])!;
-        nodes.push({ id: ch.id, title: c.title, x, y, w: ch.width!, h: ch.height!, subject: s.id, colour: s.colour, status: c.status, area: c.area });
-      }
-    }
-  };
-  walk(out, 0, 0, 0);
-  const drawn: AtlasEdge[] = [];
-  for (const e of out.edges ?? []) {
-    const sec = e.sections?.[0];
-    if (!sec) continue;
-    const off = e.container && e.container !== "root" ? abs.get(e.container) ?? { x: 0, y: 0 } : { x: 0, y: 0 };
-    const pts: [number, number][] = [sec.startPoint, ...(sec.bendPoints ?? []), sec.endPoint].map((p) => [Math.round(p.x + off.x), Math.round(p.y + off.y)]);
-    const src = edges[Number(e.id.slice(1))];
-    drawn.push({ from: src.from, to: src.to, type: src.type, points: pts });
+  // Columns per lane: sort a subject's areas by depth and deal them into up to MAP_COLS balanced columns,
+  // so a lane is wide and short and each column builds on the ones to its left.
+  for (const s of live) {
+    const lane = out.filter((a) => a.s === s.id).sort((x, y) => x.col - y.col || (rank.get(x.chapters[0]) ?? 0) - (rank.get(y.chapters[0]) ?? 0));
+    const cols = Math.min(MAP_COLS, lane.length);
+    lane.forEach((a, i) => { a.col = Math.floor((i * cols) / lane.length); });
   }
-  const title = trunk ? subjects.find((s) => s.id === trunk)!.title : "The whole library";
-  return { mode, title, width: Math.ceil(out.width ?? 0), height: Math.ceil(out.height ?? 0), nodes, boxes, edges: drawn };
-}
-
-let cache: Promise<AtlasLayout[]> | undefined;
-export function atlasLayouts(): Promise<AtlasLayout[]> {
-  cache ??= (async () => {
-    const all = await layout("all", index.chapters.map((c) => c.id));
-    const modes = [all];
-    for (const s of liveSubjects()) {
-      const own = index.chapters.filter((c) => c.id.startsWith(s.id + "/")).map((c) => c.id);
-      const near = new Set(own);
-      for (const e of drawnEdges()) {
-        if (own.includes(e.to)) near.add(e.from);
-        if (own.includes(e.from)) near.add(e.to);
-      }
-      modes.push(await layout(s.id, [...near], s.id));
-    }
-    return modes;
-  })();
-  return cache;
+  out.sort((x, y) => x.col - y.col || (rank.get(x.chapters[0]) ?? 0) - (rank.get(y.chapters[0]) ?? 0));
+  cached = { subjects: live.map((s) => ({ id: s.id, t: s.title, c: s.colour })), areas: out, chapters, edges, depth, cols: MAP_COLS };
+  return cached;
 }

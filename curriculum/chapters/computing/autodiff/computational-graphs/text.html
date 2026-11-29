@@ -1,0 +1,191 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing for ML · Automatic differentiation</div>
+  <h1>Computational graphs</h1>
+  <p class="lede">Every program that turns numbers into a number is, once it has run, a graph of a few dozen kinds of primitive operation. Each primitive knows its own derivative. That is all automatic differentiation needs: record the graph, then apply the chain rule node by node. This chapter builds the graph, says what "local derivative" means for scalars and arrays, compares graphs built ahead of time with graphs recorded as the code runs, and shows what happens to branches and loops, ending with a proof that differentiating through an iterative solver gives the right answer in the limit.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/calculus/multivariable-chain-rule">the multivariable chain rule</Ref></span><span><b>Used in:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <a href="/computing/autodiff/forward-and-reverse-mode/">forward and reverse mode</a>, <a href="/computing/autodiff/tiny-autograd/">a tiny autograd</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="graphs">
+    <h2>Programs as graphs</h2>
+    <p>Take $f(x, y) = (xy + \sin x)\,y$. A computer doesn't see a formula. It runs a sequence of primitive operations, each reading values computed earlier:</p>
+    <div class="eq">$$v_1 = x, \quad v_2 = y, \quad v_3 = v_1v_2, \quad v_4 = \sin v_1, \quad v_5 = v_3 + v_4, \quad v_6 = v_5v_2 = f .$$</div>
+    <p>This list is the <b>evaluation trace</b> (or Wengert list, after Wengert's 1964 paper). Draw a node for each $v_i$ and an edge $v_j \to v_i$ whenever $v_i$ reads $v_j$, and you get a <b>computational graph</b>: a directed acyclic graph, acyclic because a value can only read values computed before it. The order of the trace is a <b>topological order</b> of the graph: every edge points forwards.</p>
+    <p>Two features matter. Nodes can have <b>several children</b>: $x$ feeds both the product and the sine, and $y$ feeds two products. And the graph records <b>values, not formulas</b>: once the program has run, $v_4$ is the number $\sin 2 = 0.909$, and the graph remembers that it came from $\sin$ applied to $v_1$. The primitives are few. Arithmetic, $\exp$, $\log$, a handful of trigonometric and comparison functions, and for arrays matrix multiply, sums, reshapes and indexing. PyTorch defines a few hundred; JAX reduces everything to about a hundred primitives in its intermediate language.</p>
+  </section>
+
+  <section id="local-derivatives">
+    <h2>Local derivatives</h2>
+    <p>Each primitive needs to know only its own derivative, with respect to its own inputs, at the values it actually saw. For the trace above, at $(x, y) = (2, 3)$:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>node</th><th>value</th><th>local derivatives</th></tr></thead>
+      <tbody>
+        <tr><td>$v_3 = v_1v_2$</td><td>6</td><td>$\partial v_3/\partial v_1 = v_2 = 3$, $\ \partial v_3/\partial v_2 = v_1 = 2$</td></tr>
+        <tr><td>$v_4 = \sin v_1$</td><td>0.909</td><td>$\partial v_4/\partial v_1 = \cos v_1 = -0.416$</td></tr>
+        <tr><td>$v_5 = v_3 + v_4$</td><td>6.909</td><td>$1$ and $1$</td></tr>
+        <tr><td>$v_6 = v_5v_2$</td><td>20.728</td><td>$\partial v_6/\partial v_5 = v_2 = 3$, $\ \partial v_6/\partial v_2 = v_5 = 6.909$</td></tr>
+      </tbody>
+    </table></div>
+    <p>The <Ref to="math/calculus/multivariable-chain-rule">chain rule</Ref> on a graph says: the derivative of the output with respect to a node is the sum, over every path from the node to the output, of the product of the local derivatives along the path. From $x = v_1$ there are two paths, $v_1 \to v_3 \to v_5 \to v_6$ and $v_1 \to v_4 \to v_5 \to v_6$:</p>
+    <div class="eq">$$\frac{\partial f}{\partial x} = 3\cdot1\cdot3 + (-0.416)\cdot1\cdot3 = 7.752 = y(y + \cos x) .$$</div>
+    <p>Summing over paths directly can take exponential time (the number of paths can double with every layer), but the sums factor. Going backwards, define $\bar v_i = \partial f/\partial v_i$; then $\bar v_i = \sum_{\text{children } c}\bar v_c\,\partial v_c/\partial v_i$, one multiply-add per edge. That is <Ref to="ml/nn/backpropagation">backpropagation</Ref>. Going forwards, carry $\dot v_i = \partial v_i/\partial x$ alongside each value: $\dot v_i = \sum_{\text{parents } p}\partial v_i/\partial v_p\,\dot v_p$. The next chapter compares the two.</p>
+    <p><b>For arrays</b> the local derivative is a Jacobian, and it is usually never built. A ReLU on a vector of length 4,096 has a diagonal $4096\times4096$ Jacobian; a matrix multiply $Y = XW$ has a Jacobian with $|X|\cdot|Y|$ entries. Instead each primitive implements the two products autodiff needs: a <b>Jacobian–vector product</b> (JVP) $\dot Y = \dot XW + X\dot W$ and a <b>vector–Jacobian product</b> (VJP) $\bar X = \bar YW^\top$, $\bar W = X^\top\bar Y$. Each costs about as much as the forward operation. Adding a primitive to an autodiff system means writing its forward function and one or both of these rules.</p>
+  </section>
+
+  <section id="dynamic-static">
+    <h2>Static and dynamic graphs</h2>
+    <p>There are two ways to obtain the graph.</p>
+    <ul>
+      <li><b>Record it as the program runs</b> (a "tape", or a dynamic graph). Every operation on a tracked value appends a node. This is PyTorch's eager mode and the code below. The graph is rebuilt on every call, so ordinary Python control flow works, and debugging is ordinary debugging. The cost is interpreter overhead for each small operation and no chance to optimise across operations.</li>
+      <li><b>Build it ahead of time</b> (a static graph). The program is traced once with abstract inputs that have shapes but no values, producing a graph that a compiler then optimises: it fuses elementwise operations into one kernel, plans memory, removes dead code, and lays the work out across devices. This is TensorFlow 1's sessions, JAX's <code>jit</code> (which lowers to XLA) and <code>torch.compile</code>. The cost is that Python control flow on <i>values</i> can't be traced, because during tracing the values don't exist yet; it must be written with structured primitives such as <code>lax.cond</code> and <code>lax.scan</code>.</li>
+    </ul>
+    <p>Modern systems mix the two: write eager code, and compile the hot parts. On a GPU, fusing a chain of elementwise operations matters because each separate kernel reads and writes its whole array from memory, and memory bandwidth, not arithmetic, is usually the bottleneck.</p>
+  </section>
+
+  <section id="control-flow">
+    <h2>Control flow</h2>
+    <p>A recorded graph contains only the operations that ran. An <code>if</code> on a value picks one branch, and the derivative is the derivative of that branch: for <code>2x if x &gt; 0 else 0.1x</code> the code reports 2 at $x = 1.5$ and 0.1 at $x = -1.5$. At the boundary $x = 0$ the function has no derivative, and autodiff silently returns the derivative of whichever branch ran. That is how $\operatorname{ReLU}'(0) = 0$ comes about in every framework: a convention fixed by an <code>if</code>, not a theorem.</p>
+    <p>A loop is unrolled into the graph, one copy of the body per iteration that ran. Newton's method for $\sqrt a$, $x_{k+1} = \frac12(x_k + a/x_k)$ from $x_0 = 1$, is a program like any other, and autodiff differentiates it with respect to $a$ through every iteration. The code prints the result: after 1 iteration $d x_1/da = 0.5$, after 3 it is $0.35357$, and after 5 it matches $\frac{1}{2\sqrt2} = 0.353553$ to every printed digit, while the graph grows by 4 nodes per iteration.</p>
+    <p>That is a pleasant surprise, because nothing in the program says "compute the derivative of $\sqrt a$". The next section proves it is no accident. It is also a warning: differentiating an iterative solver this way costs memory proportional to the number of iterations, and if the iteration stops early the derivative is of the truncated program, not of the exact solution.</p>
+  </section>
+
+  <section id="fixed-point">
+    <h2>Rigour: differentiating through a fixed point</h2>
+    <p class="muted"><b>Depth D3.</b> When does the derivative of an unrolled iteration converge to the derivative of its limit? The implicit function theorem gives the limit, and a linear recursion shows the convergence.</p>
+    <p>Let $x_{k+1} = g(x_k, a)$ converge to a fixed point $x^*(a) = g(x^*(a), a)$, with $g$ continuously differentiable and $|g_x(x^*, a)| &lt; 1$, where $g_x = \partial g/\partial x$ and $g_a = \partial g/\partial a$.</p>
+    <p><b>The limit.</b> Differentiate the fixed-point equation in $a$: $x^{*\prime} = g_x\,x^{*\prime} + g_a$, so</p>
+    <div class="eq">$$\frac{dx^*}{da} = \frac{g_a(x^*, a)}{1 - g_x(x^*, a)} .$$</div>
+    <p>This is the <b>implicit function theorem</b> in one dimension: $F(x, a) = x - g(x, a) = 0$ with $F_x = 1 - g_x \ne 0$ defines $x^*(a)$ locally, with $x^{*\prime} = -F_a/F_x$.</p>
+    <p><b>What autodiff computes.</b> Forward-mode autodiff of the loop carries $s_k = dx_k/da$ and applies the chain rule to the body: $s_{k+1} = g_x(x_k, a)\,s_k + g_a(x_k, a)$. Write $\rho_k = g_x(x_k, a)$ and $\beta_k = g_a(x_k, a)$; these converge to $\rho = g_x(x^*, a)$ and $\beta = g_a(x^*, a)$ because $x_k \to x^*$ and the partials are continuous.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>Under these assumptions, $s_k \to \beta/(1 - \rho) = dx^*/da$.</p>
+    </div>
+    <p><i>Proof.</i> Let $s = \beta/(1 - \rho)$ and $e_k = s_k - s$. Then $e_{k+1} = \rho_ke_k + (\rho_k - \rho)s + (\beta_k - \beta)$. Pick $\bar\rho$ with $|\rho| &lt; \bar\rho &lt; 1$; for $k$ beyond some $K$, $|\rho_k| \le \bar\rho$, so $|e_{k+1}| \le \bar\rho|e_k| + \delta_k$ with $\delta_k = |\rho_k - \rho||s| + |\beta_k - \beta| \to 0$. Unrolling, $|e_k| \le \bar\rho^{k-K}|e_K| + \sum_{j=K}^{k-1}\bar\rho^{k-1-j}\delta_j$. The first term vanishes, and the second is a convolution of a summable sequence with one tending to 0, which tends to 0. $\blacksquare$ Reverse mode computes the same number, since both evaluate the derivative of the same unrolled program.</p>
+    <p><b>Newton's method is the best case.</b> For $g(x, a) = \frac12(x + a/x)$, $g_x = \frac12(1 - a/x^2) = 0$ at $x^* = \sqrt a$ and $g_a = 1/(2x)$, so the theorem gives $dx^*/da = 1/(2\sqrt a)$. Because $\rho = 0$, the error in $s_k$ is driven only by $\delta_k$, which falls as fast as Newton's own error: quadratically. That is the 12 correct digits after 5 iterations in the code.</p>
+    <p><b>The practical lesson.</b> For a fixed-point solver you don't need to differentiate through the iterations at all. Solve to convergence without recording, then apply the formula above (in many dimensions, solve the linear system $(I - \partial_xg)\,\bar{\mathbf x}^\top = \dots$). This is <b>implicit differentiation</b>, the basis of deep equilibrium models and of differentiable optimisation layers, and it needs memory independent of the number of iterations.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A tape in 40 lines: every arithmetic operation on a <code>Node</code> records its value, its parents and its local derivatives, and creation order is a topological order. <code>grad</code> runs the function on fresh inputs and sweeps the tape backwards. It checks the hand-computed gradient, shows branches and loops being recorded as they run, and differentiates Newton's method.</p>
+<pre><code>import math
+
+class Node:
+    """One primitive in a recorded graph: its value, its parents and the local derivatives."""
+    tape = []                       # every node, in the order it was created (a topological order)
+
+    def __init__(self, value, parents=(), local=(), op="input"):
+        self.value, self.parents, self.local, self.op = value, parents, local, op
+        self.adjoint = 0.0
+        Node.tape.append(self)
+
+    def __add__(self, o):
+        o = o if isinstance(o, Node) else Node(o, op="const")
+        return Node(self.value + o.value, (self, o), (1.0, 1.0), "add")
+    __radd__ = __add__
+
+    def __mul__(self, o):
+        o = o if isinstance(o, Node) else Node(o, op="const")
+        return Node(self.value * o.value, (self, o), (o.value, self.value), "mul")
+    __rmul__ = __mul__
+
+    def __sub__(self, o):
+        return self + (-1.0) * o
+
+    def __truediv__(self, o):
+        o = o if isinstance(o, Node) else Node(o, op="const")
+        return Node(self.value / o.value, (self, o), (1 / o.value, -self.value / o.value ** 2), "div")
+
+def sin(x):
+    return Node(math.sin(x.value), (x,), (math.cos(x.value),), "sin")
+
+def exp(x):
+    v = math.exp(x.value)
+    return Node(v, (x,), (v,), "exp")
+
+def grad(f, *xs):
+    """Run f on fresh input nodes, then sweep the recorded tape backwards."""
+    Node.tape = []
+    ins = [Node(x) for x in xs]
+    out = f(*ins)
+    out.adjoint = 1.0
+    for n in reversed(Node.tape):                   # reverse creation order = reverse topological order
+        for p, d in zip(n.parents, n.local):
+            p.adjoint += n.adjoint * d               # chain rule, summed over every use of p
+    return out.value, [i.adjoint for i in ins], len(Node.tape)
+
+# 1. A small expression: f(x, y) = (x*y + sin x) * y
+f = lambda x, y: (x * y + sin(x)) * y
+val, (gx, gy), n = grad(f, 2.0, 3.0)
+print(f"f(2, 3) = {val:.6f}   df/dx = {gx:.6f}   df/dy = {gy:.6f}   ({n} nodes)")
+print(f"by hand: df/dx = y(y + cos x) = {3 * (3 + math.cos(2)):.6f}   df/dy = 2xy + sin x = {2*2*3 + math.sin(2):.6f}")
+print("tape:", " -&gt; ".join(t.op for t in Node.tape))
+
+# 2. Control flow: the graph is the path that actually ran
+def relu_ish(x):
+    return x * 2.0 if x.value &gt; 0 else x * 0.1   # a Python branch on a value
+for x0 in (1.5, -1.5):
+    _, (g,), _ = grad(relu_ish, x0)
+    print(f"branchy f at x = {x0:+.1f}: derivative {g}")
+
+# 3. A loop: Newton's method for sqrt(a), differentiated through every iteration
+def newton_sqrt(a, iters):
+    x = a * 0.0 + 1.0
+    for _ in range(iters):
+        x = 0.5 * (x + a / x)
+    return x
+a = 2.0
+for iters in (1, 2, 3, 5, 8):
+    v, (g,), n = grad(lambda a: newton_sqrt(a, iters), a)
+    print(f"{iters} iterations: sqrt = {v:.12f}  d/da = {g:.12f}  graph has {n:3d} nodes")
+print(f"exact:          sqrt = {math.sqrt(a):.12f}  d/da = {1 / (2 * math.sqrt(a)):.12f}")
+
+# f(2, 3) = 20.727892   df/dx = 7.751559   df/dy = 12.909297   (6 nodes)
+# by hand: df/dx = y(y + cos x) = 7.751559   df/dy = 2xy + sin x = 12.909297
+# tape: input -&gt; input -&gt; mul -&gt; sin -&gt; add -&gt; mul
+# branchy f at x = +1.5: derivative 2.0
+# branchy f at x = -1.5: derivative 0.1
+# 1 iterations: sqrt = 1.500000000000  d/da = 0.500000000000  graph has   9 nodes
+# 2 iterations: sqrt = 1.416666666667  d/da = 0.361111111111  graph has  13 nodes
+# 3 iterations: sqrt = 1.414215686275  d/da = 0.353565936178  graph has  17 nodes
+# 5 iterations: sqrt = 1.414213562373  d/da = 0.353553390593  graph has  25 nodes
+# 8 iterations: sqrt = 1.414213562373  d/da = 0.353553390593  graph has  37 nodes
+# exact:          sqrt = 1.414213562373  d/da = 0.353553390593</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Write the evaluation trace of $f(x) = e^{x}\sin x + x^2$ and draw its graph. Which nodes have more than one child?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Using the path-sum rule, compute $\partial f/\partial y$ for $f(x, y) = (xy + \sin x)\,y$ at $(2, 3)$, and check it against the code's 12.909.</li>
+      <li><span class="tag core">core</span> A graph has $L$ layers of 2 nodes each, and every node feeds both nodes of the next layer. How many paths are there from an input to the output? How many multiply-adds does the backward sweep need?</li>
+      <li><span class="tag core">core</span> Why can't a static-graph tracer handle <code>if x &gt; 0:</code> when <code>x</code> is a traced array? What does JAX's <code>lax.cond</code> do instead, and what does it compute derivatives of?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> The fixed-point iteration $x_{k+1} = \cos(x_k) + a$ converges for $a = 0$. Use the theorem to compute $dx^*/da$ at $a = 0$ (the fixed point is $x^* \approx 0.7391$). How fast does the unrolled derivative converge, compared with Newton's method?</li>
+      <li><span class="tag hard">hard</span> Show that the backward sweep over the unrolled loop for $K$ iterations of a fixed-point solver needs memory proportional to $K$, and that implicit differentiation needs only the converged $x^*$. If the iteration is stopped at an $x_K$ with $|x_K - x^*| = \epsilon$, how far is the implicit-formula derivative evaluated at $x_K$ from the true $dx^*/da$, to first order?</li>
+      <li><span class="tag hard">hard</span> Floating-point programs are not the functions they approximate. Find a program for $f(x) = x$ on $[0, 1]$ (using a loop or a branch) whose autodiff derivative is 0 everywhere. What does this say about "the derivative of a program"?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $v_1 = x$, $v_2 = e^{v_1}$, $v_3 = \sin v_1$, $v_4 = v_2v_3$, $v_5 = v_1^2$ (or $v_1v_1$), $v_6 = v_4 + v_5$. Only $v_1 = x$ has more than one child: it feeds $e^x$, $\sin x$ and the square.</p>
+        <p><b>2.</b> $y = v_2$ has paths $v_2 \to v_3 \to v_5 \to v_6$ (product $2\cdot1\cdot3 = 6$) and $v_2 \to v_6$ directly (local derivative $v_5 = 6.909$). Sum: $12.909 = 2xy + \sin x$.</p>
+        <p><b>3.</b> $2^L$ paths (two choices per layer), but the backward sweep visits each of the $4L$ edges once: $O(L)$ multiply-adds. Factoring the path sum is the whole trick.</p>
+        <p><b>4.</b> While tracing, <code>x</code> is an abstract array with a shape but no value, so <code>x &gt; 0</code> has no truth value to branch on. <code>lax.cond(pred, f, g, x)</code> puts both branches into the graph as subgraphs and selects one at run time; the derivative is that of the branch selected, exactly as in eager mode.</p>
+        <p><b>5.</b> $g_x = -\sin x^* = -0.674$ and $g_a = 1$, so $dx^*/da = 1/(1 + 0.674) = 0.597$. The error contracts by $|g_x| \approx 0.67$ per step, linearly, so about 6 iterations per decimal digit, against Newton's quadratic convergence where $g_x = 0$.</p>
+        <p><b>6.</b> The backward sweep needs every $x_k$ to evaluate $g_x(x_k, a)$ and $g_a(x_k, a)$, so it stores $K$ values (or recomputes them). The implicit formula needs only $x^*$. Evaluated at $x_K$, the formula $h(x) = g_a/(1 - g_x)$ differs from $h(x^*)$ by about $|h'(x^*)|\,\epsilon$: first order in the solver's error.</p>
+        <p><b>7.</b> For example, return a value built from a lookup or a loop that never touches <code>x</code>'s graph: <code>y = 0.0; while y &lt; x: y += 1e-6</code> returns $x$ to within $10^{-6}$, but the comparison only reads <code>x</code>'s value and every arithmetic operation acts on constants, so the derivative is 0. Autodiff differentiates the program that ran, not the mathematical function it approximates; the two agree only when the program is built from differentiable primitives applied to the inputs.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Baydin, Pearlmutter, Radul &amp; Siskind, "Automatic differentiation in machine learning: a survey"</b> (JMLR, 2018). Evaluation traces, the two modes, and how frameworks implement them.</li>
+      <li><b>Griewank &amp; Walther, <i>Evaluating Derivatives</i></b> (SIAM, 2nd ed. 2008). The standard reference, including differentiation of fixed-point iterations.</li>
+      <li><b>Bai, Kolter &amp; Koltun, "Deep equilibrium models"</b> (NeurIPS, 2019). Implicit differentiation through a network's fixed point.</li>
+      <li><b>The JAX documentation, "Autodidax: JAX core from scratch"</b>. Tracing, jaxprs and transformations, built up in a single notebook.</li>
+    </ul>
+  </section>
+</article>

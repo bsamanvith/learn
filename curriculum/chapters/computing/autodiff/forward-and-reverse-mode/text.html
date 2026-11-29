@@ -1,0 +1,190 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing for ML · Automatic differentiation</div>
+  <h1>Forward and reverse mode</h1>
+  <p class="lede">There are two ways to run the chain rule over a computational graph. <b>Forward mode</b> pushes a tangent through the program alongside the values and gives one Jacobian–vector product per pass. <b>Reverse mode</b> records the program and pulls a gradient back from the output, giving one vector–Jacobian product per pass. For a loss with a million inputs and one output, that difference is a factor of a million. This chapter derives both, proves why dual numbers compute exact derivatives, counts the costs, and composes the two to get Hessian–vector products.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/autodiff/computational-graphs">computational graphs</Ref>, <Ref to="math/calculus/jacobians-and-hessians">Jacobians and Hessians</Ref></span><span><b>Used in:</b> <a href="/ml/nn/backpropagation/">backpropagation</a>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="forward">
+    <h2>Forward mode and dual numbers</h2>
+    <p>Let $F: \mathbb R^n \to \mathbb R^m$ be computed by a program, and pick a direction $\dot{\mathbf x} \in \mathbb R^n$. Forward mode attaches to every intermediate value $v_i$ a <b>tangent</b> $\dot v_i$, the rate at which $v_i$ changes as the input moves along $\dot{\mathbf x}$. Each primitive updates its tangent by the chain rule as it runs:</p>
+    <div class="eq">$$v = a + b:\ \dot v = \dot a + \dot b, \qquad v = ab:\ \dot v = \dot ab + a\dot b, \qquad v = \sin a:\ \dot v = \cos(a)\,\dot a .$$</div>
+    <p>At the end the output tangents are $\dot{\mathbf y} = J_F(\mathbf x)\,\dot{\mathbf x}$: one <b>Jacobian–vector product</b> (JVP) for the price of about one evaluation (two to three times the arithmetic, since each operation also updates its tangent). Nothing is stored: each tangent is used once and discarded, so the memory cost is that of the program itself.</p>
+    <p>There is a tidy algebraic way to say this. Extend the reals by a symbol $\varepsilon$ with $\varepsilon^2 = 0$ (and $\varepsilon \ne 0$), giving the <b>dual numbers</b> $a + b\varepsilon$. Multiplying, $(a + b\varepsilon)(c + d\varepsilon) = ac + (ad + bc)\varepsilon$: the $\varepsilon$ part follows the product rule automatically. Run the program on $x + 1\cdot\varepsilon$ and read off the $\varepsilon$ part: $f(x + \varepsilon) = f(x) + f'(x)\varepsilon$. The code's <code>Dual</code> class is exactly this, and it gets the same gradient as reverse mode to every digit.</p>
+    <p>One pass gives the derivative along <b>one</b> input direction. The full Jacobian needs $n$ passes, one per column, with $\dot{\mathbf x} = \mathbf e_1, \dots, \mathbf e_n$.</p>
+  </section>
+
+  <section id="reverse">
+    <h2>Reverse mode</h2>
+    <p>Reverse mode attaches to every value an <b>adjoint</b> $\bar v_i = \partial(\bar{\mathbf y}^\top\mathbf y)/\partial v_i$, the sensitivity of a weighted sum of the outputs to $v_i$. Seed the outputs with $\bar{\mathbf y}$, then sweep the graph from the end, sending each node's adjoint to its parents:</p>
+    <div class="eq">$$v = ab:\quad \bar a \mathrel{+}= \bar v\,b, \quad \bar b \mathrel{+}= \bar v\,a, \qquad v = \sin a:\quad \bar a \mathrel{+}= \bar v\cos a .$$</div>
+    <p>At the end the input adjoints are $\bar{\mathbf x}^\top = \bar{\mathbf y}^\top J_F(\mathbf x)$: one <b>vector–Jacobian product</b> (VJP). For a scalar loss ($m = 1$, $\bar y = 1$) that is the whole gradient in one sweep. The full Jacobian needs $m$ sweeps, one per row.</p>
+    <p>The catch is the order. The backward sweep needs the forward values ($b$ and $a$ for a product, $\cos a$ for a sine) in reverse order, so the forward pass must <b>record</b> them, on a tape or in the graph. Reverse mode trades memory for its speed.</p>
+    <p>Both modes evaluate the same product of Jacobians, $J_F = J_L\cdots J_2J_1$, with different bracketing. Forward mode multiplies $J_L(\cdots(J_2(J_1\dot{\mathbf x})))$ from the right; reverse mode multiplies $((\bar{\mathbf y}^\top J_L)J_{L-1})\cdots J_1$ from the left. Matrix products are associative, so the answers agree; the costs don't.</p>
+  </section>
+
+  <section id="cost">
+    <h2>What each mode costs</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th></th><th>one pass gives</th><th>full Jacobian</th><th>extra memory</th></tr></thead>
+      <tbody>
+        <tr><td>forward mode</td><td>$J\dot{\mathbf x}$, one column</td><td>$n$ passes</td><td>none</td></tr>
+        <tr><td>reverse mode</td><td>$\bar{\mathbf y}^\top J$, one row</td><td>$m$ passes</td><td>the whole forward trace</td></tr>
+        <tr><td>finite differences</td><td>$J\dot{\mathbf x}$, approximately</td><td>$n + 1$ evaluations</td><td>none</td></tr>
+      </tbody>
+    </table></div>
+    <p>The <b>cheap gradient principle</b> (proved in <a href="/ml/nn/backpropagation/#cheap-gradient">backpropagation</a>) says one reverse pass costs at most a small constant times one evaluation, whatever $n$ is. The code counts primitive operations for $f(\mathbf x) = \sum_i\sin(x_ix_{i+1})$: the full gradient costs 5 evaluations' worth in reverse mode at $n = 10$, $100$ and $1000$, and $n$ evaluations' worth in forward mode.</p>
+    <p>So: reverse mode for $m \ll n$ (training: one loss, billions of parameters); forward mode for $n \ll m$ (the sensitivity of a whole simulated trajectory to one parameter), or when memory is tight. For square Jacobians either works, and for structured ones (sparse, banded) a few forward passes with cleverly <b>coloured</b> seed vectors recover the whole Jacobian: columns whose nonzeros don't overlap can share one pass.</p>
+  </section>
+
+  <section id="dual-proof">
+    <h2>Rigour: why dual numbers differentiate exactly</h2>
+    <p class="muted"><b>Depth D3.</b> "Run the program on $x + \varepsilon$" sounds like a trick. Here is why it is a theorem, for every program built from differentiable primitives.</p>
+    <p>The dual numbers $\mathbb D = \{a + b\varepsilon : a, b \in \mathbb R\}$ with $\varepsilon^2 = 0$ form a commutative ring (it is $\mathbb R[\varepsilon]/(\varepsilon^2)$). Define the <b>lift</b> of a differentiable $f: \mathbb R \to \mathbb R$ by</p>
+    <div class="eq">$$\hat f(a + b\varepsilon) = f(a) + f'(a)\,b\,\varepsilon .$$</div>
+    <p><b>Lemma 1 (polynomials lift themselves).</b> For a polynomial $p$, evaluating $p$ with dual arithmetic gives $\hat p$. <i>Proof:</i> by Taylor's formula $p(a + h) = \sum_k p^{(k)}(a)h^k/k!$ exactly, and with $h = b\varepsilon$ every term with $k \ge 2$ contains $\varepsilon^2 = 0$. $\blacksquare$ So for $+$ and $\times$, dual arithmetic <i>is</i> the lift; no rule was added by hand.</p>
+    <p><b>Lemma 2 (lifts compose).</b> $\widehat{g\circ f} = \hat g\circ\hat f$. <i>Proof:</i> $\hat g(\hat f(a + b\varepsilon)) = \hat g(f(a) + f'(a)b\varepsilon) = g(f(a)) + g'(f(a))f'(a)b\varepsilon$, which is $\widehat{g\circ f}(a + b\varepsilon)$ by the chain rule. $\blacksquare$ The same holds for functions of several variables, $\hat f(\mathbf a + \mathbf b\varepsilon) = f(\mathbf a) + (\nabla f(\mathbf a)^\top\mathbf b)\varepsilon$, using the multivariable chain rule.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <p>If a program computes $F$ by composing primitives, and each primitive is replaced by its lift, then running the program on $\mathbf x + \dot{\mathbf x}\varepsilon$ returns $F(\mathbf x) + J_F(\mathbf x)\dot{\mathbf x}\,\varepsilon$, exactly, up to the rounding of the arithmetic itself.</p>
+    </div>
+    <p><i>Proof:</i> induction over the evaluation trace with Lemma 2, each node's dual value being $v_i + \dot v_i\varepsilon$. $\blacksquare$ Unlike finite differences there is no step size and no truncation error: $\varepsilon$ is not small, it is nilpotent. The same idea with $\varepsilon^{k+1} = 0$ (truncated Taylor arithmetic) gives $k$-th derivatives.</p>
+    <p><b>An aside on complex steps.</b> A close relative works with ordinary complex numbers: for real-analytic $f$, $f(x + ih) = f(x) + ihf'(x) - h^2f''(x)/2 + \dots$, so $\operatorname{Im}f(x + ih)/h = f'(x) + O(h^2)$, with no subtraction and therefore no cancellation. Take $h = 10^{-20}$ and the derivative is exact to machine precision. That is the <b>complex-step derivative</b> of Squire and Trapp (1998); dual numbers are its exact, $h$-free version.</p>
+  </section>
+
+  <section id="memory">
+    <h2>Memory and checkpointing</h2>
+    <p>Reverse mode stores every intermediate value until the backward sweep needs it. For a network, that is every layer's activations: more memory than the weights for large models and long sequences, which is why it is the main memory cost of <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>.</p>
+    <p><b>Checkpointing</b> stores only some values and recomputes the rest from the nearest stored one during the backward sweep. With $L$ equal layers and a checkpoint every $\sqrt L$ layers, memory falls from $O(L)$ to $O(\sqrt L)$ for one extra forward pass; applied recursively, $O(\log L)$ memory for $O(L\log L)$ work. Frameworks expose it per block (<code>torch.utils.checkpoint</code>, <code>jax.checkpoint</code>), and in transformer training the usual choice is to keep each block's input and recompute its attention and MLP internals.</p>
+    <p>Forward mode needs none of this, which makes it attractive inside long simulations. There are also <b>reversible</b> architectures whose layers can be inverted exactly, so activations are recomputed backwards from the output and never stored at all.</p>
+  </section>
+
+  <section id="higher-order">
+    <h2>Higher derivatives</h2>
+    <p>Because both modes turn a program into another program, they compose. The most useful composition is the <b>Hessian–vector product</b>. The gradient $\nabla f$ is a program (the reverse sweep); its JVP in direction $\mathbf v$ is</p>
+    <div class="eq">$$\frac{d}{dt}\nabla f(\mathbf x + t\mathbf v)\Big|_{t=0} = \nabla^2f(\mathbf x)\,\mathbf v .$$</div>
+    <p><b>Forward-over-reverse</b>: run reverse mode on dual-number inputs $\mathbf x + \mathbf v\varepsilon$, and the $\varepsilon$ parts of the gradient are $H\mathbf v$. The code does exactly this, feeding <code>Dual</code> values into its reverse-mode tape, and matches finite differences of the gradient to six digits. Cost: a constant times one evaluation, with no $n\times n$ matrix anywhere. Hessian–vector products power Newton–CG and other second-order optimisers, the Lanczos estimates of a network's sharpness (the top Hessian eigenvalue), and influence functions.</p>
+    <p>JAX makes these compositions the interface: <code>grad</code>, <code>jvp</code>, <code>vjp</code>, <code>vmap</code> (batching) and <code>jit</code> are all transformations of programs that compose freely, so <code>jvp(grad(f), (x,), (v,))</code> is a Hessian–vector product, and <code>vmap</code> over basis vectors builds whole Jacobians and Hessians.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Dual numbers for forward mode and a tape for reverse mode, both counting their primitive operations. The tape's values can themselves be dual numbers, which gives forward-over-reverse Hessian–vector products for free.</p>
+<pre><code>import math
+
+OPS = [0]   # counts primitive operations, to compare costs
+
+class Dual:
+    """a + b·ε with ε² = 0. Arithmetic on duals carries a derivative along with the value."""
+    def __init__(self, a, b=0.0): self.a, self.b = a, b
+    def __add__(self, o): o = lift(o); OPS[0] += 1; return Dual(self.a + o.a, self.b + o.b)
+    __radd__ = __add__
+    def __mul__(self, o): o = lift(o); OPS[0] += 1; return Dual(self.a * o.a, self.a * o.b + self.b * o.a)
+    __rmul__ = __mul__
+    def __neg__(self): return self * -1.0
+    def __sub__(self, o): return self + (-1.0) * lift(o)
+    def __repr__(self): return f"{self.a:.6f} + {self.b:.6f}ε"
+
+def lift(x): return x if isinstance(x, Dual) else Dual(x)
+def sin(x):
+    OPS[0] += 1
+    if isinstance(x, Dual): return Dual(math.sin(x.a), math.cos(x.a) * x.b)
+    return math.sin(x)
+def cos(x):
+    OPS[0] += 1
+    if isinstance(x, Dual): return Dual(math.cos(x.a), -math.sin(x.a) * x.b)
+    return math.cos(x)
+
+class Var:
+    """Reverse mode: a node on a tape. Values may themselves be Duals (forward-over-reverse)."""
+    tape = []
+    def __init__(self, v, parents=()): self.v, self.parents, self.g = v, parents, 0.0; Var.tape.append(self)
+    def __add__(self, o): o = o if isinstance(o, Var) else Var(o); OPS[0] += 1; return Var(self.v + o.v, ((self, 1.0), (o, 1.0)))
+    __radd__ = __add__
+    def __mul__(self, o): o = o if isinstance(o, Var) else Var(o); OPS[0] += 1; return Var(self.v * o.v, ((self, o.v), (o, self.v)))
+    __rmul__ = __mul__
+def vsin(x): OPS[0] += 1; return Var(sin(x.v), ((x, cos(x.v)),))
+
+def reverse_grad(f, xs):
+    Var.tape = []
+    ins = [Var(x) for x in xs]
+    out = f(ins, vsin)
+    out.g = 1.0
+    for n in reversed(Var.tape):
+        for p, d in n.parents:
+            p.g = p.g + n.g * d; OPS[0] += 2
+    return [i.g for i in ins]
+
+def f(x, s):                       # f: R^n -&gt; R, f(x) = sum_i sin(x_i x_{i+1})
+    tot = s(x[0] * x[1])
+    for i in range(1, len(x) - 1): tot = tot + s(x[i] * x[i + 1])
+    return tot
+fd = lambda x, s=sin: f(x, s)
+
+x = [0.1 * (i + 1) for i in range(6)]
+g_rev = reverse_grad(f, x)
+g_fwd = [fd([Dual(xj, 1.0 if j == i else 0.0) for j, xj in enumerate(x)]).b for i in range(len(x))]
+print("reverse:", " ".join(f"{v:.6f}" for v in g_rev))
+print("forward:", " ".join(f"{v:.6f}" for v in g_fwd))
+
+# Cost of the full gradient as n grows: forward needs n passes, reverse needs one.
+for n in (10, 100, 1000):
+    x = [0.001 * i for i in range(n)]
+    OPS[0] = 0; fd([Dual(xj) for xj in x]); one = OPS[0]             # one evaluation, counting every primitive
+    OPS[0] = 0; [fd([Dual(xj, 1.0 if j == i else 0.0) for j, xj in enumerate(x)]) for i in range(n)]; fwd = OPS[0]
+    OPS[0] = 0; reverse_grad(f, x); rev = OPS[0]
+    print(f"n = {n:4d}: one evaluation {one:5d} ops   forward mode {fwd:8d} ({fwd / one:6.1f}x)   reverse mode {rev:5d} ({rev / one:.1f}x)")
+
+# Hessian-vector product: forward-over-reverse. Feed duals x + εv into the reverse sweep.
+x = [0.1 * (i + 1) for i in range(6)]; v = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+hv = [gi.b for gi in reverse_grad(f, [Dual(xi, vi) for xi, vi in zip(x, v)])]
+h = 1e-5
+gp = reverse_grad(f, [xi + h * vi for xi, vi in zip(x, v)]); gm = reverse_grad(f, [xi - h * vi for xi, vi in zip(x, v)])
+print("Hv (forward-over-reverse):", " ".join(f"{t:+.6f}" for t in hv))
+print("Hv (finite differences):  ", " ".join(f"{(a - b) / (2 * h):+.6f}" for a, b in zip(gp, gm)))
+
+# reverse: 0.199960 0.399440 0.596764 0.787876 0.965229 0.477668
+# forward: 0.199960 0.399440 0.596764 0.787876 0.965229 0.477668
+# n =   10: one evaluation    26 ops   forward mode      260 (  10.0x)   reverse mode   130 (5.0x)
+# n =  100: one evaluation   296 ops   forward mode    29600 ( 100.0x)   reverse mode  1480 (5.0x)
+# n = 1000: one evaluation  2996 ops   forward mode  2996000 (1000.0x)   reverse mode 14980 (5.0x)
+# Hv (forward-over-reverse): -0.000800 +0.999400 +0.000000 +0.000000 +0.866680 -0.073880
+# Hv (finite differences):   -0.000800 +0.999400 +0.000000 +0.000000 +0.866680 -0.073880</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Compute $(2 + \varepsilon)^3$ by hand with dual arithmetic and check that the $\varepsilon$ part is the derivative of $x^3$ at 2.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> $F: \mathbb R^n \to \mathbb R^m$ costs $C$. Give the cost of the full Jacobian by forward mode and by reverse mode, and say which you would use for (a) a loss of $10^9$ parameters, (b) a simulator with one parameter and $10^6$ outputs, (c) a map $\mathbb R^{100} \to \mathbb R^{100}$.</li>
+      <li><span class="tag core">core</span> Write the dual-number lifts of $\exp$, $\log$ and $1/x$. Check $\widehat{\log}(\widehat{\exp}(a + b\varepsilon)) = a + b\varepsilon$.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Explain why reverse mode needs to store forward values and forward mode doesn't. Which values does the backward rule of $v = \sin a$ need, and which does $v = a + b$ need?</li>
+      <li><span class="tag core">core</span> A Jacobian is $1000\times1000$ but tridiagonal. Show that 3 forward passes with seed vectors $\sum_{j \equiv r \ (\text{mod } 3)}\mathbf e_j$, $r = 0, 1, 2$, recover all of it.</li>
+      <li><span class="tag hard">hard</span> Show that with $\varepsilon^3 = 0$ instead of $\varepsilon^2 = 0$, evaluating a polynomial $p$ at $a + \varepsilon$ gives $p(a) + p'(a)\varepsilon + \frac12p''(a)\varepsilon^2$. How would you get a Hessian–vector product with this, and how does it compare with forward-over-reverse?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Reverse-over-forward also gives Hessian–vector products: take $g(\mathbf x) = \nabla f(\mathbf x)^\top\mathbf v$ computed by forward mode, then reverse mode on $g$. Show that $\nabla g = H\mathbf v$, and compare the memory each composition needs.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $(2 + \varepsilon)^2 = 4 + 4\varepsilon$, then $(4 + 4\varepsilon)(2 + \varepsilon) = 8 + 12\varepsilon$. And $3x^2 = 12$ at $x = 2$.</p>
+        <p><b>2.</b> Forward: $nC$ times a small constant. Reverse: $mC$ times a small constant, plus memory for the trace. (a) Reverse, one pass. (b) Forward, one pass. (c) Either, about 100 passes; forward avoids the memory cost.</p>
+        <p><b>3.</b> $\widehat\exp(a + b\varepsilon) = e^a + e^ab\varepsilon$, $\widehat\log(a + b\varepsilon) = \log a + (b/a)\varepsilon$, $\widehat{1/x}(a + b\varepsilon) = 1/a - (b/a^2)\varepsilon$. Then $\widehat\log(e^a + e^ab\varepsilon) = a + (e^ab/e^a)\varepsilon = a + b\varepsilon$.</p>
+        <p><b>4.</b> Forward mode updates each tangent at the moment its value is computed, using values that are available right then. Reverse mode visits nodes in the opposite order, after the forward pass has finished, so the values its local derivatives need must have been saved. $\sin$ needs $a$ (or $\cos a$); $a + b$ needs nothing, its local derivatives are constants.</p>
+        <p><b>5.</b> Column $j$ of a tridiagonal Jacobian has nonzeros only in rows $j - 1, j, j + 1$. Columns $j$ and $j'$ with $j \equiv j' \pmod 3$ and $j \ne j'$ have disjoint row sets, so $J\sum_{j\equiv r}\mathbf e_j$ is the sum of those columns with no overlaps, and each entry can be read off by its row.</p>
+        <p><b>6.</b> Taylor: $p(a + \varepsilon) = \sum_kp^{(k)}(a)\varepsilon^k/k!$, and terms with $k \ge 3$ vanish. For $H\mathbf v$ you would need a mixed second derivative $\mathbf e_i^\top H\mathbf v$ for each $i$, which needs $n$ passes (or two-direction arithmetic), against one forward-over-reverse pass. Truncated Taylor arithmetic is best for high derivatives along one direction.</p>
+        <p><b>7.</b> $\nabla_{\mathbf x}(\nabla f(\mathbf x)^\top\mathbf v) = \nabla^2f(\mathbf x)\,\mathbf v$ since $\mathbf v$ is constant and the Hessian is symmetric. Reverse-over-forward tapes the forward-mode program, whose values are (value, tangent) pairs: about twice the memory of a plain reverse pass. Forward-over-reverse tapes a dual-valued reverse program: also about twice. Both cost a constant times $C$; JAX's documentation recommends forward-over-reverse as usually the most efficient.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Griewank &amp; Walther, <i>Evaluating Derivatives</i></b> (SIAM, 2nd ed. 2008), ch. 3–4. The two modes, their complexity, and Jacobian compression by colouring.</li>
+      <li><b>Baydin, Pearlmutter, Radul &amp; Siskind, "Automatic differentiation in machine learning: a survey"</b> (JMLR, 2018), §3.</li>
+      <li><b>Pearlmutter, "Fast exact multiplication by the Hessian"</b> (Neural Computation, 1994). Hessian–vector products in linear time.</li>
+      <li><b>The JAX "Autodiff Cookbook"</b>. <code>jvp</code>, <code>vjp</code>, Hessian–vector products and Jacobians by composition, with code.</li>
+    </ul>
+  </section>
+</article>

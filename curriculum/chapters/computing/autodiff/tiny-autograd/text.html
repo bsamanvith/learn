@@ -1,0 +1,204 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing for ML · Automatic differentiation</div>
+  <h1>Writing a tiny autograd</h1>
+  <p class="lede">PyTorch's autograd is a large piece of engineering around a small idea. Each tensor remembers how it was made; <code>backward()</code> sorts the graph so that every node comes after everything that uses it, and calls each node's local rule. This chapter builds that idea twice: first for scalars, where every line is visible, then for NumPy arrays with matrix multiplication and broadcasting, which is enough to train a real network. It ends by checking the gradients numerically and proving the rule that makes array autodiff work: the backward of a linear operation is its transpose.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/autodiff/forward-and-reverse-mode">reverse mode</Ref>, <Ref to="computing/algorithms/graph-search">depth-first search and topological sort</Ref></span><span><b>Used in:</b> <Ref to="ml/nn/mlp">training an MLP</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="value">
+    <h2>A scalar Value</h2>
+    <p>Wrap each number in an object that stores four things: its <b>data</b>, its <b>grad</b> (initially 0), its <b>parents</b>, and a <b>backward function</b> that, given the output's gradient, returns the gradient for each parent. Every operation creates a new object and closes over what its backward rule needs:</p>
+<pre><code>def __mul__(self, other):
+    out = Value(self.data * other.data, parents=(self, other))
+    def backward(g):                    # d(out)/d(self) = other.data, d(out)/d(other) = self.data
+        return (g * other.data, g * self.data)
+    out._backward = backward
+    return out</code></pre>
+    <p>That's the whole forward pass: the program runs as normal, and as a side effect builds its own <Ref to="computing/autodiff/forward-and-reverse-mode">reverse-mode</Ref> graph. Andrej Karpathy's <i>micrograd</i>, the best-known version, is about 100 lines including a small neural-network library. The <a href="/ml/nn/backpropagation/#code">backpropagation chapter</a> has a scalar engine of this kind; here we go straight on to arrays.</p>
+  </section>
+
+  <section id="backward">
+    <h2>Backward by topological order</h2>
+    <p>A node's backward rule may run only once its own gradient is complete, that is, after every node that used it has sent its contribution. So nodes must be processed in an order where each node comes before all of its parents: the <b>reverse of a topological order</b>.</p>
+    <p>A topological order is one <Ref to="computing/algorithms/graph-search">depth-first search</Ref> away. Visit a node; recursively visit its parents; then append the node to a list. A node is appended only after all its ancestors, so the list is a topological order (proved below), and walking it backwards gives the order <code>backward()</code> needs. The search marks visited nodes, so a node used many times is still appended once, and the total cost is linear in the size of the graph.</p>
+    <p>Two shortcuts don't work. Processing nodes in the order they were created is fine on a single tape (the computational-graphs chapter does exactly that), but autograd graphs can be built in pieces and combined, so creation order isn't always available. And recursing backwards from the output, calling each parent's backward as soon as one child sends it a gradient, processes a node before its gradient is complete; the "backward order" playground shows the wrong answers that gives.</p>
+  </section>
+
+  <section id="accumulation">
+    <h2>Why gradients add</h2>
+    <p>The backward loop does <code>p.grad = p.grad + g</code>, never <code>p.grad = g</code>. If a value $x$ is used twice, say in $y = x\cdot x$ or as the input to two layers, the output depends on it through two paths, and the <a href="/computing/autodiff/computational-graphs/#local-derivatives">chain rule sums over paths</a>. With $y = x\cdot x$, the multiply's backward returns $(g\,x, g\,x)$, one for each argument, and both land on $x$: total $2gx$, the derivative of $x^2$. With <code>=</code> instead of <code>+=</code> the result would be $gx$, wrong by a factor of 2, and no error message.</p>
+    <p>The same accumulation is why <code>zero_grad()</code> exists. Gradients live on the parameters between steps, and a second <code>backward()</code> adds to them. That is a feature when a batch is too big for memory: run <code>backward()</code> on several micro-batches, then take one optimiser step on the sum (<b>gradient accumulation</b>). It is a bug when you forget to reset.</p>
+  </section>
+
+  <section id="tensors">
+    <h2>From scalars to tensors</h2>
+    <p>A scalar engine creates one Python object per multiplication, which is millions of objects for a single small layer. Real systems make each node a whole array operation, and each backward rule a <b>vector–Jacobian product</b> computed with array operations. The rules the code needs:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>forward</th><th>backward, given $G = \partial L/\partial\,\text{out}$</th></tr></thead>
+      <tbody>
+        <tr><td>$Y = XW$, shapes $(N, k)(k, m)$</td><td>$\bar X = GW^\top$, $\ \bar W = X^\top G$</td></tr>
+        <tr><td>$Y = A + B$, with broadcasting</td><td>$\bar A = G$ summed over the axes $A$ was stretched along; same for $B$</td></tr>
+        <tr><td>$Y = A\odot B$</td><td>$\bar A = G\odot B$, $\ \bar B = G\odot A$, then un-broadcast</td></tr>
+        <tr><td>$Y = \operatorname{ReLU}(Z)$</td><td>$\bar Z = G\odot[Z &gt; 0]$</td></tr>
+        <tr><td>$\ell = \frac1N\sum_i -\log\operatorname{softmax}(Z_i)_{y_i}$</td><td>$\bar Z = \frac{G}{N}(P - Y_\text{onehot})$</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>Broadcasting</b> is the subtle one. A bias $\mathbf b$ of shape $(1, h)$ added to activations of shape $(N, h)$ is copied to every row. Each copy receives a gradient, so $\mathbf b$'s gradient is the sum over rows: <code>unbroadcast</code> sums over every axis that was stretched. Forget it and the bias gradient has shape $(N, h)$, and adding it to $\mathbf b$ silently broadcasts again, turning one bias into $N$. Shape bugs of this kind are the most common error in hand-written backward rules, and checking that every gradient has its parameter's shape catches most of them.</p>
+    <p>With these five rules, the code trains a two-layer ReLU network on two half-moons from 63% to 100% training accuracy in 1,000 steps of gradient descent, in under a second. PyTorch's design is the same with more operations, GPU kernels, a C++ engine, and care about memory: it frees each saved tensor as soon as the backward sweep no longer needs it.</p>
+  </section>
+
+  <section id="gradient-check">
+    <h2>Gradient checking</h2>
+    <p>Every new backward rule should be checked against a <b>central difference</b>:</p>
+    <div class="eq">$$\frac{\partial L}{\partial\theta_i} \approx \frac{L(\boldsymbol\theta + h\mathbf e_i) - L(\boldsymbol\theta - h\mathbf e_i)}{2h}, \qquad \text{error } \frac{h^2}{6}|L'''| + O\Bigl(\frac{\epsilon_\text{mach}|L|}{h}\Bigr) .$$</div>
+    <p>The first term is Taylor truncation and the second is rounding; they balance near $h = \epsilon_\text{mach}^{1/3} \approx 6\times10^{-6}$ in double precision, where about 10 digits survive. Compare with a <b>relative</b> error $|a - b|/(|a| + |b|)$, because gradients range over many orders of magnitude. Below about $10^{-7}$ is right; around $10^{-2}$ or worse is a bug. Two traps: check in float64, since float32 leaves only 3 or 4 digits; and avoid kinks, because if a ReLU input is within $h$ of 0, the finite difference straddles the corner and disagrees with either one-sided derivative.</p>
+    <p>The code checks all 82 parameters of its network and finds a worst relative error of $3\times10^{-8}$. Checking every parameter costs two forward passes each, so in practice you check a random sample, on a tiny model, once per new operation.</p>
+  </section>
+
+  <section id="adjoint-pairs">
+    <h2>Rigour: the backward of a linear operation is its transpose</h2>
+    <p class="muted"><b>Depth D3.</b> Two facts the code relies on: depth-first postorder is a topological order, and the VJP of any linear primitive (broadcast, sum, reshape, indexing, transpose) is its adjoint. Together they explain every rule in the table.</p>
+    <p><b>Lemma 1 (postorder is topological).</b> In the order produced by <code>visit</code>, every node appears after all of its parents. <i>Proof:</i> when $t$ is appended, <code>visit(p)</code> has returned for each parent $p$. Either that call appended $p$, or $p$ was already marked. A marked node whose call has returned has been appended. A marked node whose call is still running would be an ancestor of $t$ on the recursion stack, and also a parent of $t$, giving a cycle; the graph is acyclic, so that can't happen. Either way $p$ is in the list before $t$. $\blacksquare$</p>
+    <p><b>Lemma 2 (linear maps).</b> If a primitive computes $\mathbf y = A\mathbf x$ for a fixed linear map $A$, its VJP is $\bar{\mathbf x} = A^\top\bar{\mathbf y}$, where $A^\top$ is the adjoint with respect to the entrywise inner product $\langle U, V\rangle = \sum_{ij}U_{ij}V_{ij}$. <i>Proof:</i> the Jacobian of a linear map is the map itself, and $\langle\bar{\mathbf y}, A\dot{\mathbf x}\rangle = \langle A^\top\bar{\mathbf y}, \dot{\mathbf x}\rangle$ for every $\dot{\mathbf x}$ is the definition of the adjoint. $\blacksquare$</p>
+    <div class="result">
+      <div class="label">Adjoint pairs</div>
+      <p>Broadcast and sum over the broadcast axes; indexing (gather) and scatter-add; reshape and reshape back; transpose and transpose; concatenate and split; zero-padding and cropping. Each operation's backward is the other member of its pair.</p>
+    </div>
+    <p>For broadcasting a row $\mathbf b \in \mathbb R^{1\times h}$ to $\mathbb R^{N\times h}$: $\langle G, \mathbf 1\mathbf b\rangle = \sum_i\sum_jG_{ij}b_j = \langle\mathbf 1^\top G, \mathbf b\rangle$, so the adjoint is the column sum, which is what <code>unbroadcast</code> computes. For gather, $y_k = x_{i_k}$: $\langle\bar{\mathbf y}, \mathbf y\rangle = \sum_k\bar y_kx_{i_k} = \sum_jx_j\sum_{k: i_k = j}\bar y_k$, so the adjoint <b>adds</b> into position $i_k$, and repeated indices accumulate, which is the same "gradients add" rule as before. Bilinear operations such as $XW$ and $A\odot B$ are linear in each argument separately, so Lemma 2 applies to each with the other held fixed: that is where $\bar X = GW^\top$ and $\bar W = X^\top G$ come from.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A NumPy autograd in about 50 lines: a <code>Tensor</code> with broadcasting-aware addition and multiplication, matrix multiply, ReLU and a fused softmax cross-entropy; <code>backward()</code> by depth-first topological sort. It checks every gradient against central differences, then trains a network on two half-moons.</p>
+<pre><code>import numpy as np
+
+class Tensor:
+    """An array that remembers the operation and parents that produced it."""
+    def __init__(self, data, parents=(), backward=lambda g: ()):
+        self.data = np.asarray(data, dtype=float)
+        self.grad = np.zeros_like(self.data)
+        self.parents, self._backward = parents, backward    # backward: output grad -&gt; one grad per parent
+
+    def __add__(self, o):
+        o = o if isinstance(o, Tensor) else Tensor(o)
+        return Tensor(self.data + o.data, (self, o), lambda g: (unbroadcast(g, self.data.shape), unbroadcast(g, o.data.shape)))
+
+    def __mul__(self, o):
+        o = o if isinstance(o, Tensor) else Tensor(o)
+        return Tensor(self.data * o.data, (self, o), lambda g: (unbroadcast(g * o.data, self.data.shape), unbroadcast(g * self.data, o.data.shape)))
+
+    def __matmul__(self, o):                 # (N, k) @ (k, m): the VJPs are g @ W^T and X^T @ g
+        return Tensor(self.data @ o.data, (self, o), lambda g: (g @ o.data.T, self.data.T @ g))
+
+    def relu(self):
+        return Tensor(np.maximum(self.data, 0), (self,), lambda g: (g * (self.data &gt; 0),))
+
+    def cross_entropy(self, y):              # mean over rows of -log softmax(logits)[y], fused for stability
+        z = self.data - self.data.max(1, keepdims=True)
+        p = np.exp(z); p /= p.sum(1, keepdims=True)
+        n = len(y); loss = -np.log(p[np.arange(n), y]).mean()
+        def back(g):
+            d = p.copy(); d[np.arange(n), y] -= 1
+            return (g * d / n,)
+        return Tensor(loss, (self,), back)
+
+    def backward(self):
+        order, seen = [], set()
+        def visit(t):                        # depth-first: a node is appended after all its parents
+            if id(t) in seen: return
+            seen.add(id(t))
+            for p in t.parents: visit(p)
+            order.append(t)
+        visit(self)
+        self.grad = np.ones_like(self.data)
+        for t in reversed(order):            # children before parents
+            for p, g in zip(t.parents, t._backward(t.grad)):
+                p.grad = p.grad + g          # +=, because a tensor used twice gets both contributions
+
+def unbroadcast(g, shape):
+    """Sum a gradient over the axes that broadcasting stretched, so it matches the input's shape."""
+    while g.ndim &gt; len(shape): g = g.sum(0)
+    for ax, s in enumerate(shape):
+        if s == 1 and g.shape[ax] != 1: g = g.sum(ax, keepdims=True)
+    return g
+
+# Data: two interleaved half-moons
+rng = np.random.default_rng(0)
+n = 200; t = rng.uniform(0, np.pi, n); y = rng.integers(0, 2, n)
+X = np.where(y[:, None] == 0, np.c_[np.cos(t), np.sin(t)], np.c_[1 - np.cos(t), 0.5 - np.sin(t)]) + 0.1 * rng.normal(size=(n, 2))
+
+def init(h=16):
+    return [Tensor(rng.normal(size=(2, h)) * np.sqrt(2 / 2)), Tensor(np.zeros((1, h))),
+            Tensor(rng.normal(size=(h, 2)) * np.sqrt(1 / h)), Tensor(np.zeros((1, 2)))]
+def model(P, X):
+    W1, b1, W2, b2 = P
+    return ((Tensor(X) @ W1 + b1).relu() @ W2 + b2)    # b1 has shape (1, h): broadcast over the batch
+
+# Gradient check: central differences against backward(), for every parameter entry
+P = init()
+loss = model(P, X).cross_entropy(y); loss.backward()
+worst, h = 0.0, 1e-6
+for p in P:
+    for i in np.ndindex(p.data.shape):
+        old = p.data[i]
+        p.data[i] = old + h; fp = model(P, X).cross_entropy(y).data
+        p.data[i] = old - h; fm = model(P, X).cross_entropy(y).data
+        p.data[i] = old
+        num = (fp - fm) / (2 * h)
+        worst = max(worst, abs(num - p.grad[i]) / max(1e-8, abs(num) + abs(p.grad[i])))
+print(f"gradient check over {sum(p.data.size for p in P)} parameters: worst relative error {worst:.1e}")
+
+# Train with plain gradient descent
+for step in range(1001):
+    for p in P: p.grad = np.zeros_like(p.data)       # zero_grad: otherwise gradients pile up across steps
+    loss = model(P, X).cross_entropy(y)
+    loss.backward()
+    for p in P: p.data -= 0.5 * p.grad
+    if step % 250 == 0:
+        acc = (model(P, X).data.argmax(1) == y).mean()
+        print(f"step {step:4d}  loss {float(loss.data):.4f}  accuracy {acc:.3f}")
+
+# gradient check over 82 parameters: worst relative error 3.1e-08
+# step    0  loss 0.9587  accuracy 0.630
+# step  250  loss 0.0587  accuracy 0.995
+# step  500  loss 0.0215  accuracy 0.995
+# step  750  loss 0.0135  accuracy 1.000
+# step 1000  loss 0.0099  accuracy 1.000</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> With the scalar rules, draw the graph of $y = x\cdot x + x$ and run backward by hand from $\bar y = 1$ at $x = 3$. What does each of the three uses of $x$ contribute?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Write the backward rule for <code>tanh</code> using only the forward <i>output</i>, and say why that saves memory compared with storing the input.</li>
+      <li><span class="tag core">core</span> A tensor of shape $(3, 1)$ is added to one of shape $(1, 4)$. What is the output shape, and what does <code>unbroadcast</code> do to the gradient for each input?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Give a graph and a processing order, other than reverse topological, for which "call each node's backward as soon as it receives any gradient" gives a wrong answer. What is the wrong value?</li>
+      <li><span class="tag core">core</span> The code's <code>visit</code> is recursive. For a recurrent network unrolled over 10,000 steps, what goes wrong in Python, and how would you rewrite it?</li>
+      <li><span class="tag hard">hard</span> Derive the backward of $Y = \operatorname{softmax}(Z)$ row-wise, as a formula in $Y$ and $G$ that costs $O(Nk)$ rather than building $N$ Jacobians of size $k\times k$.</li>
+      <li><span class="tag hard">hard</span> Use Lemma 2 to derive the backward of a 1-D convolution $y_t = \sum_{s=0}^{K-1}w_sx_{t+s}$ ("valid" mode) with respect to $\mathbf x$ and with respect to $\mathbf w$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $v = x\cdot x$, $y = v + x$. $\bar v = 1$, then the multiply sends $\bar v\,x = 3$ along each of its two arguments, and the add sends 1 directly: $\bar x = 3 + 3 + 1 = 7 = 2x + 1$.</p>
+        <p><b>2.</b> $\tanh'(z) = 1 - \tanh^2(z)$, so $\bar Z = G\odot(1 - Y^2)$ needs only the output $Y$, which the next layer needs to keep anyway, so nothing extra is stored. The same trick works for the sigmoid ($Y(1 - Y)$) and $\exp$ ($Y$).</p>
+        <p><b>3.</b> Output $(3, 4)$. The $(3, 1)$ input's gradient is summed over axis 1 (its column was copied 4 times), and the $(1, 4)$ input's over axis 0 (its row was copied 3 times).</p>
+        <p><b>4.</b> Let $x = 2u$, $v = x\cdot x$, $y = v + x$, at $u = 1.5$ (so $x = 3$); the correct answer is $\bar u = 2\bar x = 2\cdot7 = 14$. Process the add first: $x$ receives 1 and immediately passes its current total on, giving $u$ a contribution of 2. Then the multiply sends 6 more to $x$, whose total is now 7, and $x$ passes that total on again: $u$ ends at $2 + 14 = 16$. Passing on partial sums either double-counts (as here) or, if only the new increment is passed, does the same work many times over; reverse topological order processes each node once, with its complete gradient.</p>
+        <p><b>5.</b> The recursion is 10,000 deep, past Python's default limit of 1,000, and raises <code>RecursionError</code>. Use an explicit stack (iterative DFS that pushes a node twice, once to expand and once to emit), or Kahn's algorithm: count each node's unprocessed children and process a node when its count reaches zero.</p>
+        <p><b>6.</b> For one row, $J = \operatorname{diag}(\mathbf y) - \mathbf y\mathbf y^\top$, so $\bar{\mathbf z} = J\mathbf g = \mathbf y\odot\mathbf g - \mathbf y(\mathbf y^\top\mathbf g) = \mathbf y\odot(\mathbf g - (\mathbf y^\top\mathbf g)\mathbf 1)$. For the batch: $\bar Z = Y\odot(G - \operatorname{rowsum}(G\odot Y))$, $O(Nk)$.</p>
+        <p><b>7.</b> $y$ is linear in $\mathbf x$: $\langle\bar{\mathbf y}, \mathbf y\rangle = \sum_t\bar y_t\sum_sw_sx_{t+s} = \sum_jx_j\sum_s w_s\bar y_{j-s}$, so $\bar x_j = \sum_sw_s\bar y_{j-s}$ (with $\bar y$ zero outside its range): a "full" convolution of $\bar{\mathbf y}$ with the flipped kernel. In $\mathbf w$: $\bar w_s = \sum_t\bar y_tx_{t+s}$, a cross-correlation of $\mathbf x$ with $\bar{\mathbf y}$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Andrej Karpathy, "The spelled-out intro to neural networks and backpropagation: building micrograd"</b> (video, 2022). The scalar engine, line by line.</li>
+      <li><b>Paszke et al., "PyTorch: an imperative style, high-performance deep learning library"</b> (NeurIPS, 2019). How the real thing is designed.</li>
+      <li><b><i>Dive into Deep Learning</i></b>, §5.3. Forward propagation, backward propagation and computational graphs, with code.</li>
+      <li><b>George Hotz et al., <i>tinygrad</i></b> (open source). A small but complete tensor autograd with GPU backends, readable in an afternoon.</li>
+    </ul>
+  </section>
+</article>

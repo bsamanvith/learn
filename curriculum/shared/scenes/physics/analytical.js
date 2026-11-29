@@ -369,4 +369,146 @@
     }
     return { el: root, tick: draw };
   });
+  // ======================= Hamiltonian Monte Carlo =======================
+
+  // ---------- 2-D targets: U, its gradient, a plotting box ----------
+  const T2 = {
+    gauss: (() => { const r = 0.95, d = 1 - r * r; return { name: "correlated Gaussian, ρ = 0.95", box: [-3.5, 3.5, -3.5, 3.5], x0: [-1.5, -1.5],
+      U: ([x, y]) => (x * x - 2 * r * x * y + y * y) / (2 * d), g: ([x, y]) => [(x - r * y) / d, (y - r * x) / d] }; })(),
+    banana: { name: "banana (curved valley)", box: [-5, 5, -6, 3], x0: [0, 0],
+      U: ([x, y]) => x * x / 8 + (y + 0.25 * x * x - 1) ** 2 / (2 * 0.36), g: ([x, y]) => { const e = (y + 0.25 * x * x - 1) / 0.36; return [x / 4 + e * 0.5 * x, e]; } },
+    funnel: { name: "Neal's funnel: v ~ N(0, 3²), x ~ N(0, e^v)", box: [-8, 8, -7, 7], x0: [0.5, 0], swap: true,
+      U: ([x, v]) => v * v / 18 + 0.5 * x * x * Math.exp(-v) + 0.5 * v, g: ([x, v]) => [x * Math.exp(-v), v / 9 - 0.5 * x * x * Math.exp(-v) + 0.5] },
+    mix: { name: "two separated modes", box: [-5, 5, -3, 3], x0: [-2.5, 0],
+      U: ([x, y]) => { const a = ((x + 2.5) ** 2 + y * y) / 0.72, b = ((x - 2.5) ** 2 + y * y) / 0.72, m = Math.min(a, b); return m - Math.log(Math.exp(m - a) + Math.exp(m - b)); },
+      g: ([x, y]) => { const a = ((x + 2.5) ** 2 + y * y) / 0.72, b = ((x - 2.5) ** 2 + y * y) / 0.72, wa = 1 / (1 + Math.exp(a - b)), wb = 1 - wa; return [(wa * (x + 2.5) + wb * (x - 2.5)) / 0.36, y / 0.36]; } },
+  };
+  // one sampler transition; returns the proposal path for drawing
+  function mcStep(T, kind, z, eps, L, r) {
+    const add = (a, b, c) => [a[0] + c * b[0], a[1] + c * b[1]];
+    if (kind === "rwm") {
+      const y = [z[0] + eps * gauss(r), z[1] + eps * gauss(r)];
+      const ok = Math.log(r()) < T.U(z) - T.U(y);
+      return { z: ok ? y : z, ok, path: [z, y], grads: 0, div: false };
+    }
+    if (kind === "mala") {
+      const gz = T.g(z), y = [z[0] - eps * eps / 2 * gz[0] + eps * gauss(r), z[1] - eps * eps / 2 * gz[1] + eps * gauss(r)], gy = T.g(y);
+      const lq = (a, b, gb) => -((a[0] - b[0] + eps * eps / 2 * gb[0]) ** 2 + (a[1] - b[1] + eps * eps / 2 * gb[1]) ** 2) / (2 * eps * eps);
+      const la = T.U(z) - T.U(y) + lq(z, y, gy) - lq(y, z, gz), ok = isFinite(la) && Math.log(r()) < la;
+      return { z: ok ? y : z, ok, path: [z, y], grads: 2, div: !isFinite(la) };
+    }
+    const p0 = [gauss(r), gauss(r)]; let x = z.slice(), p = add(p0, T.g(x), -eps / 2), path = [x];
+    for (let i = 0; i < L; i++) { x = add(x, p, eps); path.push(x); if (i < L - 1) p = add(p, T.g(x), -eps); if (!isFinite(x[0] + x[1]) || Math.abs(x[0]) + Math.abs(x[1]) > 1e3) break; }
+    p = add(p, T.g(x), -eps / 2);
+    const dH = T.U(x) + (p[0] * p[0] + p[1] * p[1]) / 2 - T.U(z) - (p0[0] * p0[0] + p0[1] * p0[1]) / 2;
+    const div = !isFinite(dH) || dH > 100, ok = !div && Math.log(r()) < -dH;
+    return { z: ok ? x : z, ok, path, grads: L, div, dH };
+  }
+  // density heat map of e^{−U}, cached per target and size
+  const heatCache = {};
+  function heat(k, A, T, key) {
+    const W = Math.round(A.width), H = Math.round(A.height), id = key + W + "x" + H + C.data;
+    if (!heatCache[id]) {
+      const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.floor(W / 4)); cv.height = Math.max(1, Math.floor(H / 4));
+      const c = cv.getContext("2d"), img = c.createImageData(cv.width, cv.height), [x0, x1, y0, y1] = T.box;
+      const col = C.data.match(/\w\w/g) && C.data.startsWith("#") ? C.data.slice(1).match(/\w\w/g).map(h => parseInt(h, 16)) : [40, 110, 140];
+      let mx = 0; const vals = [];
+      for (let j = 0; j < cv.height; j++) for (let i = 0; i < cv.width; i++) {
+        let a = x0 + (x1 - x0) * (i + 0.5) / cv.width, b = y1 - (y1 - y0) * (j + 0.5) / cv.height;
+        const v = Math.exp(-T.U(T.swap ? [a, b] : [a, b])); vals.push(v); if (v > mx) mx = v;
+      }
+      vals.forEach((v, n) => { const t = Math.pow(v / mx, 0.5); img.data.set([col[0], col[1], col[2], Math.round(150 * t)], 4 * n); });
+      c.putImageData(img, 0, 0); heatCache[id] = cv;
+    }
+    k.save(); k.imageSmoothingEnabled = true; k.drawImage(heatCache[id], A.left, A.top, A.width, A.height); k.restore();
+  }
+
+  // ---------- the extended space: a 1-D target and its (x, p) phase plane ----------
+  L.register("hmc-extended", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eps: 0.15, L: 20, paused: false };
+    const U = x => (x * x - 2) ** 2 / 4, gU = x => x * (x * x - 2), H = (x, p) => U(x) + p * p / 2;
+    const r = rng(11);
+    let x, samples, st, acc, n, lastdH;
+    function reset() { x = -1.4; samples = []; acc = 0; n = 0; st = { phase: "kick", t: 0, p0: 0, path: [] }; lastdH = 0; }
+    knobs(root, S, 2);
+    const intOut = () => { const o = root.querySelector('[data-out="L"]'); if (o) o.textContent = fmt(S.L, 0); };
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { reset(); intOut(); }));
+    wire(root, S, { reset, pause: pauser(S) }); reset(); intOut();
+    function propose() {
+      const p0 = gauss(r); let q = x, p = p0 - S.eps / 2 * gU(q); const path = [[q, p0]];
+      for (let i = 0; i < S.L; i++) { q += S.eps * p; const pm = i < S.L - 1 ? p - S.eps * gU(q) : p - S.eps / 2 * gU(q); path.push([q, (p + pm) / 2]); p = pm; if (Math.abs(q) > 50) break; }
+      const pend = p, dH = H(q, pend) - H(x, p0);
+      return { p0, path, q, pend, dH };
+    }
+    function finish(pr) { n++; lastdH = pr.dH; if (isFinite(pr.dH) && Math.log(r()) < -pr.dH) { x = pr.q; acc++; st.ok = true; } else st.ok = false; samples.push(x); if (samples.length > 4000) samples.shift(); }
+    function draw(dt) {
+      if (reduced() && n === 0) { for (let i = 0; i < 1500; i++) finish(propose()); st = { phase: "kick", t: 0, path: [] }; }
+      else if (!S.paused) {
+        st.t += Math.min(dt, 50);
+        if (st.phase === "kick" && st.t > 350) { st.pr = propose(); st.phase = "flow"; st.t = 0; }
+        else if (st.phase === "flow" && st.t > 700) { finish(st.pr); st.phase = "rest"; st.t = 0; }
+        else if (st.phase === "rest" && st.t > 250) { st.phase = "kick"; st.t = 0; for (let i = 0; i < 6; i++) finish(propose()); }
+      }
+      const P = panes(cv, { frac: 0.58, wide: 0.46, narrow: 1.5 }), { k } = P;
+      const A = boxIn(P.a, -2.6, 2.6, -3, 3, 40, 34, 12, 36);
+      axes(k, A, { xs: [-2, 0, 2], ys: [-3, 0, 3], xl: "position x", yl: "momentum p" });
+      for (const E of [0.25, 0.75, 1.0, 1.5, 2.5, 4]) for (const sg of [1, -1]) curve(k, A, q => { const v = 2 * (E - U(q)); return v >= 0 ? sg * Math.sqrt(v) : NaN; }, -2.6, 2.6, E === 1 ? alpha(C.ink, 0.45) : alpha(C.line, 0.9), E === 1 ? 1.4 : 1, { n: 300 });
+      const pr = st.pr;
+      if (st.phase === "flow" && pr) {
+        k.strokeStyle = alpha(C.accent, 0.7); k.setLineDash([4, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(A.X(x), A.Y(0)); k.lineTo(A.X(x), A.Y(pr.p0)); k.stroke(); k.setLineDash([]);
+        const m = Math.max(1, Math.round(pr.path.length * Math.min(1, st.t / 600)));
+        path(k, A, pr.path.slice(0, m), C.accent, 2.2);
+        pr.path.slice(0, m).forEach(([a, b]) => dot(k, A.X(a), A.Y(b), 2.5, C.accent));
+      }
+      dot(k, A.X(x), A.Y(st.phase === "flow" && pr ? pr.p0 : 0), 6, C.ink, C.panel, 1.5);
+      legend(k, [[P.narrow ? "H contours" : "contours of H = U(x) + p²/2", alpha(C.line, 0.9)], [P.narrow ? "leapfrog" : "leapfrog path", C.accent]], A.left + 4, P.a.y + 10);
+      // right: histogram of the x samples against e^{−U}
+      const Z = (() => { let s = 0; for (let i = 0; i < 2000; i++) { const q = -3 + 6 * (i + 0.5) / 2000; s += Math.exp(-U(q)) * 6 / 2000; } return s; })();
+      const B = boxIn(P.b, -2.6, 2.6, 0, 0.75, 40, 34, 12, 36);
+      axes(k, B, { xs: [-2, 0, 2], ys: [0, 0.5], xl: "x", yl: "density of the x samples" });
+      const nb = 40, hist = new Array(nb).fill(0), w = 5.2 / nb; samples.forEach(s => { const i = Math.floor((s + 2.6) / w); if (i >= 0 && i < nb) hist[i]++; });
+      k.fillStyle = alpha(C.data, 0.45);
+      if (samples.length) hist.forEach((c, i) => { const h = Math.min(0.75, c / samples.length / w); k.fillRect(B.X(-2.6 + i * w) + 0.5, B.Y(h), B.X(w) - B.X(0) - 1, B.Y(0) - B.Y(h)); });
+      curve(k, B, q => Math.exp(-U(q)) / Z, -2.6, 2.6, C.accent, 2.2);
+      out.innerHTML = `target e^(−U) with U = (x² − 2)²/4, two modes at ±1.41 · each iteration draws a fresh momentum (the dashed jump), then follows H with <b>${fmt(S.L, 0)}</b> leapfrog steps of size <b>${fmt(S.eps, 2)}</b> · last ΔH <b>${fmt(lastdH, 4)}</b> · acceptance <b>${fmt(n ? acc / n : 0, 3)}</b> over ${n} iterations · the bars converge to the curve, and the chain crosses between the modes freely`;
+    }
+    return { el: root, tick: draw };
+  });
+
+  // ---------- 2-D samplers on a target, shared by the tour and the playground ----------
+  function samplerScene(root, opts) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = Object.assign({ target: "gauss", kind: "hmc", eps: 0.2, L: 10, paused: false }, opts.init);
+    let r, z, chain, acc, n, grads, div, last, moved;
+    function reset() { r = rng(5); const T = T2[S.target]; z = T.x0.slice(); chain = []; acc = 0; n = 0; grads = 0; div = 0; last = null; moved = 0; }
+    knobs(root, S, 2);
+    const intOut = () => { const o = root.querySelector('[data-out="L"]'); if (o) o.textContent = fmt(S.L, 0); };
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { reset(); intOut(); }));
+    wire(root, S, { reset, pause: pauser(S) }, reset); reset(); intOut();
+    let accT = 0;
+    function step() { const T = T2[S.target], res = mcStep(T, S.kind, z, S.eps, Math.round(S.L), r); n++; grads += res.grads; if (res.ok) { acc++; moved += Math.hypot(res.z[0] - z[0], res.z[1] - z[1]); } if (res.div) div++; z = res.z; last = res; chain.push(z); if (chain.length > 3000) chain.shift(); }
+    function draw(dt) {
+      if (reduced() && n === 0) for (let i = 0; i < 1500; i++) step();
+      else if (!S.paused && n < 20000) { accT += Math.min(dt, 50); const per = S.kind === "hmc" ? 60 : 12; while (accT > per) { accT -= per; step(); } }
+      const T = T2[S.target], [x0, x1, y0, y1] = T.box;
+      const { k, W, H } = shape(cv, opts.ratio || 0.6, 1.05);
+      const pad = Math.max(0, (W - 60 - (H - 60) * (x1 - x0) / (y1 - y0)) / 2);
+      const A = boxIn({ x: pad, y: 0, w: W - 2 * pad, h: H }, x0, x1, y0, y1, 40, 30, 12, 36);
+      heat(k, A, T, S.target);
+      axes(k, A, { xs: [x0, 0, x1], ys: [y0, 0, y1], xl: T.swap ? "x" : "x₁", yl: T.swap ? "v" : "x₂" });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      k.fillStyle = alpha(C.ink, 0.55); chain.forEach(([a, b]) => k.fillRect(A.X(a) - 1, A.Y(b) - 1, 2, 2));
+      if (last) path(k, A, last.path, last.ok ? C.accent : alpha(C.bad, 0.8), 1.8, last.ok ? null : [4, 3]);
+      k.restore();
+      dot(k, A.X(z[0]), A.Y(z[1]), 5.5, C.accent, C.panel, 1.5);
+      label(k, T.name, A.left + 4, A.top - 10, { size: 11, color: C.ink });
+      const kindName = { rwm: "random-walk Metropolis", mala: "MALA (one Langevin step)", hmc: `HMC, ${Math.round(S.L)} leapfrog steps` }[S.kind];
+      out.innerHTML = `${kindName}, step <b>${fmt(S.eps, 2)}</b> · ${n} iterations, ${grads} gradient evaluations · acceptance <b>${fmt(n ? acc / n : 0, 3)}</b> · average distance moved per iteration <b>${fmt(n ? moved / n : 0, 3)}</b>` + (div ? ` · <b>${div}</b> divergent trajectories (energy blew up: the step is too big for the curvature there)` : "") + (opts.note ? ` · ${opts.note(S)}` : "");
+    }
+    return { el: root, tick: draw };
+  }
+  L.register("hmc-vs-rwm", root => samplerScene(root, { init: { target: "gauss", kind: "rwm", eps: 0.3, L: 10 }, ratio: 0.62,
+    note: S => S.kind === "rwm" ? "the walker shuffles along the narrow ridge; switch to HMC" : "each trajectory sweeps along the ridge, so successive samples are nearly independent" }));
+  L.register("hmc-explorer", root => samplerScene(root, { init: { target: "banana", kind: "hmc", eps: 0.15, L: 20 }, ratio: 0.62 }));
 })();

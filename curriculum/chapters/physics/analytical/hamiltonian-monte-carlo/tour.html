@@ -1,0 +1,89 @@
+<header class="lesson-head">
+  <div class="eyebrow">Physics · Analytical mechanics</div>
+  <h1>Hamiltonian Monte Carlo</h1>
+  <p class="lede">Random-walk samplers creep. Hamiltonian Monte Carlo gives the current point a random push and lets it roll across the landscape $U = -\log p$ for a while, using the leapfrog integrator. Because the motion nearly conserves energy, the far-away point it reaches is almost always accepted. This is the sampler inside Stan and PyMC, and it is a direct application of the last chapter's physics.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Drag the sliders.</span><span><b>Builds on:</b> <a href="/physics/analytical/hamiltonian/">Hamiltonian mechanics</a>, <a href="/math/statistics/mcmc/">MCMC</a> · <b>Feeds:</b> <a href="/ml/generative/energy-based-models/">energy-based models</a>, <a href="/physics/stochastic/langevin/">Langevin dynamics</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>The drunkard and the skateboarder</h2>
+    <p class="say">To explore a long, narrow valley, a random walker takes tiny steps in random directions. Big steps would leave the valley and be rejected. To cross 10 step-lengths, it needs about 100 steps, because a random walk covers distance only as the square root of time.</p>
+    <p class="q" data-step>How could a sampler move far and still land somewhere probable?</p>
+    <p class="say" data-step>Treat the negative log-density as a landscape, and roll a ball across it. A ball with some kinetic energy follows the valley instead of bumping out of it. Every point on its path has nearly the same total energy, so the end point is as plausible as the start. That is the whole idea of HMC.</p>
+  </section>
+
+  <section id="extended" class="slide">
+    <h2>Augment with momentum</h2>
+    <p class="say">To sample $\pi(x) \propto e^{-U(x)}$, add an auxiliary momentum $p$ and sample the joint density</p>
+    <div class="eq" data-step>$$\pi(x, p) \propto e^{-H(x, p)}, \qquad H(x, p) = U(x) + \tfrac12|p|^2.$$</div>
+    <p class="say" data-step>It factorises as $e^{-U(x)}\cdot e^{-|p|^2/2}$, so $x$ and $p$ are independent, and the $x$-marginal is exactly the target. Throw $p$ away and you have samples of $x$. Each iteration has two moves, and both leave the joint density unchanged:</p>
+    <figure class="plate" data-scene="hmc-extended">
+      <div class="stage">
+        <canvas aria-label="Left: the phase plane of position and momentum for a two-mode target, with energy contours; each iteration jumps vertically to a fresh momentum, then follows a leapfrog path along a contour. Right: a histogram of the sampled positions converging to the target density."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="hx-e">step ε <input id="hx-e" type="range" data-k="eps" min="0.05" max="1.2" step="0.05"><output data-out="eps"></output></label>
+            <label for="hx-l">steps L <input id="hx-l" type="range" data-k="L" min="1" max="60" step="1"><output data-out="L"></output></label>
+            <button type="button" data-act="reset">Restart</button>
+            <button type="button" data-act="pause">Pause</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>(1) Draw a fresh $p \sim \mathcal N(0, I)$: a vertical jump to a new energy level. (2) Follow Hamilton's equations along that level for a while. The momentum refresh changes the energy, and the dynamics moves along it.</p>
+  </section>
+
+  <section id="dynamics" class="slide">
+    <h2>Hamiltonian dynamics proposes</h2>
+    <p class="say">Hamilton's equations for this $H$ are $\dot x = p$ and $\dot p = -\nabla U(x)$: a particle sliding on the surface $U$. The exact flow conserves $H$ and preserves volume, so it maps the joint density to itself and every proposal would be accepted.</p>
+    <p class="say" data-step>Below is a correlated Gaussian ($\rho = 0.95$). Random-walk Metropolis shuffles along the ridge. Switch to HMC: each trajectory sweeps along it, and successive samples are nearly independent.</p>
+    <figure class="plate" data-scene="hmc-vs-rwm">
+      <div class="stage">
+        <canvas aria-label="A narrow, tilted Gaussian density with a sampler's chain drawn on it, and the most recent proposal path; random-walk Metropolis moves in small steps, HMC in long sweeps."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="kind" role="group" aria-label="Sampler"><button type="button" data-v="rwm">random walk</button><button type="button" data-v="hmc">HMC</button></div>
+            <label for="hv-e">step <input id="hv-e" type="range" data-k="eps" min="0.05" max="1" step="0.05"><output data-out="eps"></output></label>
+            <label for="hv-l">steps L <input id="hv-l" type="range" data-k="L" min="1" max="40" step="1"><output data-out="L"></output></label>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>In the sim, the best random-walk step gets 29 effective samples per 1000 iterations. HMC with $\varepsilon = 0.2$, $L = 10$ gets 668. That is still 67 per 1000 gradient evaluations, so HMC wins even after paying for its gradients, and the gap widens with dimension.</p>
+  </section>
+
+  <section id="leapfrog" class="slide">
+    <h2>Leapfrog and detailed balance</h2>
+    <p class="say">A computer can't follow the exact flow, so it takes $L$ leapfrog steps of size $\varepsilon$, then accepts the end point with probability</p>
+    <div class="eq" data-step>$$\alpha = \min\!\big(1,\ e^{-(H(x', p') - H(x, p))}\big).$$</div>
+    <p class="say" data-step>This simple rule is correct only because leapfrog is <b>volume-preserving</b>, so no Jacobian factor enters, and <b>reversible</b>: flipping the momentum and running it again returns to the start, so the proposal is symmetric. Energy is not conserved exactly, so $\Delta H \ne 0$. The accept step corrects that error exactly, and leapfrog's bounded error keeps $\Delta H$ small.</p>
+  </section>
+
+  <section id="tuning" class="slide">
+    <h2>Step size, path length and NUTS</h2>
+    <p class="say">There are two dials. The step $\varepsilon$ must be below $2\sigma_{\min}$, the narrowest width of the target, or leapfrog becomes unstable and the energy explodes. That is a <i>divergence</i>. The path length $L\varepsilon$ should be a quarter to a half of the slowest oscillation period, $2\pi\sigma_{\max}$: too short and HMC is a random walk again, and too long wastes gradients or turns back on itself.</p>
+    <p class="say" data-step>A fixed path length can even resonate. On a standard Gaussian, $L\varepsilon = \pi$ carries every point to its mirror image, $x \to -x$, so successive samples have correlation $-1$. At $L\varepsilon = 2\pi$ the chain doesn't move at all. Randomising $L$ breaks the resonance.</p>
+    <p class="say" data-step>The <b>No-U-Turn Sampler</b> (NUTS) removes the second dial. It doubles the trajectory forwards and backwards until it starts to turn back on itself, then samples a point from it in a way that keeps detailed balance. Stan and PyMC also tune $\varepsilon$ automatically during warm-up, aiming at an acceptance rate of about 0.8.</p>
+  </section>
+
+  <section id="langevin-limit" class="slide">
+    <h2>Langevin as one-step HMC</h2>
+    <p class="say">With $L = 1$, the leapfrog step from $(x, p)$ lands at</p>
+    <div class="eq" data-step>$$x' = x - \tfrac{\varepsilon^2}{2}\nabla U(x) + \varepsilon p,\qquad p \sim \mathcal N(0, I).$$</div>
+    <p class="say" data-step>That is a step of Langevin dynamics with time step $\varepsilon^2/2$: drift down the gradient plus Gaussian noise. With the accept test it becomes MALA, the Metropolis-adjusted Langevin algorithm. Without the test it is the unadjusted Langevin algorithm used by score-based diffusion models. HMC is what you get when you stop throwing the momentum away after every step.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why do the samples of $x$ have the right distribution when we sample $(x, p)$?</summary><div><p>$e^{-H} = e^{-U(x)}e^{-|p|^2/2}$ factorises, so the $x$-marginal is $e^{-U}$.</p></div></details>
+    <details><summary>2. What two properties of leapfrog make the acceptance rule $\min(1, e^{-\Delta H})$ correct?</summary><div><p>Volume preservation (no Jacobian) and reversibility under momentum flip (a symmetric proposal).</p></div></details>
+    <details><summary>3. What is a divergence, and what causes it?</summary><div><p>A trajectory whose energy blows up because $\varepsilon$ exceeds the stability limit $2\sigma$ somewhere, often in a narrow region of the target.</p></div></details>
+    <details><summary>4. What does HMC with one leapfrog step reduce to?</summary><div><p>MALA, a Metropolis-adjusted Langevin step with time step $\varepsilon^2/2$.</p></div></details>
+    <p class="say">Next: <a href="/physics/stochastic/langevin/">Langevin dynamics</a> and <a href="/ml/generative/energy-based-models/">energy-based models</a>. Playground: four targets, three samplers, including Neal's funnel, where HMC struggles.</p>
+  </section>
+</article>

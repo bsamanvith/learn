@@ -1,30 +1,30 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/flashattention
 title: 'FlashAttention: exact attention in on-chip memory'
-idea: An online softmax lets attention be computed tile by tile in fast on-chip memory, so the $n\times n$ score matrix is never written out; FlashAttention 2 and 3 and FlashDecoding then reorganise the work to keep every unit busy.
+idea: An online softmax, whose running summaries form a commutative monoid, lets attention be computed exactly tile by tile in on-chip memory, cutting HBM traffic from $\Theta(N^2)$ to $\Theta(N^2d^2/M)$; FlashAttention-2 and -3 and FlashDecoding then reorganise the work to keep every unit busy.
 level: deeper
 depths:
 - D1
 - D2
 - D3
 minutes: 140
-status: stub
+status: written
 topics:
 - anchor: io-complexity
   title: IO complexity of attention
-  statement: Standard attention moves $\Theta(n^2)$ bytes between HBM and the chip, and FlashAttention moves $\Theta(n^2 d^2/M)$ for on-chip memory $M$, which is optimal up to constants.
+  statement: Standard attention moves $\Theta(Nd + N^2)$ words between HBM and the chip, and the tiled algorithm with blocks of $\Theta(M/d)$ rows moves $\Theta(N^2d^2/M)$, which no algorithm can beat for every on-chip memory size $M$.
 - anchor: online-softmax
   title: The online softmax
-  statement: Keeping a running maximum $m$, normaliser $\ell$ and weighted sum, and rescaling by $e^{m-m'}$ when the maximum rises, gives the exact softmax-weighted sum in one pass.
+  statement: The summaries $(m, \ell, \mathbf a)$ of disjoint sets of keys merge, by rescaling with $e^{m-\mu}$, into the summary of their union, so blocks can be combined in any order or tree and give exact attention.
 - anchor: tiled-forward-and-backward
   title: The tiled forward and backward passes
-  statement: The backward pass recomputes scores tile by tile from the saved log-sum-exp instead of storing them, trading FLOPs for memory traffic.
+  statement: The forward saves only the output and the log-sum-exp $L_i$; the backward recomputes $P_{ij} = e^{S_{ij} - L_i}$ tile by tile and uses $D_i = \mathrm d\mathbf o_i\cdot\mathbf o_i$, trading a quarter more FLOPs for $\Theta(N)$ memory.
 - anchor: flashattention-2-and-3
   title: FlashAttention 2 and 3
-  statement: Parallelising over sequence blocks, cutting non-matmul work, and on Hopper overlapping matmuls with softmax asynchronously and using FP8 raise utilisation from about 30% to over 70%.
+  statement: Cutting non-matmul FLOPs, parallelising over query blocks, and on Hopper overlapping exponentials with matmuls asynchronously and using FP8 with Hadamard rotations raise utilisation from 25–40% to about 75% of peak.
 - anchor: flash-decoding
   title: FlashDecoding
-  statement: At decode time there is one query, so splitting the keys across thread blocks and merging partial softmaxes with the same rescaling rule keeps the GPU busy for long contexts.
+  statement: With one query per head, splitting each cache into chunks and merging the chunk summaries keeps all processors reading the cache, so long-context decode attention runs at full bandwidth.
 requires:
 - to: ml/arch/attention
   why: FlashAttention computes exactly the same attention.
@@ -40,5 +40,32 @@ helps:
   why: The systems chapter treats IO-aware kernels in general.
 - to: computing/systems/gpu-kernels
   why: Writing the kernel needs the GPU programming model.
+references:
+- cite: dao2022-flashattention
+  why: The algorithm, its IO analysis and the lower bound.
+  depth: D1
+- cite: milakov2018-online-softmax
+  why: The online softmax.
+  depth: D2
+- cite: rabe2021-attention-memory
+  why: Chunked attention in O(sqrt n) or O(log n) memory, independently of FlashAttention.
+  depth: D3
+- cite: dao2023-flashattention2
+  why: Fewer non-matmul FLOPs, sequence parallelism and work partitioning between warps.
+  depth: D2
+- cite: shah2024-flashattention3
+  why: Asynchrony, ping-pong scheduling and FP8 on Hopper.
+  depth: D3
+- cite: dao2023-flash-decoding
+  why: Splitting keys across processors for decode.
+  depth: D2
+- cite: hong-kung1981
+  why: The red-blue pebble game behind IO lower bounds.
+  depth: D3
+fun_facts:
+- text: FlashAttention-3 found that on an H100, computing the softmax's exponentials takes about half as long as the matrix multiplications, because the chip does 989 TFLOP/s of matmul but only 3.9 trillion exponentials per second.
+  source: https://arxiv.org/abs/2407.08608
+- text: 'The online softmax predates FlashAttention by four years: Milakov and Gimelshein at NVIDIA published it in 2018 to speed up the softmax layer itself.'
+  source: https://arxiv.org/abs/1805.02867
 courses:
 - llm-inference-and-efficiency

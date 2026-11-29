@@ -1,0 +1,84 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Attention without the attention matrix</h1>
+  <p class="lede">Attention compares every token with every other, so it seems to need an $N\times N$ table of scores. At long contexts that table is gigabytes, and moving it in and out of GPU memory takes far longer than the arithmetic. FlashAttention computes exactly the same result without ever storing the table. This tour shows the one algebraic trick that makes it possible, why it turns attention from a memory problem into a compute problem, and what the later versions did to keep a GPU's arithmetic units busy.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/arch/attention">attention</Ref>, <Ref to="computing/systems/gpus-and-memory">GPUs and memory</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A 4 GB intermediate</h2>
+    <p class="say">One layer of an 8B model has 32 attention heads. For an 8,192-token sequence, each head's score matrix has 67 million entries.</p>
+    <p class="q" data-step>How big is the score matrix for one layer, in 16 bits? And how long does an H100 take just to write it out and read it back?</p>
+    <div class="result" data-step>
+      <div class="label">4.3 GB, and 5 ms of memory traffic</div>
+      <p>Standard attention writes the scores, reads them for the softmax, writes the probabilities and reads them again: 17 GB moved, 5.2 ms. The arithmetic itself needs 1.1 ms. Four fifths of the time is spent moving numbers that are only intermediate.</p>
+    </div>
+  </section>
+
+  <section id="tour-hierarchy" class="slide">
+    <h2>Two kinds of memory</h2>
+    <p class="say">A GPU has 80 GB of high-bandwidth memory (HBM) at 3.35 TB/s, and on each of its 132 processors a few hundred kilobytes of on-chip SRAM, more than ten times faster. Anything that fits in SRAM is nearly free to reuse.</p>
+    <p class="q" data-step>The score matrix doesn't fit in SRAM. What would you need to compute attention one tile at a time?</p>
+    <p class="say" data-step>Each output row is $\sum_j p_{ij}\mathbf v_j$ with $p_{ij} = e^{s_{ij}}/\sum_k e^{s_{ik}}$. A tile of keys gives you some of the terms, but the denominator needs <i>all</i> the scores in the row. You need a way to fix up a partial answer when more scores arrive.</p>
+  </section>
+
+  <section id="tour-online" class="slide">
+    <h2>The online softmax</h2>
+    <p class="say">Keep three numbers per query: the largest score seen so far $m$, the sum $\ell = \sum_j e^{s_j - m}$, and the weighted sum $\mathbf a = \sum_j e^{s_j - m}\mathbf v_j$. When a new block raises the maximum to $m'$, multiply $\ell$ and $\mathbf a$ by $e^{m - m'}$, then add the new block's terms.</p>
+    <p class="q" data-step>Why does the rescaling make the result exact, not approximate?</p>
+    <p class="say" data-step>Because $e^{s_j - m}\cdot e^{m - m'} = e^{s_j - m'}$: rescaling turns every old term into exactly what it would have been with the new maximum. At the end $\mathbf a/\ell$ is the softmax-weighted sum. Two such summaries can be merged the same way, in any order: they form a monoid, which the text proves.</p>
+  </section>
+
+  <section id="tour-tiles" class="slide">
+    <h2>Tiles in SRAM</h2>
+    <p class="say">FlashAttention loads a block of queries into SRAM, streams blocks of keys and values past it, updates $(m, \ell, \mathbf a)$ for each tile, and writes only the finished output rows. In standard mode every tile of scores goes out to HBM.</p>
+    <figure class="plate" data-scene="tiling-io">
+      <div class="stage">
+        <canvas aria-label="Left: the score matrix as an 8 by 8 grid of tiles computed one at a time, with the output column filling as each row of tiles finishes. Right: bars for the time of one layer's attention on an H100, standard against tiled, with a dashed line for the arithmetic alone."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Algorithm"><button type="button" data-v="standard">standard</button><button type="button" data-v="flash">tiled (FlashAttention)</button></div>
+            <div class="seg" data-opt="causal" role="group" aria-label="Causal mask"><button type="button" data-v="on">causal</button><button type="button" data-v="off">no mask</button></div>
+            <label for="ti-n">sequence length <input id="ti-n" type="range" data-k="ln" min="10" max="15" step="1"><output data-out="ln"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-backward" class="slide">
+    <h2>Training without storing probabilities</h2>
+    <p class="say">The backward pass of attention needs the probabilities $P$. Standard implementations store them: $N^2$ numbers per head, per layer.</p>
+    <p class="q" data-step>FlashAttention saves only one number per query, the log-sum-exp $L_i = m_i + \log\ell_i$. How does it get $P$ back?</p>
+    <p class="say" data-step>It recomputes each tile: $p_{ij} = e^{s_{ij} - L_i}$. That costs extra FLOPs, but FLOPs are cheap and memory traffic isn't, so the backward pass gets faster as well as smaller. One more identity, $\sum_j p_{ij}\,\mathrm dp_{ij} = \mathrm d\mathbf o_i\cdot\mathbf o_i$, avoids a second pass over each row.</p>
+  </section>
+
+  <section id="tour-exp" class="slide">
+    <h2>The exponentials become the bottleneck</h2>
+    <p class="say">Once memory traffic is gone, the time is arithmetic. An H100 does 989 TFLOP/s of matrix multiplication but only about 3.9 trillion exponentials a second. Each score costs $4d = 512$ matmul FLOPs (for head size 128) and one exponential.</p>
+    <p class="q" data-step>How long do the exponentials take compared with the matmuls?</p>
+    <div class="result" data-step>
+      <div class="label">About half as long</div>
+      <p>$989/(3.9\times512) \approx 0.5$. If softmax and matmul take turns, a third of the time goes to exponentials. FlashAttention-3 overlaps them, running one tile's softmax while the tensor cores multiply the next, and reaches 740 TFLOP/s, 75% of peak.</p>
+    </div>
+  </section>
+
+  <section id="tour-decode" class="slide">
+    <h2>Decoding: one query, many keys</h2>
+    <p class="say">At decode time each sequence has one new query per head. Batch 1 with 8 KV heads gives the kernel 8 units of work, and the GPU has 132 processors.</p>
+    <p class="q" data-step>How do you use the other 124?</p>
+    <p class="say" data-step><b>FlashDecoding</b> splits each sequence's keys into chunks, has each processor compute a partial $(m, \ell, \mathbf a)$ for its chunk, and merges the partials with the same rescaling rule. Here 17 chunks per head fill the GPU, and the long-context cache is read at full bandwidth.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Is FlashAttention an approximation?</summary><p>No. It computes exactly the same function as standard attention; only the order of floating-point operations differs.</p></details>
+    <details><summary>Does it reduce the FLOPs of attention?</summary><p>No, it does slightly more (the backward recomputes the scores). It reduces memory traffic from $\Theta(N^2)$ to $\Theta(N^2d^2/M)$ and memory use from $\Theta(N^2)$ to $\Theta(N)$.</p></details>
+    <details><summary>What does the online softmax state for a set of keys contain?</summary><p>The maximum score $m$, the sum $\ell$ of $e^{s_j - m}$ and the vector $\mathbf a$ of $e^{s_j - m}\mathbf v_j$ summed over the set.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/speculative-decoding/">speculative decoding</a>, which uses the idle arithmetic of bandwidth-bound decoding to check several guessed tokens at once.</p>
+  </section>
+
+</article>

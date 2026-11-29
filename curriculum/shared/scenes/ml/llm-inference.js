@@ -276,4 +276,372 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Batching · static versus continuous batching on 8 slots ----------
+  L.register("batch-lanes", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "static", seed: 3, mean: 30, tween: null };
+    const show = knobs(root, S, 0);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const LANES = 8, T = 240;
+    function lengths() { const r = L.rng(S.seed * 7919 + Math.round(S.mean)); return Array.from({ length: 400 }, () => 1 + Math.floor(-Math.log(1 - r()) * S.mean)); }
+    function schedule() {
+      const Ls = lengths(), segs = []; let next = 0, done = 0, busy = 0;
+      if (S.mode === "static") {
+        let t = 0;
+        while (t < T) {
+          const grp = Ls.slice(next, next + LANES); next += LANES; const len = Math.max(...grp) + 1;
+          grp.forEach((l, i) => { segs.push({ lane: i, t0: t, pre: 1, len: l, idle: len - 1 - l, id: next - LANES + i }); });
+          grp.forEach(l => { if (t + 1 + l <= T) done++; busy += Math.max(0, Math.min(T, t + 1 + l) - t); });
+          t += len;
+        }
+      } else {
+        const free = Array(LANES).fill(0);
+        for (;;) {
+          let lane = 0; for (let i = 1; i < LANES; i++) if (free[i] < free[lane]) lane = i;
+          const t0 = free[lane]; if (t0 >= T) break;
+          const l = Ls[next++]; segs.push({ lane, t0, pre: 1, len: l, idle: 0, id: next - 1 });
+          if (t0 + 1 + l <= T) done++; busy += Math.max(0, Math.min(T, t0 + 1 + l) - t0); free[lane] = t0 + 1 + l;
+        }
+      }
+      return { segs, done, util: busy / (T * LANES) };
+    }
+    function draw() {
+      const { segs, done, util } = schedule();
+      const { k, W, H } = shape(cv, 0.36, 0.85);
+      const Bx = box(0, T, 0, LANES, 58, 22, W - 72, H - 64), lh = (Bx.Y(0) - Bx.Y(1));
+      for (let i = 0; i < LANES; i++) label(k, `slot ${i + 1}`, Bx.left - 8, Bx.Y(LANES - i - 0.5), { align: "right", base: "middle", size: 11 });
+      k.fillStyle = alpha(C.line, 0.25); k.fillRect(Bx.left, Bx.top, Bx.width, Bx.height);
+      for (const g of segs) {
+        if (g.t0 >= T) continue;
+        const y = Bx.Y(LANES - g.lane) + 2, h = lh - 4, x = t => Bx.X(Math.min(T, t));
+        k.fillStyle = C.accent; k.fillRect(x(g.t0), y, Math.max(1, x(g.t0 + 1) - x(g.t0)), h);
+        k.fillStyle = alpha(C.data, g.id % 2 ? 0.75 : 0.95); k.fillRect(x(g.t0 + 1), y, x(g.t0 + 1 + g.len) - x(g.t0 + 1), h);
+        if (g.idle > 0) { k.fillStyle = alpha(C.bad, 0.18); k.fillRect(x(g.t0 + 1 + g.len), y, x(g.t0 + 1 + g.len + g.idle) - x(g.t0 + 1 + g.len), h); }
+        k.strokeStyle = C.panel; k.lineWidth = 1; k.strokeRect(x(g.t0), y, x(g.t0 + 1 + g.len) - x(g.t0), h);
+      }
+      const narrowL = W < 600;
+      for (const t of narrowL ? [0, 240] : [0, 60, 120, 180, 240]) label(k, String(t), Bx.X(t), Bx.Y(0) + 15, { align: t === 0 ? "left" : t === T ? "right" : "center", size: 11 });
+      label(k, "decode steps", Bx.left + Bx.width / 2, Bx.Y(0) + (narrowL ? 15 : 32), { align: "center", size: 11 });
+      legend(k, [["prefill", C.accent], ["decoding", C.data], [narrowL ? "idle" : "idle, waiting for the batch", alpha(C.bad, 0.5)]], narrowL ? 4 : Bx.left, 10);
+      out.innerHTML = `${S.mode === "static" ? "Static batching: a batch starts together and ends when its longest request ends" : "Continuous batching: a slot takes the next request as soon as it frees"} · output lengths exponential, mean <b>${S.mean}</b> steps · busy <b>${fmt(100 * util, 0)}%</b> of slot-steps · <b>${done}</b> requests finished in ${T} steps`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Batching playground · load against latency for a continuous-batching server ----------
+  // A discrete-event simulation of the 8B model on one H100: Poisson arrivals, prefill-priority
+  // continuous batching with a slot cap, step time max(FLOPs / peak, bytes / bandwidth).
+  L.register("load-latency", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { cap: 64, lp: 10, mo: 200, chunk: "off", tween: null, lpFmt: v => (2 ** v).toLocaleString(), capFmt: v => String(Math.round(v)), moFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["cap", "lp", "mo"]);
+    let cache = null, key = "";
+    wire(root, S, {});
+    const chip = CHIPS.h100, NM = M8.Nm, KV = kvTok(M8), WB = 2 * NM, FREE = 80e9 - 16.06e9 - 5e9;
+    // The same random stream at every rate (common random numbers), so the curve is not noisy between rates.
+    function sim(rate, cap, P, mo, chunk, Tend = 60) {
+      const r = L.rng(cap * 7919 + P * 13 + mo); let t = 0, nx = -Math.log(1 - r()) / rate; const q = [], run = [], ttft = [];
+      let toks = 0;
+      while (t < Tend) {
+        while (nx <= t) { { const left = 1 + Math.floor(-Math.log(1 - r()) * mo); q.push({ a: nx, ctx: 0, P, left, need: P + left, first: false }); } nx += -Math.log(1 - r()) / rate; }
+        let mem = run.reduce((s, x) => s + x.need, 0) * KV;
+        while (q.length && run.length < cap && mem + q[0].need * KV < FREE) { const x = q.shift(); x.pre = x.P; mem += x.need * KV; run.push(x); }
+        if (!run.length) { t = nx; continue; }
+        let budget = chunk === "on" ? 256 : Infinity, preTok = 0, decTok = 0, ctxTok = 0;
+        for (const x of run) {
+          x.emit = false;
+          if (x.pre > 0) { if (budget <= 0) continue; const c = Math.min(x.pre, budget); budget -= c; x.pre -= c; preTok += c; ctxTok += x.ctx; x.ctx += c; if (x.pre === 0) { x.emit = true; x.first = true; } }
+          else { decTok++; ctxTok += x.ctx; x.emit = true; }
+        }
+        const fl = 2 * NM * (preTok + decTok), by = WB + (ctxTok + preTok) * KV;
+        t += Math.max(fl / chip.peak, by / chip.bw);
+        for (const x of run) if (x.emit) { if (x.first) { x.first = false; ttft.push(t - x.a); } x.left--; x.ctx++; toks++; }
+        for (let i = run.length - 1; i >= 0; i--) if (run[i].left <= 0) run.splice(i, 1);
+      }
+      ttft.sort((a, b) => a - b);
+      const mean = ttft.reduce((a, b) => a + b, 0) / Math.max(1, ttft.length), p90 = ttft[Math.floor(0.9 * (ttft.length - 1))] || 0;
+      return { mean, p90, thr: toks / t, backlog: q.length };
+    }
+    const RATES = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40];
+    function draw() {
+      const k2 = `${Math.round(S.cap)}|${S.lp}|${Math.round(S.mo)}|${S.chunk}`;
+      if (k2 !== key) { key = k2; cache = RATES.map(rt => ({ rt, ...sim(rt, Math.round(S.cap), 2 ** S.lp, Math.round(S.mo), S.chunk) })); }
+      const { k, W, H } = shape(cv, 0.46, 0.95);
+      const Bx = box(0, 40, -2, 1.5, 58, 26, W - 74, H - 72);
+      axes(k, Bx, { xs: [0, 10, 20, 30, 40], ys: [-2, -1, 0, 1], fy: y => y === -2 ? "10 ms" : y === -1 ? "100 ms" : y === 0 ? "1 s" : "10 s", xl: "arrival rate, requests per second", yl: "time to first token (log)", grid: true });
+      const lg = v => Math.log10(Math.max(0.01, v));
+      path(k, Bx, cache.map(c => [c.rt, Math.min(1.5, lg(c.mean))]), C.accent, 2.6);
+      path(k, Bx, cache.map(c => [c.rt, Math.min(1.5, lg(c.p90))]), C.data, 2, [6, 4]);
+      cache.forEach(c => dot(k, Bx.X(c.rt), Bx.Y(Math.min(1.5, lg(c.mean))), 3, C.accent, null));
+      legend(k, [["mean", C.accent], ["90th percentile", C.data, [6, 4]]], Bx.left + 6, 12);
+      const ki = cache.findIndex(c => c.mean > 0.2), knee = ki >= 0 ? cache[ki] : null;
+      const best = ki < 0 ? cache[cache.length - 1] : ki > 0 ? cache[ki - 1] : null;
+      out.innerHTML = `8B model, H100, prompt ${(2 ** S.lp).toLocaleString()} tokens, mean answer ${Math.round(S.mo)} tokens, up to ${Math.round(S.cap)} requests in a batch, chunked prefill ${S.chunk} · 60 simulated seconds per point · ${best ? `highest rate with mean TTFT under 200 ms: <b>${best.rt} req/s</b>, serving <b>${fmt(best.thr, 0)}</b> tokens/s` : "even 1 req/s overloads this setup"}${knee ? ` · by ${knee.rt} req/s the mean wait has passed 200 ms` : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Paged attention · memory maps of the KV cache ----------
+  // A memory of `cells` cells, each holding 8 tokens of cache, drawn as a grid. own[i] is the
+  // sequence id in cell i (-1 free, -2 the shared prefix); st[i] is 1 for tokens, 2 for reserved or slack.
+  const SEQ = () => [C.data, C.accent, C.class1, C.good];
+  function swatches(k, items, x, y, W) {   // returns the y below the last row
+    let lx = x, ly = y;
+    for (const [t, c] of items) {
+      k.font = `11px ${C.mono}`; const w = 17 + k.measureText(t).width + 16;
+      if (lx > x && lx + w > x + W) { lx = x; ly += 18; }
+      k.fillStyle = c; k.fillRect(lx, ly - 6, 12, 12); label(k, t, lx + 17, ly, { base: "middle", size: 11 }); lx += w;
+    }
+    return ly + 14;
+  }
+  function memMap(k, x, y, w, h, cols, own, st, blk) {
+    const n = own.length, rows = Math.ceil(n / cols), cw = w / cols, ch = h / rows, pal = SEQ();
+    for (let i = 0; i < n; i++) {
+      const cx = x + (i % cols) * cw, cy = y + Math.floor(i / cols) * ch, o = own[i];
+      k.fillStyle = o === -1 ? alpha(C.line, 0.35) : o === -2 ? alpha(C.ink, st[i] === 1 ? 0.62 : 0.2) : alpha(pal[o % 4], st[i] === 1 ? 0.92 : 0.2);
+      k.fillRect(cx + 0.5, cy + 0.5, cw - 1, ch - 1);
+    }
+    if (blk > 1) {
+      k.strokeStyle = C.panel; k.lineWidth = 2;
+      for (let i = 0; i < n; i += blk) {
+        const r = Math.floor(i / cols), c0 = i % cols;   // cols is a multiple of blk, so a block never wraps
+        k.strokeRect(x + c0 * cw, y + r * ch, blk * cw, ch);
+      }
+    }
+  }
+  L.register("kv-pages", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "contiguous", lb: 4, seed: 2, tween: null, lbFmt: v => String(2 ** Math.round(v)) };
+    const show = ints(root, S, ["lb"]);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const CELLS = 768, TOK = 8, MAXLEN = 1024, SYS = 256;
+    function layout() {
+      const r = L.rng(S.seed * 104729), b = 2 ** Math.round(S.lb), bc = Math.max(1, b / TOK);
+      const reqs = Array.from({ length: 60 }, () => { const own = 8 + Math.floor(r() * 240) + Math.floor(-Math.log(1 - r()) * 120); return Math.min(MAXLEN, SYS + own); });
+      const own = new Array(CELLS).fill(-1), st = new Array(CELLS).fill(0);
+      let fit = 0, used = 0;
+      if (S.mode === "contiguous") {
+        const per = MAXLEN / TOK;
+        for (let j = 0; j + 1 <= CELLS / per && j < reqs.length; j++) {
+          const n = Math.ceil(reqs[j] / TOK);
+          for (let c = 0; c < per; c++) { own[j * per + c] = j; st[j * per + c] = c < n ? 1 : 2; }
+          fit++; used += reqs[j];
+        }
+        return { own, st, fit, used, b: per, bc: 1 };
+      }
+      const nblk = CELLS / bc, order = Array.from({ length: nblk }, (_, i) => i);
+      for (let i = nblk - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+      let next = 0;
+      const put = (id, tokens) => { const nb = Math.ceil(tokens / b); if (next + nb > nblk) return false;
+        let left = tokens;
+        for (let q = 0; q < nb; q++) { const base = order[next++] * bc; for (let c = 0; c < bc; c++) { own[base + c] = id; st[base + c] = left > c * TOK ? 1 : 2; } left -= b; }
+        return true; };
+      if (S.mode === "shared") { put(-2, SYS); used += SYS; }
+      for (let j = 0; j < reqs.length; j++) {
+        if (!put(j, S.mode === "shared" ? reqs[j] - SYS : reqs[j])) break;
+        fit++; used += S.mode === "shared" ? reqs[j] - SYS : reqs[j];
+      }
+      return { own, st, fit, used, b, bc };
+    }
+    function draw() {
+      const { own, st, fit, used, b, bc } = layout();
+      const narrow = cv.clientWidth < 600, cols = narrow ? 32 : 64;
+      const { k, W, H } = shape(cv, 0.29, 1.0);
+      const items = [["tokens", C.data], [S.mode === "contiguous" ? "reserved, empty" : "slack in a last block", alpha(C.data, 0.35)], ["free", alpha(C.line, 0.9)], ["one request, outlined", C.ink]];
+      if (S.mode === "shared") items.splice(1, 0, ["shared system prompt", alpha(C.ink, 0.62)]);
+      const top = swatches(k, items, 0, 12, W) + 2, hh = H - top - 6;
+      memMap(k, 0, top, W, hh, cols, own, st, S.mode === "contiguous" ? 1 : bc);
+      const rows = Math.ceil(CELLS / cols), cw = W / cols, ch = hh / rows;   // outline request 0 so its scattered blocks can be followed
+      k.strokeStyle = C.ink; k.lineWidth = 1.5;
+      for (let i = 0; i < CELLS; i++) if (own[i] === 0) k.strokeRect((i % cols) * cw + 1, top + Math.floor(i / cols) * ch + 1, cw - 2, ch - 2);
+      const mem = CELLS * TOK;
+      out.innerHTML = `${S.mode === "contiguous" ? `Each request reserves its maximum length, ${MAXLEN} tokens, in one piece` : `Blocks of <b>${b}</b> tokens, allocated as needed, scattered anywhere`}${S.mode === "shared" ? ", with the 256-token system prompt stored once" : ""} · <b>${fit}</b> requests fit in ${mem.toLocaleString()} tokens of memory · <b>${fmt(100 * used / mem, 0)}%</b> of it holds tokens`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Paged attention playground · a live allocator under load ----------
+  L.register("paging-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "paged", lb: 4, rate: 0.12, mo: 200, tween: null, lbFmt: v => String(2 ** Math.round(v)), moFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["lb", "mo"], 2);
+    const CELLS = 1024, TOK = 8, MAXLEN = 1024;
+    let sim = null, keyNow = "";
+    function reset() {
+      const b = 2 ** Math.round(S.lb);
+      sim = { r: L.rng(11), b, bc: Math.max(1, b / TOK), own: new Array(CELLS).fill(-1), st: new Array(CELLS).fill(0), q: [], run: [], id: 0, step: 0, done: 0, pre: 0, hist: [], acc: 0 };
+      sim.nblk = CELLS / sim.bc; sim.freeB = Array.from({ length: sim.nblk }, (_, i) => i);
+      for (let i = sim.nblk - 1; i > 0; i--) { const j = Math.floor(sim.r() * (i + 1)); [sim.freeB[i], sim.freeB[j]] = [sim.freeB[j], sim.freeB[i]]; }
+    }
+    wire(root, S, { reset }, () => reset());
+    const paint = (x) => {
+      const { own, st, bc, b } = sim;
+      if (S.mode === "contiguous") { const per = MAXLEN / TOK; for (let c = 0; c < per; c++) { own[x.slot * per + c] = x.id; st[x.slot * per + c] = c * TOK < x.len ? 1 : 2; } return; }
+      x.blocks.forEach((B, q) => { for (let c = 0; c < bc; c++) { own[B * bc + c] = x.id; st[B * bc + c] = q * b + c * TOK < x.len ? 1 : 2; } });
+    };
+    const release = x => {
+      const { own, st, bc } = sim;
+      if (S.mode === "contiguous") { const per = MAXLEN / TOK; for (let c = 0; c < per; c++) { own[x.slot * per + c] = -1; st[x.slot * per + c] = 0; } }
+      else { for (const B of x.blocks) { for (let c = 0; c < bc; c++) { own[B * bc + c] = -1; st[B * bc + c] = 0; } sim.freeB.push(B); } x.blocks = []; }
+    };
+    function advance() {
+      const s = sim, r = s.r; s.step++;
+      if (r() < S.rate) { const P = 32 + Math.floor(r() * 480); s.q.push({ id: s.id++, P, len: 0, out: Math.max(1, Math.min(MAXLEN - P, Math.round(-Math.log(1 - r()) * S.mo))), blocks: [] }); }
+      if (S.mode === "contiguous") {
+        const per = MAXLEN / TOK, slots = CELLS / per, used = new Set(s.run.map(x => x.slot));
+        while (s.q.length && s.run.length < slots) { const x = s.q.shift(); for (let j = 0; j < slots; j++) if (!used.has(j)) { x.slot = j; used.add(j); break; } x.len = x.P; s.run.push(x); paint(x); }
+      } else {
+        while (s.q.length && s.freeB.length >= Math.ceil(s.q[0].P / s.b) + 1) { const x = s.q.shift(); x.len = x.P; const nb = Math.ceil(x.P / s.b); x.blocks = s.freeB.splice(0, nb); s.run.push(x); paint(x); }
+      }
+      let toks = 0;
+      for (let i = 0; i < s.run.length; i++) {
+        const x = s.run[i];
+        if (S.mode !== "contiguous" && x.len % s.b === 0) {
+          if (!s.freeB.length) {   // out of blocks: preempt the newest sequence and recompute it later
+            const v = s.run.pop(); release(v); v.P = v.len; v.len = 0; s.q.unshift(v); s.pre++; if (v === x) break; i--; continue;
+          }
+          x.blocks.push(s.freeB.shift());
+        }
+        x.len++; x.out--; toks++; paint(x);
+      }
+      for (let i = s.run.length - 1; i >= 0; i--) if (s.run[i].out <= 0) { release(s.run[i]); s.run.splice(i, 1); s.done++; }
+      s.hist.push(toks); if (s.hist.length > 300) s.hist.shift();
+    }
+    function draw() {
+      const k2 = `${S.mode}|${Math.round(S.lb)}`; if (k2 !== keyNow) { keyNow = k2; reset(); }
+      const narrow = cv.clientWidth < 600, cols = narrow ? 32 : 64;
+      const { k, W, H } = shape(cv, 0.3, 1.1);
+      const top = swatches(k, [["tokens", C.data], [S.mode === "contiguous" ? "reserved, empty" : "slack in a last block", alpha(C.data, 0.35)], ["free", alpha(C.line, 0.9)]], 0, 12, W) + 2;
+      memMap(k, 0, top, W, H - top - 6, cols, sim.own, sim.st, S.mode === "contiguous" ? 1 : sim.bc);
+      const held = sim.st.filter(v => v === 1).length / CELLS, thr = sim.hist.reduce((a, b) => a + b, 0) / Math.max(1, sim.hist.length);
+      out.innerHTML = `${S.mode === "contiguous" ? `contiguous, ${MAXLEN}-token reservations` : `paged, blocks of ${sim.b} tokens`} · step ${sim.step} · <b>${sim.run.length}</b> running, ${sim.q.length} waiting · <b>${fmt(100 * held, 0)}%</b> of memory holds tokens · <b>${fmt(thr, 1)}</b> tokens per step (last 300) · ${sim.done} finished${S.mode !== "contiguous" ? ` · ${sim.pre} preempted` : ""}`;
+    }
+    reset();
+    return { el: root, tick(dt) { stepTween(S, dt, show); sim.acc += Math.min(100, Math.max(0, dt)) / 1000 * (L.reduced() ? 8 : 30); while (sim.acc >= 1) { advance(); sim.acc--; } draw(); } };
+  });
+
+  // ---------- FlashAttention · tiles of the score matrix and the HBM traffic they cause ----------
+  L.register("tiling-io", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "flash", causal: "on", ln: 13, clock: 0, tween: null, lnFmt: v => (2 ** Math.round(v)).toLocaleString() };
+    const show = ints(root, S, ["ln"]);
+    wire(root, S, {}, () => { S.clock = 0; });
+    const T = 8, H = 32, D = 128, BY = 2, BR = 128, chip = CHIPS.h100;
+    function traffic(N, causal) {
+      const f = causal ? 0.5 : 1, fl = 4 * N * N * D * H * f;
+      const std = H * BY * (4 * N * D + 4 * N * N * f);
+      const waves = Math.ceil(N / BR / 132), fa = H * BY * (2 * N * D + 2 * N * D * waves);
+      return { fl, std, fa };
+    }
+    function draw() {
+      const N = 2 ** Math.round(S.ln), causal = S.causal === "on";
+      const P = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.55, gap: 30 }), k = P.k;
+      // left: the score matrix as T x T tiles, swept row by row
+      const a = P.a, side = Math.min(a.w - 70, a.h - 60), x0 = a.x + 54, y0 = a.y + 34, ts = side / T;
+      const live = []; for (let i = 0; i < T; i++) for (let j = 0; j < T; j++) if (!causal || j <= i) live.push([i, j]);
+      const n = live.length, pos = Math.floor(S.clock) % (n + 6), cur = pos < n ? live[pos] : null;
+      label(k, "keys and values, in blocks →", x0, y0 - 20, { size: 11 });
+      label(k, "queries", a.x + 4, y0 + side / 2, { size: 11, base: "middle" });
+      for (let i = 0; i < T; i++) for (let j = 0; j < T; j++) {
+        const idx = live.findIndex(([p, q]) => p === i && q === j), done = idx >= 0 && (pos >= n || idx < pos), now = cur && cur[0] === i && cur[1] === j;
+        let fill = alpha(C.line, 0.3);
+        if (idx < 0) fill = alpha(C.line, 0.12);
+        else if (now) fill = C.accent;
+        else if (done) fill = S.mode === "standard" ? alpha(C.bad, 0.55) : alpha(C.data, 0.18);
+        k.fillStyle = fill; k.fillRect(x0 + j * ts + 1, y0 + i * ts + 1, ts - 2, ts - 2);
+      }
+      // the output column: a row of O is written once its row of tiles is done
+      for (let i = 0; i < T; i++) {
+        const rowDone = live.filter(([p]) => p === i).every(([p, q]) => live.findIndex(([u, v]) => u === p && v === q) < (pos >= n ? n : pos));
+        k.fillStyle = rowDone ? C.data : alpha(C.line, 0.3); k.fillRect(x0 + side + 10, y0 + i * ts + 1, Math.max(8, ts * 0.45), ts - 2);
+      }
+      label(k, "O", x0 + side + 10, y0 - 6, { size: 11 });
+      if (cur) { k.strokeStyle = C.ink; k.lineWidth = 2; k.strokeRect(x0 - 8, y0 + cur[0] * ts, 5, ts); k.strokeRect(x0 + cur[1] * ts, y0 - 8, ts, 5); }
+      const key = S.mode === "standard" ? [["tile computed now", C.accent], ["scores written to HBM", alpha(C.bad, 0.55)]] : [["tile computed now, in SRAM", C.accent], ["used and discarded", alpha(C.data, 0.3)]];
+      let ly = y0 + side + 18; for (const [t, c] of key) { k.fillStyle = c; k.fillRect(x0, ly - 6, 12, 12); label(k, t, x0 + 18, ly, { base: "middle", size: 11 }); ly += 18; }
+      // right: bytes moved and time, standard against tiled
+      const tr = traffic(N, causal), b = P.b;
+      const Bx = boxIn(b, 0, 3, 0, 1, 12, 52, 12, 46);
+      const tStd = Math.max(tr.std / chip.bw, tr.fl / chip.peak), tFa = Math.max(tr.fa / chip.bw, tr.fl / chip.peak), tFl = tr.fl / chip.peak, top = Math.max(tStd, tFa) * 1.15;
+      const bars = [["standard", tStd, alpha(C.bad, 0.75), `${fmt(tr.std / 1e9, 1)} GB`], ["tiled", tFa, C.data, `${fmt(tr.fa / 1e9, 2)} GB`]];
+      label(k, "time for one layer's attention on an H100", Bx.left, b.y + 14, { size: 11 });
+      bars.forEach(([nm, t, c, gb], i) => {
+        const xl = Bx.X(0.35 + i * 1.3), xr = Bx.X(1.35 + i * 1.3), yt = Bx.top + Bx.height * (1 - t / top);
+        k.fillStyle = c; k.fillRect(xl, yt, xr - xl, Bx.top + Bx.height - yt);
+        const tl = ms(t); k.font = `11px ${C.mono}`; const tw = k.measureText(tl).width + 8;
+        k.fillStyle = C.panel; k.fillRect((xl + xr) / 2 - tw / 2, yt - 19, tw, 15);
+        label(k, tl, (xl + xr) / 2, yt - 7, { align: "center", size: 11, color: C.ink });
+        label(k, nm, (xl + xr) / 2, Bx.top + Bx.height + 16, { align: "center", size: 11 });
+        label(k, gb, (xl + xr) / 2, Bx.top + Bx.height + 31, { align: "center", size: 10 });
+      });
+      const yf = Bx.top + Bx.height * (1 - tFl / top);
+      k.strokeStyle = C.ink; k.setLineDash([5, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(Bx.left, yf); k.lineTo(Bx.left + Bx.width, yf); k.stroke(); k.setLineDash([]);
+      k.beginPath(); k.moveTo(Bx.left, b.y + 30); k.lineTo(Bx.left + 18, b.y + 30); k.setLineDash([5, 4]); k.stroke(); k.setLineDash([]);
+      label(k, `arithmetic alone, ${ms(tFl)}`, Bx.left + 24, b.y + 30, { base: "middle", size: 11 });
+      out.innerHTML = `N = <b>${N.toLocaleString()}</b> tokens, 32 heads of 128, 16-bit, ${causal ? "causal" : "no mask"} · the score matrix alone would be <b>${fmt(H * N * N * BY * (causal ? 0.5 : 1) / 1e9, 2)} GB</b> · standard attention moves ${fmt(tr.std / 1e9, 1)} GB (${ms(tStd)}); tiled attention ${fmt(tr.fa / 1e9, 2)} GB, so its time is set by arithmetic: <b>${ms(tFa)}</b>`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); S.clock += Math.max(0, Math.min(100, dt)) / 1000 * (L.reduced() ? 0 : 2.5); draw(); } };
+  });
+
+  // ---------- FlashAttention playground · the online softmax, one block at a time ----------
+  L.register("softmax-merge", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { nb: 4, spread: 1.5, seed: 1, done: 0, tween: null, nbFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["nb"], 1);
+    const NK = 24;
+    let data = null, dkey = "";
+    function make() {
+      const r = L.rng(S.seed * 7717 + Math.round(S.spread * 100));
+      const g = () => Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r());
+      const s = Array.from({ length: NK }, () => g() * S.spread), v = Array.from({ length: NK }, () => [g(), g()]);
+      data = { s, v };
+    }
+    wire(root, S, { step: () => { S.done = Math.min(Math.round(S.nb), S.done + 1); }, reset: () => { S.done = 0; }, regen: () => { S.seed++; S.done = 0; } });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { S.done = 0; }));
+    function run(upto, nb) {
+      const { s, v } = data, size = Math.ceil(NK / nb), hist = [];
+      let m = -Infinity, l = 0, a = [0, 0];
+      for (let b = 0; b < upto; b++) {
+        const idx = []; for (let j = b * size; j < Math.min(NK, (b + 1) * size); j++) idx.push(j);
+        const mb = Math.max(m, ...idx.map(j => s[j])), sc = Math.exp(m - mb);
+        l *= sc; a = [a[0] * sc, a[1] * sc];
+        for (const j of idx) { const w = Math.exp(s[j] - mb); l += w; a[0] += w * v[j][0]; a[1] += w * v[j][1]; }
+        m = mb; hist.push({ m, l, o: [a[0] / l, a[1] / l], sc });
+      }
+      return { size, hist };
+    }
+    function draw() {
+      const k2 = `${S.seed}|${S.spread}`; if (k2 !== dkey) { dkey = k2; make(); }
+      const nb = Math.round(S.nb), { size, hist } = run(S.done, nb), { s, v } = data;
+      const smax = Math.max(...s), ex = s.map(x => Math.exp(x - smax)), Z = ex.reduce((p, q) => p + q, 0);
+      const exact = [ex.reduce((p, w, j) => p + w * v[j][0], 0) / Z, ex.reduce((p, w, j) => p + w * v[j][1], 0) / Z];
+      const P = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.35, gap: 30 }), k = P.k;
+      const lo = Math.min(...s, -1) - 0.3, hi = Math.max(...s, 1) + 0.3;
+      const A = boxIn(P.a, 0, NK, lo, hi, 40, 26, 10, 36);
+      axes(k, A, { xs: [], ys: [Math.ceil(lo), 0, Math.floor(hi)], grid: true });
+      for (let j = 0; j < NK; j++) {
+        const blk = Math.floor(j / size), seen = blk < S.done;
+        k.fillStyle = seen ? (blk % 2 ? C.data : alpha(C.data, 0.65)) : alpha(C.line, 0.7);
+        const y1 = A.Y(Math.max(0, s[j])), y2 = A.Y(Math.min(0, s[j]));
+        k.fillRect(A.X(j + 0.12), y1, A.X(j + 0.88) - A.X(j + 0.12), Math.max(1, y2 - y1));
+      }
+      for (let b = 1; b < nb; b++) { const x = A.X(b * size); if (b * size >= NK) break; k.strokeStyle = alpha(C.ink, 0.35); k.setLineDash([3, 3]); k.beginPath(); k.moveTo(x, A.top); k.lineTo(x, A.top + A.height); k.stroke(); k.setLineDash([]); }
+      if (hist.length) { const m = hist[hist.length - 1].m, y = A.Y(m); k.strokeStyle = C.accent; k.lineWidth = 2; k.beginPath(); k.moveTo(A.left, y); k.lineTo(A.left + A.width, y); k.stroke(); label(k, "running max m", A.left + A.width - 4, y + 14, { size: 11, color: C.accent, align: "right" }); }
+      label(k, `scores sⱼ = q·kⱼ/√d · ${nb} block${nb > 1 ? "s" : ""} of ${size}`, A.left, P.a.y + 12, { size: 11 });
+      // right: the value plane
+      const lim = 2.8, Bp = boxIn(P.b, -lim, lim, -lim, lim, 30, 26, 10, 30);
+      axes(k, Bp, { xs: [-2, 0, 2], ys: [-2, 0, 2], grid: true });
+      label(k, "values vⱼ and the output", Bp.left, P.b.y + 12, { size: 11 });
+      for (let j = 0; j < NK; j++) dot(k, Bp.X(clamp(v[j][0], -lim, lim)), Bp.Y(clamp(v[j][1], -lim, lim)), 2 + 6 * ex[j] / Z * 3, alpha(C.data, Math.floor(j / size) < S.done ? 0.75 : 0.25), null);
+      k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(Bp.X(exact[0]), Bp.Y(exact[1]), 9, 0, 2 * Math.PI); k.stroke();
+      if (hist.length) {
+        path(k, Bp, hist.map(h => h.o), C.accent, 2);
+        hist.forEach((h, i) => dot(k, Bp.X(h.o[0]), Bp.Y(h.o[1]), i === hist.length - 1 ? 6 : 3.5, C.accent, null));
+      }
+      const h = hist[hist.length - 1];
+      const err = h ? Math.hypot(h.o[0] - exact[0], h.o[1] - exact[1]) : null;
+      out.innerHTML = h ? `after block ${hist.length} of ${nb}: m = <b>${fmt(h.m, 2)}</b>, ℓ = <b>${fmt(h.l, 3)}</b>, old sums rescaled by e^(m_old − m) = <b>${fmt(h.sc, 3)}</b> · distance of the running output a/ℓ from exact attention (ring): <b>${err < 5e-12 ? "0 (exact)" : fmt(err, 3)}</b>` : `Press <b>Next block</b> to read the first block of keys. The ring is the exact softmax-weighted average of the values; dot size shows each value's weight.`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

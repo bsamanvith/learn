@@ -1,0 +1,147 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Differential privacy</h1>
+  <p class="lede">Differential privacy is a mathematical definition of privacy that survives any side information an attacker might have. This chapter states it, proves that the Laplace and Gaussian mechanisms satisfy it, proves the composition and post-processing theorems that make it usable, derives the exact privacy of the Gaussian mechanism from its privacy-loss distribution, and assembles all of it into DP-SGD, the standard way to train a network privately.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/probability/the-gaussian">the Gaussian distribution</Ref>, <Ref to="ml/nn/stochastic-optimisation">stochastic gradient descent</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-definition">
+    <h2>The definition</h2>
+    <p>A dataset is a collection of records, one (or more) per person. Datasets $D$ and $D'$ are <b>neighbours</b>, $D \simeq D'$, if one can be obtained from the other by adding or removing one person's records (add/remove adjacency) or by replacing them (replace-one adjacency). A <b>mechanism</b> $M$ is a randomised algorithm mapping datasets to outputs.</p>
+    <div class="result"><span class="label">Definition (Dwork, McSherry, Nissim &amp; Smith, 2006)</span><p>$M$ is <b>$(\varepsilon, \delta)$-differentially private</b> if for all neighbours $D \simeq D'$ and all measurable sets $S$ of outputs,
+    $$P\bigl(M(D) \in S\bigr) \le e^{\varepsilon}\,P\bigl(M(D') \in S\bigr) + \delta .$$
+    With $\delta = 0$ it is <b>pure</b> $\varepsilon$-DP.</p></div>
+    <p>Three things to notice. The probability is over the mechanism's own randomness only; the data are fixed and worst-case. The guarantee is about the <em>algorithm</em>, not a particular output. And it makes no assumption about the attacker: whatever prior they hold about a person, seeing the output changes their posterior odds about that person's data by a factor of at most $e^\varepsilon$ (for $\delta = 0$). Typical values are $\varepsilon$ between 0.1 and 10; $\delta$ should be much smaller than $1/n$, because the mechanism "release one random record in full" is $(0, 1/n)$-DP.</p>
+    <p><b>Randomised response</b> (Warner, 1965) is the oldest example. Each person reports their true bit with probability $\frac34$ and its opposite with probability $\frac14$ (flip a coin; on tails, flip again and report that). For any report, the likelihood ratio between the two possible true bits is at most $\frac{3/4}{1/4} = 3$, so the mechanism is $\ln 3$-DP. The aggregate is still estimable: if a fraction $p$ has bit 1, reports are 1 with probability $\frac14 + \frac p2$, so $\hat p = 2\bar r - \frac12$ is unbiased. The code recovers 0.2999 from 100,000 reports with true rate 0.3000.</p>
+    <p>Two properties make the definition workable.</p>
+    <div class="result"><span class="label">Post-processing</span><p>If $M$ is $(\varepsilon, \delta)$-DP and $f$ is any (possibly randomised) function independent of the data, then $f \circ M$ is $(\varepsilon, \delta)$-DP.</p></div>
+    <p><i>Proof</i> (deterministic $f$; a randomised $f$ is a mixture of deterministic ones). $P(f(M(D)) \in S) = P(M(D) \in f^{-1}(S)) \le e^\varepsilon P(M(D') \in f^{-1}(S)) + \delta = e^\varepsilon P(f(M(D')) \in S) + \delta$. $\square$</p>
+    <div class="result"><span class="label">Group privacy</span><p>If $M$ is $\varepsilon$-DP, then for datasets differing in $k$ people, $P(M(D) \in S) \le e^{k\varepsilon}P(M(D') \in S)$.</p></div>
+    <p><i>Proof.</i> Chain $k$ neighbouring steps $D = D_0 \simeq D_1 \simeq \dots \simeq D_k = D'$ and multiply the $k$ inequalities. $\square$</p>
+  </section>
+
+  <section id="mechanisms">
+    <h2>Mechanisms</h2>
+    <p>The basic recipe: compute a numeric query $f(D) \in \mathbb R^d$ and add noise scaled to how much one person can change it. The <b>$\ell_p$-sensitivity</b> is $\Delta_p f = \max_{D \simeq D'}\|f(D) - f(D')\|_p$. A count has sensitivity 1; a sum of values clipped to $[0, B]$ has sensitivity $B$; a mean of $n$ such values has sensitivity $B/n$ (for replace-one adjacency with $n$ known).</p>
+    <div class="result"><span class="label">Theorem (Laplace mechanism)</span><p>$M(D) = f(D) + (Z_1, \dots, Z_d)$ with $Z_i$ i.i.d. $\mathrm{Lap}(b)$, density $\frac{1}{2b}e^{-|z|/b}$, and $b = \Delta_1f/\varepsilon$, is $\varepsilon$-DP.</p></div>
+    <p><i>Proof.</i> For any output $\mathbf z$, the ratio of densities is
+    $$\frac{p_D(\mathbf z)}{p_{D'}(\mathbf z)} = \prod_i\exp\Bigl(\frac{|z_i - f(D')_i| - |z_i - f(D)_i|}{b}\Bigr) \le \exp\Bigl(\frac{\|f(D) - f(D')\|_1}{b}\Bigr) \le e^{\varepsilon},$$
+    by the triangle inequality. Integrating over $S$ gives the definition with $\delta = 0$. $\square$</p>
+    <p>The noise's standard deviation is $\sqrt2\Delta_1/\varepsilon$, independent of $n$. So for a count of a large population the relative error vanishes: privacy is cheap for statistics about many people and expensive for statistics about few. The code checks the bound numerically for $\varepsilon = 0.5$: the largest log-ratio of densities is 0.5000, and the event "output &gt; 52" has probabilities 0.1852 and 0.3038 under the two neighbours, ratio 1.641, within $e^{0.5} = 1.649$.</p>
+    <div class="result"><span class="label">Theorem (Gaussian mechanism)</span><p>$M(D) = f(D) + \mathcal N(0, \sigma^2I)$ with $\sigma \ge \Delta_2f\sqrt{2\ln(1.25/\delta)}/\varepsilon$ is $(\varepsilon, \delta)$-DP for $\varepsilon &lt; 1$.</p></div>
+    <p>The proof of this classical bound is a tail estimate on the privacy loss; the rigour section below derives the <em>exact</em> condition, which is valid for every $\varepsilon$ and tighter. The Gaussian mechanism uses $\ell_2$ sensitivity, which for high-dimensional queries (a gradient) can be $\sqrt d$ times smaller than $\ell_1$, and Gaussian noise composes much more gracefully. That makes it the mechanism of choice for machine learning.</p>
+    <p>For non-numeric outputs, the <b>exponential mechanism</b> picks an output $r$ with probability $\propto\exp(\varepsilon u(D, r)/2\Delta u)$ for a utility $u$; it is $\varepsilon$-DP and nearly maximises $u$.</p>
+  </section>
+
+  <section id="composition">
+    <h2>Composition</h2>
+    <p>Analyses ask many questions. The <b>composition</b> of mechanisms $M_1, \dots, M_k$ releases all their outputs, where each $M_j$ may be chosen adaptively from the earlier outputs.</p>
+    <div class="result"><span class="label">Theorem (basic composition)</span><p>If each $M_j$ is $(\varepsilon_j, \delta_j)$-DP, the composition is $(\sum_j\varepsilon_j, \sum_j\delta_j)$-DP.</p></div>
+    <p><i>Proof for pure DP and two mechanisms with discrete outputs.</i> $\frac{P(M_1(D) = a, M_2(D, a) = b)}{P(M_1(D') = a, M_2(D', a) = b)} = \frac{P(M_1(D) = a)}{P(M_1(D') = a)}\cdot\frac{P(M_2(D, a) = b)}{P(M_2(D', a) = b)} \le e^{\varepsilon_1}e^{\varepsilon_2}$, then sum over the outcomes in $S$ and induct. $\square$</p>
+    <p>Basic composition is tight for some worst-case mechanisms, but loose for typical ones, because the per-query privacy losses are random with small mean and partly cancel.</p>
+    <div class="result"><span class="label">Theorem (advanced composition; Dwork, Rothblum &amp; Vadhan, 2010)</span><p>The $k$-fold adaptive composition of $(\varepsilon, \delta)$-DP mechanisms is $(\varepsilon', k\delta + \delta')$-DP for every $\delta' &gt; 0$, with
+    $$\varepsilon' = \varepsilon\sqrt{2k\ln(1/\delta')} + k\varepsilon(e^{\varepsilon} - 1).$$</p></div>
+    <p>The privacy loss of each step has mean at most $\varepsilon(e^\varepsilon - 1) \approx \varepsilon^2$ and is bounded by $\varepsilon$, so Azuma's inequality bounds their sum by the mean plus $\varepsilon\sqrt{2k\ln(1/\delta')}$ except with probability $\delta'$. The total grows like $\sqrt k$ instead of $k$. In the code, with $\varepsilon_0 = 0.1$: at $k = 1{,}000$, basic composition gives 100 and advanced 25.7; at $k = 10{,}000$, 1,000 and 153.</p>
+    <p><b>Exact accounting.</b> For specific mechanisms one can do better. Gaussian mechanisms compose exactly: $k$ releases of sensitivity-$\Delta$ queries with noise $\sigma$ have the same privacy as one with noise $\sigma/\sqrt k$ (the rigour section shows why). At $\sigma = 10$, $k = 1{,}000$ and $\delta = 10^{-5}$, that gives $\varepsilon = 17.9$, against 493 from basic composition. Modern libraries track privacy through <b>Rényi DP</b> (Mironov, 2017), <b>Gaussian DP</b> (Dong, Roth &amp; Su, 2022) or numerical composition of privacy-loss distributions, which are all exact or nearly so for Gaussian noise.</p>
+  </section>
+
+  <section id="dp-sgd">
+    <h2>DP-SGD</h2>
+    <p>Training is a long sequence of queries on the data: the gradients. DP-SGD (Abadi et al., 2016) makes each one a Gaussian mechanism.</p>
+    <ol>
+      <li>Sample a batch $B_t$ (each example independently with probability $q$, Poisson subsampling).</li>
+      <li>For each $i \in B_t$ compute the per-example gradient $\mathbf g_i = \nabla_\theta\ell(\theta_t; \mathbf x_i, y_i)$.</li>
+      <li><b>Clip</b>: $\bar{\mathbf g}_i = \mathbf g_i/\max(1, \|\mathbf g_i\|_2/C)$. Now any one example changes $\sum_i\bar{\mathbf g}_i$ by at most $C$ in $\ell_2$.</li>
+      <li><b>Noise</b>: $\tilde{\mathbf g} = \frac1{|B|}\bigl(\sum_{i\in B_t}\bar{\mathbf g}_i + \mathcal N(0, \sigma^2C^2I)\bigr)$, with $|B| = qn$ the expected batch size.</li>
+      <li>Take a step $\theta_{t+1} = \theta_t - \eta\tilde{\mathbf g}$ (or any optimiser update, by post-processing).</li>
+    </ol>
+    <p>Each step is a Gaussian mechanism with noise multiplier $\sigma$. Subsampling <b>amplifies</b> privacy: if each person is in the batch with probability $q$, a step's privacy cost is roughly $q$ times smaller for small $\varepsilon$. The accountant composes $T$ subsampled Gaussian steps; Abadi et al.'s moments accountant (an early form of Rényi accounting) showed the total grows like $q\sqrt T$ instead of $qT$. The final weights are private by post-processing, and so is everything computed from them, including every answer the model ever gives.</p>
+    <p>The code runs full-batch DP gradient descent ($q = 1$) on a logistic regression with $n = 1{,}000$ and $d = 20$, for $T = 100$ steps with $C = 1$. Each step is a Gaussian mechanism with $\mu = 1/\sigma$; together they are one with noise multiplier $\sigma/\sqrt T$. Results at $\delta = 10^{-5}$:</p>
+    <table>
+      <thead><tr><th>noise multiplier $\sigma$</th><th>$\varepsilon$</th><th>test accuracy</th></tr></thead>
+      <tbody>
+        <tr><td>0 (non-private)</td><td>$\infty$</td><td>0.8168</td></tr>
+        <tr><td>10</td><td>4.38</td><td>0.8160</td></tr>
+        <tr><td>20</td><td>1.99</td><td>0.8149</td></tr>
+        <tr><td>50</td><td>0.73</td><td>0.8052</td></tr>
+        <tr><td>100</td><td>0.34</td><td>0.7783</td></tr>
+        <tr><td>200</td><td>0.16</td><td>0.7098</td></tr>
+      </tbody>
+    </table>
+    <p>The privacy–utility trade-off is real but gentle while $n$ is large relative to $\sigma\sqrt T$ and the dimension. For deep networks the costs are larger: noise is added in every one of millions of coordinates, and clipping biases the gradient. Best practice (large batches, few epochs, pretraining on public data and private fine-tuning) has brought private ImageNet and language-model fine-tuning within a few points of non-private accuracy at $\varepsilon$ around 1–8.</p>
+    <p><b>What DP training prevents.</b> Large language models memorise rare training strings: Carlini et al. (2021) extracted names, phone numbers and addresses from GPT-2 by sampling and ranking by likelihood. Membership-inference attacks guess whether an example was in the training set. DP bounds the advantage of every such attack: a test that tries to tell $D$ from $D'$ has true-positive rate at most $e^\varepsilon\cdot\text{FPR} + \delta$.</p>
+  </section>
+
+  <section id="privacy-loss">
+    <h2>Rigour: the privacy loss of the Gaussian mechanism</h2>
+    <p>For outputs $o$ with densities $p_D, p_{D'}$, the <b>privacy loss</b> is $L(o) = \ln\frac{p_D(o)}{p_{D'}(o)}$, and the <b>privacy-loss random variable</b> is $L(O)$ with $O \sim M(D)$.</p>
+    <div class="result"><span class="label">Lemma</span><p>$M$ is $(\varepsilon, \delta)$-DP for the pair $(D, D')$ if and only if
+    $$\delta \ \ge\ \delta(\varepsilon) := \mathbb E_{O\sim M(D)}\bigl[(1 - e^{\varepsilon - L(O)})_+\bigr] = P_D(L &gt; \varepsilon) - e^\varepsilon P_{D'}(L &gt; \varepsilon).$$</p></div>
+    <p><i>Proof.</i> For any $S$, $P_D(S) - e^\varepsilon P_{D'}(S) = \int_S(p_D - e^\varepsilon p_{D'})$, which is largest when $S = \{p_D &gt; e^\varepsilon p_{D'}\} = \{L &gt; \varepsilon\}$. On that set the integrand is $p_D(1 - e^{\varepsilon - L})$. $\square$</p>
+    <div class="result"><span class="label">Theorem (exact Gaussian mechanism; Balle &amp; Wang, 2018)</span><p>Let $M(D) = f(D) + \mathcal N(0, \sigma^2I)$ with $\|f(D) - f(D')\|_2 \le \Delta$, and $\mu = \Delta/\sigma$. Then $M$ is $(\varepsilon, \delta)$-DP if and only if
+    $$\delta \ \ge\ \Phi\Bigl(\frac\mu2 - \frac\varepsilon\mu\Bigr) - e^{\varepsilon}\,\Phi\Bigl(-\frac\mu2 - \frac\varepsilon\mu\Bigr).$$</p></div>
+    <p><i>Proof.</i> Rotate and translate so that $f(D) = 0$ and $f(D') = \Delta\mathbf e_1$ (the worst case is $\|f(D) - f(D')\| = \Delta$, since the bound is increasing in $\mu$). Only the first coordinate matters. With $O = Z \sim \mathcal N(0, \sigma^2)$,
+    $$L = \frac{(Z - \Delta)^2 - Z^2}{2\sigma^2} = \frac{\Delta^2 - 2\Delta Z}{2\sigma^2}\ \sim\ \mathcal N\Bigl(\frac{\mu^2}{2}, \mu^2\Bigr) \text{ under } D, \qquad \mathcal N\Bigl(-\frac{\mu^2}{2}, \mu^2\Bigr) \text{ under } D'.$$
+    So $P_D(L &gt; \varepsilon) = \Phi\bigl(\frac{\mu^2/2 - \varepsilon}{\mu}\bigr) = \Phi(\frac\mu2 - \frac\varepsilon\mu)$ and $P_{D'}(L &gt; \varepsilon) = \Phi(-\frac\mu2 - \frac\varepsilon\mu)$. The lemma finishes it. $\square$</p>
+    <p>Two consequences. First, the privacy of a Gaussian mechanism depends only on $\mu = \Delta/\sigma$: it is "$\mu$-Gaussian DP". Second, composition is exact: the privacy losses of independent Gaussian mechanisms add, and a sum of independent $\mathcal N(\mu_j^2/2, \mu_j^2)$ is $\mathcal N(\mu^2/2, \mu^2)$ with $\mu^2 = \sum_j\mu_j^2$. So $k$ mechanisms with the same $\sigma$ are one with $\mu = \sqrt k\Delta/\sigma$, i.e. noise $\sigma/\sqrt k$. This is the formula the code uses for DP gradient descent. Dong, Roth and Su prove a central limit theorem: composing many mechanisms of any kind, each with small privacy loss, approaches Gaussian DP, which is why this one family is so useful.</p>
+    <p>The exact formula also shows how loose the classical calibration is. For $\delta = 10^{-5}$ the code finds the smallest valid $\sigma$ at $\varepsilon = 0.5$ is 7.03, against the classical 9.69; at $\varepsilon = 1$, 3.73 against 4.85. For $\varepsilon \ge 1$ the classical bound isn't even proved to hold, though here it happens to.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/differential-privacy.py</code> runs randomised response, checks the Laplace bound, computes the exact Gaussian trade-off, compares composition theorems and trains a private logistic regression. The DP gradient step:</p>
+<pre><code>g = (1 / (1 + np.exp(-X @ w)) - y)[:, None] * X                     # per-example gradients
+g = g / np.maximum(1, np.linalg.norm(g, axis=1, keepdims=True) / C)  # clip each to norm C
+G = g.sum(0) + noise_mult * C * r.normal(size=d)                      # add Gaussian noise to the sum
+w -= lr * G / n</code></pre>
+<pre><code>3. Gaussian mechanism, sensitivity 1, target delta = 1e-5
+   eps = 0.5: classic sigma  9.690 (valid only for eps &lt; 1)   exact smallest sigma  7.032
+   eps = 1.0: classic sigma  4.845 (valid only for eps &lt; 1)   exact smallest sigma  3.731
+   eps = 2.0: classic sigma  2.422 (valid only for eps &lt; 1)   exact smallest sigma  1.994
+   eps = 8.0: classic sigma  0.606 (valid only for eps &lt; 1)   exact smallest sigma  0.600
+
+4a. composing k pure eps0-DP mechanisms (eps0 = 0.1): basic k*eps0 versus advanced composition (delta' = 1e-5)
+   k =    10: basic     1.00   advanced     1.62
+   k =   100: basic    10.00   advanced     5.85
+   k =  1000: basic   100.00   advanced    25.69
+   k = 10000: basic  1000.00   advanced   153.16
+4b. composing k Gaussian mechanisms with sigma = 10, sensitivity 1, delta = 1e-5: exact, since they compose to sigma/sqrt(k)
+   k =    1: exact epsilon   0.341   (basic composition of k copies at delta/k each:    0.341)
+   k =   10: exact epsilon   1.199   (basic composition of k copies at delta/k each:    3.969)
+   k =  100: exact epsilon   4.377   (basic composition of k copies at delta/k each:   44.708)
+   k = 1000: exact epsilon  17.857   (basic composition of k copies at delta/k each:  492.850)</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/differential-privacy/scenes/privacy-budget.html">Spend a privacy budget</a> composes queries under the three accounting rules and shows what noise each answer must carry.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Forgetting the unit of privacy.</b> If a person contributes many records, record-level DP protects each record, not the person. Bound each person's contribution, or use user-level adjacency.</li>
+      <li><b>Data-dependent choices.</b> Choosing the clipping norm, the bounds of a sum or the hyperparameters by looking at the private data spends privacy too, and is often left out of the accounting.</li>
+      <li><b>Large $\varepsilon$ as a guarantee.</b> $\varepsilon = 10$ allows the odds to change by $e^{10} \approx 22{,}000$. It may still stop practical attacks, but it is not a strong formal guarantee.</li>
+      <li><b>Floating point.</b> Naive Laplace sampling in floating point leaks through the pattern of representable numbers (Mironov, 2012). Use a vetted library.</li>
+      <li><b>$\delta$ too large.</b> $\delta$ should be well below $1/n$; with $\delta = 1/n$ a mechanism may publish a random record.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="math/probability/the-gaussian">The Gaussian</Ref> gives the mechanism and its exact analysis; <Ref to="ml/nn/stochastic-optimisation">SGD</Ref> is what DP-SGD modifies.</li>
+      <li>← Rényi and KL divergences between output laws (<Ref to="math/information/entropy-and-kl">entropy and KL</Ref>) power the accountants.</li>
+      <li>→ <a href="/ml/trust/federated-learning/">Federated learning</a> keeps data on devices; DP is what stops the updates themselves from leaking.</li>
+      <li>→ DP implies generalisation: a private learner can't overfit to any one example, a link exploited in adaptive data analysis.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Dwork &amp; Roth, <i>The Algorithmic Foundations of Differential Privacy</i></b> (2014, free), ch. 2–3. Definitions, mechanisms and composition with proofs.</li>
+      <li><b>Abadi et al., "Deep learning with differential privacy"</b> (2016). DP-SGD and the moments accountant.</li>
+      <li><b>Dong, Roth &amp; Su, "Gaussian differential privacy"</b> (2022). Privacy as hypothesis testing, and the central limit theorem for composition.</li>
+      <li><b>Narayanan &amp; Shmatikov, "Robust de-anonymization of large sparse datasets"</b> (2008). Why removing names is not enough.</li>
+    </ul>
+  </section>
+</article>

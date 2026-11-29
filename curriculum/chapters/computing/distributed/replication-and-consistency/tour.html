@@ -1,0 +1,64 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Many copies, one truth?</h1>
+  <p class="lede">Data is copied to several machines so that it survives failures, serves readers near them, and handles more reads than one machine could. The hard part is that copies drift apart: a write reaches some replicas before others. This tour shows the ways replicas are kept in step, the menu of guarantees ("consistency models") that say what a reader may see, why overlapping quorums prevent stale reads, and data types that merge without any coordination at all.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/distributed/distributed-systems-basics#the-cap-theorem">failures, clocks and CAP</Ref> · <b>Next:</b> <a href="/computing/distributed/consensus/">consensus</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-why" class="slide">
+    <h2>Why copy data</h2>
+    <p class="say">Three reasons: <b>durability</b> (a disk or machine dies, the data doesn't), <b>availability</b> (a replica can answer while another is down), and <b>latency and throughput</b> (a reader in Mumbai reads a copy in Mumbai, and a thousand readers share many copies).</p>
+    <p class="q" data-step>A user changes their profile photo, refreshes, and sees the old one. What happened?</p>
+    <p class="say" data-step>The write went to one replica and the read to another that hadn't received it yet. Whether that's a bug depends on what the system promised, and every replicated system promises something.</p>
+  </section>
+
+  <section id="tour-leader" class="slide">
+    <h2>One leader, or none</h2>
+    <p class="say">The usual design has one <b>leader</b>. All writes go to it, and it streams a log of changes to <b>followers</b>, which serve reads. If the leader waits for followers before acknowledging (synchronous), writes are slow; if not (asynchronous), followers lag behind.</p>
+    <p class="say" data-step>In the code, followers lag a random 40 ms on average. A user who reads from a follower 10 ms after writing misses their own write 77.5% of the time, 28% at 50 ms, and under 1% at 200 ms. <b>Read-your-writes</b> fixes this by sending that user's reads to the leader for a while.</p>
+    <p class="say" data-step><b>Leaderless</b> stores, like Amazon's Dynamo and Cassandra, let a client write to several replicas directly and read from several, taking the newest version. There's no failover, but concurrent writes can conflict and have to be merged.</p>
+  </section>
+
+  <section id="tour-models" class="slide">
+    <h2>What may a reader see?</h2>
+    <p class="say">A <b>consistency model</b> is a contract. The strongest common one is <b>linearisability</b>: the system behaves as if there were one copy, and each operation takes effect at an instant between its start and end. Once a write has finished, everyone reads it.</p>
+    <p class="say" data-step>Weaker models allow more: <b>sequential consistency</b> keeps each client's order but may show an old value after another client's write; <b>causal consistency</b> shows a reply only after the message it replies to; <b>eventual consistency</b> only promises that replicas agree once writes stop.</p>
+    <p class="say" data-step>Stronger models need coordination, which costs round trips and, by CAP, availability during partitions. Weaker ones are faster and always available, but push anomalies onto the application.</p>
+  </section>
+
+  <section id="tour-quorum" class="slide">
+    <h2>Quorums that overlap</h2>
+    <p class="say">With $N$ replicas, a leaderless store sends each write to $W$ of them and each read to $R$, and the read returns the newest version it sees. If the two sets share a replica, the read sees the write. Change $W$ and $R$ and press the button to try random replicas.</p>
+    <figure class="plate" data-scene="dist-quorum">
+      <div class="stage">
+        <canvas aria-label="Five replicas in a ring. Those with an orange ring received the write of version 2; those filled blue were asked by the read. A tick marks replicas in both sets."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="q-w">W <input id="q-w" type="range" data-k="w" min="1" max="5" step="1"><output data-out="w"></output></label>
+            <label for="q-r">R <input id="q-r" type="range" data-k="r" min="1" max="5" step="1"><output data-out="r"></output></label>
+            <button type="button" data-act="go">New write and read</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Two sets of sizes $R$ and $W$ out of $N$ must overlap exactly when $R + W > N$. A common choice is $N = 3$, $R = W = 2$: one replica can be down for both reads and writes, and no read is stale.</p>
+  </section>
+
+  <section id="tour-crdt" class="slide">
+    <h2>Data that merges itself</h2>
+    <p class="say">Sometimes coordination is too expensive: phones that edit offline, or data centres on different continents. A <b>CRDT</b> (conflict-free replicated data type) lets every replica update locally and merge with any other, in any order, as often as it likes, and still converge.</p>
+    <p class="say" data-step>The trick is in the state. A counter that keeps one entry per replica and merges by taking the maximum of each entry never loses an increment, because merging is commutative, associative and idempotent. Sets, maps and even shared text documents can be built the same way; the playground lets you try the counter.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>With $N = 5$, which pairs $(R, W)$ guarantee that reads see the latest write?</summary><p>Those with $R + W \ge 6$, such as $(3, 3)$, $(2, 4)$ or $(1, 5)$.</p></details>
+    <details><summary>A client writes, the write completes, and then another client reads the old value. Which models allow this?</summary><p>Sequential, causal and eventual consistency allow it; linearisability does not.</p></details>
+    <details><summary>Why does a CRDT's merge have to be idempotent?</summary><p>Replicas may exchange the same state many times; if merging twice changed the result, repeated gossip would corrupt the data.</p></details>
+    <p class="say">Next: <a href="/computing/distributed/consensus/">consensus</a>, how replicas agree on one order of operations despite failures.</p>
+  </section>
+
+</article>

@@ -1,0 +1,203 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Self-supervised vision: MAE and DINO</h1>
+  <p class="lede">Labelling a billion images is impossible; collecting them is easy. Self-supervised learning makes the images supervise themselves: hide part of an image and predict it, or show a network two views of the same image and make its outputs agree. This chapter builds the two methods behind today's vision backbones, masked autoencoders and self-distillation, shows the surprising things their features do without ever seeing a label, and proves why self-distillation needs two opposing tricks to avoid collapsing to a constant.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/vit-and-clip">vision transformers</Ref>, <Ref to="ml/nn/self-supervised-learning">self-supervised learning</Ref>; for the rigour section, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref></span><span><b>Math pulled in:</b> conditional Gaussian prediction, cross-entropy as entropy plus KL, softmax temperature, exponential moving averages, fixed points of training dynamics</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: labels are the bottleneck</h2>
+    <p>ImageNet's 1.3 million labelled training images took years of crowd work. The web has billions of unlabelled ones. A model that could learn good features from images alone would have a thousand times more data. The question is what to train it to do.</p>
+    <p>Two answers dominate. <b>Predict what is hidden</b>: mask out part of the image and reconstruct it, as BERT does with words. <b>Agree with yourself</b>: crop and recolour the same image two ways and train the network to give both views the same representation, which forces it to keep what the views share (the object) and discard what they don't (the crop, the colour). Both produce backbones that, frozen or fine-tuned, beat networks pretrained on labels. The features are then used everywhere: <a href="/ml/vision/segmentation/">segmentation</a>, depth estimation, retrieval, robotics.</p>
+  </section>
+
+  <section id="masked-image-modelling">
+    <h2>Masked image modelling</h2>
+    <p>In language, masking 15% of the tokens makes a hard task: each word carries a lot of information, and its neighbours constrain it only partly. Images are different. Neighbouring pixels are strongly correlated, so a masked pixel can usually be filled in by interpolating its neighbours, with no understanding at all. The <b>masked autoencoder</b> (MAE, He et al., 2022) responds by masking a lot:</p>
+    <ul>
+      <li>Split the image into $16\times16$ patches, as a <Ref to="ml/arch/vit-and-clip">ViT</Ref> does, and hide a random <b>75%</b> of them.</li>
+      <li>The <b>encoder</b>, a full ViT, sees only the visible quarter, with no mask tokens at all. Since attention costs grow with the number of tokens, this makes pretraining three or more times faster.</li>
+      <li>A small <b>decoder</b> gets the encoded visible patches plus a learned mask token at every hidden position (with position embeddings), and predicts the hidden patches' pixels.</li>
+      <li>The loss is the mean squared error on the hidden patches only, with each patch's target pixels normalised by its own mean and variance.</li>
+    </ul>
+    <p>After pretraining the decoder is thrown away and the encoder is fine-tuned. A ViT-Huge pretrained this way on ImageNet alone reached 87.8% top-1, better than any method using only ImageNet data at the time. Variants differ in what they predict: BEiT predicts discrete visual tokens from a pretrained tokenizer, iBOT predicts the features of an online teacher network, and I-JEPA predicts the <i>representations</i> of hidden blocks rather than their pixels, so the model needn't waste capacity on texture details.</p>
+    <p>Why 75%? The figure answers with a model of image rows as a smooth random signal, for which the best possible predictor of the hidden values is known exactly (the conditional mean of a Gaussian). The smoother the signal, the more can be hidden before prediction becomes hard.</p>
+    <figure class="plate wide" data-scene="mask-ratio-mse">
+      <div class="stage">
+        <canvas aria-label="The error of the best predictor of masked values against the fraction masked, for signals of different smoothness."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mr-l">correlation length l <input id="mr-l" type="range" data-k="l" min="0.3" max="6" step="0.1"><output data-out="l"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> A 40-pixel row drawn from a Gaussian process whose correlation between pixels $d$ apart is $e^{-d^2/2l^2}$. The curve is the mean squared error of the optimal predictor of a hidden pixel from the visible ones, averaged over random masks (1 means the visible pixels tell you nothing). At $l = 3$, hiding 15% leaves almost nothing to learn: interpolation does it. Hiding 75% leaves a real task.</p>
+  </section>
+
+  <section id="self-distillation">
+    <h2>Self-distillation</h2>
+    <p><b>Contrastive learning</b> came first. SimCLR (Chen et al., 2020) takes two augmented views of each image in a batch, and trains their embeddings to be closer to each other than to the views of every other image, with the InfoNCE loss. It works, but needs many negatives (large batches, or MoCo's queue of past embeddings, He et al., 2020).</p>
+    <p>Can the negatives be dropped? Naively, no: if the only goal is that two views agree, a network that outputs the same constant for every image agrees perfectly. This is <b>collapse</b>. BYOL (Grill et al., 2020) showed that an asymmetric pair of networks avoids it in practice: a <b>student</b> trained by gradient descent, and a <b>teacher</b> whose weights are an exponential moving average of the student's, $\theta_t \leftarrow m\theta_t + (1 - m)\theta_s$ with $m \approx 0.996$, which is never trained directly.</p>
+    <p><b>DINO</b> (self-<b>di</b>stillation with <b>no</b> labels, Caron et al., 2021) makes this a classification problem without classes. Both networks end in a head with $K$ outputs (65,536 in the paper), turned into distributions by a softmax:</p>
+    <div class="eq">$$P_s(x) = \operatorname{softmax}\big(g_s(x)/\tau_s\big), \qquad P_t(x) = \operatorname{softmax}\big((g_t(x) - \mathbf c)/\tau_t\big), \qquad \mathcal L = \sum_{\text{pairs}}H\big(P_t(x_1), P_s(x_2)\big),$$</div>
+    <p>where $x_1, x_2$ are different views of one image and $H(p, q) = -\sum_kp_k\log q_k$ is the cross-entropy. Two details carry the weight, and the rigour section explains them:</p>
+    <ul>
+      <li><b>Centring</b>: $\mathbf c$ is a moving average of the teacher's mean output over batches, subtracted before the softmax.</li>
+      <li><b>Sharpening</b>: the teacher's temperature $\tau_t \approx 0.04$ is lower than the student's $\tau_s = 0.1$.</li>
+    </ul>
+    <p><b>Multi-crop.</b> The teacher sees only two "global" crops covering most of the image; the student also sees several small "local" crops. Matching a local crop's output to the teacher's global view forces the student to infer the whole from a part: local-to-global correspondence.</p>
+  </section>
+
+  <section id="emergent-properties">
+    <h2>Emergent properties</h2>
+    <p>DINO's paper was titled after what it found. Trained without labels on ImageNet images:</p>
+    <ul>
+      <li>The <b>attention maps</b> of the [CLS] token in the last layer pick out the main object, cleanly enough to serve as segmentation masks, although nothing in training mentions objects or their boundaries. A supervised ViT's attention is much noisier.</li>
+      <li>The features cluster by class: a plain <b>$k$-nearest-neighbour</b> classifier on frozen features reaches 77% top-1 on ImageNet, and a linear probe 80% with a ViT-B/8.</li>
+      <li>Features of different parts of an image correspond across images: the same part of different birds gets similar patch features.</li>
+    </ul>
+    <p>A later finding was a defect: large ViTs trained this way grow a few "high-norm" patch tokens in uninformative background areas, which they use as scratch space for global computation and which spoil the attention maps. Adding a few extra learnable "register" tokens gives the model somewhere else to compute and cleans the maps (Darcet et al., 2024).</p>
+  </section>
+
+  <section id="scaling-vision-backbones">
+    <h2>Scaling vision backbones</h2>
+    <p>Self-supervised methods scale with model size, MAE especially: its reconstruction task stays hard as models grow. But data matters as much as size. <b>DINOv2</b> (Oquab et al., 2024) combined the DINO and iBOT losses with a curated dataset, LVD-142M: 142 million images retrieved from a pool of 1.2 billion web images by their similarity to curated datasets, then deduplicated. A 1.1-billion-parameter ViT-g trained on it, and smaller models distilled from it, give frozen features that work across tasks with only a linear head on top: classification, segmentation, monocular depth estimation and retrieval. Uncurated web images of the same quantity gave clearly worse features.</p>
+    <p>This is the vision counterpart of foundation models in language. The backbone is trained once, at great cost, and reused frozen. The two families of objectives complement each other: masked modelling learns local, spatial detail and fine-tunes well; self-distillation learns global, semantic features that work frozen. Language-supervised models like <Ref to="ml/arch/vit-and-clip">CLIP</Ref> are the third option, trading pixels for captions.</p>
+  </section>
+
+  <section id="collapse">
+    <h2>Rigour: why DINO needs both centring and sharpening</h2>
+    <p>Write $\mathbb E$ for the average over inputs. The cross-entropy splits into two terms,</p>
+    <div class="eq">$$\mathbb E\,H(P_t, P_s) = \underbrace{\mathbb E\,H(P_t)}_{\text{teacher's entropy}} + \underbrace{\mathbb E\,\mathrm{KL}(P_t\,\Vert\,P_s)}_{\text{disagreement}} .$$</div>
+    <p>Only the student is trained, so only the second term moves under gradient descent; but through the moving average, the teacher follows the student, and the first term records where both end up. A collapsed network is one whose output doesn't depend on the input. There are two ways to collapse: to the same <b>one-hot</b> output for every input, and to the <b>uniform</b> output for every input.</p>
+    <div class="result">
+      <div class="label">Theorem (two collapses, two fixes)</div>
+      <p>(a) <b>Without centring</b>, a constant network ($g_s(x) = g_t(x) = \mathbf v$ for all $x$) has disagreement 0, and as $\mathbf v$ concentrates on one coordinate its total loss tends to 0, the global minimum. One-hot collapse is optimal.</p>
+      <p>(b) <b>With centring</b> by the teacher's mean output, a constant teacher has $g_t(x) - \mathbf c = \mathbf 0$, so $P_t$ is uniform for every input, whatever $\tau_t$ is, and the loss is $H(\mathbf u, P_s) \ge \log K$, with equality only for a uniform student. One-hot collapse is no longer a fixed point; uniform collapse is.</p>
+      <p>(c) <b>Sharpening</b> lowers entropy: for fixed logits $\mathbf z$, the entropy of $\operatorname{softmax}(\beta\mathbf z)$ has derivative $-\beta\operatorname{Var}_p(\mathbf z) \le 0$ in the inverse temperature $\beta = 1/\tau$. So a cold teacher turns any input-dependent variation in its centred logits into confident targets, pushing away from the uniform collapse.</p>
+    </div>
+    <p><b>Proof.</b> (a) For constant outputs with $\tau_s = \tau_t$, $P_s = P_t = p$ for every input, so the KL term is 0 and the loss is $H(p)$. Taking $\mathbf v = \lambda\mathbf e_1$ with $\lambda\to\infty$ gives $H(p)\to0$, and the cross-entropy is never negative. (b) With $\mathbf c$ the mean of $g_t$ (the moving average converges to it when $g_t$ is constant), the centred logits vanish, the softmax of $\mathbf 0/\tau_t$ is the uniform distribution $\mathbf u$ for every $\tau_t$,, and by Jensen's inequality for the concave $\log$,</p>
+    <div class="eq">$$H(\mathbf u, q) = -\frac1K\sum_k\log q_k \;\ge\; -\log\Big(\frac1K\sum_kq_k\Big) = \log K ,$$</div>
+    <p>with equality iff all $q_k$ are equal. (c) Let $p_k = e^{\beta z_k}/Z$ with $Z = \sum_ke^{\beta z_k}$. Then $\log p_k = \beta z_k - \log Z$, so $H = \log Z - \beta\,\mathbb E_p[z]$. Differentiating, $\frac{d}{d\beta}\log Z = \mathbb E_p[z]$ and $\frac{d}{d\beta}\mathbb E_p[z] = \mathbb E_p[z^2] - \mathbb E_p[z]^2 = \operatorname{Var}_p(z)$, so $\frac{dH}{d\beta} = \mathbb E_p[z] - \mathbb E_p[z] - \beta\operatorname{Var}_p(z) = -\beta\operatorname{Var}_p(z)$. $\square$</p>
+    <p>So centring alone invites uniform collapse, and sharpening alone invites one-hot collapse. Each pushes against the other's failure, and together they leave room for the solution we want: confident outputs per image (low entropy per input) that differ between images (high entropy of the average output). The theorem doesn't prove that training reaches that solution; DINO's paper shows the two entropies during training, and the code below reproduces all three behaviours on a toy problem.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 computes how predictable a masked pixel is: for a Gaussian-process "image row" with correlation length $l$, the error of the best possible predictor (the conditional mean) of the hidden pixels from the visible ones, at several masking ratios. Part 2 runs DINO on a toy problem: points from four clusters in the plane, two noisy views of each, a linear "network" with $K = 8$ outputs for both student and teacher, the teacher a moving average of the student. It compares no centring, centring with a soft teacher, and centring with sharpening, and reports the mean entropy per point, the entropy of the mean output, and how many of the 8 outputs are used.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# 1. How much of a signal can be predicted from a random subset of it? A 1-D "image row": a Gaussian process
+#    with correlation exp(-d^2 / (2 l^2)) between pixels d apart. The best predictor of the masked pixels from the
+#    visible ones is the conditional mean; its mean squared error (per masked pixel, signal variance 1) is the
+#    average conditional variance.
+def masked_mse(l, ratio, n=64, trials=20):
+    d = np.subtract.outer(np.arange(n), np.arange(n))
+    Sig = np.exp(-d ** 2 / (2 * l ** 2)) + 1e-6 * np.eye(n)
+    errs = []
+    for _ in range(trials):
+        m = rng.random(n) &lt; ratio; v = ~m
+        if m.sum() == 0 or v.sum() == 0: continue
+        cond = Sig[np.ix_(m, m)] - Sig[np.ix_(m, v)] @ np.linalg.solve(Sig[np.ix_(v, v)], Sig[np.ix_(v, m)])
+        errs.append(np.trace(cond) / m.sum())
+    return np.mean(errs)
+for l in (0.3, 1.0, 3.0):
+    print(f"correlation length {l}: masked-pixel MSE at ratio 15%, 50%, 75%, 90%: " + "  ".join(f"{masked_mse(l, r):.3f}" for r in (0.15, 0.5, 0.75, 0.9)))
+
+# 2. DINO on a toy problem: 2-D points from 4 clusters; two "views" of a point are two noisy copies.
+#    Student and teacher are the same linear map to K = 8 prototype logits; the teacher's weights are an
+#    exponential moving average of the student's. Loss: cross-entropy H(teacher, student).
+K, centers = 8, np.array([[2, 0], [-2, 0], [0, 2], [0, -2.]])
+def views(n):
+    x = centers[rng.integers(0, 4, n)] + 0.3 * rng.standard_normal((n, 2))
+    return x + 0.2 * rng.standard_normal((n, 2)), x + 0.2 * rng.standard_normal((n, 2)), x
+def softmax(z):
+    z = z - z.max(1, keepdims=True); e = np.exp(z); return e / e.sum(1, keepdims=True)
+def entropy(p):
+    return -(p * np.log(p + 1e-12)).sum(-1)
+def dino(center, tau_t, steps=3000, tau_s=0.1, lr=0.05, m=0.99):
+    r = np.random.default_rng(1)
+    Ws = r.standard_normal((3, K)) * 0.1; Wt = Ws.copy(); c = np.zeros(K)
+    feat = lambda x: np.c_[x, np.ones(len(x))]                    # a linear "network" with a bias
+    for _ in range(steps):
+        a, b, _ = views(128)
+        zt = feat(a) @ Wt
+        pt = softmax((zt - c) / tau_t)                            # teacher: centred, sharpened, no gradient
+        ps = softmax(feat(b) @ Ws / tau_s)
+        Ws -= lr * feat(b).T @ (ps - pt) / (tau_s * len(a))       # gradient of H(pt, ps) for the student
+        Wt = m * Wt + (1 - m) * Ws                                # teacher = moving average of the student
+        if center: c = 0.9 * c + 0.1 * zt.mean(0)
+    _, _, x = views(2000)
+    p = softmax(feat(x) @ Ws / tau_s)
+    return entropy(p).mean(), entropy(p.mean(0)), len(set(p.argmax(1)))
+print(f"log K = {np.log(K):.3f}, log 4 = {np.log(4):.3f}")
+for name, center, tau_t in [("no centring, sharp teacher (0.04)", False, 0.04),
+                            ("centring, soft teacher (0.1)      ", True, 0.1),
+                            ("centring and sharpening (0.04)    ", True, 0.04)]:
+    h_each, h_mean, used = dino(center, tau_t)
+    print(f"{name}: mean entropy per point {h_each:.3f}   entropy of the mean {h_mean:.3f}   prototypes used {used}")
+
+# correlation length 0.3: masked-pixel MSE at ratio 15%, 50%, 75%, 90%: 1.000  1.000  1.000  1.000
+# correlation length 1.0: masked-pixel MSE at ratio 15%, 50%, 75%, 90%: 0.308  0.587  0.806  0.922
+# correlation length 3.0: masked-pixel MSE at ratio 15%, 50%, 75%, 90%: 0.001  0.012  0.238  0.621
+# log K = 2.079, log 4 = 1.386
+# no centring, sharp teacher (0.04): mean entropy per point 0.001   entropy of the mean 1.038   prototypes used 3
+# centring, soft teacher (0.1)      : mean entropy per point 1.973   entropy of the mean 2.076   prototypes used 5
+# centring and sharpening (0.04)    : mean entropy per point 0.001   entropy of the mean 1.386   prototypes used 4
+</code></pre>
+    <p class="muted">Part 1: with nearly independent pixels ($l = 0.3$) nothing is predictable at any ratio. With smooth rows ($l = 3$), hiding 15% leaves an error of 0.001: a trivial task. Hiding 75% leaves 0.24, and 90% leaves 0.62: real problems. Part 2 shows the theorem's three cases. Centring with a soft teacher collapses to near-uniform outputs: entropy per point 1.97, close to $\log 8 = 2.08$. Without centring, the outputs are confident, but two clusters share a prototype (3 in use, entropy of the mean 1.04 below $\log 4$): a partial collapse, which in large networks runs to completion. With both, each cluster gets its own prototype, confidently: entropy per point 0.001 and entropy of the mean exactly $\log 4 = 1.386$.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A ViT-L processes a $224\times224$ image as a $14\times14$ grid of $16\times16$ patches. How many tokens does MAE's encoder see at 75% masking? Self-attention costs grow quadratically with the number of tokens; by what factor does the encoder's attention cost drop?</li>
+      <li><span class="tag warm-up">warm-up</span> Why is a network that outputs the same vector for every image a perfect solution to "make two views agree"? Name two ways contrastive and non-contrastive methods avoid it.</li>
+      <li><span class="tag core">core</span> Show that an exponential moving average $\theta_t \leftarrow m\theta_t + (1 - m)\theta_s$ makes the teacher a weighted average of all past students, and find the weight of the student from $n$ steps ago. Roughly how many steps does the teacher "remember" at $m = 0.996$?</li>
+      <li><span class="tag core">core</span> Prove that $H(p, q) = H(p) + \mathrm{KL}(p\,\Vert\,q)$, and explain why minimising the cross-entropy over the student only can't by itself make the teacher's entropy small.</li>
+      <li><span class="tag core">core</span> For two pixels with correlation $\rho$ and unit variance, show that the best linear predictor of one from the other has mean squared error $1 - \rho^2$. What does this say about masking in images, where neighbouring pixels have $\rho$ near 1?</li>
+      <li><span class="tag core">core</span> MAE normalises each target patch by its own mean and standard deviation. What does a model trained on raw pixels waste capacity on that a model trained on normalised pixels doesn't?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Temperature and entropy.</b> Show that the entropy of $\operatorname{softmax}(\beta\mathbf z)$ tends to $\log K$ as $\beta\to0$ and to $\log m$ as $\beta\to\infty$, where $m$ is the number of coordinates achieving $\max_kz_k$. Combined with part (c) of the theorem, conclude that it decreases from $\log K$ to $\log m$, strictly unless all $z_k$ are equal.</li>
+      <li><span class="tag hard">hard</span> In the theorem, part (b) assumed the teacher is exactly constant. Suppose instead the teacher's centred logits are $\varepsilon\mathbf w(x)$ for small $\varepsilon$. Show that $P_t(x) \approx \mathbf u + \tfrac{\varepsilon}{\tau_t}\big(\mathbf w(x) - \bar w(x)\mathbf 1\big)/K$ to first order, with $\bar w(x)$ the mean coordinate. How does lowering $\tau_t$ amplify the signal the student receives?</li>
+      <li><span class="tag code">code</span> In part 2 of the code, vary the teacher momentum $m$ (0.9, 0.99, 0.999) with centring and sharpening on. Then set $m = 0$, so the teacher is the current student. What happens, and why does a slowly moving teacher help?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> 196 patches, of which 49 are visible (plus the class token, if used). Attention cost scales as $n^2$, so it drops by $(196/49)^2 = 16$; the MLP layers, linear in $n$, by 4. Overall the encoder is about 4 to 16 times cheaper, depending on which part dominates.</p>
+        <p><b>2.</b> If every image maps to the same vector, any two views map to the same vector, so the agreement loss is zero. Contrastive methods add a term that pushes views of <i>different</i> images apart (negatives); non-contrastive methods use asymmetry (a predictor and a moving-average teacher, as in BYOL), centring and sharpening (DINO), or explicit variance and decorrelation penalties (VICReg, Barlow Twins).</p>
+        <p><b>3.</b> Unrolling, $\theta_t = \sum_{n\ge0}(1 - m)m^n\theta_s^{(-n)}$ plus a vanishing term for the initial value: weight $(1 - m)m^n$ on the student $n$ steps ago. The weights halve every $\ln2/(-\ln m) \approx 173$ steps at $m = 0.996$, and the mean age is $m/(1 - m) = 249$ steps.</p>
+        <p><b>4.</b> $H(p, q) = -\sum p\log q = -\sum p\log p + \sum p\log(p/q) = H(p) + \mathrm{KL}(p\Vert q)$. The gradient with respect to the student's parameters touches only $q$, so only the KL term is reduced directly; the teacher's entropy changes only as the teacher tracks the student, and nothing in the objective rewards making it small or large. That is why the extra mechanisms are needed.</p>
+        <p><b>5.</b> Predict $x_2$ by $a x_1$: error $\mathbb E(x_2 - ax_1)^2 = 1 - 2a\rho + a^2$, minimised at $a = \rho$, giving $1 - \rho^2$. With $\rho = 0.99$ the error is 0.02: a masked pixel next to a visible one is almost free to predict, so a model needs most pixels masked before the task requires understanding.</p>
+        <p><b>6.</b> On raw pixels, much of the error comes from getting each patch's average brightness and contrast right, which is mostly predictable from neighbouring patches and teaches little. Normalising removes those two numbers per patch, so the loss focuses on structure: edges, textures and shapes. The paper reports a gain of about half a point from this.</p>
+        <p><b>7.</b> As $\beta\to0$ every $p_k\to1/K$, so $H\to\log K$. As $\beta\to\infty$, $p_k\to1/m$ on the maximisers and 0 elsewhere, so $H\to\log m$. By (c), $dH/d\beta = -\beta\operatorname{Var}_p(z) \le 0$, with equality only if $z$ is constant on the support of $p$, which (since $p_k &gt; 0$ for all $k$ at finite $\beta$) means all $z_k$ are equal. So $H$ decreases strictly from $\log K$ to $\log m$.</p>
+        <p><b>8.</b> The softmax's Jacobian at $\mathbf 0$ is $\tfrac1K(I - \tfrac1K\mathbf 1\mathbf 1^\top)$, so $\operatorname{softmax}(\varepsilon\mathbf w/\tau_t) \approx \mathbf u + \tfrac{\varepsilon}{\tau_tK}(\mathbf w - \bar w\mathbf 1)$. The input-dependent part of the target is scaled by $1/\tau_t$: a teacher at $\tau_t = 0.04$ passes on a signal 2.5 times stronger than one at 0.1, so small differences between images become distinct targets instead of being lost in a nearly uniform distribution.</p>
+        <p><b>9.</b> In one run of the toy, $m = 0.9$ and $0.99$ both find the four clusters (entropy of the mean $\log 4$); $m = 0.999$ is still learning after 3,000 steps (entropy per point 0.29, five prototypes in use); and $m = 0$, a teacher that is the current student, merges two clusters (three prototypes, entropy of the mean 1.07). A teacher that moves as fast as the student gives targets that chase the student, which favours collapse; one that moves too slowly gives stale targets and slow learning. A slow average of recent students is a slightly better, much more stable target. DINO uses $m$ rising from 0.996 to 1 over training.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/vit-and-clip">Vision transformers</Ref> are the backbone and give MAE its patches; <Ref to="ml/nn/self-supervised-learning">self-supervised learning</Ref> covers the general framework and contrastive bounds; <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref> carry the collapse analysis.</li>
+      <li>→ <a href="/ml/vision/segmentation/">Segmentation</a>: SAM's encoder is an MAE-pretrained ViT, and DINO's attention maps are segmentations; <a href="/ml/vision/video-understanding/">video understanding</a> extends masked modelling to space–time (VideoMAE); <a href="/ml/vision/efficient-cnns/">ConvNeXt V2</a> applies masked pretraining to CNNs.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>He et al., "Masked autoencoders are scalable vision learners"</b> (CVPR 2022).</li>
+      <li><b>Caron et al., "Emerging properties in self-supervised vision transformers"</b> (ICCV 2021): DINO, with the collapse analysis and the attention maps.</li>
+      <li><b>Oquab et al., "DINOv2"</b> (TMLR 2024), and <b>Darcet et al., "Vision transformers need registers"</b> (ICLR 2024).</li>
+      <li><b>Chen et al., "SimCLR"</b> (ICML 2020), <b>He et al., "MoCo"</b> (CVPR 2020), and <b>Grill et al., "BYOL"</b> (NeurIPS 2020).</li>
+      <li><b>Balestriero et al., "A cookbook of self-supervised learning"</b> (2023). A practical survey of the whole field.</li>
+    </ul>
+  </section>
+</article>

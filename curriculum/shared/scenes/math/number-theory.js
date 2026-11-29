@@ -3,7 +3,7 @@
 // Each scene is an interactive figure: <figure class="plate" data-scene="name"> with a canvas, buttons and a readout.
 (() => {
   const L = window.Learn; if (!L) return;
-  const { C, alpha, knobs, wire, label, dot, panes, shape, boxIn, axes, path } = L;
+  const { C, alpha, knobs, wire, label, dot, panes, shape, boxIn, axes, path, fmt } = L;
 
   const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
   const mod = (a, n) => ((a % n) + n) % n;
@@ -353,6 +353,118 @@
         if (h > 12) label(k, "…", lx, ly, { size: 12, color: C.muted });
       }
       out.innerHTML = info;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- elliptic curves · chords and tangents ----------
+  // y² = x³ + ax + b over ℝ. Drag P and Q along the curve; the line through them meets the curve again at R, and P + Q is R reflected.
+  L.register("pm-chord", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: -1, b: 1, mode: "add", P: [-1.0, 1], Q: [0.3, 1] };   // points stored as [x, sign of y]
+    const show = knobs(root, S, 2);
+    wire(root, S, { add: () => { S.mode = "add"; }, dbl: () => { S.mode = "double"; }, inv: () => { S.mode = "inverse"; } }, () => {});
+    const X0 = -2.6, X1 = 3.2, Y0 = -4.6, Y1 = 4.6;
+    const f = x => x * x * x + S.a * x + S.b;
+    const samples = () => { const out = []; for (let x = X0; x <= X1; x += 0.004) { const v = f(x); if (v >= 0) { const y = Math.sqrt(v); out.push([x, y, 1], [x, -y, -1]); } } return out; };
+    const snap = ([x, sg]) => { if (f(x) >= 0) return [x, Math.sqrt(f(x)) * sg]; let best = null, bd = 1e9; for (const s of samples()) { const d = Math.abs(s[0] - x) + (s[2] === sg ? 0 : 0.01); if (d < bd) { bd = d; best = s; } } return best ? [best[0], best[1]] : [x, 0]; };
+    let B = null;
+    L.drag(cv, {
+      hit: (px, py) => { if (!B) return null; const P = snap(S.P), Q = snap(S.Q); if (Math.hypot(B.X(P[0]) - px, B.Y(P[1]) - py) < 24) return "P"; if (S.mode === "add" && Math.hypot(B.X(Q[0]) - px, B.Y(Q[1]) - py) < 24) return "Q"; return null; },
+      move: (w, px, py) => { const x = X0 + (px - B.left) / B.width * (X1 - X0), y = Y1 - (py - B.top) / B.height * (Y1 - Y0); let best = null, bd = 1e9;
+        for (const s of samples()) { const d = Math.hypot(s[0] - x, (s[1] - y) * 0.6); if (d < bd) { bd = d; best = s; } } if (best) S[w] = [best[0], best[2]]; },
+    });
+    const addPts = (P, Q) => {
+      if (!P) return Q; if (!Q) return P;
+      const [x1, y1] = P, [x2, y2] = Q;
+      if (Math.abs(x1 - x2) < 1e-9 && Math.abs(y1 + y2) < 1e-9) return null;
+      const lam = Math.abs(x1 - x2) < 1e-9 ? (3 * x1 * x1 + S.a) / (2 * y1) : (y2 - y1) / (x2 - x1);
+      const x3 = lam * lam - x1 - x2; return [x3, lam * (x1 - x3) - y1, lam];
+    };
+    function draw() {
+      const { k, W, H } = shape(cv, 0.52, 1.0);
+      B = L.box(X0, X1, Y0, Y1, 10, 10, W - 20, H - 20);
+      k.strokeStyle = alpha(C.muted, 0.5); k.lineWidth = 1; k.beginPath(); k.moveTo(B.X(X0), B.Y(0)); k.lineTo(B.X(X1), B.Y(0)); k.moveTo(B.X(0), B.Y(Y0)); k.lineTo(B.X(0), B.Y(Y1)); k.stroke();
+      // the curve: upper and lower halves over each interval where f ≥ 0
+      k.strokeStyle = C.accent; k.lineWidth = 2.6;
+      let seg = [];
+      const flush = () => { if (seg.length > 1) { k.beginPath(); seg.forEach(([x, y], i) => i ? k.lineTo(B.X(x), B.Y(y)) : k.moveTo(B.X(x), B.Y(y))); for (let i = seg.length - 1; i >= 0; i--) k.lineTo(B.X(seg[i][0]), B.Y(-seg[i][1])); if (f(seg[0][0] - 0.004) < 0) k.lineTo(B.X(seg[0][0]), B.Y(seg[0][1])); k.stroke(); } seg = []; };
+      for (let x = X0; x <= X1 + 1e-9; x += 0.002) { const v = f(x); if (v >= 0) seg.push([x, Math.sqrt(v)]); else flush(); } flush();
+      const disc = -16 * (4 * S.a ** 3 + 27 * S.b ** 2);
+      const P = snap(S.P), Q = S.mode === "add" ? snap(S.Q) : S.mode === "double" ? P : [P[0], -P[1]];
+      const R = addPts(P, Q);
+      // the line
+      k.strokeStyle = C.data; k.lineWidth = 1.6;
+      if (R) { const lam = R[2], c = P[1] - lam * P[0]; k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip(); k.beginPath(); k.moveTo(B.X(X0), B.Y(lam * X0 + c)); k.lineTo(B.X(X1), B.Y(lam * X1 + c)); k.stroke(); k.restore();
+        k.setLineDash([4, 4]); k.strokeStyle = alpha(C.muted, 0.9); k.beginPath(); k.moveTo(B.X(R[0]), B.Y(-R[1])); k.lineTo(B.X(R[0]), B.Y(R[1])); k.stroke(); k.setLineDash([]);
+        dot(k, B.X(R[0]), B.Y(-R[1]), 6, C.panel, C.ink, 2); label(k, "R", B.X(R[0]) + 9, B.Y(-R[1]) - 6, { size: 13, color: C.ink });
+        dot(k, B.X(R[0]), B.Y(R[1]), 8, C.bad, C.panel, 2); label(k, S.mode === "double" ? "2P" : "P + Q", B.X(R[0]) + 10, B.Y(R[1]) + 16, { size: 13, color: C.bad }); }
+      else { k.beginPath(); k.moveTo(B.X(P[0]), B.Y(Y0)); k.lineTo(B.X(P[0]), B.Y(Y1)); k.stroke(); }
+      dot(k, B.X(P[0]), B.Y(P[1]), 8, C.data, C.panel, 2); label(k, "P", B.X(P[0]) - 18, B.Y(P[1]) - 8, { size: 13, color: C.data });
+      if (S.mode !== "double") { dot(k, B.X(Q[0]), B.Y(Q[1]), 8, C.data, C.panel, 2); label(k, S.mode === "inverse" ? "−P" : "Q", B.X(Q[0]) - 22, B.Y(Q[1]) + 16, { size: 13, color: C.data }); }
+      label(k, `y² = x³ ${S.a < 0 ? "−" : "+"} ${fmt(Math.abs(S.a), 2)}x ${S.b < 0 ? "−" : "+"} ${fmt(Math.abs(S.b), 2)}`, 16, 26, { size: 13, color: C.ink });
+      const pf = q => `(${fmt(q[0], 3)}, ${fmt(q[1], 3)})`;
+      out.innerHTML = (Math.abs(disc) < 0.05 ? "<b>Singular curve</b> (discriminant ≈ 0): the curve has a cusp or a node and the group law breaks there. " : "") +
+        (R ? `P = ${pf(P)}${S.mode === "add" ? `, Q = ${pf(Q)}` : ""}. The ${S.mode === "double" ? "tangent at P" : "line through P and Q"} has slope λ = ${fmt(R[2], 3)} and meets the curve a third time at R = ${pf([R[0], -R[1]])}. ` +
+          `Reflect in the x-axis: <b>${S.mode === "double" ? "2P" : "P + Q"} = ${pf(R)}</b>, with x = λ² − x₁ − x₂.` :
+          `P and −P lie on a vertical line, which meets the curve "at infinity": <b>P + (−P) = O</b>, the identity of the group.`) +
+        ` Δ = −16(4a³ + 27b²) = ${fmt(disc, 2)}.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- elliptic curves · over a finite field ----------
+  // The points of y² = x³ + ax + b over F_p as a scatter in the p × p grid, and the multiples P, 2P, …, kP of a chosen point.
+  const ECP = { c23: [2, 3], c11: [1, 1], cm1: [-1, 0], c07: [0, 7] };
+  const ecpPrimes = [11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97];
+  L.register("pm-ecfp", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { c: "c23", pi: 20, k: 7, sel: null };
+    const show = knobs(root, S, 0);
+    wire(root, S, {}, () => { S.sel = null; });
+    root.querySelectorAll("input[data-k=pi]").forEach(el => el.addEventListener("input", () => { S.sel = null; }));
+    const kIn = root.querySelector("input[data-k=k]");
+    const curve = () => {
+      const p = ecpPrimes[Math.round(S.pi)], [a, b] = ECP[S.c], inv = t => powmod(mod(t, p), p - 2, p);
+      const add = (P, Q) => {
+        if (!P) return Q; if (!Q) return P;
+        if (P[0] === Q[0] && mod(P[1] + Q[1], p) === 0) return null;
+        const lam = P[0] === Q[0] ? mod((3 * P[0] * P[0] + a) * inv(2 * P[1]), p) : mod((Q[1] - P[1]) * inv(Q[0] - P[0]), p);
+        const x3 = mod(lam * lam - P[0] - Q[0], p); return [x3, mod(lam * (P[0] - x3) - P[1], p)];
+      };
+      const pts = []; for (let x = 0; x < p; x++) for (let y = 0; y < p; y++) if (mod(y * y - x * x * x - a * x - b, p) === 0) pts.push([x, y]);
+      const order = P => { let Q = P, n = 1; while (Q) { Q = add(Q, P); n++; if (n > 4 * p) break; } return n; };
+      return { p, a, b, add, pts, order, singular: mod(4 * a * a * a + 27 * b * b, p) === 0 };
+    };
+    let G = null, Bx = null;
+    L.drag(cv, { hit: (x, y) => { if (!G || !Bx) return null; let best = null, bd = 1e9; G.pts.forEach((q, i) => { const d = Math.hypot(Bx.X(q[0]) - x, Bx.Y(q[1]) - y); if (d < bd) { bd = d; best = i; } }); return bd < 14 ? best : null; }, move: i => { S.sel = i; } });
+    function draw() {
+      G = curve(); const { p, pts } = G, N = pts.length + 1;
+      const { k, W, H } = shape(cv, 0.5, 1.15), narrow = W < 600;
+      const side = narrow ? Math.min(W - 40, H - 40) : Math.min(H - 40, W * 0.56), s = side / p, ox = narrow ? (W - side) / 2 : 30, oy = 20;
+      Bx = { X: x => ox + (x + 0.5) * s, Y: y => oy + side - (y + 0.5) * s };
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(ox, oy, side, side);
+      if (S.sel === null || S.sel >= pts.length) { let bi = 0, bo = 0; pts.forEach((q, i) => { const o = G.order(q); if (o > bo) { bo = o; bi = i; } }); S.sel = bi; }
+      const P = pts[S.sel], ord = G.order(P);
+      if (kIn) { kIn.max = String(ord); if (S.k > ord) { S.k = ord; show(); } }
+      const mults = []; let Q = null; for (let i = 1; i <= Math.round(S.k); i++) { Q = G.add(Q, P); mults.push(Q); }
+      k.strokeStyle = alpha(C.data, 0.35); k.lineWidth = 1; k.beginPath(); let started = false;
+      mults.forEach(q => { if (!q) { started = false; return; } started ? k.lineTo(Bx.X(q[0]), Bx.Y(q[1])) : k.moveTo(Bx.X(q[0]), Bx.Y(q[1])); started = true; }); k.stroke();
+      const r = Math.max(2, Math.min(5, s * 0.35));
+      pts.forEach(q => dot(k, Bx.X(q[0]), Bx.Y(q[1]), r, alpha(C.accent, 0.8)));
+      mults.forEach((q, i) => { if (q) dot(k, Bx.X(q[0]), Bx.Y(q[1]), r + 1, alpha(C.data, 0.35 + 0.65 * (i + 1) / mults.length)); });
+      dot(k, Bx.X(P[0]), Bx.Y(P[1]), r + 4, null, C.ink, 2);
+      const last = mults[mults.length - 1];
+      if (last) dot(k, Bx.X(last[0]), Bx.Y(last[1]), r + 3, C.bad, C.panel, 1.5);
+      label(k, "0", ox, oy + side + 14, { size: 10 }); label(k, String(p - 1), ox + side, oy + side + 14, { size: 10, align: "right" });
+      if (!narrow) {
+        const x0 = ox + side + 28, hb = 2 * Math.sqrt(p);
+        [["p", p], ["points N (with O)", N], ["p + 1", p + 1], ["Hasse: |N − p − 1| ≤ 2√p", `${Math.abs(N - p - 1)} ≤ ${fmt(hb, 2)}`], ["order of P", ord], [`${Math.round(S.k)}P`, last ? `(${last[0]}, ${last[1]})` : "O"]].forEach(([t, v], i) => {
+          label(k, t, x0, 40 + i * 24, { size: 12 }); label(k, String(v), W - 12, 40 + i * 24, { size: 13, color: C.ink, align: "right" }); });
+      }
+      out.innerHTML = `y² = x³ ${G.a < 0 ? "− " + (-G.a) : "+ " + G.a}x + ${G.b} over 𝔽<sub>${p}</sub>: <b>N = ${N}</b> points including O, and p + 1 = ${p + 1}, within Hasse's bound 2√p = ${fmt(2 * Math.sqrt(p), 2)}. ` +
+        `The ringed point P = (${P[0]}, ${P[1]}) has order <b>${ord}</b>${N % ord === 0 ? ` (dividing N, as Lagrange says)` : ""}; ${Math.round(S.k)}P = <b>${last ? `(${last[0]}, ${last[1]})` : "O"}</b>. ` +
+        `The multiples jump around the grid with no visible pattern: recovering k from P and kP is the discrete logarithm problem that elliptic-curve cryptography relies on. Tap a point to choose P.` + (G.singular ? " (This curve is singular mod p.)" : "");
     }
     return { el: root, tick() { draw(); } };
   });

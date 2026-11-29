@@ -1,0 +1,194 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Security</div>
+  <h1>Security principles and threat models</h1>
+  <p class="lede">Security is the property of a system that it keeps doing what it should, and nothing else, in the presence of an adversary. Unlike reliability, where failures are random, security failures are chosen by someone looking for the weakest point. This chapter covers how to state what you are defending against (threat models), the goals you defend (confidentiality, integrity, availability), the design principles that make systems robust to mistakes, and how systems authenticate users and control their access. The rigour section shows why entropy is the wrong measure of a password and what key stretching buys.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">processes and threads</Ref></span><span><b>Next:</b> <a href="/computing/security/symmetric-crypto/">symmetric cryptography</a>, <a href="/computing/security/software-vulnerabilities/">software vulnerabilities</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="threat-modelling">
+    <h2>Threat modelling</h2>
+    <p>A system is never "secure" in the abstract; it is secure <i>against</i> a stated adversary, protecting stated <b>assets</b>, under stated <b>assumptions</b>. A <b>threat model</b> makes these explicit:</p>
+    <ul>
+      <li><b>Assets</b>: what is worth protecting, and what losing it costs: customer data, money, the ability to serve users, a signing key, a reputation.</li>
+      <li><b>Adversaries</b>: who might attack, with what goals, <b>capabilities</b> and resources. A network eavesdropper can read traffic; an active network attacker can also modify and inject it; a malicious user can send any input to public interfaces; an insider has credentials; a nation state has time, money and zero-day exploits. Capabilities matter more than motives: a model that says "the attacker can read and modify all network traffic" is precise enough to design against.</li>
+      <li><b>Trust boundaries</b> and the <b>attack surface</b>: where data crosses from less to more trusted parts (the internet into a web server, a user process into the <Ref to="computing/os/processes-and-threads#system-calls-and-the-kernel">kernel</Ref>, a browser tab into another), and every interface an attacker can reach. Shrinking the attack surface removes risk wholesale.</li>
+      <li><b>Assumptions</b>: what is trusted, such as the hardware, the compiler, the cloud provider, or that private keys stay private. The set of components that must be correct for security to hold is the <b>trusted computing base</b> (TCB); a smaller TCB is easier to get right.</li>
+    </ul>
+    <p>Shostack's four questions organise the work: <i>What are we working on? What can go wrong? What are we going to do about it? Did we do a good job?</i> For "what can go wrong", Microsoft's <b>STRIDE</b> mnemonic walks each component and data flow through six threat types: <b>S</b>poofing identity (violates authenticity), <b>T</b>ampering (integrity), <b>R</b>epudiation (accountability), <b>I</b>nformation disclosure (confidentiality), <b>D</b>enial of service (availability), <b>E</b>levation of privilege (authorisation).</p>
+    <p>An <b>attack tree</b> (Schneier) decomposes an attacker's goal: the root is the goal, OR nodes are alternative ways to reach it, AND nodes are steps that must all succeed, and leaves are concrete actions with a cost (or probability, or skill needed). The cost of the root is computed bottom-up: an OR node costs its cheapest child, an AND node the sum of its children. In the code's tree, taking over an account by (phishing a password, cost 2, AND bypassing two-factor authentication, 30), OR stealing a session cookie through a cross-site scripting bug (15), OR (bribing an insider, 50, AND evading the audit logs, 10), the cheapest attack is the XSS route at 15. The playground makes the main lesson concrete: strengthening anything off the cheapest path changes nothing. Security is a weakest-link property, so effort goes where the cheapest attack is, and risk is prioritised by likelihood times impact.</p>
+  </section>
+
+  <section id="cia">
+    <h2>CIA</h2>
+    <p>Security goals are traditionally grouped into three properties.</p>
+    <ul>
+      <li><b>Confidentiality</b>: information is disclosed only to authorised parties. Threats: eavesdropping, data breaches, side channels. Mechanisms: <a href="/computing/security/symmetric-crypto/">encryption</a> in transit and at rest, access control, data minimisation (data you don't keep can't leak).</li>
+      <li><b>Integrity</b>: information and systems are modified only in authorised ways, and unauthorised modification is detected. Threats: tampering with messages, files, software updates or logs. Mechanisms: <a href="/computing/security/hashes-and-signatures/">message authentication codes and digital signatures</a>, access control, append-only logs, code signing.</li>
+      <li><b>Availability</b>: authorised users get timely service. Threats: denial-of-service floods, resource exhaustion, ransomware, deletion. Mechanisms: redundancy, rate limiting, capacity headroom, backups that attackers can't delete.</li>
+    </ul>
+    <p>Two related goals are often listed separately: <b>authenticity</b> (a message or user is who it claims to be, a form of integrity of origin) and <b>accountability</b> or <b>non-repudiation</b> (actions can be traced to whoever performed them, through authentication and tamper-evident logs). <b>Privacy</b> goes beyond confidentiality: it concerns what is collected and how it may be used, even by authorised parties.</p>
+    <p>The goals conflict. Encrypting everything with keys held by one administrator improves confidentiality but endangers availability if the keys are lost; extensive logging helps accountability but creates a store of sensitive data. Different systems weight them differently: a medical device puts integrity and availability first, a messaging app confidentiality.</p>
+  </section>
+
+  <section id="principles">
+    <h2>Principles</h2>
+    <p>Saltzer and Schroeder (1975), writing about protection in the Multics operating system, distilled eight design principles that remain the standard checklist:</p>
+    <ol>
+      <li><b>Economy of mechanism</b>: keep the design small and simple, so it can be reviewed; complexity hides bugs.</li>
+      <li><b>Fail-safe defaults</b>: base access decisions on permission, not exclusion. The default is deny, so a forgotten rule fails closed.</li>
+      <li><b>Complete mediation</b>: check every access to every object for authority, not just the first one; caching a decision invites time-of-check-to-time-of-use bugs.</li>
+      <li><b>Open design</b>: the design should not be secret. Security should depend only on keys or passwords, which are small and replaceable. This is Kerckhoffs's principle (1883) from cryptography, and the reason published, analysed algorithms are preferred to secret ones.</li>
+      <li><b>Separation of privilege</b>: where feasible, require two independent conditions, such as two keys, two people for a large payment, or a password plus a device.</li>
+      <li><b>Least privilege</b>: every program and user operates with the least privilege needed for the job, so a compromise or mistake does limited damage. Unix daemons drop root after binding their port; browsers render each site in a sandboxed process with no file-system access; cloud services get narrowly scoped credentials.</li>
+      <li><b>Least common mechanism</b>: minimise mechanisms shared between users, since each is a channel for leaks or interference (a shared cache is a side channel).</li>
+      <li><b>Psychological acceptability</b>: the secure way must be the easy way, or people will work around it. Password rules that force monthly changes produce "Summer2025!".</li>
+    </ol>
+    <p>They also noted two principles from physical security that apply imperfectly to computers: <b>work factor</b> (compare the cost of an attack with the attacker's resources) and <b>compromise recording</b> (detecting a breach can substitute for preventing it).</p>
+    <p><b>Defence in depth</b> layers independent protections so that no single failure is fatal: a web application validates input, uses parameterised queries, runs as an unprivileged user in a container, talks to a database that grants it only the tables it needs, on a network that only allows that connection, with alerts on unusual queries. Each layer may fail; the attacker must defeat all of them. The layers must really be independent: two checks that share the same assumption fail together.</p>
+    <p>These principles are realised by <b>isolation</b>. <Ref to="computing/os/processes-and-threads#processes">Processes</Ref> with separate address spaces, user accounts with file permissions, <a href="/computing/os/virtualisation-and-containers/">containers and virtual machines</a>, and hardware enclaves give boundaries across which a <b>reference monitor</b> (the kernel, a hypervisor) mediates every access. A reference monitor must be always invoked, tamper-proof and small enough to verify.</p>
+  </section>
+
+  <section id="authentication-and-access-control">
+    <h2>Authentication and access control</h2>
+    <p><b>Authentication</b> establishes which <b>principal</b> (user, service, device) is making a request. Factors are something you <b>know</b> (a password or PIN), <b>have</b> (a phone, a hardware key, a private key on a device) or <b>are</b> (a fingerprint or face). Multi-factor authentication requires factors of different kinds, so stealing one is not enough.</p>
+    <p><b>Passwords</b> are weak because people choose them. A breach of a password database must not reveal the passwords, so servers store only a <b>salted, slow hash</b>: for each user, a random <b>salt</b> $s$ (16 bytes, stored in the clear) and $H(s, \text{password})$, where $H$ is a deliberately expensive <b>key-derivation function</b> such as Argon2, scrypt, bcrypt or PBKDF2. The salt makes two users with the same password have different hashes (the code shows this), so an attacker must attack each account separately and can't use precomputed tables. The cost makes each guess expensive: PBKDF2 with 200,000 iterations of HMAC-SHA-256 costs about 400,000 hash computations per guess. At $10^{10}$ SHA-256 computations a second (an order of magnitude for one attacker GPU), a random 40-bit password falls in 55 seconds against a plain hash but takes 0.7 years against PBKDF2. Memory-hard functions (scrypt, Argon2) also force each guess to use much memory, which blunts GPUs and custom chips. And rate limiting online login attempts protects even weak passwords against guessing through the login page.</p>
+    <p><b>Second factors.</b> A <b>time-based one-time password</b> (TOTP, RFC 6238) shares a secret key $K$ between server and phone. The code is $\mathrm{Truncate}(\mathrm{HMAC}(K, \lfloor t / 30 \rfloor))$: an HMAC of the current 30-second step, cut to 6 or 8 digits. The code implements it and reproduces the RFC's test vectors (94287082, 07081804, 69279037). TOTP defeats stolen passwords but not real-time phishing, since a fake site can relay the code. <b>FIDO2/WebAuthn</b> keys and passkeys sign a challenge with a private key bound to the site's origin, so a phishing site gets nothing usable: they are phishing-resistant. After login, a session is carried by a <b>token</b> (a cookie or a signed bearer token), which then becomes the thing to steal; cookie flags, short lifetimes and binding tokens to devices limit the damage.</p>
+    <p><b>Access control</b> decides whether a principal may perform an operation on an object. Conceptually it is an <b>access-control matrix</b> $A[\text{subject}, \text{object}] = $ set of rights. It is stored in one of two ways:</p>
+    <ul>
+      <li>by columns, as an <b>access-control list</b> (ACL) on each object, as in Unix permissions and cloud storage policies: easy to answer "who can read this file?" and to revoke;</li>
+      <li>by rows, as <b>capabilities</b> held by subjects, unforgeable tokens that name an object and rights (Unix file descriptors, signed URLs, object-capability languages): easy to delegate and to give a program exactly the rights it needs, and they avoid the <b>confused deputy</b> problem, where a privileged program is tricked into using its own authority for a caller.</li>
+    </ul>
+    <p>Policies are organised by models. <b>Discretionary</b> access control lets owners set permissions. <b>Role-based</b> access control (RBAC) gives permissions to roles and roles to users, which scales to organisations; the code checks requests against roles with deny-by-default, so a user with no matching role, or unknown to the system, is refused. <b>Attribute-based</b> control evaluates rules over attributes of user, object and context (time, location). <b>Mandatory</b> access control enforces a system-wide policy users can't override: in the Bell–LaPadula model for confidentiality, subjects and objects have levels (unclassified &lt; confidential &lt; secret &lt; top secret), and a subject may not read objects above its level ("no read up") or write to objects below it ("no write down"), so information can only flow upwards; the Biba model is its dual for integrity.</p>
+  </section>
+
+  <section id="guessing-theory">
+    <h2>Rigour: guesswork, entropy and key stretching</h2>
+    <p class="muted"><b>Depth D2.</b> How to measure the strength of a secret an attacker must guess, and what slow hashing adds.</p>
+    <p>Let a secret $X$ take values with probabilities $p_{(1)} \ge p_{(2)} \ge \dots \ge p_{(N)}$ in decreasing order. An attacker who can test guesses one at a time (an offline attack on a stolen hash) and wants to minimise the expected number of guesses should guess in that order.</p>
+    <p><b>Proposition 1 (optimal guessing).</b> Among all orders of guessing, the expected number of guesses until success is minimised by decreasing probability, and is then the <b>guesswork</b></p>
+    <div class="eq">$$G(X) = \sum_{i=1}^{N} i \, p_{(i)}.$$</div>
+    <p><i>Proof.</i> If an order guesses $x$ at position $i$ and $y$ at position $i + 1$ with $p_x &lt; p_y$, swapping them changes the expectation by $(i p_y + (i+1) p_x) - (i p_x + (i+1) p_y)$, which is $p_x - p_y &lt; 0$. So any order that isn't decreasing can be improved by an adjacent swap, and the decreasing order (unique up to ties, which don't affect the sum) is optimal. $\square$</p>
+    <p>For $N$ equally likely values, $G = \frac{1}{N}\sum_{i=1}^N i = \frac{N + 1}{2}$, and the Shannon entropy $H = \log_2 N$, so $G \approx 2^{H - 1}$. It's tempting to use entropy as the strength of any secret, but for skewed distributions it is badly wrong. Massey (1994) showed $G \ge 2^{H - 2} + 1$ when $H \ge 2$ bits, but no upper bound in terms of $H$ is possible, and what matters to defenders is often not $G$ but the <b>success rate</b> $\lambda_\beta = \sum_{i \le \beta} p_{(i)}$ of an attacker limited to $\beta$ guesses per account (Bonneau, 2012).</p>
+    <p><b>Example.</b> The code compares two distributions on the same $N = 10^6$ passwords. Uniform: $H = 19.9$ bits, $G = 500{,}000$, $\lambda_{1000} = 0.1\%$. Zipf, with $p_{(i)} \propto 1/i$ (a rough model of real choices): $H = 13.4$ bits, $G = N / H_N = 69{,}480$ where $H_N \approx 14.39$ is the harmonic number, and $\lambda_{1000} = 52.0\%$. The tour's figure plots $\lambda_\beta$ for both.</p>
+    <p><b>Proposition 2 (entropy can't certify strength).</b> For every $h$ there is a distribution with $H(X) > h$ and $\lambda_1 = 1/2$.</p>
+    <p><i>Proof.</i> Let $X$ be "123456" with probability $1/2$, and otherwise uniform on $2^{k}$ other values. Then $H(X) = 1 + k/2$ bits (one bit for which case, plus half the time $k$ bits), which exceeds $h$ for $k > 2h$; yet one guess succeeds half the time. $\square$</p>
+    <p><b>Proposition 3 (key stretching).</b> If verifying a guess requires computing a function that costs $c$ times a basic hash, then an attacker with a fixed budget of $B$ basic hashes per account tries $B/c$ guesses, and the expected cost of finding a uniform $n$-bit secret is $c \cdot (2^n + 1)/2$ basic hashes: stretching by $c$ is worth $\log_2 c$ bits.</p>
+    <p><i>Proof.</i> Immediate from Proposition 1 and linearity: each guess costs $c$. With PBKDF2 at 200,000 iterations, each costing two SHA-256 computations, $c = 400{,}000 \approx 2^{18.6}$, which is why the code's 40-bit password goes from 55 seconds to 0.7 years ($55 \times 400{,}000$ seconds). $\square$</p>
+    <p>Stretching helps uniformly chosen passwords of moderate strength most. It barely helps the head of a skewed distribution: if 1% of users chose "123456", even a function costing a second per guess cracks them in a second. That is why defenders combine slow hashing with banning the most common passwords (which flattens the head of the distribution), rate limiting online guessing, and second factors.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Guesswork and success rates for uniform and Zipf password choices; salted hashing and PBKDF2 with a cost model for offline guessing; TOTP checked against the RFC 6238 test vectors; role-based access control with deny by default; and the cheapest attack in an attack tree. Standard library only.</p>
+<pre><code>import hashlib, hmac, math, struct
+
+# 1. Guessing: entropy against the expected number of guesses, for uniform and for skewed (Zipf-like) passwords.
+def guesswork(p):                       # expected guesses when trying candidates in order of decreasing probability
+    return sum((i + 1) * q for i, q in enumerate(sorted(p, reverse=True)))
+N = 10**6
+uniform = [1 / N] * N
+z = [1 / (i + 1) for i in range(N)]; Z = sum(z); zipf = [q / Z for q in z]
+for name, p in [("uniform over 1e6", uniform), ("Zipf over 1e6", zipf)]:
+    H = -sum(q * math.log2(q) for q in p)
+    top = sum(sorted(p, reverse=True)[:1000])
+    print(f"{name:&gt;16}: entropy {H:.1f} bits, expected guesses {guesswork(p):,.0f}, success within 1,000 guesses {top:.1%}")
+
+# 2. Storing passwords: salted, deliberately slow hashes. A salt makes equal passwords hash differently;
+#    PBKDF2 with c iterations makes each guess cost about 2c SHA-256 computations instead of 1.
+salt1, salt2, pw = b"\x01" * 16, b"\x02" * 16, b"correct horse battery staple"
+print("same password, two salts:", hashlib.sha256(salt1 + pw).hexdigest()[:16], hashlib.sha256(salt2 + pw).hexdigest()[:16])
+print("PBKDF2-SHA256, 200,000 iterations:", hashlib.pbkdf2_hmac("sha256", pw, salt1, 200_000).hex()[:32])
+rate = 1e10                                           # SHA-256 per second on one attacker GPU (order of magnitude)
+for bits in [30, 40, 50, 60]:
+    t_fast = 2 ** (bits - 1) / rate; t_slow = t_fast * 2 * 200_000
+    print(f"{bits}-bit password, expected time to guess: plain SHA-256 {t_fast:.3g} s, PBKDF2 {t_slow / 86400 / 365:.3g} years")
+
+# 3. Two-factor codes: TOTP (RFC 6238) is HMAC of the current 30-second time step, truncated to digits.
+def totp(key, t, digits=8, step=30, alg=hashlib.sha1):
+    mac = hmac.new(key, struct.pack("&gt;Q", int(t // step)), alg).digest()
+    off = mac[-1] &amp; 0x0F
+    code = (struct.unpack("&gt;I", mac[off:off + 4])[0] &amp; 0x7FFFFFFF) % 10 ** digits
+    return f"{code:0{digits}d}"
+key = b"12345678901234567890"                                  # the RFC's test key
+for t, want in [(59, "94287082"), (1111111109, "07081804"), (2000000000, "69279037")]:
+    print(f"TOTP at t = {t}: {totp(key, t)} (RFC 6238 test vector {want})")
+
+# 4. Access control: role-based permissions, checked with a deny-by-default rule.
+roles = {"alice": {"admin"}, "bob": {"analyst"}, "eve": set()}
+perms = {"admin": {("read", "reports"), ("write", "reports"), ("read", "salaries")}, "analyst": {("read", "reports")}}
+allowed = lambda user, act, obj: any((act, obj) in perms.get(r, ()) for r in roles.get(user, ()))
+for req in [("bob", "read", "reports"), ("bob", "read", "salaries"), ("eve", "read", "reports"), ("mallory", "write", "reports")]:
+    print(f"{req}: {'allow' if allowed(*req) else 'deny'}")
+
+# 5. An attack tree: the attacker's cheapest path. OR nodes take the cheapest child, AND nodes sum their children.
+tree = ("OR", [("AND", [("leaf", "phish a password", 2), ("leaf", "bypass 2FA", 30)]),
+               ("leaf", "steal a session cookie via XSS", 15),
+               ("AND", [("leaf", "bribe an insider", 50), ("leaf", "evade audit logs", 10)])])
+def cost(node):
+    kind = node[0]
+    if kind == "leaf": return node[2], [node[1]]
+    sub = [cost(c) for c in node[1]]
+    if kind == "OR": return min(sub)
+    return sum(c for c, _ in sub), [s for _, p in sub for s in p]
+print("cheapest attack:", cost(tree))
+
+# uniform over 1e6: entropy 19.9 bits, expected guesses 500,000, success within 1,000 guesses 0.1%
+#    Zipf over 1e6: entropy 13.4 bits, expected guesses 69,480, success within 1,000 guesses 52.0%
+# same password, two salts: 779a0b18eeee96ea 27bbd631de8444e6
+# PBKDF2-SHA256, 200,000 iterations: d4a7f3a2581b12111a0d5170bf4e8096
+# 30-bit password, expected time to guess: plain SHA-256 0.0537 s, PBKDF2 0.000681 years
+# 40-bit password, expected time to guess: plain SHA-256 55 s, PBKDF2 0.697 years
+# 50-bit password, expected time to guess: plain SHA-256 5.63e+04 s, PBKDF2 714 years
+# 60-bit password, expected time to guess: plain SHA-256 5.76e+07 s, PBKDF2 7.31e+05 years
+# TOTP at t = 59: 94287082 (RFC 6238 test vector 94287082)
+# TOTP at t = 1111111109: 07081804 (RFC 6238 test vector 07081804)
+# TOTP at t = 2000000000: 69279037 (RFC 6238 test vector 69279037)
+# ('bob', 'read', 'reports'): allow
+# ('bob', 'read', 'salaries'): deny
+# ('eve', 'read', 'reports'): deny
+# ('mallory', 'write', 'reports'): deny
+# cheapest attack: (15, ['steal a session cookie via XSS'])</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Which CIA property does each incident violate: (a) a stolen laptop with an unencrypted customer list; (b) an attacker changes the bank account on an invoice; (c) a botnet floods a shop's website on its busiest day; (d) ransomware encrypts a hospital's records and threatens to publish them?</li>
+      <li><span class="tag warm-up">warm-up</span> A password is 8 random lowercase letters. How many bits is that? At $10^{10}$ guesses a second, how long does an offline attack take on average against a plain SHA-256 hash, and against PBKDF2 with 200,000 iterations?</li>
+      <li><span class="tag core">core</span> Apply STRIDE to a login endpoint that takes a username and password and returns a session cookie. Give one threat and one mitigation for each letter.</li>
+      <li><span class="tag core">core</span> In the code's attack tree, the XSS bug is fixed (its cost becomes effectively infinite). What is the new cheapest attack? The defender then adds a hardware security key, raising the cost of bypassing two-factor authentication to 100. What now? How much did each fix raise the attacker's cost?</li>
+      <li><span class="tag core">core</span> Explain why an attacker who steals $n$ unsalted password hashes can attack all of them for the price of one, and how salts change this. Do salts slow down an attack on a single account?</li>
+      <li><span class="tag core">core</span> In the Bell–LaPadula model, a subject cleared to Secret wants to (a) read a Confidential file, (b) read a Top Secret file, (c) write to a Confidential file, (d) write to a Top Secret file. Which are allowed, and what attack does the rule against (c) prevent?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that for $N$ equally likely values $G = (N + 1)/2$, and that for $p_{(i)} = 1/(i H_N)$ (Zipf), $G = N / H_N$. Evaluate both for $N = 10^6$ and compare with the code. Then show that for any distribution, $\lambda_\beta \ge \beta / N$.</li>
+      <li><span class="tag hard">hard</span> A server accepts the TOTP code for the current 30-second step and one step either side, and allows 10 attempts per step before a delay. An attacker who knows the password guesses 6-digit codes at random. Estimate the chance of success in a day, and say what limit would bring it below 0.1%.</li>
+      <li><span class="tag code">code</span> Extend the code's access control with capabilities: issue unforgeable tokens (an HMAC over subject, object and right, with a server key) that a service checks without a lookup. Implement a "print service" that reads files on a client's behalf and show how, with ACLs alone, a client can make it overwrite the billing file (a confused deputy), and how passing a capability prevents it.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> (a) Confidentiality. (b) Integrity (and authenticity of the invoice). (c) Availability. (d) Availability (records unusable) and confidentiality (the threatened publication implies they were copied); integrity too, since data was modified.</p>
+        <p><b>2.</b> $26^8 = 2.09 \times 10^{11}$, $\log_2 = 37.6$ bits. Expected guesses about half: $1.04 \times 10^{11}$, so 10.4 s against SHA-256; with $c = 400{,}000$, $4.2 \times 10^6$ s, about 48 days.</p>
+        <p><b>3.</b> Spoofing: credential stuffing with passwords from other breaches; mitigate with rate limits, breached-password checks and a second factor. Tampering: modifying the cookie to change the user id; sign or encrypt session tokens, or use random ids looked up on the server. Repudiation: a user denies having logged in; keep tamper-evident authentication logs. Information disclosure: error messages that reveal whether a username exists, or passwords logged in plain text; give uniform errors and scrub logs. Denial of service: floods of login attempts, made worse by slow hashing; rate limit per IP and account, and require a proof of work or captcha under load. Elevation of privilege: a parameter such as <code>role=admin</code> accepted from the client; never trust client-supplied authorisation data.</p>
+        <p><b>4.</b> Without XSS, the routes cost $2 + 30 = 32$ and $50 + 10 = 60$, so phishing plus bypassing 2FA, at 32: the fix raised the cost from 15 to 32. With a hardware key, the phishing route costs $2 + 100 = 102$, so bribing an insider becomes cheapest, at 60: the second fix raised the cost from 32 to 60, less than its own 70-point increase, because the attacker switched routes.</p>
+        <p><b>5.</b> Without salts, equal passwords have equal hashes, so the attacker hashes each guess once and compares it with all $n$ stored hashes (or looks the hashes up in a precomputed table): the cost per guess is shared by every account. With unique salts, each guess must be hashed separately for each account, multiplying the total cost by $n$, and precomputation is useless. Salts don't slow an attack on a single account; slow hashing does that.</p>
+        <p><b>6.</b> (a) Allowed: reading down. (b) Forbidden: no read up. (c) Forbidden: no write down. (d) Allowed: writing up (blindly). The rule against (c) stops a Trojan horse running with Secret clearance from copying Secret data into a Confidential file, where lower-cleared users could read it.</p>
+        <p><b>7.</b> Uniform: $G = \sum_{i=1}^N i/N = (N+1)/2 = 500{,}000.5$. Zipf: $G = \sum_i i \cdot \frac{1}{i H_N} = N/H_N$; $H_{10^6} = \ln 10^6 + 0.5772 + \dots = 14.39$, so $G = 69{,}480$, as computed. For the lower bound: the $\beta$ largest probabilities average at least the overall average $1/N$ (if their mean were below $1/N$, every other probability, being no larger, would be below $1/N$ too, and the total would be below 1), so $\lambda_\beta \ge \beta/N$, with equality for the uniform distribution: uniform is the hardest to guess by every measure.</p>
+        <p><b>8.</b> Each guess succeeds with probability $3/10^6$ (three valid codes). A day has 2,880 steps, so 28,800 guesses, and success probability $1 - (1 - 3 \times 10^{-6})^{28{,}800} \approx 1 - e^{-0.0864} = 8.3\%$. To bring it below 0.1% the attacker must get at most about 333 guesses in total, for example by locking the account (or requiring the password again) after a few dozen failures, which is what real services do.</p>
+        <p><b>9.</b> Open-ended. With ACLs, the print service checks its own rights, which include writing the billing file (it writes usage records there), so a client asking it to write output to the billing file succeeds. With capabilities, the client must pass a token for the output file, and it holds none for the billing file, so the service can't be misdirected: authority travels with the request.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Saltzer and Schroeder, "The protection of information in computer systems"</b> (1975).</li>
+      <li><b>Anderson, <i>Security Engineering</i></b> (3rd edition, 2020): chapters on psychology, protocols, access control and the economics of security.</li>
+      <li><b>Shostack, <i>Threat Modeling: Designing for Security</i></b> (2014), and his four-question framework.</li>
+      <li><b>Bonneau, "The science of guessing"</b> (2012): guessing metrics on 70 million passwords.</li>
+      <li><b>RFC 6238, "TOTP: time-based one-time password algorithm"</b> (2011).</li>
+      <li><b>Boneh and Shoup, <i>A Graduate Course in Applied Cryptography</i></b>, chapter 18, for identification protocols and password hashing.</li>
+    </ul>
+  </section>
+</article>

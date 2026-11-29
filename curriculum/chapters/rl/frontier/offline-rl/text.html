@@ -1,0 +1,211 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Frontiers</div>
+  <h1>Offline reinforcement learning</h1>
+  <p class="lede">Every agent so far learned by acting. In medicine, robotics, recommendation and dialogue, acting to learn is expensive or dangerous, but logs of past behaviour are plentiful. Offline RL asks for the best policy that can be learned from a fixed dataset, with no further interaction. Off-policy methods like Q-learning look as if they should work unchanged, and they fail badly. The max in the Bellman target reaches for actions the data never tried, the value function's guesses there are unconstrained and tend to be optimistic, and bootstrapping spreads the optimism everywhere. This chapter explains that failure, called extrapolation error, and the two families of fixes: constrain the policy to the data, or be pessimistic about what the data does not show. It ends with the sequence-modelling view, which skips value functions altogether. The code shows a fitted Q-function choosing actions far outside its data, and compares naive, constrained, pessimistic and imitation methods on a chain with tempting gambles, using two kinds of dataset.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/value/dqn/">Function approximation and DQN</a>, <a href="/rl/value/sarsa-and-q-learning/">SARSA and Q-learning</a></span><span><b>Math pulled in:</b> distribution shift, the winner's curse of a max over noisy estimates, lower confidence bounds, KL and support constraints, conservative fixed points, expectile regression</span></div>
+</header>
+
+<article class="lesson">
+  <section id="setting">
+    <h2>The offline setting</h2>
+    <p>A dataset $\mathcal D = \{(s_i, a_i, r_i, s'_i)\}$ was collected by some <b>behaviour policy</b> $\pi_\beta$, perhaps a mixture of people, earlier controllers and random exploration, and perhaps unknown. The task is to output a policy $\pi$ with high return, using $\mathcal D$ alone. No new data can be collected, so nothing can be explored: whatever the data does not show about the world stays unknown.</p>
+    <p>Two baselines frame the problem. <b>Behaviour cloning</b> (BC) ignores the rewards and fits $\pi(a\mid s)$ to the data's actions by supervised learning. It is stable and needs no value function, but at best it matches the behaviour policy, and with mixed-quality data it copies the bad parts too. <b>Off-policy RL</b> run on the dataset, for example <a href="/rl/value/dqn/">DQN</a> trained from a replay buffer that never grows, can in principle find a policy better than any in the data, by stitching together good pieces of different trajectories. In practice it usually does much worse than BC (Fujimoto, Meger and Precup, 2019; Kumar et al., 2019). The reason is the subject of the next section. Offline RL is the search for methods that keep the second's ambition with the first's stability.</p>
+  </section>
+
+  <section id="extrapolation">
+    <h2>Extrapolation error</h2>
+    <p>Q-learning's target is $r + \gamma\max_{a'}Q(s', a')$. Online, if the max picks an action whose value is overestimated, the agent soon takes that action, sees what really happens, and the estimate is corrected: overestimation is self-limiting, and is even a form of exploration. Offline there is no correction. The Q-function is trained only on pairs in $\mathcal D$, so its values for actions the data does not cover are whatever the function approximator happens to output there. The max over actions selects exactly the largest of those arbitrary values, the policy that acts greedily on $Q$ goes where the data is not, and every bootstrapped target that passes through such a state inherits the error. This is <b>extrapolation error</b>: the learned values are evaluated on a distribution of actions, the greedy policy's, different from the one they were fitted on, the behaviour policy's.</p>
+    <p>Part 1 of the code shows it in its simplest form, one state and no bootstrapping. The true action value is $Q(a) = 1 - (a - 0.5)^2$ on $a\in[-2, 2]$; the dataset has 30 actions from $[-0.5, 1]$ with noisy returns; a cubic is fitted by least squares. Over 2,000 datasets:</p>
+    <table>
+      <thead><tr><th>greedy action chosen</th><th>predicted Q</th><th>true Q</th><th>outside the data</th><th>worst true Q</th></tr></thead>
+      <tbody>
+        <tr><td>over all actions</td><td>+3.81</td><td>−1.41</td><td>60% of fits</td><td>−5.25</td></tr>
+        <tr><td>within the data's range</td><td>+1.05</td><td>+0.94</td><td>0%</td><td>0.00</td></tr>
+      </tbody>
+    </table>
+    <p>The fit is good where there is data. Its extrapolation is a cubic's, which heads to $\pm\infty$ at one end or the other, so in 60% of datasets the greedy action is outside the data, with a predicted value near 4 and a true one far below anything in the data. Restricting the argmax to the data's range gives an action with true value 0.94, close to the best possible 1, and a prediction that is only slightly optimistic. A neural network extrapolates differently but no more reliably. With bootstrapping, each of these optimistic targets becomes a regression label for the next iteration, and the error compounds over the horizon.</p>
+    <figure class="plate wide" data-scene="extrapolation-fit">
+      <div class="stage">
+        <canvas aria-label="A true action-value curve, noisy data in a limited range of actions, a fitted polynomial that extrapolates outside it, and the actions chosen greedily over all actions and within the data"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ef-deg">polynomial degree <input id="ef-deg" type="range" data-k="deg" min="1" max="6" step="1"><output data-out="deg"></output></label>
+            <label for="ef-n">data points <input id="ef-n" type="range" data-k="n" min="8" max="120" step="1"><output data-out="n"></output></label>
+            <button type="button" data-act="resample">New dataset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> Each new dataset gives a new fit. Within the shaded range the fits agree with the truth; outside it they go anywhere, and the greedy choice over all actions follows whichever end goes up. More data sharpens the fit inside the range but does nothing outside it. A degree-2 fit has the right shape and extrapolates well, which is the exception: a function class that happens to match the truth. Degree 1 cannot represent the peak, so its greedy action always sits at an end of the range, chosen by the sign of a slope.</p>
+    <p>A second, subtler source of optimism remains even when every action has some data: the <b>winner's curse</b>. If an action was tried only once or twice, its estimated value is very noisy, and the max over many such estimates picks the one that happened to be lucky. That is the overestimation bias of the max that double Q-learning addresses (<a href="/rl/value/sarsa-and-q-learning/">SARSA and Q-learning</a>), but offline it never washes out. The chain experiment below is built around it.</p>
+  </section>
+
+  <section id="constraints">
+    <h2>Policy constraints</h2>
+    <p>The first family of fixes keeps the learned policy close to the behaviour policy, so that the Q-function is only ever queried where the data supports it. The bootstrapped target becomes $r + \gamma\,\mathbb E_{a'\sim\pi}[Q(s', a')]$ with $\pi$ restricted in one of several ways.</p>
+    <ul>
+      <li><b>Support constraints.</b> Only actions with enough behaviour probability may be chosen: $\max_{a': \pi_\beta(a'\mid s')\ge\epsilon}Q(s', a')$. <b>BCQ</b> (Fujimoto, Meger and Precup, 2019) implements this for continuous actions with a generative model of $\pi_\beta$: it samples candidate actions from the model, perturbs them slightly, and takes the best by $Q$. <b>BEAR</b> (Kumar et al., 2019) constrains the policy's support with a kernel distance (MMD) instead.</li>
+      <li><b>Distribution constraints.</b> Penalise the divergence from the behaviour policy, maximising $\mathbb E_{a\sim\pi}[Q(s, a)] - \lambda D(\pi(\cdot\mid s), \pi_\beta(\cdot\mid s))$ with a KL or similar divergence. This is the trust-region idea of <a href="/rl/policy/trust-regions-and-ppo/">PPO and TRPO</a>, anchored to the data instead of to the last policy.</li>
+      <li><b>Behaviour-cloning regularisation.</b> <b>TD3+BC</b> (Fujimoto and Gu, 2021) adds a single term to TD3's actor loss (<a href="/rl/policy/soft-actor-critic/">soft actor–critic</a>): maximise $\lambda Q(s, \pi(s)) - (\pi(s) - a)^2$ over dataset pairs $(s, a)$, with $\lambda$ normalised by the average $|Q|$. It is the minimal change that works, and on the standard D4RL benchmarks it matched far more elaborate methods.</li>
+    </ul>
+    <p>Constraints trade ambition for safety. If the constraint is too tight the policy is just behaviour cloning; too loose and extrapolation error returns. A support constraint is the more permissive of the two kinds: it allows any action the data covers, even rarely, so it can choose a good action that the behaviour policy took only sometimes. A distribution constraint pulls towards the behaviour's frequencies themselves.</p>
+  </section>
+
+  <section id="pessimism">
+    <h2>Pessimism</h2>
+    <p>The second family keeps the policy free and makes the values cautious instead. If $Q$ is a lower bound wherever the data is thin, the max will not be drawn there. In a tabular problem the principle has a clean form: plan on the empirical MDP with a penalty that shrinks as the counts grow,</p>
+    <div class="eq">$$\hat Q(s, a) = \hat r(s, a) + \gamma\sum_{s'}\hat P(s'\mid s, a)\max_{a'}\hat Q(s', a') - b(s, a),\qquad b(s, a)\text{ decreasing in }n(s, a),$$</div>
+    <p>the offline counterpart of the optimism of UCB (<a href="/rl/foundations/bandits/">bandits and exploration</a>), with the sign flipped. Optimism is right when acting can correct a mistake, pessimism when it cannot. Jin, Yang and Wang (2021) proved that pessimistic value iteration with such a penalty is near-optimal relative to any policy whose state–action distribution the data covers well, and needs no coverage of anything else. Plain certainty equivalence has no such guarantee.</p>
+    <p><b>Conservative Q-learning</b> (CQL; Kumar, Zhou, Tucker and Levine, 2020) achieves the same effect with function approximation. It adds a regulariser to the ordinary TD loss that pushes $Q$ down on actions the current policy (or a soft maximum over all actions) prefers, and up on actions in the data:</p>
+    <div class="eq">$$\min_Q\;\alpha\Big(\mathbb E_{s\sim\mathcal D}\Big[\log\sum_a\exp Q(s, a)\Big] - \mathbb E_{(s, a)\sim\mathcal D}\big[Q(s, a)\big]\Big) + \tfrac12\,\mathbb E_{\mathcal D}\Big[\big(Q(s, a) - \hat{\mathcal B}\bar Q(s, a)\big)^2\Big].$$</div>
+    <p>In the tabular case the fixed point of the version that uses the current policy $\pi$ is $\hat Q = \mathcal B^\pi\hat Q - \alpha\big(\pi(a\mid s)/\hat\pi_\beta(a\mid s) - 1\big)$: actions the policy favours but the data rarely shows are pushed down in proportion to $1/\hat\pi_\beta$, and the expected value under $\pi$ is a lower bound on the true one for large enough $\alpha$. <b>Implicit Q-learning</b> (IQL; Kostrikov, Nair and Levine, 2022) avoids querying unseen actions at all. It fits $V(s)$ to an upper expectile of $Q(s, a)$ over the dataset's actions, a soft maximum over the actions the data contains, uses $r + \gamma V(s')$ as the target, and extracts a policy at the end by advantage-weighted behaviour cloning.</p>
+  </section>
+
+  <section id="chain">
+    <h2>A chain with tempting gambles</h2>
+    <p>Part 2 of the code makes the comparison exact. A chain has six states. In each, action 0 moves forward, paying $+1$ only for leaving the last state; actions 1 to 4 are gambles that end the episode with reward $+1$ or $-1$, mean $-0.2$. With $\gamma = 0.95$, always going forward is optimal, worth $0.95^5 = 0.774$ from the start. Each method plans by backward induction on the dataset's empirical MDP: <b>naive</b> uses every action the data contains; <b>support</b> uses only actions seen at least five times in that state; <b>pessimism</b> subtracts $\beta/n(s, a)$, the $1/\pi_\beta$ shape of CQL's penalty; <b>behaviour cloning</b> takes the most frequent action in each state. Every result is the true value of the resulting policy, averaged over 1,000 datasets.</p>
+    <table>
+      <thead><tr><th>dataset</th><th>naive</th><th>support $n\ge5$</th><th>pessimism $\beta = 0.5$</th><th>pessimism $\beta = 2$</th><th>behaviour cloning</th></tr></thead>
+      <tbody>
+        <tr><td>good behaviour, 20 episodes</td><td>−0.124</td><td>0.774</td><td>0.636</td><td>0.717</td><td>0.774</td></tr>
+        <tr><td>good behaviour, 200 episodes</td><td>0.041</td><td>0.731</td><td>0.617</td><td>0.773</td><td>0.774</td></tr>
+        <tr><td>good behaviour, 1,000 episodes</td><td>0.774</td><td>0.774</td><td>0.774</td><td>0.774</td><td>0.774</td></tr>
+        <tr><td>mediocre behaviour, 200 episodes</td><td>−0.061</td><td>0.002</td><td>0.225</td><td>−0.045</td><td>0.010</td></tr>
+        <tr><td>mediocre behaviour, 1,000 episodes</td><td>0.247</td><td>0.759</td><td>0.737</td><td>0.764</td><td>0.287</td></tr>
+        <tr><td>mediocre behaviour, 5,000 episodes</td><td>0.765</td><td>0.773</td><td>0.774</td><td>0.774</td><td>0.649</td></tr>
+      </tbody>
+    </table>
+    <p>With the <b>good</b> behaviour policy (forward with probability 0.9, otherwise a random gamble), each gamble in each state is seen only a few times. Some gamble somewhere has a lucky $+1$ average, and the naive planner takes it: its policy is worth less than nothing until the dataset has about a thousand episodes. Both fixes repair this with 20 episodes. Behaviour cloning is also perfect here, because the behaviour policy's most common action is the optimal one. That is the honest baseline every offline RL method has to beat, and with near-expert data it is hard to beat.</p>
+    <p>With the <b>mediocre</b> behaviour policy (forward only half the time, otherwise usually gamble 1), behaviour cloning copies the gambling and is worth 0.29 even with 1,000 episodes. The offline RL methods find the forward path, which the data contains in pieces, and reach 0.74 to 0.76 at 1,000 episodes. This is the case offline RL exists for: improving on the behaviour by using the rewards. Pessimism has a cost too. With 200 mediocre episodes the late states of the chain are rarely reached, so going forward is itself thinly supported, and the strong penalty ($\beta = 2$) discounts it as much as the gambles. Choosing the strength of pessimism or the width of a constraint is the central practical difficulty of offline RL, and it has to be done without the one thing that would settle it, evaluating the policy online.</p>
+  </section>
+
+  <section id="sequence-models">
+    <h2>RL as sequence modelling</h2>
+    <p>A different line drops value functions and bootstrapping altogether. The <b>Decision Transformer</b> (Chen et al., 2021) treats each trajectory as a sequence of tokens $(\hat R_1, s_1, a_1, \hat R_2, s_2, a_2, \dots)$, where $\hat R_t = \sum_{t'\ge t}r_{t'}$ is the <b>return-to-go</b>, and trains a causal <a href="/ml/arch/transformer/">transformer</a> to predict each action from everything before it. It is behaviour cloning conditioned on the outcome. At test time the agent is prompted with a high target return and acts, subtracting each reward from the return-to-go as it goes, and the model produces the actions that, in the data, preceded such returns.</p>
+    <p>There is no max and so no extrapolation error, and training is ordinary supervised learning with all its stability. The cost is that the model can only reproduce returns it has seen, conditioned on futures that partly depend on luck. It cannot stitch two suboptimal trajectories into a better one the way dynamic programming can, and in stochastic environments conditioning on a high return selects lucky trajectories, not good decisions. The Decision Transformer paper itself asks whether the model is just cloning the best trajectories, and finds that behaviour cloning on the top 10% of the data by return comes close on several of the standard locomotion datasets. The sequence-model view carries over to the training of language models (<a href="/ml/llm/rl-for-llms/">RL for language models</a>), where conditioning on a desired outcome and filtering for good samples are both common.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 fits a cubic to noisy returns from a limited range of actions, 2,000 times, and compares acting greedily over all actions with acting greedily within the data. Part 2 builds the chain, generates datasets with the two behaviour policies, and plans on each dataset's empirical MDP with the five methods, evaluating each resulting policy exactly.</p>
+<pre><code># Offline reinforcement learning: extrapolation error, policy constraints and pessimism, from scratch.
+import numpy as np
+
+# ---- Part 1: extrapolation error with function approximation. One state, a continuous action a in
+# [-2, 2], true Q(a) = 1 - (a - 0.5)^2. The dataset has 30 actions drawn uniformly from [-0.5, 1]
+# with noisy returns (standard deviation 0.3). Fit a cubic in a by least squares, then act greedily
+# over the whole action range, or only over the range the data covers.
+rng = np.random.default_rng(0)
+Qtrue = lambda a: 1 - (a - 0.5) ** 2
+grid = np.linspace(-2, 2, 401); inside = (grid &gt;= -0.5) &amp; (grid &lt;= 1.0)
+stats = {"unconstrained": [], "within data": []}
+for trial in range(2000):
+    a = rng.uniform(-0.5, 1.0, 30); y = Qtrue(a) + rng.normal(0, 0.3, 30)
+    w = np.polyfit(a, y, 3); qhat = np.polyval(w, grid)
+    for name, mask in [("unconstrained", np.ones_like(inside)), ("within data", inside)]:
+        i = np.argmax(np.where(mask, qhat, -np.inf))
+        stats[name].append((qhat[i], Qtrue(grid[i]), not inside[i]))
+for name, v in stats.items():
+    v = np.array(v, float)
+    print(f"{name:13s}: predicted Q of the chosen action {v[:, 0].mean():+.3f}, true Q {v[:, 1].mean():+.3f};"
+          f" chosen action outside the data in {100 * v[:, 2].mean():.1f}% of fits; worst true Q {v[:, 1].min():+.2f}")
+
+# ---- Part 2: a chain with tempting gambles. States 0..5; action 0 moves forward (reward 0, and +1
+# for leaving state 5, which ends the episode); actions 1-4 are gambles that end the episode with
+# reward +1 or -1, mean -0.2. gamma = 0.95, so always going forward is optimal (value 0.95^5 = 0.774).
+# Two behaviour policies collect the data. "Good": forward with probability 0.9, otherwise a random
+# gamble. "Mediocre": forward with probability 0.5, otherwise gamble 1 (three times in four) or a
+# random gamble. Each offline method plans on the dataset's empirical MDP (certainty equivalence).
+L, K, GAMMA, MU, EPS = 6, 4, 0.95, -0.2, 0.1
+
+def true_value(pol):
+    v = 0.0
+    for s in range(L - 1, -1, -1):
+        v = (1.0 if s == L - 1 else GAMMA * v) if pol[s] == 0 else MU
+    return v
+
+def dataset(n, rng, behaviour):
+    cnt, tot = np.zeros((L, K + 1)), np.zeros((L, K + 1))
+    for _ in range(n):
+        for s in range(L):
+            if behaviour == "good":
+                a = 0 if rng.random() &gt; EPS else 1 + rng.integers(K)
+            else:
+                a = 0 if rng.random() &lt; 0.5 else (1 if rng.random() &lt; 0.75 else 1 + rng.integers(K))
+            cnt[s, a] += 1
+            if a == 0:
+                tot[s, 0] += 1.0 if s == L - 1 else 0.0
+            else:
+                tot[s, a] += 1.0 if rng.random() &lt; (1 + MU) / 2 else -1.0
+                break
+    return cnt, tot
+
+def plan(cnt, tot, beta=0.0, min_count=1):
+    """Backward induction on the empirical MDP, using only actions seen at least min_count times,
+    each penalised by beta / n(s, a) (the 1/pi_beta shape of conservative Q-learning's penalty)."""
+    v, pol = 0.0, [0] * L
+    for s in range(L - 1, -1, -1):
+        q = np.full(K + 1, -np.inf)
+        for a in range(K + 1):
+            if cnt[s, a] &gt;= min_count:
+                q[a] = ((1.0 if s == L - 1 else GAMMA * v) if a == 0 else tot[s, a] / cnt[s, a]) - beta / cnt[s, a]
+        pol[s] = int(np.argmax(q)); v = q[pol[s]]
+    return pol
+
+methods = {
+    "naive (empirical MDP)": lambda c, t: plan(c, t),
+    "support (n &gt;= 5)": lambda c, t: plan(c, t, min_count=5),
+    "pessimism beta = 0.5": lambda c, t: plan(c, t, beta=0.5),
+    "pessimism beta = 2": lambda c, t: plan(c, t, beta=2.0),
+    "behaviour cloning": lambda c, t: [int(np.argmax(c[s])) for s in range(L)],
+}
+print(f"optimal value {true_value([0] * L):.3f}")
+for behaviour, sizes in [("good", [20, 50, 200, 1000]), ("mediocre", [200, 1000, 5000])]:
+    for n in sizes:
+        res = {m: [] for m in methods}
+        for seed in range(1000):
+            cnt, tot = dataset(n, np.random.default_rng(seed), behaviour)
+            for m, f in methods.items():
+                res[m].append(true_value(f(cnt, tot)))
+        print(f"{behaviour:8s} behaviour, {n:4d} episodes: " + "; ".join(f"{m} {np.mean(v):+.3f}" for m, v in res.items()))
+
+# unconstrained: predicted Q of the chosen action +3.814, true Q -1.410; chosen action outside the data in 59.9% of fits; worst true Q -5.25
+# within data  : predicted Q of the chosen action +1.052, true Q +0.942; chosen action outside the data in 0.0% of fits; worst true Q +0.00
+# optimal value 0.774
+# good     behaviour,   20 episodes: naive (empirical MDP) -0.124; support (n &gt;= 5) +0.774; pessimism beta = 0.5 +0.636; pessimism beta = 2 +0.717; behaviour cloning +0.774
+# good     behaviour,   50 episodes: naive (empirical MDP) -0.175; support (n &gt;= 5) +0.774; pessimism beta = 0.5 +0.490; pessimism beta = 2 +0.770; behaviour cloning +0.774
+# good     behaviour,  200 episodes: naive (empirical MDP) +0.041; support (n &gt;= 5) +0.731; pessimism beta = 0.5 +0.617; pessimism beta = 2 +0.773; behaviour cloning +0.774
+# good     behaviour, 1000 episodes: naive (empirical MDP) +0.774; support (n &gt;= 5) +0.774; pessimism beta = 0.5 +0.774; pessimism beta = 2 +0.774; behaviour cloning +0.774
+# mediocre behaviour,  200 episodes: naive (empirical MDP) -0.061; support (n &gt;= 5) +0.002; pessimism beta = 0.5 +0.225; pessimism beta = 2 -0.045; behaviour cloning +0.010
+# mediocre behaviour, 1000 episodes: naive (empirical MDP) +0.247; support (n &gt;= 5) +0.759; pessimism beta = 0.5 +0.737; pessimism beta = 2 +0.764; behaviour cloning +0.287
+# mediocre behaviour, 5000 episodes: naive (empirical MDP) +0.765; support (n &gt;= 5) +0.773; pessimism beta = 0.5 +0.774; pessimism beta = 2 +0.774; behaviour cloning +0.649
+</code></pre>
+    <p><b>Reading the output.</b> Every number is an average over 2,000 (part 1) or 1,000 (part 2) random datasets, so the averages are stable to about the second decimal. The methods differ only in which actions the planner may use and how it scores them; the environment, the data and the planner are shared.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag key">key</span><span class="tag warm-up">warm-up</span> Explain why overestimating the value of an action is self-correcting in online Q-learning but not in offline Q-learning.</p>
+        <details><summary>Solution</summary><div><p>Online, the greedy policy takes the overestimated action, observes its real consequences, and the next updates pull its value down. Offline, no new data arrives: the action's value is never tested, the greedy policy keeps choosing it, and every target that bootstraps from it carries the error back to earlier states.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> $K$ untried-before actions all have true value 0, and each has been tried once, giving an estimate $\hat q_k\sim\mathcal N(0, 1)$ independently. Show that $\mathbb E[\max_k\hat q_k]$ grows with $K$, and find its value for $K = 2$. What does this say about a max over rarely seen actions?</p>
+        <details><summary>Solution</summary><div><p>The maximum of more independent draws stochastically dominates the maximum of fewer, so the expectation increases with $K$ (roughly like $\sqrt{2\ln K}$). For two, $\max(X, Y) = \frac{X + Y}2 + \frac{|X - Y|}2$ and $X - Y\sim\mathcal N(0, 2)$, so $\mathbb E\max = \frac12\mathbb E|X - Y| = \frac12\sqrt2\sqrt{2/\pi} = 1/\sqrt\pi\approx0.564$. The max of unbiased but noisy estimates is biased upward, and the more rarely seen actions there are, the larger the bias. That is the winner's curse the naive planner suffers in the chain.</p></div></details></li>
+      <li><p><span class="tag core">core</span> In the chain, why does the naive planner improve so slowly with more good-behaviour data (from −0.12 at 20 episodes to only +0.04 at 200)?</p>
+        <details><summary>Solution</summary><div><p>Gambles are taken in only 10% of visits, spread over four gambles and six states, so even with 200 episodes many state–gamble pairs have only a handful of samples, and with 24 of them it is likely that at least one has an empirical mean above the forward value at its state (between 0.77 and 1). One lucky gamble anywhere along the path is enough to ruin the policy from that state back to the start. The probability that no pair looks too good rises only slowly with the counts, and only at about 1,000 episodes is it near 1.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that the minimiser over $Q(s, \cdot)$ of the tabular objective $\alpha\big(\log\sum_ae^{Q(s, a)} - \sum_a\hat\pi_\beta(a\mid s)Q(s, a)\big) + \frac12\sum_a\hat\pi_\beta(a\mid s)\big(Q(s, a) - y(s, a)\big)^2$ satisfies $Q(s, a) = y(s, a) - \alpha\big(\mathrm{softmax}(Q(s, \cdot))_a - \hat\pi_\beta(a\mid s)\big)/\hat\pi_\beta(a\mid s)$. Which actions are pushed down?</p>
+        <details><summary>Solution</summary><div><p>Differentiate in $Q(s, a)$: $\alpha(p_a - \hat\pi_\beta(a)) + \hat\pi_\beta(a)(Q(s, a) - y(s, a)) = 0$, with $p = \mathrm{softmax}(Q(s, \cdot))$. Divide by $\hat\pi_\beta(a)$. Actions whose softmax weight $p_a$ exceeds their frequency in the data are pushed below their targets, by an amount that grows like $1/\hat\pi_\beta(a)$: exactly the actions the learned values favour but the data rarely shows. Actions that are more common in the data than in the softmax are pushed up.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> In the chain with good data, why is behaviour cloning optimal, and why does it fail with mediocre data?</p>
+        <details><summary>Solution</summary><div><p>The good behaviour policy goes forward with probability 0.9 in every state, so forward is the most frequent action everywhere and copying the mode gives the optimal policy. The mediocre policy goes forward with probability 0.5 and takes gamble 1 with probability 0.375, so forward is the mode in expectation, but the counts at later states are small (most episodes have ended by then) and noisy, so the empirical mode is often gamble 1, and one gamble on the path is enough to lose most of the value. BC also has no way to prefer forward for its reward.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> A support constraint with threshold $\epsilon$ allows any action with $\pi_\beta(a\mid s)\ge\epsilon$. Give an example where a KL-constrained policy, for any finite penalty, cannot reach the optimal action that a support-constrained policy finds, even with infinite data.</p>
+        <details><summary>Solution</summary><div><p>One state, two actions: $\pi_\beta = (0.9, 0.1)$, rewards $(0, 1)$. The support constraint with $\epsilon\le0.1$ allows the deterministic policy on action 2, worth 1. A KL-penalised policy maximises $\mathbb E_\pi[r] - \lambda D_\text{KL}(\pi\,\|\,\pi_\beta)$, whose solution is $\pi(a)\propto\pi_\beta(a)e^{r_a/\lambda}$, giving action 2 probability $0.1e^{1/\lambda}/(0.9 + 0.1e^{1/\lambda}) &lt; 1$ for every finite $\lambda$. (With the reverse direction of KL the conclusion is the same.) Distribution constraints keep the behaviour's mistakes in proportion; support constraints do not.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Why can't a Decision Transformer stitch trajectories? Construct a two-trajectory dataset where stitching would give a better policy than either trajectory.</p>
+        <details><summary>Solution</summary><div><p>Trajectory 1: from start $A$ to state $B$ (reward 0), then from $B$ to a dead end (reward 0). Trajectory 2: from $C$ to $B$ (reward 0), then from $B$ to the goal (reward 1). From $A$, the best policy goes to $B$ and then to the goal, worth 1, but no trajectory in the data does that from $A$. Dynamic programming finds it: $V(B) = 1$ from trajectory 2 propagates back to $A$ through trajectory 1's first step. A return-conditioned model prompted with return 1 at $A$ has never seen a return of 1 from $A$, so its behaviour there is undefined; at best it reproduces trajectory 1, return 0.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Add a fifth method to the chain: TD-style pessimism that subtracts $\beta/\sqrt{n(s, a)}$ instead of $\beta/n(s, a)$. Compare $\beta\in\{0.5, 1, 2\}$ on both datasets. Why does the square-root penalty do worse here?</p>
+        <details><summary>Solution</summary><div><p>With good data, $\beta/\sqrt n$ penalties of 0.5 to 2 are large for the late forward steps (seen only a few times when the episodes rarely get that far, so a penalty of order $1/\sqrt2$ or more each), and they are summed along the path by backward induction while each gamble is penalised once. In our runs the square-root penalty needed far more data than $1/n$ to match the support constraint, and with large $\beta$ it often preferred a gamble. The lesson is that a penalty's scale and shape must match the uncertainty it represents: here the forward transitions are deterministic and need no penalty at all, and a $1/n$ penalty, which vanishes faster, wastes less.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

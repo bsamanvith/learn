@@ -386,4 +386,58 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Offline RL · extrapolation error ----------
+  // One state, a continuous action a in [-2, 2], true Q(a) = 1 − (a − 0.5)². The dataset holds n
+  // actions drawn uniformly from [−0.5, 1] with returns Q(a) + noise (sd 0.3). A polynomial of the
+  // chosen degree is fitted by least squares; greedy action selection over all actions picks wherever
+  // the fit happens to be highest, usually outside the data; restricted to the data's range it is safe.
+  L.register("extrapolation-fit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { deg: 3, n: 30, tween: null };
+    const show = knobs(root, S, 0);
+    const Qt = a => 1 - (a - 0.5) ** 2, lo = -0.5, hi = 1;
+    let seed = 1, key = "", pts, w;
+    function solve(A, b) {                       // Gaussian elimination with partial pivoting
+      const n = b.length, M = A.map((r, i) => r.concat([b[i]]));
+      for (let c = 0; c < n; c++) {
+        let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+        [M[c], M[p]] = [M[p], M[c]];
+        for (let r = c + 1; r < n; r++) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+      }
+      const x = new Array(n).fill(0);
+      for (let r = n - 1; r >= 0; r--) { let v = M[r][n]; for (let k = r + 1; k < n; k++) v -= M[r][k] * x[k]; x[r] = v / M[r][r]; }
+      return x;
+    }
+    function fit() {
+      const r = rng(seed * 131 + 7), d = Math.round(S.deg), n = Math.round(S.n);
+      pts = []; for (let i = 0; i < n; i++) { const a = lo + (hi - lo) * r(); pts.push([a, Qt(a) + 0.3 * L.gauss(r)]); }
+      const A = [], b = [];
+      for (let i = 0; i <= d; i++) { A.push([]); b.push(sum(pts.map(([a, y]) => y * a ** i))); for (let j = 0; j <= d; j++) A[i].push(sum(pts.map(([a]) => a ** (i + j))) + (i === j ? 1e-6 : 0)); }
+      w = solve(A, b);
+    }
+    wire(root, S, { resample: () => { seed++; key = ""; } });
+    const qh = a => sum(w.map((c, i) => c * a ** i));
+    function draw() {
+      const k2 = `${Math.round(S.deg)}|${Math.round(S.n)}|${seed}`; if (k2 !== key) { key = k2; fit(); }
+      const { k, W, H } = L.fit(cv, cv.clientWidth < 600 ? 0.85 : 0.42);
+      const xs = []; for (let i = 0; i <= 400; i++) xs.push(-2 + i / 100);
+      const all = xs.map(qh), top = Math.min(6, Math.max(2, ...all)), bot = Math.max(-6, Math.min(-3, ...all));
+      const B = L.box(-2, 2, bot, top, 44, 28, W - 60, H - 64);
+      k.fillStyle = alpha(C.accent, 0.1); k.fillRect(B.X(lo), B.top, B.X(hi) - B.X(lo), B.height);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [Math.ceil(bot), 0, 1, Math.floor(top)], fy: v => fmt(v, 0), xl: "action a →", grid: true });
+      label(k, "data range", (B.X(lo) + B.X(hi)) / 2, B.top + 12, { align: "center", size: 11, color: C.accent });
+      L.curve(k, B, Qt, -2, 2, C.ink, 2);
+      path(k, B, xs.map((a, i) => [a, Math.max(bot, Math.min(top, all[i]))]), C.data, 2.2, [6, 4]);
+      pts.forEach(([a, y]) => dot(k, B.X(a), B.Y(y), 3, alpha(C.ink, 0.6), null));
+      const iU = all.indexOf(Math.max(...all));
+      let iC = -1; xs.forEach((a, i) => { if (a >= lo && a <= hi && (iC < 0 || all[i] > all[iC])) iC = i; });
+      [[iU, C.bad || C.data, "greedy over all actions"], [iC, C.accent, "greedy within the data"]].forEach(([i, col, nm], j) => {
+        const a = xs[i]; k.strokeStyle = col; k.lineWidth = 2; k.beginPath(); k.moveTo(B.X(a), B.top + 20); k.lineTo(B.X(a), B.top + B.height); k.stroke();
+        label(k, nm, B.X(a) + (a > 1 ? -6 : 6), B.top + 30 + 14 * j, { align: a > 1 ? "right" : "left", size: 11, color: col });
+      });
+      label(k, "solid: true Q · dashed: fitted Q · dots: the dataset", B.left, 12, { size: 11, base: "middle" });
+      out.innerHTML = `greedy over all actions picks a = <b>${fmt(xs[iU], 2)}</b>: fitted Q ${fmt(all[iU], 2)}, true Q <b>${fmt(Qt(xs[iU]), 2)}</b> · within the data it picks a = ${fmt(xs[iC], 2)}: fitted ${fmt(all[iC], 2)}, true <b>${fmt(Qt(xs[iC]), 2)}</b> · the best possible is 1 at a = 0.5`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

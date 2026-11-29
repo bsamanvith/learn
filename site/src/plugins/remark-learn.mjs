@@ -4,8 +4,8 @@
 //   > 🎛 **Play:** [name](/curriculum/chapters/<id>/scenes/x.html) ...   -> an embedded, theme-synced widget
 //   links from the site root (/math/probability/axioms/)                -> the same, under the base path
 //   ## 1. Hook: Title                              -> <section class="sec sec-hook"> with an eyebrow
-//   ### 1.5.3 🟢 Title (exercise files)            -> problem card linked to its solution
-//   <details><summary>1.5.3</summary>               -> gets id="sol-1.5.3"
+//   ### 1.5.3 🟢 Title, or ### C05.3 🟢 Title       -> problem card linked to its solution (exercise files)
+//   <details><summary>1.5.3</summary> (or C05.3)    -> gets id="sol-1.5.3"
 import { visit } from "unist-util-visit";
 import path from "node:path";
 
@@ -83,7 +83,11 @@ export default function remarkLearn({ base = "" } = {}) {
     // KaTeX's blackboard font has no digits; draw the indicator 1 in bold instead.
     visit(tree, ["math", "inlineMath"], (m) => { m.value = m.value.replace(/\\mathbb\{1\}/g, "\\mathbf{1}"); });
     visit(tree, "html", (h) => {
-      h.value = h.value.replace(/<details>\s*<summary>([\d.]+)<\/summary>/g,
+      // <Ref to="math/linalg/svd#eckart-young">…</Ref> becomes a link with a margin card, as in HTML texts.
+      h.value = h.value
+        .replace(/<Ref\s+to="([^"#]+)(?:#([^"]+))?"\s*>/g, (_, id, a) => `<a class="ref" href="${base.replace(/\/$/, "")}/${id}/${a ? `#${a}` : ""}" data-ref="${id}${a ? `#${a}` : ""}">`)
+        .replace(/<\/Ref>/g, "</a>");
+      h.value = h.value.replace(/<details>\s*<summary>([A-Z]*[\d.]+)<\/summary>/g,
         (_, id) => `<details id="sol-${id}" class="solution"><summary><span>Solution</span> ${id}</summary>`);
     });
 
@@ -100,7 +104,7 @@ export default function remarkLearn({ base = "" } = {}) {
         continue;
       }
       if (isExercises && node.type === "heading" && node.depth === 3) {
-        const m = textOf(node).match(/^(\d+\.\d+\.\d+)\s*(\S+)?/);
+        const m = textOf(node).match(/^((?:[A-Z]+\d*\.)?\d+(?:\.\d+)+|[A-Z]+\d+\.\d+)\s*(\S+)?/);
         if (m) {
           node.data = { hProperties: { id: `p-${m[1]}` } };
           problem = {

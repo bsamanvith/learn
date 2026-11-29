@@ -1,0 +1,79 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>Dynamic programming: never solve the same problem twice</h1>
+  <p class="lede">Many problems that look exponential, such as aligning two strings, packing a knapsack or decoding a noisy signal, are built from a modest number of smaller problems that keep recurring. Solve each one once, write the answer down, and the exponential collapses to a polynomial. This tour shows the trick, the recipe for using it, and why reinforcement learning is built on the same equation.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/complexity">complexity</Ref>, <a href="/math/proof/induction/">recursion</a> · <b>Next:</b> <a href="/computing/algorithms/greedy-algorithms/">greedy algorithms</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="principle" class="slide">
+    <h2>The same subproblem, again and again</h2>
+    <div><pre><code>def fib(n):
+    return n if n &lt; 2 else fib(n - 1) + fib(n - 2)</code></pre></div>
+    <p class="q" data-step>How many calls does <code>fib(30)</code> make?</p>
+    <p class="say" data-step>2,692,537. But there are only 31 different questions, <code>fib(0)</code> to <code>fib(30)</code>; the recursion asks the same ones over and over. Remember each answer the first time and the cost drops from exponential to 31 additions.</p>
+    <p class="say" data-step>That needs two properties. <b>Optimal substructure</b>: the answer is built from answers to smaller instances of the same problem. <b>Overlap</b>: those smaller instances recur. Then the cost is (number of distinct subproblems) × (work per subproblem).</p>
+  </section>
+
+  <section id="memo-table" class="slide">
+    <h2>Top down or bottom up</h2>
+    <div><pre><code>@cache                                  # top down: memoise the recursion
+def fib(n): return n if n &lt; 2 else fib(n - 1) + fib(n - 2)
+
+def fib(n):                             # bottom up: fill a table in order
+    F = [0, 1] + [0] * (n - 1)
+    for i in range(2, n + 1): F[i] = F[i - 1] + F[i - 2]
+    return F[n]</code></pre></div>
+    <p class="say" data-step>Both compute each subproblem once. The subproblems and their dependencies form a DAG; the table version fills it in a topological order, the memoised version discovers the order by recursing. The table makes memory easy to control (here two variables suffice), the memo only computes the subproblems actually needed.</p>
+  </section>
+
+  <section id="examples" class="slide">
+    <h2>Edit distance, one cell at a time</h2>
+    <p class="say">How many single-letter insertions, deletions and substitutions turn <i>kitten</i> into <i>sitting</i>? Let $D[i][j]$ be the answer for the first $i$ letters of one and the first $j$ of the other. The last letters either match, get substituted, or one is deleted or inserted:</p>
+    <p class="eq">$$D[i][j] = \min\bigl(D[i{-}1][j] + 1,\; D[i][j{-}1] + 1,\; D[i{-}1][j{-}1] + [a_i \ne b_j]\bigr)$$</p>
+    <figure class="plate" data-scene="cs-dp-table" data-mode="edit">
+      <div class="stage">
+        <canvas aria-label="The edit-distance table for two words, filling cell by cell; the cell being filled is orange and the three cells it reads are blue."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Problem"><button type="button" data-v="edit">edit distance</button><button type="button" data-v="lcs">LCS</button></div>
+            <button type="button" data-act="play" class="primary">Play</button>
+            <button type="button" data-act="next">Next pair</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>$7 \times 8$ cells at constant work each: the answer, 3, in $O(mn)$, where trying all alignments would be exponential. The orange path, read back from the corner, is an optimal edit script: substitute k→s, e→i, insert g.</p>
+  </section>
+
+  <section id="recipe" class="slide">
+    <h2>The recipe</h2>
+    <p class="say">1. <b>Define the subproblems</b> in words: "the best value using the first $i$ items with capacity $c$". 2. <b>Write the recurrence</b> by asking what the last decision is: take item $i$ or not. 3. <b>Order</b> the subproblems so each depends only on earlier ones. 4. <b>Recover the solution</b> by remembering which choice won.</p>
+    <p class="say" data-step>For the 0/1 knapsack: $K[i][c] = \max(K[i{-}1][c],\; K[i{-}1][c - w_i] + v_i)$. Items of weight 1, 3, 4, 5 and value 1, 4, 5, 7 with capacity 7: the table gives 9 (the items of weight 3 and 4), while greedily taking the best value per kilo gives 8.</p>
+    <p class="say" data-step>Step 1 is where the thinking is. The table has $n \times W$ cells, so this is $O(nW)$: polynomial in the <i>value</i> of $W$, not in its number of digits. Knapsack is NP-hard; DP doesn't contradict that.</p>
+  </section>
+
+  <section id="sequences" class="slide">
+    <h2>Decoding a hidden sequence</h2>
+    <p class="say">A hidden Markov model has hidden states (healthy, fever) that change day to day, and observations (normal, cold, dizzy) that depend on the state. Given three days of observations, what is the most likely sequence of states?</p>
+    <p class="say" data-step>There are $S^T$ sequences, but the best path to state $s$ at time $t$ extends the best path to some state at $t - 1$. So keep one number per (time, state), $V_t(s) = \max_{q} V_{t-1}(q)\,P(q \to s)\,P(o_t \mid s)$: the <b>Viterbi algorithm</b>, $O(TS^2)$. Replace max with sum and you get the forward algorithm; speech recognition's CTC loss is the same table.</p>
+  </section>
+
+  <section id="bellman" class="slide">
+    <h2>Bellman's principle</h2>
+    <p class="say">Bellman, 1957: an optimal policy has the property that whatever the first decision, the remaining decisions are optimal for the state it leads to. So the value of a state satisfies</p>
+    <p class="eq">$$V(s) = \min_a \bigl(c(s, a) + V(s')\bigr),$$</p>
+    <p class="say" data-step>the Bellman equation. Shortest paths are one instance, with $V(s)$ the distance to the goal. With random transitions and rewards, it becomes the equation that <Ref to="rl/foundations/dynamic-programming">value and policy iteration</Ref> solve, and everything in reinforcement learning after that approximates it.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is the running time of a DP, in one formula?</summary><div><p>Number of distinct subproblems × time per subproblem (given the answers to the smaller ones).</p></div></details>
+    <details><summary>2. Edit distance from "abc" to ""?</summary><div><p>3: delete every letter. That is the first column of the table.</p></div></details>
+    <details><summary>3. Why is $O(nW)$ for knapsack not a polynomial-time algorithm?</summary><div><p>The input encodes $W$ in $\log W$ bits, and $W$ is exponential in that.</p></div></details>
+    <details><summary>4. Divide and conquer also splits into subproblems. What's the difference?</summary><div><p>In divide and conquer the subproblems are disjoint, so there is nothing to reuse; DP pays off when they overlap.</p></div></details>
+    <p class="say">Next: <a href="/computing/algorithms/greedy-algorithms/">greedy algorithms</a>, which commit to one choice and never look at the others.</p>
+  </section>
+</article>

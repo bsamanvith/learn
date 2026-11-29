@@ -1,0 +1,71 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Where your files actually live</h1>
+  <p class="lede">A disk is just a long array of numbered blocks. A file system turns it into named files in folders, finds any byte of a 4 TiB file in four steps, and survives the power going out halfway through a write. This tour opens up an inode, times a spinning disk against an SSD, and pulls the plug mid-write to see why every modern file system keeps a journal.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/virtual-memory">virtual memory and the page cache</Ref> · <b>Next:</b> <a href="/computing/os/virtualisation-and-containers/">virtual machines and containers</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-inode" class="slide">
+    <h2>A file is a numbered record</h2>
+    <p class="say">On Unix, a file is an <b>inode</b>: a small fixed-size record holding the file's size, owner, permissions, timestamps and the numbers of the disk blocks that hold its contents. A <b>directory</b> is just a file whose contents are a list of (name, inode number) pairs.</p>
+    <p class="q" data-step>The name of a file isn't in its inode. Where is it?</p>
+    <p class="say" data-step>In the directories that point to it, and there can be several: each is a <b>hard link</b>. <code>rm</code> removes one name; the inode and its blocks are freed only when no names and no open file descriptors remain.</p>
+  </section>
+
+  <section id="tour-pointers" class="slide">
+    <h2>Small files fast, huge files possible</h2>
+    <p class="say">An ext2-style inode has 15 block pointers. The first 12 point straight at data blocks. The 13th points to a block full of pointers (1,024 of them, in a 4 KiB block), the 14th to a block of pointers to pointer blocks, and the 15th one level deeper still.</p>
+    <figure class="plate" data-scene="os-inode">
+      <div class="stage">
+        <canvas aria-label="The inode's 15 pointer slots, those in use highlighted, and four bars on a log scale showing how many data blocks are reached through the direct pointers and the single, double and triple indirect trees for the chosen file size."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="in-s">file size <input id="in-s" type="range" data-k="ls" min="10" max="42" step="1"><output data-out="ls"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Files up to 48 KiB need no pointer blocks at all, and most files are small. The maximum is $(12 + 1024 + 1024^2 + 1024^3) \times 4\ \text{KiB} \approx 4\ \text{TiB}$, and any byte of it is at most four block reads away.</p>
+  </section>
+
+  <section id="tour-disk" class="slide">
+    <h2>Why order matters on a disk</h2>
+    <p class="say">A hard disk moves a head to the right track (a <b>seek</b>, a few ms), waits for the sector to rotate under it (on average half a turn, 4.2 ms at 7,200 rpm) and then reads at about 200 MB/s.</p>
+    <p class="q" data-step>What throughput do random 4 KiB reads get?</p>
+    <p class="say" data-step>One read takes $4 + 4.17 + 0.02 \approx 8.2$ ms, so about 0.5 MB/s: <b>400 times slower</b> than reading sequentially. Disk file systems work hard to put related blocks close together, and to turn many small writes into one long one.</p>
+    <p class="say" data-step>SSDs have no moving parts, so random reads take tens of microseconds. But flash can only be written in pages and erased in large blocks, so the drive never overwrites in place: it writes elsewhere and remaps, like a log.</p>
+  </section>
+
+  <section id="tour-crash" class="slide">
+    <h2>Pulling the plug</h2>
+    <p class="say">Appending a block to a file needs three writes: the data block, the inode (to point to it) and the free-block bitmap (to mark it used). The disk does them one at a time, and power can fail between any two.</p>
+    <p class="q" data-step>The inode was written but the bitmap wasn't. What goes wrong?</p>
+    <p class="say" data-step>The file uses a block the bitmap says is free, so it may later be given to another file too, and the two files will overwrite each other. Other crash points leak space, or leave the file pointing at garbage.</p>
+  </section>
+
+  <section id="tour-journal" class="slide">
+    <h2>Write it down first</h2>
+    <p class="say">A <b>journal</b> fixes this. Before touching the real structures, write the new inode and bitmap to a log on disk, then a <b>commit</b> record. Only then write them in place ("checkpoint").</p>
+    <p class="say" data-step>After a crash, replay every committed transaction from the log, and ignore an uncommitted one. Each update then either happened completely or not at all. A crash before the commit loses the update; a crash after it is repaired by replay.</p>
+    <p class="say" data-step>ext4's default writes the data block in place first and journals only the metadata, so data isn't written twice and an inode never points to garbage. The playground lets you crash all three schemes at every point.</p>
+  </section>
+
+  <section id="tour-raid" class="slide">
+    <h2>When a disk dies</h2>
+    <p class="say">Disks fail. <b>RAID 1</b> mirrors every block on two disks. <b>RAID 5</b> stripes data across $N$ disks and stores, for each stripe, a parity block: the XOR of the others.</p>
+    <p class="q" data-step>Disk 2 dies. How do you get its block back?</p>
+    <p class="say" data-step>XOR the surviving blocks of the stripe with the parity: since $a \oplus b \oplus c \oplus d \oplus (a \oplus b \oplus c \oplus d) = 0$, the missing one is the XOR of all the rest. One disk of capacity buys survival of any single failure. Large clusters use the same idea, with codes that survive several failures, across machines.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does a directory contain?</summary><p>A list of entries mapping names to inode numbers. The file's metadata and block pointers are in the inode, not the directory.</p></details>
+    <details><summary>Why is a random 4 KiB read on a hard disk so slow?</summary><p>It pays a seek and, on average, half a rotation, about 8 ms in total, to transfer 4 KiB that takes 20 µs to read once the head is there.</p></details>
+    <details><summary>What does the commit record in a journal guarantee?</summary><p>That the whole transaction is in the log, so recovery can replay it. Transactions without a commit record are ignored, so each update is all or nothing.</p></details>
+    <p class="say">Next: <a href="/computing/os/virtualisation-and-containers/">virtual machines and containers</a>.</p>
+  </section>
+
+</article>

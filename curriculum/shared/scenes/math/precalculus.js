@@ -30,6 +30,7 @@
     for (let x = Math.ceil(B.x0 / st) * st; x <= B.x1; x += st) if (Math.abs(x) > 1e-9 && B.X(x) > B.left + 8 && B.X(x) < B.left + B.width - 8) label(k, tf(x), B.X(x), Math.min(B.top + B.height - 4, Math.max(B.top + 12, B.Y(0) + 13)), { align: "center", size: 10 });
     for (let y = Math.ceil(B.y0 / st) * st; y <= B.y1; y += st) if (Math.abs(y) > 1e-9 && B.Y(y) > B.top + 8 && B.Y(y) < B.top + B.height - 8) label(k, tf(y), Math.min(B.left + B.width - 4, Math.max(B.left + 16, B.X(0) - 5)), B.Y(y), { align: "right", base: "middle", size: 10 });
   };
+  const intOut = (root, S, key) => { const o = root.querySelector(`[data-out="${key}"]`); if (o) o.textContent = String(Math.round(S[key])); };
   const inside = (B, x, y) => B && x >= B.left && x <= B.left + B.width && y >= B.top && y <= B.top + B.height;
   // Polynomials as coefficient arrays, lowest power first.
   const pmul = (a, b) => { const r = Array(a.length + b.length - 1).fill(0); a.forEach((x, i) => b.forEach((y, j) => { r[i + j] += x * y; })); return r; };
@@ -567,6 +568,116 @@
       let err = 0; if (S.data === "runge") for (let i = 0; i <= 2000; i++) { const x = -1 + i / 1000; err = Math.max(err, Math.abs(P(x) - runge(x))); }
       out.innerHTML = `${n} ${S.nodes === "cheb" ? "Chebyshev" : "equally spaced"} nodes · drag any point: the curve must pass through all of them, and there is exactly one such polynomial of degree ≤ ${n - 1}` +
         (S.data === "runge" ? `<br>Runge's function 1/(1 + 25x²) (dashed): max error <b>${ex(err, 2)}</b>. ${S.nodes === "equi" ? "With equally spaced nodes the error grows near the ends as n grows; switch to Chebyshev nodes." : "Chebyshev nodes crowd towards the ends, and the error shrinks as n grows."}` : `<br>a polynomial of high degree that must hit every point can swing wildly between them: this is overfitting in its oldest form.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- sequences · Gauss's trick ----------
+  // Bars a₁, a₁ + d, …, aₙ; a reversed copy on top makes every column a₁ + aₙ, so twice the sum is a rectangle.
+  L.register("pc-staircase", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { n: 10, a: 1, d: 1, show: "pair" };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.95);
+      const n = Math.round(S.n), a = S.a, d = S.d, an = a + (n - 1) * d, top = (S.show === "pair" ? a + an : an) * 1.08 || 1;
+      intOut(root, S, "n");
+      const B = boxIn({ x: 0, y: 0, w: W, h: H }, 0, n, 0, top, 44, 26, 14, 34);
+      axes(k, B, { xs: n <= (W < 600 ? 6 : 12) ? Array.from({ length: n }, (_, i) => i + 0.5) : [0.5, n - 0.5], fx: v => `k=${Math.round(v + 0.5)}`, ys: ticks(0, top, 4), fy: tf, grid: true, xl: "" });
+      label(k, W < 600 ? `a₁ + … + aₙ, n = ${n}` : `the terms a₁, a₁ + d, …, aₙ${S.show === "pair" ? ", and the same terms reversed on top" : ""}`, B.left + 4, 15, { size: 12, color: C.ink });
+      const bw = B.width / n, gap = Math.min(3, bw * 0.12);
+      for (let i = 0; i < n; i++) {
+        const v = a + i * d, w = a + (n - 1 - i) * d, x = B.left + i * bw + gap / 2;
+        k.fillStyle = alpha(C.data, 0.75); k.fillRect(x, B.Y(v), bw - gap, B.Y(0) - B.Y(v));
+        if (S.show === "pair") { k.fillStyle = alpha(C.accent, 0.45); k.fillRect(x, B.Y(v + w), bw - gap, B.Y(v) - B.Y(v + w)); }
+        if (n <= 12 && bw > 26) label(k, tf(v), x + (bw - gap) / 2, B.Y(v) + 14, { align: "center", size: 10, color: C.panel });
+      }
+      if (S.show === "pair") {
+        k.strokeStyle = C.ink; k.lineWidth = 1.5; k.setLineDash([5, 4]); k.strokeRect(B.left, B.Y(a + an), B.width, B.Y(0) - B.Y(a + an)); k.setLineDash([]);
+        tag(k, `every column: a₁ + aₙ = ${tf(a + an)}`, B.left + 6, B.Y(a + an) - 6, C.ink, 11);
+      }
+      const sum = n * (a + an) / 2;
+      out.innerHTML = `a₁ = ${tf(a)}, d = ${tf(d)}, aₙ = a₁ + (n − 1)d = <b>${tf(an)}</b> · sum = n(a₁ + aₙ)/2 = ${n}·${tf(a + an)}/2 = <b>${tf(sum)}</b>` +
+        (S.show === "pair" ? `<br>the blue terms and the orange reversed copy fill an n × (a₁ + aₙ) rectangle, so the sum is half its area.` : `<br>switch on the reversed copy to see why the formula works.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- sequences · partial sums of a geometric series ----------
+  L.register("pc-geosum", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { r: 0.5, n: 8 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.44, narrow: 1.3 });
+      const r = S.r, n = Math.round(S.n), conv = Math.abs(r) < 1, lim = conv ? 1 / (1 - r) : NaN;
+      intOut(root, S, "n");
+      const ps = [0]; for (let i = 0; i < n; i++) ps.push(ps[i] + r ** i);
+      const cap = 40, cl = v => Math.max(-cap, Math.min(cap, v));
+      let lo = Math.min(0, ...ps.map(cl)), hi = Math.max(1, ...ps.map(cl)); if (conv) { lo = Math.min(lo, lim); hi = Math.max(hi, lim); }
+      const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+      // left/top: each term as an arrow on the number line, one row per term
+      const rows = Math.min(n, 12), A = boxIn(a, lo, hi, 0, rows + 0.6, 16, 26, 14, 34);
+      axes(k, A, { xs: ticks(lo, hi, narrow ? 4 : 5), fx: tf, ys: [], grid: false, xl: "" });
+      label(k, narrow ? "each term moves you by arᵏ" : "steps 1, r, r², … on the number line", A.left, a.y + 15, { size: 12, color: C.ink });
+      if (conv) { k.strokeStyle = alpha(C.accent, 0.9); k.setLineDash([5, 4]); k.beginPath(); k.moveTo(A.X(lim), A.top); k.lineTo(A.X(lim), A.top + A.height); k.stroke(); k.setLineDash([]); tag(k, `1/(1 − r) = ${ex(lim, 2)}`, Math.min(A.X(lim) + 4, A.left + A.width - 96), A.top + A.height - 4, C.accent, 11); }
+      for (let i = 0; i < rows; i++) {
+        const y = A.Y(rows - i), x0 = A.X(cl(ps[i])), x1 = A.X(cl(ps[i + 1]));
+        L.arrow ? L.arrow(k, x0, y, x1, y, i % 2 ? C.data : alpha(C.data, 0.7), 2, Math.min(8, Math.abs(x1 - x0) * 0.6)) : (k.strokeStyle = C.data, k.beginPath(), k.moveTo(x0, y), k.lineTo(x1, y), k.stroke());
+        if (!narrow || i < 6) label(k, i === 0 ? "1" : `r${i > 1 ? "⁰¹²³⁴⁵⁶⁷⁸⁹"[i] || "^" + i : ""}`, (x0 + x1) / 2, y - 5, { align: "center", size: 10 });
+      }
+      // right/bottom: partial sums against n
+      const top = Math.max(...ps.map(cl), conv ? lim : 0, 1) * 1.08, bot = Math.min(0, ...ps.map(cl)) * 1.08;
+      const Bn = boxIn(b, 0, n, bot, top, 44, 26, 14, 34);
+      axes(k, Bn, { xs: ticks(0, n, 4).filter(Number.isInteger), fx: String, ys: ticks(bot, top, 4), fy: tf, grid: true, xl: "number of terms n" });
+      label(k, "partial sums Sₙ", Bn.left + 4, b.y + 15, { size: 12, color: C.ink });
+      if (conv) { k.strokeStyle = alpha(C.accent, 0.9); k.setLineDash([5, 4]); k.beginPath(); k.moveTo(Bn.left, Bn.Y(lim)); k.lineTo(Bn.left + Bn.width, Bn.Y(lim)); k.stroke(); k.setLineDash([]); }
+      clip(k, Bn); path(k, Bn, ps.map((v, i) => [i, v]), alpha(C.data, 0.6), 1.5); k.restore();
+      ps.forEach((v, i) => { if (Math.abs(v) <= cap * 1.08 && v >= bot && v <= top) dot(k, Bn.X(i), Bn.Y(v), 3.5, C.data); });
+      const Sn = ps[n];
+      out.innerHTML = `S<sub>${n}</sub> = 1 + r + … + r<sup>${n - 1}</sup> = (1 − r<sup>${n}</sup>)/(1 − r) = <b>${Math.abs(r - 1) < 1e-9 ? n : ex(Sn, 3)}</b>` +
+        (conv ? ` · limit 1/(1 − r) = <b>${ex(lim, 3)}</b> · gap rⁿ/(1 − r) = ${ex(r ** n / (1 - r), 2)}<br>${r < 0 ? "with r < 0 the sums overshoot and undershoot alternately, closing in on the limit from both sides." : "|r| < 1, so rⁿ → 0 and the partial sums close in on the limit."}`
+          : `<br>|r| ≥ 1: the terms don't shrink to 0, so the partial sums ${r >= 1 ? "grow without bound" : r === -1 ? "flip between 1 and 0 for ever" : "swing ever wider"}. No sum.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- sequences · discounted returns ----------
+  const DISC = (() => { const rr = L.rng(11); return Array.from({ length: 120 }, () => { const u = rr(); return u < 0.25 ? -1 : u < 0.6 ? 0 : 1; }); })();
+  L.register("pc-discount", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { g: 0.9, pat: "const" };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    const R = (pat, t) => pat === "const" ? 1 : pat === "goal" ? (t === 20 ? 1 : 0) : DISC[t];
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.44, narrow: 1.3 });
+      const g = S.g, K = 100;
+      const A = boxIn(a, -0.5, K - 0.5, Math.min(0, ...Array.from({ length: K }, (_, t) => R(S.pat, t))) * 1.1 - 0.02, 1.12, 34, 26, 10, 34);
+      axes(k, A, { xs: [0, 20, 40, 60, 80], fx: String, ys: S.pat === "rand" ? [-1, 0, 1] : [0, 0.5, 1], fy: tf, grid: true, xl: "step k" });
+      label(k, narrow ? "rewards rₖ and weights γᵏ" : "rₖ (grey), γᵏ (orange), γᵏrₖ (blue)", A.left, a.y + 15, { size: 12, color: C.ink });
+      const bw = A.width / K;
+      let G = 0; const cum = [];
+      for (let t = 0; t < K; t++) {
+        const rt = R(S.pat, t), w = g ** t; G += w * rt; cum.push([t, G]);
+        const x = A.X(t) - bw * 0.4;
+        if (rt) { k.fillStyle = alpha(C.muted, 0.22); k.fillRect(x, Math.min(A.Y(rt), A.Y(0)), bw * 0.8, Math.abs(A.Y(rt) - A.Y(0))); }
+        if (rt) { k.fillStyle = C.data; k.fillRect(x, Math.min(A.Y(w * rt), A.Y(0)), bw * 0.8, Math.abs(A.Y(w * rt) - A.Y(0))); }
+      }
+      curve(k, A, t => g ** t, 0, K - 1, C.accent, 2);
+      // right: the running total
+      const inf = S.pat === "const" ? 1 / (1 - g) : S.pat === "goal" ? g ** 20 : null;
+      const vals = cum.map(p => p[1]), top = Math.max(0.2, ...vals, inf ?? 0) * 1.1, bot = Math.min(0, ...vals) * 1.1;
+      const Bn = boxIn(b, 0, K - 1, bot, top, 44, 26, 12, 34);
+      axes(k, Bn, { xs: [0, 20, 40, 60, 80], fx: String, ys: ticks(bot, top, 4), fy: tf, grid: true, xl: "step k" });
+      label(k, "running return Σ γʲrⱼ, j ≤ k", Bn.left + 4, b.y + 15, { size: 12, color: C.ink });
+      if (inf != null) { k.strokeStyle = alpha(C.accent, 0.9); k.setLineDash([5, 4]); k.beginPath(); k.moveTo(Bn.left, Bn.Y(inf)); k.lineTo(Bn.left + Bn.width, Bn.Y(inf)); k.stroke(); k.setLineDash([]); }
+      path(k, Bn, cum, C.data, 2.2);
+      const hz = 1 / (1 - g), half = g > 0 ? Math.log(2) / Math.log(1 / g) : 0;
+      out.innerHTML = `γ = ${fmt(g, 2)} · return over ${K} steps G = Σ γᵏrₖ = <b>${ex(G, 3)}</b>` +
+        (S.pat === "const" ? ` · for ever: 1/(1 − γ) = <b>${ex(hz, 3)}</b>` : S.pat === "goal" ? ` · one reward at step 20 is worth γ²⁰ = <b>${ex(g ** 20, 3)}</b>` : "") +
+        `<br>effective horizon 1/(1 − γ) ≈ ${ex(hz, 3)} steps; weights halve every ${g > 0 ? ex(half, 2) : "—"} steps. Small γ: short-sighted. γ near 1: patient, but slower to learn.`;
     }
     return { el: root, tick() { draw(); } };
   });

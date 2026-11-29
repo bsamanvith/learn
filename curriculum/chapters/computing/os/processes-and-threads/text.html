@@ -1,0 +1,173 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>Processes, threads and system calls</h1>
+  <p class="lede">An operating system turns one machine into many. This chapter defines the process, the unit of isolation, and the Unix calls that create and replace processes; the thread, the unit of execution inside a process; the hardware mechanism, user and kernel mode, that lets the kernel stay in charge; and the context switch that multiplexes a core, with its direct and indirect costs.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/architecture/instruction-sets">registers, stack and calling convention</Ref></span><span><b>Used in:</b> <a href="/computing/os/scheduling/">scheduling</a>, <a href="/computing/os/virtual-memory/">virtual memory</a>, <a href="/computing/os/concurrency-and-synchronisation/">concurrency</a>, <a href="/computing/os/virtualisation-and-containers/">containers</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="processes">
+    <h2>Processes</h2>
+    <p>A <b>program</b> is a file of instructions; a <b>process</b> is a program in execution. It consists of an <b>address space</b>, the memory it can name, laid out as code, static data, a heap that grows up and a stack that grows down; the contents of the CPU's registers when it runs, including the program counter and stack pointer; and state the kernel keeps on its behalf, such as open files, its user id and its current directory. The kernel records all this in a <b>process control block</b>, and each process has a numeric <b>process id</b> (pid).</p>
+    <p>At any moment a process is <b>running</b> on a core, <b>ready</b> to run but waiting for a core, or <b>blocked</b> waiting for an event such as a disk read or a child's exit. The kernel moves it between these states: the scheduler moves ready to running and back; a system call that must wait moves running to blocked; the event it waited for moves blocked to ready.</p>
+    <p>Unix creates processes with three calls. <code>fork()</code> makes a copy of the calling process, identical except for its pid and the return value: the child sees 0, the parent sees the child's pid. <code>exec(path, argv)</code> replaces the caller's address space with a fresh copy of the program at <code>path</code> and starts it at its entry point; the pid and open files survive, and on success it never returns. <code>exit(status)</code> ends the process, and the parent's <code>wait(&amp;status)</code> blocks until a child exits and collects its status. Between exit and wait the dead child is a <b>zombie</b>: its memory is freed but its control block remains, holding the status. Children whose parent exits are re-parented to process 1, <code>init</code>, which reaps them.</p>
+    <p><b>Counting forks.</b> Let $N_k$ be the number of processes after a loop of $k$ unconditional forks. Every process alive at fork $j$ executes it, so $N_j = 2N_{j-1}$ and $N_0 = 1$, giving $N_k = 2^k$. The family tree is the binomial tree $B_k$: the original process has children born at forks $1, \dots, k$, and the child born at fork $j$ goes on to execute the remaining $k - j$ forks, so its subtree is $B_{k-j}$. Hence $|B_k| = 1 + \sum_{j=0}^{k-1}|B_j|$, which again gives $2^k$. Puzzles like <code>fork() &amp;&amp; fork() || fork()</code> work the same way: follow both return values of each call (exercise 3).</p>
+    <p>Why copy and then replace, rather than one "spawn" call? Between <code>fork</code> and <code>exec</code> the child runs the parent's code and can change its own environment: close files, redirect standard output to a file (<code>dup2</code>), join a pipe, drop privileges. The new program inherits the result without knowing about it. This is how the shell implements <code>&gt;</code>, <code>|</code> and <code>&amp;</code> in a few lines, as Ritchie and Thompson described in 1974. Copying a whole address space only to discard it would be wasteful, so real kernels share the parent's pages <a href="/computing/os/virtual-memory/">copy-on-write</a>, and copy only the pages that someone writes.</p>
+  </section>
+
+  <section id="threads">
+    <h2>Threads</h2>
+    <p>A <b>thread</b> is a single flow of control: a program counter, a register set and a stack. A process starts with one thread and can create more (<code>pthread_create</code>); all of them share the process's address space, heap, globals and open files, but each has its own registers and stack. The kernel schedules threads, not processes: on a 16-core machine, 16 threads of one process can run at the same time.</p>
+    <p>Threads are used for two reasons. <b>Parallelism</b>: split a computation across cores, each thread working on part of shared data. <b>Overlap</b>: while one thread blocks on a disk read or a network reply, another runs, so a server can serve many clients with simple sequential code per client. Compared with processes, threads are cheaper to create (no new address space) and communicate by ordinary loads and stores. The price is that nothing protects one thread from another: a stray pointer in one corrupts all, and two threads updating shared data without <a href="/computing/os/concurrency-and-synchronisation/">synchronisation</a> race.</p>
+    <p>On Linux the distinction is thin: both are made by the <code>clone</code> system call, whose flags say what the new task shares with its creator (address space, file table, signal handlers). Threads managed by the kernel this way are <b>kernel threads</b> (a 1:1 model). Language runtimes such as Go's also multiplex many lightweight user-level threads onto a few kernel threads (M:N), which makes creating and switching them much cheaper, at the cost of handling blocking system calls carefully.</p>
+  </section>
+
+  <section id="system-calls-and-the-kernel">
+    <h2>System calls and the kernel</h2>
+    <p>Isolation needs hardware help. The CPU has at least two privilege levels: <b>user mode</b>, in which instructions that configure the machine (load a page-table base, mask interrupts, talk to devices) trap, and <b>kernel mode</b>, in which they work. The kernel runs in kernel mode; everything else runs in user mode. Since a user program cannot touch hardware or other processes' memory, the only way it can affect the world is to ask the kernel.</p>
+    <p>A <b>system call</b> is that request. The program puts a call number and arguments in registers and executes a trap instruction (<code>syscall</code> on x86-64, <code>ecall</code> on RISC-V, <code>svc</code> on ARM). The hardware atomically switches to kernel mode, saves the user program counter and jumps to an entry point the kernel registered at boot. The kernel saves the user registers, validates the arguments (a pointer must point into the caller's own memory), does the work, puts the result in a register and returns with a special instruction (<code>sysret</code>, <code>sret</code>) that drops back to user mode. The program cannot choose where in the kernel to land, which is the whole point: this is <b>limited direct execution</b>, in OSTEP's phrase. The program runs at full speed directly on the hardware, but under limits it cannot escape.</p>
+    <p>Two other events enter the kernel the same way. <b>Exceptions</b> are caused by the instruction itself: a page fault, a divide by zero, an illegal instruction. <b>Interrupts</b> come from devices: a disk finished, a packet arrived, the timer fired. Linux has about 350 system calls (<code>read</code>, <code>write</code>, <code>openat</code>, <code>mmap</code>, <code>clone</code>, <code>execve</code>, <code>futex</code>…). A trivial one costs on the order of 100 ns, or more with the mitigations added after the Spectre and Meltdown attacks, which is why the C library buffers output and calls <code>write</code> once per buffer rather than once per character.</p>
+  </section>
+
+  <section id="context-switches">
+    <h2>Context switches</h2>
+    <p>A program in a loop never calls the kernel, so to share a core the kernel needs a way to take it back. Before running a process it programs a <b>timer interrupt</b>. When the timer fires, the CPU traps into the kernel, which may decide to run a different thread. The <b>context switch</b> saves the current thread's registers into its kernel stack or control block, switches to the new thread's kernel stack, switches page tables if the new thread is in another process, restores the new thread's registers and returns into it.</p>
+    <p>The direct cost is a few microseconds. The indirect cost is often larger: the new thread finds the caches, branch predictors and TLB holding the old thread's state and runs slowly until they warm up again; switching address spaces may flush the TLB, unless entries are tagged with an address-space id (PCID on x86, ASID on ARM and RISC-V). Switching between threads of the same process is cheaper because the address space stays.</p>
+    <p>The <b>quantum</b> $q$, the time a thread runs before the timer forces a switch, trades efficiency against responsiveness. If a switch costs $c$, then each cycle of $q + c$ does $q$ of useful work, so the useful fraction is</p>
+    <div class="eq">$$\eta(q) = \frac{q}{q + c},$$</div>
+    <p>and with $n$ runnable threads in round robin, one that has just been preempted waits $(n - 1)(q + c)$ before it runs again. For $c = 20\ \mu s$ and $n = 4$: $q = 0.1$ ms gives $\eta = 83\%$ and a wait of $0.36$ ms; $q = 10$ ms gives $99.8\%$ and $30$ ms. The waste falls like $c/q$ while the wait grows like $nq$, so no single quantum is best for every workload. Interactive systems choose a few milliseconds, which people can't perceive; batch systems choose longer. The <a href="/computing/os/scheduling/">scheduling</a> chapter makes this choice adaptive.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A toy kernel in Python. A program is a list of instructions; a process is a program, a program counter and registers. <code>fork</code> copies the process and sets the result register to 0 in the child, <code>exec</code> swaps the program, <code>exit</code> leaves a zombie, <code>wait</code> blocks until a child is a zombie, and the scheduler runs each ready process for a quantum of 3 instructions.</p>
+<pre><code>from collections import deque
+
+# A toy kernel. A program is a list of instructions; a process is (program, pc, registers).
+# fork copies the whole process, exec replaces its program, and the scheduler is round robin.
+class Proc:
+    def __init__(self, pid, parent, prog, regs=None, pc=0):
+        self.pid, self.parent, self.prog, self.pc = pid, parent, prog, pc
+        self.regs = dict(regs or {})
+        self.state, self.code, self.kids = "ready", None, []
+
+class Kernel:
+    def __init__(self, programs, quantum=3):
+        self.programs, self.quantum = programs, quantum
+        self.procs, self.ready, self.next_pid = {}, deque(), 100
+        self.out, self.switches, self.syscalls, self.steps = [], 0, 0, 0
+
+    def spawn(self, prog, parent=None, regs=None, pc=0):
+        p = Proc(self.next_pid, parent, prog, regs, pc); self.next_pid += 1
+        self.procs[p.pid] = p; self.ready.append(p)
+        if parent: parent.kids.append(p)
+        return p
+
+    def syscall(self, p, ins):                    # runs "in kernel mode"
+        self.syscalls += 1
+        op = ins[0]
+        if op == "fork":                          # child gets 0, parent gets the child's pid
+            c = self.spawn(p.prog, p, p.regs, p.pc + 1); c.regs[ins[1]] = 0; p.regs[ins[1]] = c.pid
+        elif op == "exec":
+            p.prog, p.pc, p.regs = self.programs[ins[1]], -1, {}
+        elif op == "write":
+            self.out.append(f"{p.pid}: {ins[1]}")
+        elif op == "getpid":
+            p.regs[ins[1]] = p.pid
+        elif op == "exit":
+            p.state, p.code = "zombie", ins[1]   # stays a zombie until the parent waits
+            if p.parent and p.parent.state == "waiting": p.parent.state = "ready"; self.ready.append(p.parent)
+            return "stop"
+        elif op == "wait":
+            z = [c for c in p.kids if c.state == "zombie"]
+            if z: p.regs[ins[1]] = z[0].code; z[0].state = "reaped"; p.kids.remove(z[0])
+            elif p.kids: p.state = "waiting"; return "block"   # retry this instruction when woken
+            else: p.regs[ins[1]] = -1
+
+    def run(self):
+        while self.ready:
+            p = self.ready.popleft(); p.state = "running"; self.switches += 1
+            for _ in range(self.quantum):
+                ins = p.prog[p.pc]; op = ins[0]; self.steps += 1
+                if op == "set": p.regs[ins[1]] = ins[2]
+                elif op == "add": p.regs[ins[1]] += ins[2]
+                elif op == "blt":                 # branch if reg &lt; value
+                    if p.regs[ins[1]] &lt; ins[2]: p.pc = ins[3] - 1
+                elif op == "bnz":
+                    if p.regs[ins[1]] != 0: p.pc = ins[2] - 1
+                else:
+                    r = self.syscall(p, ins)
+                    if r == "stop": break
+                    if r == "block": break
+                p.pc += 1
+            else:
+                p.state = "ready"; self.ready.append(p)
+        return self
+
+# for (i = 0; i &lt; 3; i++) fork();  printf("hi");
+loop = [("set", "i", 0), ("fork", "r"), ("add", "i", 1), ("blt", "i", 3, 1), ("write", "hi"), ("exit", 0)]
+k = Kernel({"loop": loop}); k.spawn(loop); k.run()
+print(f"fork loop: {len(k.out)} lines of 'hi' from pids {sorted(int(s.split(':')[0]) for s in k.out)}")
+
+# A shell: fork; the child execs 'ls', the parent waits for it and reads the exit status.
+ls = [("getpid", "me"), ("write", "listing files"), ("exit", 7)]
+shell = [("write", "$ ls"), ("fork", "r"), ("bnz", "r", 4), ("exec", "ls"), ("wait", "status"), ("write", "child done"), ("exit", 0)]
+k = Kernel({"ls": ls}); k.spawn(shell); k.run()
+print("shell:", k.out, "| parent got status", k.procs[100].regs["status"])
+print(f"syscalls {k.syscalls}, instructions {k.steps}, dispatches {k.switches}")
+
+# Round robin overhead: q ms of work per c ms of switching.
+for q in [0.1, 1, 10, 100]:
+    c, n = 0.02, 4
+    print(f"quantum {q:&gt;5} ms: useful {100 * q / (q + c):5.1f}%, worst wait {(n - 1) * (q + c):7.2f} ms")
+
+# fork loop: 8 lines of 'hi' from pids [100, 101, 102, 103, 104, 105, 106, 107]
+# shell: ['100: $ ls', '101: listing files', '100: child done'] | parent got status 7
+# syscalls 10, instructions 12, dispatches 5
+# quantum   0.1 ms: useful  83.3%, worst wait    0.36 ms
+# quantum     1 ms: useful  98.0%, worst wait    3.06 ms
+# quantum    10 ms: useful  99.8%, worst wait   30.06 ms
+# quantum   100 ms: useful 100.0%, worst wait  300.06 ms</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> List what a child gets from its parent at <code>fork</code> and what is different, and what survives an <code>exec</code>.</li>
+      <li><span class="tag warm-up">warm-up</span> A process reads a file, computes for a second, then writes the result. Trace its states (running, ready, blocked) and say what moves it between them.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> How many processes does <code>fork(); fork() &amp;&amp; fork(); fork();</code> create, including the original? Draw the tree. (Recall that <code>a &amp;&amp; b</code> evaluates <code>b</code> only if <code>a</code> is non-zero.)</li>
+      <li><span class="tag core">core</span> Write the sequence of system calls a shell makes for <code>ls | wc -l</code>. Which process closes which pipe ends, and what goes wrong if the shell forgets to close the write end?</li>
+      <li><span class="tag core">core</span> Why must the kernel copy a system call's buffer arguments into kernel memory before checking them, rather than check them in place? (Think of another thread of the same process.)</li>
+      <li><span class="tag core">core</span> With a switch cost of $c = 50\ \mu s$ and $n = 10$ threads, find the smallest quantum with at most 2% overhead and the worst wait it implies. What is the largest quantum that keeps the worst wait under 50 ms?</li>
+      <li><span class="tag core">core</span> A parent forks a child and exits immediately; the child sleeps and then exits. Which process collects the child's status? What if the parent instead loops forever without calling <code>wait</code>, and forks a child every second?</li>
+      <li><span class="tag hard">hard</span> Prove that the family tree of $k$ forks in a loop is the binomial tree $B_k$, and that the number of processes at depth $d$ is $\binom{k}{d}$.</li>
+      <li><span class="tag hard">hard</span> Explain why a multithreaded process that calls <code>fork</code> gets a child with only one thread, and why that makes calling anything but <code>exec</code> in the child dangerous if another thread held a lock (for example <code>malloc</code>'s).</li>
+      <li><span class="tag code">code</span> Extend the toy kernel with <code>pipe</code>, <code>read</code> and <code>write</code> on pipes (a read on an empty pipe blocks), and run a two-process pipeline.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Inherited: a copy of the whole address space, registers, open file descriptors (sharing file offsets), current directory, user id, signal handlers. Different: the pid, the parent pid, the return value of <code>fork</code>, pending signals and resource counters. Across <code>exec</code> the pid, parent, open files (unless marked close-on-exec), current directory and user id survive; memory, registers and signal handlers are replaced.</p>
+        <p><b>2.</b> Running → (calls <code>read</code>, the disk is slow) blocked → (disk interrupt) ready → (scheduler) running. During the second of compute, timer interrupts may move it running → ready → running several times. Then <code>write</code> may complete into the page cache without blocking, and <code>exit</code>.</p>
+        <p><b>3.</b> 12. The first <code>fork</code> gives 2 processes. Each runs <code>fork() &amp;&amp; fork()</code>: the parent (non-zero return) runs the second fork, the child (0) doesn't, so each of the 2 becomes 3: 6. The last <code>fork</code> doubles: 12.</p>
+        <p><b>4.</b> <code>pipe(fd)</code>; <code>fork</code> → child 1: <code>dup2(fd[1], 1)</code>, close both pipe fds, <code>exec ls</code>; <code>fork</code> → child 2: <code>dup2(fd[0], 0)</code>, close both, <code>exec wc</code>; parent: close both, <code>wait</code> twice. <code>wc</code> stops only when its <code>read</code> returns 0, which happens when every write end is closed; if the shell keeps <code>fd[1]</code> open, <code>wc</code> waits forever.</p>
+        <p><b>5.</b> Between the check and the use, another thread can change the user memory (time-of-check to time-of-use). Copying first means the kernel checks exactly what it then uses.</p>
+        <p><b>6.</b> $c/(q + c) \le 0.02 \iff q \ge 49c = 2.45$ ms; the worst wait is then $9 \times 2.5 = 22.5$ ms. Wait under 50 ms: $9(q + 0.05) \le 50 \iff q \le 5.5$ ms.</p>
+        <p><b>7.</b> After the parent exits, the child is re-parented to init (or a designated subreaper), which reaps it. If the parent lives but never waits, every exited child stays a zombie, one per second, until the process table fills.</p>
+        <p><b>8.</b> By induction on $k$. The root's children are born at forks $1, \dots, k$; the child born at fork $j$ executes the forks $j+1, \dots, k$, a loop of $k - j$ forks, so by induction its subtree is $B_{k-j}$. A root whose children are roots of $B_0, \dots, B_{k-1}$ is $B_k$. Depth: a process corresponds to the set of forks at which an ancestor-or-self was the child; its depth is the size of that set, and every subset of $\{1, \dots, k\}$ occurs exactly once, so there are $\binom kd$ processes at depth $d$.</p>
+        <p><b>9.</b> POSIX specifies that only the calling thread is duplicated. Locks in the copied memory keep their state, so a lock held by another thread at the moment of the fork stays locked forever in the child, with no thread to release it. Only async-signal-safe functions, such as <code>exec</code>, are safe in the child.</p>
+        <p><b>10.</b> A pipe is a bounded buffer in the kernel; <code>read</code> on an empty pipe with live writers blocks the reader (like <code>wait</code> in the toy kernel) and <code>write</code> wakes it. Run and compare your output.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, ch. 4–6 and 26–27. Processes, the process API, limited direct execution and threads. Free online.</li>
+      <li><b>Bryant &amp; O'Hallaron, <i>Computer Systems: A Programmer's Perspective</i></b>, ch. 8. Exceptional control flow, with many fork puzzles.</li>
+      <li><b>Ritchie &amp; Thompson, "The UNIX Time-Sharing System"</b> (1974). The original design of processes, fork, exec and the shell.</li>
+      <li><b>Kerrisk, <i>The Linux Programming Interface</i></b>, ch. 24–29. Every detail of the Linux APIs.</li>
+    </ul>
+  </section>
+</article>

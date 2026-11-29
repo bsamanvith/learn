@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Two threads, one counter</h1>
+  <p class="lede">Two threads each add 1 to a shared counter. Sometimes the answer is 2 and sometimes it is 1, and no test can tell you which you'll get. This tour makes an increment disappear by hand, builds a lock out of one special instruction, shows how threads wait for each other without wasting the CPU, and ends with five philosophers who starve because each politely holds one fork.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/processes-and-threads">threads</Ref> · <b>Next:</b> <a href="/computing/os/file-systems-and-storage/">file systems</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-increment" class="slide">
+    <h2>count++ is three instructions</h2>
+    <p class="say">In C, <code>count++</code> looks like one step. The processor does three: load <code>count</code> into a register, add 1, store the register back.</p>
+    <pre><code>r = count      // load
+r = r + 1      // add
+count = r      // store</code></pre>
+    <p class="say" data-step>Each thread has its own register $r$. The scheduler can switch threads between any two instructions, and on a multicore machine both run at once. If both load before either stores, both store 1.</p>
+  </section>
+
+  <section id="tour-race" class="slide">
+    <h2>Lose an update</h2>
+    <p class="say">You are the scheduler. Click the threads in any order to interleave their instructions. Then turn the lock on and try again.</p>
+    <figure class="plate" data-scene="os-race">
+      <div class="stage">
+        <canvas aria-label="Two columns of instructions, one per thread, with the next instruction of each highlighted and its private register shown; beside them the shared counter, the lock's holder when the lock is on, and a log of the steps taken."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="lock" role="group" aria-label="Lock"><button type="button" data-v="off">no lock</button><button type="button" data-v="on">with a lock</button></div>
+            <button type="button" data-act="t0">Step thread 0</button>
+            <button type="button" data-act="t1">Step thread 1</button>
+            <button type="button" data-act="bad">Alternate</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>There are $\binom{6}{3} = 20$ ways to interleave two 3-step threads, and only the 2 that run one thread entirely before the other give 2. This is a <b>race condition</b>, and the three lines are a <b>critical section</b>: code that must not interleave with itself.</p>
+  </section>
+
+  <section id="tour-lock" class="slide">
+    <h2>A lock from one instruction</h2>
+    <p class="say">A <b>lock</b> (mutex) has two operations: <code>lock</code> waits until no one holds it and takes it; <code>unlock</code> releases it. Put them round the critical section, and at most one thread is ever inside.</p>
+    <p class="q" data-step>Why doesn't this work? <code>while (held) {} held = 1;</code></p>
+    <p class="say" data-step>Two threads can both see <code>held == 0</code> and both set it: the lock has its own race. The fix needs hardware: an <b>atomic</b> instruction that reads and writes in one indivisible step. With <b>compare-and-swap</b>, <code>CAS(&amp;held, 0, 1)</code> sets <code>held</code> to 1 only if it is still 0, and says whether it did:</p>
+    <pre data-step><code>while (!CAS(&amp;held, 0, 1)) {}   // spin until we flipped 0 to 1
+/* critical section */
+held = 0;</code></pre>
+  </section>
+
+  <section id="tour-sleep" class="slide">
+    <h2>Don't spin, sleep</h2>
+    <p class="say">Spinning burns a core while the lock holder may not even be running. Real mutexes spin for a moment, then ask the kernel to put the thread to sleep until the lock is released (Linux's <code>futex</code>).</p>
+    <p class="say" data-step>Threads also wait for <i>conditions</i>: a consumer waits until a queue is non-empty. A <b>condition variable</b> lets it sleep: <code>wait(cv, m)</code> releases the mutex and sleeps in one step; another thread's <code>signal(cv)</code> wakes it, and it re-takes the mutex.</p>
+    <pre data-step><code>lock(m);
+while (queue is empty) wait(not_empty, m);   // while, never if
+x = take(queue);
+unlock(m);</code></pre>
+    <p class="say" data-step>Why <code>while</code>? Between the signal and the moment the woken thread runs, another consumer may have emptied the queue again. Always recheck.</p>
+  </section>
+
+  <section id="tour-philosophers" class="slide">
+    <h2>Five philosophers, five forks</h2>
+    <p class="say">Five philosophers sit at a round table with a fork between each pair. Each needs both neighbouring forks to eat. Each picks up the left fork, then the right.</p>
+    <p class="q" data-step>What happens if all five get hungry at the same moment?</p>
+    <p class="say" data-step>Each picks up a left fork, and each waits forever for a right fork held by a neighbour. That is <b>deadlock</b>: a cycle of threads, each holding something the next one needs.</p>
+    <p class="say" data-step>Deadlock needs four things at once: exclusive resources, holding while waiting, no preemption, and a <b>circular wait</b>. Break any one and it's impossible. The classic fix breaks the cycle: number the forks and always pick up the lower-numbered one first. The playground runs all three strategies.</p>
+  </section>
+
+  <section id="tour-async" class="slide">
+    <h2>Avoiding locks altogether</h2>
+    <p class="say">A server with 10,000 connections can use one thread and an <b>event loop</b>: ask the kernel which connections are ready (<code>epoll</code>), handle each without blocking, repeat. With one thread there are no races; <code>async</code>/<code>await</code> in Python, JavaScript and Rust is syntax for this.</p>
+    <p class="say" data-step>Or use <b>lock-free</b> data structures: read the shared state, compute the new state, and install it with one CAS, retrying if someone else got there first. No thread ever waits for a lock holder that has been descheduled. Four threads doing 10,000 CAS increments each always reach exactly 40,000.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why can two threads running count++ lose an update?</summary><p>The increment is a load, an add and a store. If both threads load the old value before either stores, both store the same new value.</p></details>
+    <details><summary>Why must a condition-variable wait be in a while loop?</summary><p>When the waiter wakes, the condition may no longer hold: another thread may have run first and changed it, or the wake-up may be spurious. So it must recheck under the lock.</p></details>
+    <details><summary>Name the four conditions for deadlock.</summary><p>Mutual exclusion, hold and wait, no preemption, circular wait.</p></details>
+    <p class="say">Next: <a href="/computing/os/file-systems-and-storage/">file systems and storage</a>.</p>
+  </section>
+
+</article>

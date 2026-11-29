@@ -462,4 +462,66 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- stochastic approximation: noisy gradient steps under different step-size schedules ----------
+  L.register("sa-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { rule: "inv", c: 1, sig: 1 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    const lam = [1, 0.2], T = 4000, Rn = 40;
+    const alphaOf = t => S.rule === "const" ? 0.1 * S.c : S.rule === "inv" ? S.c / (t + 5) : Math.min(1, S.c * Math.pow(t, -0.6));
+    let seed = 1;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const gauss = () => { let u = 0, v = 0; while (u === 0) u = rnd(); v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+    const ticks = Array.from({ length: 41 }, (_, i) => Math.round(Math.pow(10, i / 10 * Math.log10(T))));
+    function simulate() {
+      seed = 7;
+      const mseL = new Float64Array(T + 1), mseA = new Float64Array(T + 1); let path0 = [], avg0 = [];
+      for (let r = 0; r < Rn; r++) {
+        let x = [1.6, 1.6], a = [0, 0];
+        for (let t = 1; t <= T; t++) {
+          const al = alphaOf(t);
+          for (let i = 0; i < 2; i++) { x[i] -= al * (lam[i] * x[i] + S.sig * gauss()); a[i] += (x[i] - a[i]) / t; }
+          mseL[t] += (x[0] * x[0] + x[1] * x[1]) / Rn; mseA[t] += (a[0] * a[0] + a[1] * a[1]) / Rn;
+          if (r === 0 && t <= 400) { path0.push(x.slice()); avg0.push(a.slice()); }
+          if (!isFinite(x[0]) || Math.abs(x[0]) > 1e6) { for (let u = t; u <= T; u++) { mseL[u] = Infinity; mseA[u] = Infinity; } r = Rn; break; }
+        }
+      }
+      return { mseL, mseA, path0, avg0 };
+    }
+    let key = "", R = null;
+    function draw() {
+      const k2 = `${S.rule}|${S.c}|${S.sig}`; if (k2 !== key) { key = k2; R = simulate(); }
+      const { k, a, b } = panes(cv, { frac: 0.42, wide: 0.42, narrow: 1.5 });
+      const side = Math.min(a.w, a.h - 24) - 8;
+      const A = L.box(-2, 2, -2, 2, a.x + (a.w - side) / 2, a.y + 4, side, side);
+      k.strokeStyle = C.line; k.strokeRect(A.left, A.top, A.width, A.height);
+      const f = (x, y) => 0.5 * (lam[0] * x * x + lam[1] * y * y);
+      L.isolines(k, A, f, [0.02, 0.08, 0.2, 0.4, 0.8, 1.4, 2.2], i => alpha(C.muted, 0.35), { x0: -2, x1: 2, y0: -2, y1: 2, n: 60 });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      path(k, A, R.path0, alpha(C.data, 0.55), 1);
+      path(k, A, R.avg0, C.accent, 2);
+      k.restore();
+      dot(k, A.X(1.6), A.Y(1.6), 5, C.ink, C.panel); dot(k, A.X(0), A.Y(0), 3.5, C.ink);
+      label(k, "one run, first 400 steps: iterates (blue), running average (orange)", A.left + 4, A.top + A.height + 16, { size: 10 });
+      // Right: log-log MSE.
+      const B = boxIn(b, 0, Math.log10(T), -5, 1, 46, 40, 12, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [1, 0, -1, -2, -3, -4, -5], fx: v => `1e${v}`, fy: v => v === 0 ? "1" : `1e${v}`, xl: "step t", yl: "E|x − x*|²", grid: true });
+      const lg = v => Math.max(-5.3, Math.min(1.2, Math.log10(Math.max(v, 1e-9))));
+      const pts = arr => ticks.filter(t => t >= 1).map(t => [Math.log10(t), lg(arr[t])]);
+      const crb = t => S.sig * S.sig * (1 / lam[0] ** 2 + 1 / lam[1] ** 2) / t;
+      path(k, B, ticks.filter(t => t >= 1).map(t => [Math.log10(t), lg(crb(t))]), alpha(C.ink, 0.5), 1.2, [4, 4]);
+      path(k, B, pts(R.mseL), C.data, 2); path(k, B, pts(R.mseA), C.accent, 2);
+      label(k, "last iterate", B.left, B.top - 26, { size: 11, color: C.data });
+      label(k, "average of iterates", B.left + B.width * 0.36, B.top - 26, { size: 11, color: C.accent });
+      label(k, "dashed: best possible, σ² tr(H⁻²)/t", B.left, B.top - 12, { size: 10, color: C.muted });
+      const lmin = lam[1];
+      const theory = S.rule === "const" ? `constant step α = ${fmt(0.1 * S.c, 3)}: the last iterate stalls at a noise floor, about Σ ασ²/(λᵢ(2 − αλᵢ)) = ${fmt(S.sig * S.sig * [0, 1].reduce((s, i) => s + 0.1 * S.c / (lam[i] * (2 - 0.1 * S.c * lam[i])), 0), 3)}`
+        : S.rule === "inv" ? `αₜ = c/(t + 5) with c = ${fmt(S.c, 2)}: since c·λ_min = ${fmt(S.c * lmin, 2)} ${S.c * lmin > 0.5 ? "> ½, the last iterate decays like 1/t" : "< ½, the slow direction decays only like t^(−2cλ_min) = t^" + fmt(-2 * S.c * lmin, 2)}`
+        : `αₜ = c·t^(−0.6): the last iterate decays like t^(−0.6), and the average like 1/t, close to the best possible constant`;
+      const diverged = !isFinite(R.mseL[T]);
+      out.innerHTML = diverged ? `diverged: the first steps are too large for the stiff direction (λ = 1). Lower c.` : `${theory} · at t = ${T}: last iterate <b style="color:var(--data)">${R.mseL[T].toExponential(2)}</b>, average <b style="color:var(--accent)">${R.mseA[T].toExponential(2)}</b>, best possible ${crb(T).toExponential(2)}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

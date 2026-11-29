@@ -1,7 +1,21 @@
 # Tools
 
-Shared tooling for writing, visualising and publishing. Kept deliberately small until
-a few chapters exist and we know what we actually need.
+Shared tooling for writing, visualising and publishing.
+
+## The curriculum tools (TypeScript)
+
+Run from the repo root after one `pnpm install`. They read `curriculum/` (see
+[curriculum/README.md](../curriculum/README.md)); the rules and the graph maths live in
+[`packages/graph/`](../packages/graph/), shared with the site and the MCP server.
+
+| Command | File | What it does |
+|---|---|---|
+| `pnpm validate` | `validate.ts` | Checks ids, edges, cycles and completeness; exits 1 on an error |
+| `pnpm graph` | `build-graph.ts` | Writes `site/public/graph/index.json` and one JSON file per chapter, paper and exam |
+| `pnpm new chapter <id>` | `new.ts` | Scaffolds a chapter folder with a `chapter.yaml` template |
+| `pnpm test` | `test/` | Tests for the tools and for `packages/graph` |
+
+`tsx` runs the `.ts` files directly, so there is no compile step.
 
 ## What's decided
 

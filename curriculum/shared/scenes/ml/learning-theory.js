@@ -432,4 +432,89 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- Scaling-law tour: Zipf-distributed quanta, the learned ones shaded, and the loss they leave ----------
+  L.register("quanta", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.5, ln: 1.5, mode: "n" }; knobs(root, S, 2); wire(root, S);
+    const K = 100000; let cache = { a: null };
+    function dist(a) {
+      if (cache.a === a) return cache;
+      // ranks beyond K are summed in closed form, Σ_{k>K} k^-(a+1) ≈ (K + 1/2)^-a / a, so the tail never truncates
+      const p = new Float64Array(K), far = Math.pow(K + 0.5, -a) / a; let z = far; for (let k = 0; k < K; k++) { p[k] = Math.pow(k + 1, -(a + 1)); z += p[k]; }
+      const tail = new Float64Array(K + 1); tail[K] = far / z; for (let k = K - 1; k >= 0; k--) { p[k] /= z; tail[k] = tail[k + 1] + p[k]; }
+      cache = { a, p, tail, z }; return cache;
+    }
+    const learnedAt = (c, D) => { let n = 0; while (n < K && D * c.p[n] >= 5) n++; return n < K ? n : Math.floor(Math.pow(D / (5 * c.z), 1 / (c.a + 1))); };
+    const tailAt = (c, n) => n < K ? c.tail[n] : Math.pow(n + 0.5, -c.a) / (c.a * c.z);
+    function draw() {
+      const c = dist(S.a), { p } = c, dm = S.mode === "D", nr = narrowOf(cv);
+      const xlo = dm ? 2 : 0, xhi = dm ? 9 : 4.5, D = Math.pow(10, S.ln * 7 / 4.5 + 2);
+      const n = dm ? learnedAt(c, D) : Math.round(Math.pow(10, S.ln));
+      const ol = root.querySelector('[data-out=ln]'); if (ol) ol.textContent = dm ? `D = ${D.toExponential(1).replace("e+", "e")}` : `n = ${n}`;
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.6 }), k = P.k, nb = 40;
+      const A = pbox(0, nb, 0, p[0] * 1.08, P.a.x + 14, P.a.y + 24, P.a.w - 24, P.a.h - 56);
+      label(k, nr ? "use frequency of each quantum" : "how often each quantum is needed (Zipf, k^−(a+1))", A.left, A.top - 8, { size: 11, color: C.ink });
+      const bw = A.width / nb;
+      for (let i = 0; i < nb; i++) { const h = A.Y(0) - A.Y(p[i]); k.fillStyle = i < n ? C.accent : alpha(C.muted, 0.45); k.fillRect(A.left + i * bw + 1, A.Y(p[i]), Math.max(1, bw - 2), h); }
+      k.strokeStyle = C.line; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      label(k, `rank 1 … ${nb}` + (n > nb ? ` (and ${n - nb} more learned)` : ""), A.left, A.Y(0) + 18, { size: 11 });
+      label(k, "learned", A.left + A.width - 4, A.top + 14, { align: "right", size: 11.5, color: C.accent });
+      label(k, "not yet", A.left + A.width - 4, A.top + 30, { align: "right", size: 11.5, color: C.muted });
+      const loss = x => tailAt(c, dm ? learnedAt(c, Math.pow(10, x)) : Math.round(Math.pow(10, x)));
+      const ylo = Math.log10(Math.max(1e-6, loss(xhi))) - 0.2, yhi = 0.1;
+      const B = pbox(xlo, xhi, ylo, yhi, P.b.x + 50, P.b.y + 24, P.b.w - 64, P.b.h - 62);
+      const ys = []; for (let v = Math.ceil(ylo); v <= 0; v++) ys.push(v);
+      axes(k, B, { xs: dm ? [2, 4, 6, 8] : [0, 1, 2, 3, 4], ys, fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(k, nr ? "unlearned share (log)" : "loss = share of uses not covered (log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, dm ? "training samples D (log)" : "quanta learned n (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const pts = []; for (let i = 0; i <= 160; i++) { const x = xlo + (xhi - xlo) * i / 160, l = loss(x); if (l > 0) pts.push([x, Math.log10(l)]); }
+      path(k, B, pts, C.data, 2.4);
+      const ex = dm ? S.a / (S.a + 1) : S.a, x0 = dm ? 4 : 1.5, y0 = Math.log10(loss(x0)) + 0.35;
+      curve(k, B, x => y0 - ex * (x - x0), xlo, xhi, alpha(C.ink, 0.5), 1.2, { dash: [5, 4] });
+      const cx = dm ? Math.log10(D) : Math.log10(Math.max(1, n)), cl = tailAt(c, n);
+      dot(k, B.X(cx), B.Y(Math.log10(cl)), 6, C.accent, C.panel, 2);
+      out.innerHTML = `${n} quanta learned · loss ${fmt(cl, 4)}` + (dm ? ` · with D samples, a quantum is learned once it appears at least 5 times, i.e. when D·p_k ≥ 5 · slope −a/(a+1) = <b>−${fmt(ex, 3)}</b>` : ` · the loss is the frequency mass of the unlearned tail, Σ_{k>n} p_k · slope −a = <b>−${fmt(ex, 2)}</b>`) + " (dashed line)";
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Scaling-law playground: Chinchilla's parametric loss along fixed-compute curves ----------
+  L.register("compute-optimal", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lc: 23, al: 0.34, be: 0.28, data: "fresh", lu: 12 }; knobs(root, S, 2); wire(root, S);
+    const E = 1.69, A0 = 406.4, B0 = 410.7, Rs = 15.4;
+    const eff = D => { if (S.data === "fresh") return D; const U = Math.pow(10, S.lu); if (D <= U) return D; const R = D / U - 1; return U * (1 + Rs * (1 - Math.exp(-R / Rs))); };
+    const loss = (lN, lC) => { const N = Math.pow(10, lN), D = Math.pow(10, lC) / (6 * N); return E + A0 / Math.pow(N, S.al) + B0 / Math.pow(eff(D), S.be); };
+    function best(lC) { let bx = 7, bl = Infinity; for (let i = 0; i <= 1200; i++) { const x = 6 + 8 * i / 1200, l = loss(x, lC); if (l < bl) { bl = l; bx = x; } } return [bx, bl]; }
+    function draw() {
+      const nr = narrowOf(cv), P = panes(cv, { frac: 0.58, wide: 0.42, narrow: 1.6 }), k = P.k;
+      const ou = root.querySelector('[data-out=lu]'); if (ou) ou.textContent = `1e${Math.round(S.lu * 10) / 10}`;
+      const oc = root.querySelector('[data-out=lc]'); if (oc) oc.textContent = `1e${Math.round(S.lc * 10) / 10}`;
+      const cs = [-2, -1, 0, 1, 2].map(d => S.lc + d), opt = cs.map(best);
+      const ymin = Math.min(...opt.map(o => o[1])) - 0.08, ymax = Math.max(...opt.map(o => o[1])) + 0.9;
+      const A = pbox(6, 14, ymin, ymax, P.a.x + 46, P.a.y + 24, P.a.w - 60, P.a.h - 62);
+      const step = ymax - ymin > 2 ? 0.5 : 0.25, ys = []; for (let v = Math.ceil(ymin / step) * step; v <= ymax; v += step) ys.push(v);
+      axes(k, A, { xs: [6, 8, 10, 12, 14], ys, fx: v => `1e${v}`, fy: v => fmt(v, 2), grid: true });
+      label(k, nr ? "loss at fixed compute" : "loss of each model size at fixed compute C = 6ND", A.left, A.top - 10, { size: 11, color: C.ink });
+      label(k, "parameters N (log)", A.left + A.width, A.top + A.height + 30, { align: "right", size: 11 });
+      clip(k, A, () => cs.forEach((c, i) => { const cur = i === 2; curve(k, A, x => loss(x, c), 6, 14, cur ? C.data : alpha(C.data, 0.3), cur ? 2.6 : 1.4); dot(k, A.X(opt[i][0]), A.Y(opt[i][1]), cur ? 6 : 3.5, cur ? C.accent : alpha(C.accent, 0.5), C.panel, cur ? 2 : 1); }));
+      path(k, A, opt.map(o => [o[0], o[1]]), alpha(C.accent, 0.6), 1.2);
+      label(k, nr ? `bold: C = 1e${fmt(S.lc, 1)}` : `bold: C = 1e${fmt(S.lc, 1)} · faint: ±1 and ±2 decades`, A.left + A.width - 8, A.top + 16, { align: "right", size: 11, color: C.ink });
+      const xs = []; for (let c = 19; c <= 27.001; c += 0.25) xs.push([c, best(c)[0]]);
+      const B = pbox(19, 27, 6, 15, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [19, 21, 23, 25, 27], ys: [6, 9, 12, 15], fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(k, "best N* and its D* = C/6N*", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "compute C in FLOPs (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, xs, C.data, 2.4); path(k, B, xs.map(([c, n]) => [c, c - Math.log10(6) - n]), C.accent, 2.4);
+      if (S.data === "repeat") { k.setLineDash([5, 4]); k.strokeStyle = alpha(C.ink, 0.6); k.lineWidth = 1.2; k.beginPath(); k.moveTo(B.left, B.Y(S.lu)); k.lineTo(B.left + B.width, B.Y(S.lu)); k.stroke(); k.setLineDash([]); label(k, "unique tokens U", B.left + 6, B.Y(S.lu) - 6, { size: 11, color: C.muted }); }
+      const [nx, nl] = opt[2], dx = S.lc - Math.log10(6) - nx;
+      dot(k, B.X(S.lc), B.Y(nx), 5, C.data, C.panel, 2); dot(k, B.X(S.lc), B.Y(dx), 5, C.accent, C.panel, 2);
+      label(k, "N*", B.left + B.width - 6, B.Y(xs[xs.length - 1][1]) + 16, { align: "right", size: 11.5, color: C.data });
+      label(k, "D*", B.left + B.width - 6, B.Y(27 - Math.log10(6) - xs[xs.length - 1][1]) - 8, { align: "right", size: 11.5, color: C.accent });
+      const ep = Math.pow(10, dx - S.lu);
+      out.innerHTML = `C = 1e${fmt(S.lc, 1)} FLOPs · best N* = <b>${Math.pow(10, nx).toExponential(2)}</b> parameters, D* = ${Math.pow(10, dx).toExponential(2)} tokens, <b>${fmt(Math.pow(10, dx - nx), 1)} tokens per parameter</b>, loss ${fmt(nl, 3)} · fresh data: N* ∝ C^(β/(α+β)) = C^${fmt(S.be / (S.al + S.be), 3)}` + (S.data === "repeat" ? ` · the best run sees the ${fmt(Math.pow(10, S.lu) / 1e12, 2)}T unique tokens ${fmt(Math.max(1, ep), 1)} times` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

@@ -1,0 +1,205 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Computer architecture</div>
+  <h1>Caches and the memory hierarchy</h1>
+  <p class="lede">Arithmetic is cheap and moving data is expensive, and the gap has widened for forty years. This chapter describes the hierarchy of memories that hides the gap, how a cache maps addresses to lines and chooses what to evict, why traversal order and blocking change the miss rate of the same computation by an order of magnitude, how multicore caches stay coherent, and proves that blocked matrix multiplication moves the least data possible, up to a constant.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/architecture/instruction-sets">loads and stores</Ref></span><span><b>Used in:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and their memory hierarchy</Ref>, <a href="/computing/os/virtual-memory/">virtual memory</a>, <a href="/computing/systems/roofline/">roofline analysis</a>, <a href="/computing/databases/query-processing-and-indexes/">database indexes</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-hierarchy">
+    <h2>The hierarchy</h2>
+    <p>Fast memory is small and expensive; big memory is slow. SRAM, the six-transistor cell of caches, is fast but takes area; DRAM stores a bit as charge in one capacitor, so it is dense, but reading it is slow and destructive; flash and disks are denser and slower still. Physics adds distance: a signal crosses a few millimetres of chip per clock cycle. So every computer arranges memories in a <b>hierarchy</b>, each level roughly ten times bigger and slower than the one above. Typical numbers for a desktop core:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>level</th><th>size</th><th>latency</th><th>bandwidth per core</th></tr></thead>
+      <tbody>
+        <tr><td>registers</td><td>~1 KiB</td><td>0 cycles</td><td>several operands per cycle</td></tr>
+        <tr><td>L1 data cache</td><td>32–64 KiB</td><td>4–5 cycles</td><td>2–3 loads of 32–64 B per cycle</td></tr>
+        <tr><td>L2</td><td>1–2 MiB</td><td>12–15 cycles</td><td>~64 B per cycle</td></tr>
+        <tr><td>L3 (shared)</td><td>8–64 MiB</td><td>40–60 cycles</td><td>~20–30 B per cycle</td></tr>
+        <tr><td>DRAM</td><td>16–512 GiB</td><td>80–120 ns</td><td>~10–20 GB/s per core, ~100 GB/s per socket</td></tr>
+        <tr><td>NVMe SSD</td><td>TiB</td><td>~100 µs</td><td>a few GB/s</td></tr>
+      </tbody>
+    </table></div>
+    <p>Each level holds a subset of the one below, and the hardware moves data between caches automatically; software sees only loads and stores to the flat address space of the <Ref to="computing/architecture/instruction-sets">ISA</Ref>. Performance is summarised by the <b>average memory access time</b>. For one level, with hit time $t_h$, miss rate $m$ and miss penalty $t_p$, $\text{AMAT} = t_h + m\,t_p$, and the penalty of one level is the AMAT of the next:</p>
+    <div class="eq">$$\text{AMAT} = t_{L1} + m_1\big(t_{L2} + m_2\,(t_{L3} + m_3\,t_\text{DRAM})\big) .$$</div>
+    <p>With $t = 1, 4, 12, 80$ ns and local miss rates $5\%, 30\%, 40\%$, this is $1.86$ ns: almost every access is served near the top. But the formula is linear in the miss rates, and the penalty is large, so halving $m_1$ matters more than shaving the hit time. Two further effects help: an out-of-order core keeps working during a miss and can have 10 to 20 misses in flight at once, and hardware <b>prefetchers</b> detect sequential and strided access patterns and fetch lines before they are asked for.</p>
+  </section>
+
+  <section id="cache-organisation">
+    <h2>Cache organisation</h2>
+    <p>A cache stores <b>lines</b> (blocks) of $B$ bytes, 64 on every current x86 and most ARM chips, aligned to multiples of $B$. It is divided into $S$ <b>sets</b> of $E$ lines each; $E$ is the <b>associativity</b>, and the capacity is $C = S\cdot E\cdot B$. A byte address is split into fields:</p>
+    <div class="eq">$$\text{address} = \underbrace{\text{tag}}_{\text{the rest}}\ \big|\ \underbrace{\text{set index}}_{\log_2 S \text{ bits}}\ \big|\ \underbrace{\text{offset}}_{\log_2 B \text{ bits}} .$$</div>
+    <p>A lookup goes to the set chosen by the index and compares the tag with the tags of all $E$ lines there, in parallel. A hit returns the bytes at the offset. A miss fetches the line from the next level and places it in that set, evicting a victim if the set is full. With $E = 1$ the cache is <b>direct-mapped</b> (one possible place per line: fast and simple); with $S = 1$ it is <b>fully associative</b> (any place: no conflicts, but a comparator per line). L1 caches are typically 8- to 12-way.</p>
+    <p><b>Replacement.</b> The natural victim is the <b>least recently used</b> (LRU) line in the set. True LRU is expensive for high associativity, so hardware approximates it (tree pseudo-LRU, RRIP). <b>Writes</b>: a write-back cache updates only its own copy and marks the line dirty, writing it to the next level on eviction; write-through caches forward every write. Most caches also allocate a line on a write miss.</p>
+    <p><b>The three Cs.</b> Every miss is one of three kinds. <b>Compulsory</b>: the first access to a line (only prefetching avoids these). <b>Capacity</b>: the working set is larger than the cache, so even a fully associative cache would miss. <b>Conflict</b>: too many hot lines map to the same set, though the cache has room elsewhere. The code shows a conflict: arrays <code>x</code> and <code>y</code> exactly one cache-size (512 words) apart map to the same sets, so in a direct-mapped cache of 64 lines the loop <code>x[i] + y[i]</code> alternately evicts each line before its neighbours are used: 1,024 misses in 1,024 accesses. Two-way associativity lets both lines live in a set: 128 misses, all compulsory. Power-of-two array sizes are a classic source of this pathology.</p>
+  </section>
+
+  <section id="locality">
+    <h2>Locality</h2>
+    <p>Caches work because programs have <b>locality</b>. <b>Temporal</b>: data used now is likely to be used again soon (loop variables, a working buffer). <b>Spatial</b>: data near what is used now is likely to be used soon (the next array element, the next field of a struct). A line fetch exploits spatial locality; keeping recent lines exploits temporal locality.</p>
+    <p><b>Traversal order.</b> C and NumPy store a 2-D array row by row ("row-major"; Fortran and Julia use column-major). Summing a row-major matrix by rows is a sequential scan: with $L$ elements per line, one miss per $L$ accesses whatever the cache size. Summing by columns jumps a whole row between accesses: each column touches $n$ different lines, and the next column reuses each of them only if all $n$ survived. For the tour's $16\times16$ matrix with 4 words per line, an LRU cache of 16 lines gives 25% misses in both orders, but at 15 lines column order misses on <b>every</b> access: LRU evicts each line just before it is needed again, a cliff rather than a slope. Real matrices have thousands of rows, so the cliff is always there; the fix is to traverse in storage order, or to transpose first.</p>
+    <p><b>Blocking.</b> Some computations reuse data in two directions at once and no single order is good. Matrix multiplication $C = AB$ with $n\times n$ matrices does $n^3$ multiply-adds and each entry of $A$ and $B$ is used $n$ times. The naive <code>ijk</code> loop streams through a row of $A$ and a column of $B$ for each entry of $C$; once $n$ is large compared with the cache, almost nothing is still cached on reuse, and the traffic is order $n^3$ words. <b>Blocking</b> (tiling) splits the matrices into $b\times b$ tiles and multiplies tile by tile, $C_{IJ} \mathrel{+}= A_{IK}B_{KJ}$, choosing $b$ so the tiles fit together in cache. The playground and the code measure it for $n = 32$, a 512-word cache and 8-word lines: 4,352 misses naive, 1,152 with $b = 8$ and 768 with $b = 16$ (the inner loop's tile of $B$, 256 words, still fits), and back to 4,352 at $b = 32$, which is the naive loop again. The compulsory floor is 384. The next section turns this into a theorem.</p>
+    <p>Many things are a form of blocking: loop tiling in compilers, the "cache-oblivious" recursive algorithms that block at every scale at once, column stores and B-trees in <a href="/computing/databases/query-processing-and-indexes/">databases</a> (whose "cache" is RAM and whose "memory" is disk), and the tiled GPU kernels of FlashAttention, whose cache is on-chip shared memory and whose memory is HBM.</p>
+  </section>
+
+  <section id="coherence">
+    <h2>Coherence</h2>
+    <p>In a multicore chip each core has private L1 and L2 caches. If two cores cache the same line and one writes it, the other holds a stale copy. A <b>coherence protocol</b> ensures that the caches behave like one memory for each individual location. The key invariant is <b>single writer, multiple readers</b> (SWMR): at any time a line is either writable by exactly one core or readable by any number, never both; and a read returns the value of the most recent write to that location.</p>
+    <p><b>MESI</b> is the textbook protocol. Each cached line is in one of four states: <b>M</b>odified (dirty, only copy), <b>E</b>xclusive (clean, only copy), <b>S</b>hared (clean, maybe other copies) or <b>I</b>nvalid. A read miss gets the line in S (or E if nobody else has it); a write needs M, and to get it from S or I the core sends a read-for-ownership that invalidates every other copy, and a core holding the line in M must supply its data. Small systems implement this by <b>snooping</b> a shared bus; large ones keep a <b>directory</b> recording which cores hold each line, so messages go only where needed.</p>
+    <p>Coherence has a cost model programmers must know. Writes to a line that several cores use make it bounce between their caches, each transfer costing tens to a hundred cycles. If the cores write <i>different</i> variables that happen to share a line, this traffic is pure waste: <b>false sharing</b>. The code models two cores alternately incrementing their own counters: on one line every increment needs an ownership transfer (2,000 of them), on separate lines only the first two do. The fix is to pad or align per-thread data to the line size (<code>alignas(64)</code>). Coherence is about one location at a time; the ordering of reads and writes to <i>different</i> locations is the separate question of the <a href="/computing/architecture/parallel-hardware/">memory consistency model</a>.</p>
+  </section>
+
+  <section id="io-lower-bound">
+    <h2>Rigour: the memory traffic of matrix multiply</h2>
+    <p class="muted"><b>Depth D3.</b> Blocking reduces traffic to $O(n^3/\sqrt M)$, and no ordering of the classical algorithm can do better.</p>
+    <p><b>Model.</b> A fast memory holds $M$ words; a slow memory holds everything. An I/O moves one word between them. We compute $C = AB$ by the classical algorithm, performing each of the $n^3$ multiply-adds $C_{ij} \mathrel{+}= A_{ik}B_{kj}$ in some order, each with its three operands in fast memory. (Strassen-like algorithms that compute other products are excluded.)</p>
+    <div class="result">
+      <div class="label">Theorem (upper bound)</div>
+      <p>With $b = \lfloor\sqrt{M/3}\rfloor$ dividing $n$, the blocked algorithm performs at most $2n^3/b + 2n^2 = O(n^3/\sqrt M)$ I/Os.</p>
+    </div>
+    <p><i>Proof.</i> For each tile $C_{IJ}$ ($(n/b)^2$ of them): load it ($b^2$ words), then for each of the $n/b$ values of $K$, load $A_{IK}$ and $B_{KJ}$ ($2b^2$ words) and do the $b^3$ multiply-adds, all in fast memory since $3b^2 \le M$; finally write $C_{IJ}$ back ($b^2$). Total: $(n/b)^2\,(2b^2 + 2b^2\cdot n/b) = 2n^2 + 2n^3/b$. $\blacksquare$</p>
+    <div class="result">
+      <div class="label">Theorem (Hong–Kung lower bound)</div>
+      <p>Any execution of the classical algorithm performs at least $\dfrac{n^3}{2\sqrt2\,\sqrt M} - M$ I/Os.</p>
+    </div>
+    <p>The proof uses a geometric inequality. <b>Loomis–Whitney</b> (3-D case): a finite set $V \subset \mathbb Z^3$ with projections $V_{xy}, V_{yz}, V_{xz}$ onto the coordinate planes satisfies $|V| \le \sqrt{|V_{xy}|\,|V_{yz}|\,|V_{xz}|}$. (It follows from two applications of Cauchy–Schwarz; we use it without proof.)</p>
+    <p><i>Proof.</i> Cut the execution into consecutive segments of exactly $M$ I/Os (the last may be shorter). Fix a segment and let $V$ be the set of triples $(i, j, k)$ whose multiply-add it performs. Each needs $A_{ik}$, $B_{kj}$ and the running value of $C_{ij}$ in fast memory. An entry of $A$ used in the segment was either in fast memory at the start (at most $M$ words) or read during it (at most $M$), so the projection of $V$ onto the $(i, k)$ plane has at most $2M$ points; likewise for $(k, j)$. A partial sum $C_{ij}$ touched in the segment was either in fast memory at the start, read, or created in the segment and then either still resident at the end or written out, so the $(i, j)$ projection also has at most $2M$ points (with a slightly finer count; the constant is not the point). By Loomis–Whitney, $|V| \le (2M)^{3/2}$. All $n^3$ multiply-adds must be done, so there are at least $n^3/(2M)^{3/2}$ segments, of which all but the last are full: the number of I/Os is at least $M\,(n^3/(2M)^{3/2} - 1) = n^3/(2\sqrt2\sqrt M) - M$. $\blacksquare$</p>
+    <p>The two bounds match up to a constant, so blocking is optimal. The ratio $n^3/(\text{traffic}) = \Theta(\sqrt M)$ is the <b>arithmetic intensity</b> a matrix multiply can reach with fast memory $M$, which is the quantity the <a href="/computing/systems/roofline/">roofline model</a> compares with a machine's ratio of flops to bandwidth. It is why bigger on-chip memories (and tensor-core tiles) make matrix multiplication compute-bound, while operations with no reuse, like adding two vectors, stay memory-bound on every machine. The same counting argument extends to many levels and to parallel machines, where it bounds communication.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A set-associative LRU cache simulator, used to count misses for the two traversal orders, a conflict between two arrays, naive and blocked matrix multiply, plus the AMAT formula and a toy model of coherence traffic under false sharing.</p>
+<pre><code>from collections import OrderedDict
+
+class Cache:
+    """A set-associative cache with LRU replacement. Addresses are in words; a line holds `line` words."""
+    def __init__(self, lines, line=4, ways=None):
+        self.line, self.ways = line, ways or lines           # ways = lines means fully associative
+        self.sets = [OrderedDict() for _ in range(lines // self.ways)]
+        self.hits = self.misses = 0
+    def access(self, addr):
+        tag = addr // self.line
+        s = self.sets[tag % len(self.sets)]
+        if tag in s:
+            s.move_to_end(tag); self.hits += 1
+        else:
+            self.misses += 1
+            if len(s) &gt;= self.ways: s.popitem(last=False)   # evict the least recently used line
+            s[tag] = True
+
+# 1. Traversal order: a 16 x 16 row-major matrix, 4 words per line
+N = 16
+for lines in (8, 15, 16):
+    for order in ("row", "column"):
+        c = Cache(lines)
+        for a in range(N):
+            for b in range(N):
+                i, j = (a, b) if order == "row" else (b, a)
+                c.access(i * N + j)
+        print(f"{lines:2d}-line cache, {order:6s} order: {c.misses:3d} misses / {N * N} = {c.misses / N / N:.0%}")
+
+# 2. Conflict misses: two arrays exactly one cache-size apart, direct-mapped vs 2-way
+for ways in (1, 2):
+    c = Cache(64, line=8, ways=ways)
+    for i in range(512):                                     # x[i] at address i, y[i] at address 512 + i
+        c.access(i); c.access(512 + i)
+    print(f"64 lines, {ways}-way: x[i] + y[i] for 512 words -&gt; {c.misses} misses")
+
+# 3. Matrix multiply C = AB, n = 32, cache of M words, 8-word lines: naive ijk against b x b tiles
+n, LINE = 32, 8
+def matmul_misses(M, b):
+    c = Cache(M // LINE, line=LINE)
+    A, B, Cb = 0, n * n, 2 * n * n
+    for ii in range(0, n, b):
+        for jj in range(0, n, b):
+            for kk in range(0, n, b):
+                for i in range(ii, ii + b):
+                    for j in range(jj, jj + b):
+                        for k in range(kk, kk + b):
+                            c.access(A + i * n + k); c.access(B + k * n + j); c.access(Cb + i * n + j)
+    return c.misses
+M = 512
+res = {b: matmul_misses(M, b) for b in (1, 2, 4, 8, 16, 32)}
+print(f"M = {M} words: " + "  ".join(f"b={b}: {m}" for b, m in res.items()))
+print(f"compulsory misses (each line once): {3 * n * n // LINE}")
+
+# 4. Average memory access time: AMAT = hit time + miss rate x miss penalty, level by level
+l1, l2, l3, dram = 1, 4, 12, 80        # ns-ish, illustrative
+m1, m2, m3 = 0.05, 0.3, 0.4
+amat = l1 + m1 * (l2 + m2 * (l3 + m3 * dram))
+print(f"AMAT = 1 + 0.05(4 + 0.3(12 + 0.4*80)) = {amat:.2f} ns")
+
+# 5. Coherence: two cores each increment their own counter 1000 times, MESI-style invalidations
+def coherence_traffic(same_line):
+    state = {0: {}, 1: {}}                     # per core: line -&gt; 'M', 'S' or missing (Invalid)
+    msgs = 0
+    line_of = lambda core: 0 if same_line else core
+    for step in range(2000):
+        core = step % 2                          # the cores interleave
+        ln = line_of(core)
+        if state[core].get(ln) != "M":          # need exclusive ownership to write
+            msgs += 1                             # read-for-ownership on the bus
+            other = state[1 - core]
+            if ln in other: del other[ln]         # the other copy is invalidated
+            state[core][ln] = "M"
+    return msgs
+print(f"counters on the same line: {coherence_traffic(True)} coherence transactions; on separate lines: {coherence_traffic(False)}")
+
+#  8-line cache, row    order:  64 misses / 256 = 25%
+#  8-line cache, column order: 256 misses / 256 = 100%
+# 15-line cache, row    order:  64 misses / 256 = 25%
+# 15-line cache, column order: 256 misses / 256 = 100%
+# 16-line cache, row    order:  64 misses / 256 = 25%
+# 16-line cache, column order:  64 misses / 256 = 25%
+# 64 lines, 1-way: x[i] + y[i] for 512 words -&gt; 1024 misses
+# 64 lines, 2-way: x[i] + y[i] for 512 words -&gt; 128 misses
+# M = 512 words: b=1: 4352  b=2: 2304  b=4: 1280  b=8: 1152  b=16: 768  b=32: 4352
+# compulsory misses (each line once): 384
+# AMAT = 1 + 0.05(4 + 0.3(12 + 0.4*80)) = 1.86 ns
+# counters on the same line: 2000 coherence transactions; on separate lines: 2</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A 32 KiB, 8-way cache has 64-byte lines. How many sets does it have, and how is a 48-bit address split?</li>
+      <li><span class="tag warm-up">warm-up</span> L1 hit time 1 ns, miss rate 4%; L2 hit time 5 ns, local miss rate 25%; DRAM 90 ns. Compute the AMAT. Which is worth more: halving the L1 miss rate or halving the L2 hit time?</li>
+      <li><span class="tag core">core</span> Classify each miss of the column-order traversal with 8 cache lines as compulsory, capacity or conflict.</li>
+      <li><span class="tag core">core</span> A struct <code>{double x, y, z; int flag;}</code> lives in an array of a million elements, and a loop reads only <code>flag</code>. What fraction of the bytes fetched from memory are used? Propose a better layout.</li>
+      <li><span class="tag core">core</span> For a direct-mapped cache with $S$ sets of 64-byte lines, give two addresses that conflict, and explain why padding an array of size $2^{k}$ by one line can remove conflict misses.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Count the misses of the naive <code>ijk</code> matrix multiply for large $n$ when the cache holds a few rows but not a whole matrix, with $L$ words per line. Then do the same for loop order <code>ikj</code>, and explain the difference.</li>
+      <li><span class="tag core">core</span> Draw the MESI transitions for core 0 when: it reads a line nobody has; core 1 then reads it; core 0 then writes it; core 1 then reads it again.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove Loomis–Whitney in 2-D: a finite $V \subset \mathbb Z^2$ has $|V| \le |V_x|\,|V_y|$. Then prove the 3-D version from it with Cauchy–Schwarz.</li>
+      <li><span class="tag hard">hard</span> Show that matrix–vector multiplication $y = Ax$ needs $\Omega(n^2)$ I/Os whatever $M$ is (for $M &lt; n^2/2$), so it can never be blocked into compute-bound territory. What is its arithmetic intensity?</li>
+      <li><span class="tag hard">hard</span> A recursive "cache-oblivious" matrix multiply splits each matrix into four quadrants and recurses until $1\times1$. Show that its I/O count $Q(n)$ satisfies $Q(n) = 8Q(n/2)$ for $n$ above $\sqrt{M/3}$, and deduce $Q(n) = O(n^3/\sqrt M)$ without ever knowing $M$.</li>
+      <li><span class="tag code">code</span> Use the simulator to measure the miss rate of a binary search over a sorted array of $2^{20}$ words with a 32 KiB cache, and compare with the same keys in Eytzinger (heap) order.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $32768/(8 \cdot 64) = 64$ sets. Offset: bits 0–5; index: bits 6–11; tag: bits 12–47, 36 bits.</p>
+        <p><b>2.</b> $1 + 0.04(5 + 0.25\cdot90) = 1 + 0.04\cdot27.5 = 2.10$ ns. Halving the L1 miss rate: $1 + 0.02\cdot27.5 = 1.55$. Halving the L2 hit time: $1 + 0.04(2.5 + 22.5) = 2.00$. The L1 miss rate is worth far more, because it multiplies the whole penalty.</p>
+        <p><b>3.</b> The first 16 misses (column 0) are compulsory. In column 1 each line it needs was loaded in column 0 but evicted, because 16 lines were needed and only 8 fit: capacity misses (a fully associative cache of the same size would also miss, so they aren't conflict misses). Every fourth column starts new lines, compulsory again: 64 compulsory misses and 192 capacity misses.</p>
+        <p><b>4.</b> Each element is 32 bytes (3 doubles plus an int plus padding), and the loop uses 4 of them: 12.5% of fetched bytes. Store the flags in their own array (a "structure of arrays"): then all fetched bytes are used, 8× less traffic.</p>
+        <p><b>5.</b> Addresses $a$ and $a + 64S$ map to the same set (same index, different tags). Arrays whose size is a multiple of $64S$ bytes, laid out consecutively, align element $i$ of each to the same set; padding each by one line shifts the second array's elements to the next set, so the hot lines spread across sets.</p>
+        <p><b>6.</b> In <code>ijk</code>, the inner loop over $k$ reads $A_{ik}$ along a row (one miss per $L$) and $B_{kj}$ down a column (one miss per access, since a column's $n$ lines don't survive until the next $j$ when the cache holds fewer than $n$ lines). Total about $n^3(1 + 1/L)$ misses. In <code>ikj</code>, the inner loop over $j$ reads $B_{kj}$ and writes $C_{ij}$ along rows, with $A_{ik}$ fixed: about $2n^3/L$ misses. Same arithmetic, $L/2$ times less traffic, from loop order alone.</p>
+        <p><b>7.</b> Core 0 read: I → E. Core 1 read: core 0 E → S, core 1 I → S. Core 0 write: sends an invalidation, core 1 S → I, core 0 S → M. Core 1 read: core 0 supplies the dirty data and goes M → S (writing back or sharing it), core 1 I → S.</p>
+        <p><b>8.</b> 2-D: every point $(x, y) \in V$ has $x \in V_x$ and $y \in V_y$, so $V \subseteq V_x \times V_y$. 3-D: let $V_z$ be the slices $V^{(z)} = \{(x, y) : (x, y, z) \in V\}$. Then $|V| = \sum_z |V^{(z)}|$ and by 2-D, $|V^{(z)}| \le \min(|V_{xy}|,\ |V^{(z)}_x|\,|V^{(z)}_y|)$ where $V^{(z)}_x$ is the set of $x$ with $(x, z) \in V_{xz}$ and similarly for $y$. So $|V| \le \sum_z |V_{xy}|^{1/2}\,(|V^{(z)}_x||V^{(z)}_y|)^{1/2} \le |V_{xy}|^{1/2}\big(\sum_z|V^{(z)}_x|\big)^{1/2}\big(\sum_z|V^{(z)}_y|\big)^{1/2} = \sqrt{|V_{xy}||V_{xz}||V_{yz}|}$, using Cauchy–Schwarz in the second step.</p>
+        <p><b>9.</b> Every one of the $n^2$ entries of $A$ is used exactly once, so each must be read from slow memory at least once unless it starts in fast memory, which holds at most $M &lt; n^2/2$ words: at least $n^2/2$ I/Os. Intensity: $2n^2$ flops over about $n^2$ words, a constant (about 2 flops per word, 0.25 per byte in float64) no matter how big the cache. That's why matrix–vector work, including LLM decoding at batch size 1, is memory-bound.</p>
+        <p><b>10.</b> $C = AB$ splits into 8 products of half-size quadrants plus $O(n^2)$ additions. Once $n \le \sqrt{M/3}$, the three submatrices fit and the whole subproblem costs $O(n^2/L + n)$ I/Os, its compulsory misses. Above that, $Q(n) = 8Q(n/2) + O(n^2)$. Unrolling to the size $m = \sqrt{M/3}$ gives $(n/m)^3$ leaves of cost $O(m^2)$ each: $Q(n) = O(n^3/m) = O(n^3/\sqrt M)$, and the algorithm never used $M$.</p>
+        <p><b>11.</b> A sorted binary search jumps across the array: the first $\log_2(2^{20}/2^{12}) \approx 8$ probes are far apart and miss, then the last few land in nearby lines. Eytzinger order stores the tree breadth-first, so the first levels of every search share a few hot lines that stay cached, and the children of a node are adjacent, so they can be prefetched together; the simulated miss count should drop sharply. Run it and see by how much.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Bryant &amp; O'Hallaron, <i>Computer Systems: A Programmer's Perspective</i></b>, ch. 6. The memory hierarchy from the programmer's side, with the "memory mountain" and blocking.</li>
+      <li><b>Drepper, "What every programmer should know about memory"</b> (2007). DRAM, caches, TLBs and coherence with real measurements; long, but every section repays reading.</li>
+      <li><b>Nagarajan, Sorin, Hill &amp; Wood, <i>A Primer on Memory Consistency and Cache Coherence</i></b> (2nd ed., 2020). The precise definitions and the protocols.</li>
+      <li><b>Hong &amp; Kung, "I/O complexity: the red–blue pebble game"</b> (1981). The original lower-bound argument.</li>
+    </ul>
+  </section>
+</article>

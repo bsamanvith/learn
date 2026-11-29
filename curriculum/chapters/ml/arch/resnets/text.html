@@ -1,8 +1,8 @@
 <header class="lesson-head">
-  <div class="eyebrow">Lesson 16 · Stage 5: deep architectures</div>
+  <div class="eyebrow">Machine learning · Architectures</div>
   <h1>Modern CNNs and residual networks</h1>
-  <p class="lede">Between 2012 and 2015 image classifiers went from 8 layers to 152, and the error on ImageNet fell from 26% to under 4%. Most of the gain came from depth, and depth became usable through one idea: let each block learn a correction to its input, $\mathbf{x} + F(\mathbf{x})$, instead of a whole new representation. This lesson walks through the architectures that got there, then derives why residual connections make very deep networks trainable, and shows a 50-layer network that can't learn at all without them and learns easily with them.</p>
-  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/nn/training-deep-networks/">lesson 14</a>, <a href="/ml/arch/cnns/">lesson 15</a></span><span><b>Math pulled in:</b> products of Jacobians, the identity plus a perturbation, counting paths, $1\times1$ convolutions as channel-mixing matrices</span></div>
+  <p class="lede">Between 2012 and 2015 image classifiers went from 8 layers to 152, and the error on ImageNet fell from 26% to under 4%. Most of the gain came from depth, and depth became usable through one idea: let each block learn a correction to its input, $\mathbf{x} + F(\mathbf{x})$, instead of a whole new representation. This chapter walks through the architectures that got there, then derives why residual connections make very deep networks trainable, and shows a 50-layer network that can't learn at all without them and learns easily with them.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>, <Ref to="ml/arch/cnns">convolutional networks</Ref></span><span><b>Math pulled in:</b> products of Jacobians, the identity plus a perturbation, counting paths, $1\times1$ convolutions as channel-mixing matrices</span></div>
 </header>
 
 <article class="lesson">
@@ -19,12 +19,12 @@
         <tr><td>ResNet</td><td>2015</td><td>up to 152 layers, 60 million</td><td>residual connections; top-5 error 3.6%</td></tr>
       </tbody>
     </table></div>
-    <p>Two tricks in the table save most of the parameters. VGG's first fully connected layer, from a $7\times7\times512$ feature map to 4,096 units, has $25{,}088\times4{,}096\approx103$ million of its 138 million weights; global average pooling replaces it with a $512$-vector. And a $1\times1$ convolution is a matrix applied to the channel vector at every pixel (lesson 15, exercise 4): reducing 256 channels to 64 before a $3\times3$ convolution cuts its cost by a factor of 16. Later architectures (DenseNet, EfficientNet, ConvNeXt) refine these ideas; ConvNeXt (Liu et al., 2022) showed that a ResNet modernised with transformer-era training choices matches vision transformers.</p>
+    <p>Two tricks in the table save most of the parameters. VGG's first fully connected layer, from a $7\times7\times512$ feature map to 4,096 units, has $25{,}088\times4{,}096\approx103$ million of its 138 million weights; global average pooling replaces it with a $512$-vector. And a $1\times1$ convolution is a matrix applied to the channel vector at every pixel (<a href="/ml/arch/cnns/">convolutional networks</a>, exercise 4): reducing 256 channels to 64 before a $3\times3$ convolution cuts its cost by a factor of 16. Later architectures (DenseNet, EfficientNet, ConvNeXt) refine these ideas; ConvNeXt (Liu et al., 2022) showed that a ResNet modernised with transformer-era training choices matches vision transformers.</p>
   </section>
 
   <section id="degradation">
     <h2>The degradation problem</h2>
-    <p>With batch normalisation and He initialisation (lesson 14), 20- and 30-layer plain networks train. But He et al. (2015) found that going deeper made things <i>worse</i>, and not on the test set but on the training set: a 56-layer plain network had higher training error than a 20-layer one. That isn't overfitting. It is an optimisation failure, and a puzzling one, since the deeper network could copy the shallower one and set its extra layers to the identity. SGD simply doesn't find that solution: the identity is hard to represent with a stack of ReLU layers starting from random weights.</p>
+    <p>With batch normalisation and He initialisation (<a href="/ml/nn/training-deep-networks/">training deep networks</a>), 20- and 30-layer plain networks train. But He et al. (2015) found that going deeper made things <i>worse</i>, and not on the test set but on the training set: a 56-layer plain network had higher training error than a 20-layer one. That isn't overfitting. It is an optimisation failure, and a puzzling one, since the deeper network could copy the shallower one and set its extra layers to the identity. SGD simply doesn't find that solution: the identity is hard to represent with a stack of ReLU layers starting from random weights.</p>
     <p>The fix makes the identity the default. Instead of asking a block to learn the map $H(\mathbf{x})$, ask it to learn the residual $F(\mathbf{x}) = H(\mathbf{x}) - \mathbf{x}$, and add the input back through a <b>skip connection</b>:</p>
     <div class="eq">$$\mathbf{x}_{\ell+1} = \mathbf{x}_\ell + F(\mathbf{x}_\ell;\,\theta_\ell) .$$</div>
     <p>Setting $F = 0$ (all weights in the last layer of the block at zero) gives the identity exactly. A block now only has to learn how its output should <i>differ</i> from its input, and if a layer isn't needed it can stay near zero.</p>
@@ -38,12 +38,12 @@
       <div class="eq">$$\frac{\partial L}{\partial\mathbf{x}_\ell} = \frac{\partial L}{\partial\mathbf{x}_L}\left(I + \frac{\partial}{\partial\mathbf{x}_\ell}\sum_{i=\ell}^{L-1}F(\mathbf{x}_i)\right) .$$</div>
       <p>The first term passes the gradient from the top straight down to every block, unchanged, however deep the network. It can only cancel if the second term happens to equal $-I$, which essentially never happens.</p>
     </div>
-    <p>Compare a plain network, where $\partial\mathbf{x}_L/\partial\mathbf{x}_\ell = \prod_iJ_i$ is a product of $L - \ell$ Jacobians, each of which can shrink or rotate the gradient (lesson 14). For a residual network the product is $\prod_i(I + J_i)$, where $J_i = \partial F/\partial\mathbf{x}_i$. Expanding it gives a sum over subsets of blocks: the identity, every single $J_i$, every pair $J_iJ_j$, and so on. A residual network with $n$ blocks behaves like a combination of $2^n$ paths of different lengths, and Veit et al. (2016) showed that the gradient during training comes mostly from short paths, of 10–30 blocks in a 110-layer network. Deleting a single block from a trained ResNet barely hurts it; deleting one from VGG destroys it.</p>
+    <p>Compare a plain network, where $\partial\mathbf{x}_L/\partial\mathbf{x}_\ell = \prod_iJ_i$ is a product of $L - \ell$ Jacobians, each of which can shrink or rotate the gradient. For a residual network the product is $\prod_i(I + J_i)$, where $J_i = \partial F/\partial\mathbf{x}_i$. Expanding it gives a sum over subsets of blocks: the identity, every single $J_i$, every pair $J_iJ_j$, and so on. A residual network with $n$ blocks behaves like a combination of $2^n$ paths of different lengths, and Veit et al. (2016) showed that the gradient during training comes mostly from short paths, of 10–30 blocks in a 110-layer network. Deleting a single block from a trained ResNet barely hurts it; deleting one from VGG destroys it.</p>
     <p>The code makes the comparison directly. It trains plain and residual networks of 10, 26 and 50 layers, each block two ReLU layers of width 32, with SGD and momentum. The residual branches start at zero, so each residual network starts as a 2-layer network with extra identity blocks. At 50 layers the gradient reaching the first plain layer at initialisation is 8 times smaller than in the residual network, and after 1,500 steps the plain network still hasn't moved from the loss of a coin flip.</p>
     <figure class="plate wide">
       <div class="stage"><!-- figure: resnet-training --></div>
     </figure>
-    <p class="muted">Training loss of plain and residual networks on lesson 12's spirals with SGD and momentum (learning rate 0.01). At 26 layers the plain network gets there, but erratically, with long stalls and spikes. At 50 layers it never leaves the starting loss for long. The residual networks of both depths reach zero loss within about 400 steps; the deeper one is no harder to train than the shallower one.</p>
+    <p class="muted">Training loss of plain and residual networks on the <a href="/ml/nn/mlp/">MLP chapter</a>'s spirals with SGD and momentum (learning rate 0.01). At 26 layers the plain network gets there, but erratically, with long stalls and spikes. At 50 layers it never leaves the starting loss for long. The residual networks of both depths reach zero loss within about 400 steps; the deeper one is no harder to train than the shallower one.</p>
     <figure class="plate wide" data-scene="depth" data-init='{"res": 1, "act": "relu", "g": -1.75}'>
       <div class="stage">
         <canvas aria-label="Standard deviation of activations and gradients through 30 layers, with or without residual connections"></canvas>
@@ -56,7 +56,7 @@
         </div>
       </div>
     </figure>
-    <p class="muted"><b>Try it.</b> The same 30-layer experiment as in lesson 14, now with a switch for skip connections $\mathbf h_{l+1} = \mathbf h_l + \phi(W_l\mathbf h_l)$. Turn the gain down to 0.3: the plain network's gradient vanishes by many orders of magnitude, while the residual network's stays near 1, because the identity path carries it straight down. Turn the gain up and the residual network's activations grow instead, which is why real ResNets add normalisation and scale down the last layer of each block.</p>
+    <p class="muted"><b>Try it.</b> The same 30-layer experiment as in <a href="/ml/nn/training-deep-networks/">training deep networks</a>, now with a switch for skip connections $\mathbf h_{l+1} = \mathbf h_l + \phi(W_l\mathbf h_l)$. Turn the gain down to 0.3: the plain network's gradient vanishes by many orders of magnitude, while the residual network's stays near 1, because the identity path carries it straight down. Turn the gain up and the residual network's activations grow instead, which is why real ResNets add normalisation and scale down the last layer of each block.</p>
   </section>
 
   <section id="blocks">
@@ -65,15 +65,31 @@
       <li><b>Basic block</b> (ResNet-18/34): two $3\times3$ convolutions, each followed by batch norm, ReLU after the first and after the addition.</li>
       <li><b>Bottleneck block</b> (ResNet-50 and deeper): $1\times1$ to reduce channels by 4, a $3\times3$, and $1\times1$ to expand back. For 256 channels this costs $256\cdot64 + 9\cdot64^2 + 64\cdot256 = 69{,}632$ weights against $2\cdot9\cdot256^2 = 1{,}179{,}648$ for a basic block at full width.</li>
       <li><b>Changing shape.</b> When a block halves the resolution and doubles the channels, the skip connection can't be the identity; it becomes a $1\times1$ convolution with stride 2 (a "projection shortcut").</li>
-      <li><b>Pre-activation</b> (He et al., 2016b): order each block as norm → ReLU → conv, so the skip path is a pure identity from input to output, with nothing applied after the addition. This is exactly the form of the gradient formula above, and it trains 1,000-layer networks. Transformers use the same layout ("pre-norm", lesson 20).</li>
+      <li><b>Pre-activation</b> (He et al., 2016b): order each block as norm → ReLU → conv, so the skip path is a pure identity from input to output, with nothing applied after the addition. This is exactly the form of the gradient formula above, and it trains 1,000-layer networks. Transformers use the same layout ("pre-norm", <a href="/ml/arch/transformer/">the transformer</a>).</li>
       <li><b>Zero-init the last layer of each block</b> (or the scale $\gamma$ of its final batch norm), so every block starts as the identity (Goyal et al., 2017). The code does this.</li>
     </ul>
-    <p>The residual connection is the most widely reused idea in this stage. LSTMs already had it in time (lesson 17), every transformer layer uses two of them, and diffusion models' U-Nets are built from residual blocks.</p>
+    <p>The residual connection is the most widely reused idea in deep learning. LSTMs already had it in time (<a href="/ml/arch/rnns/">recurrent networks</a>), every transformer layer uses two of them, and diffusion models' U-Nets are built from residual blocks.</p>
   </section>
 
   <section id="transfer">
     <h2>Transfer learning</h2>
-    <p>A ResNet trained on ImageNet's 1.3 million images has learned general features: edges and textures in early layers, object parts later. For a new task with little data, start from those weights instead of random ones. Either freeze the network and train a new linear classifier on its final features ("linear probing"), or train the whole network with a small learning rate ("fine-tuning"). With a few thousand labelled images, a pretrained network routinely beats one trained from scratch by a wide margin. This idea, pretraining on a large generic task and adapting cheaply, became the template for language models (stage 7).</p>
+    <p>A ResNet trained on ImageNet's 1.3 million images has learned general features: edges and textures in early layers, object parts later. For a new task with little data, start from those weights instead of random ones. Either freeze the network and train a new linear classifier on its final features ("linear probing"), or train the whole network with a small learning rate ("fine-tuning"). With a few thousand labelled images, a pretrained network routinely beats one trained from scratch by a wide margin. This idea, pretraining on a large generic task and adapting cheaply, became the template for language models (<a href="/ml/llm/pretraining-and-scaling/">pretraining and scaling</a>).</p>
+  </section>
+
+  <section id="depth-theorem">
+    <h2>Rigour: how deep a residual network can go</h2>
+    <p class="muted"><b>Depth D3.</b> The gradient view says the identity path keeps the gradient alive. This section makes that quantitative: with small enough branches the end-to-end Jacobian is well conditioned at every depth, while a plain stack's conditioning decays exponentially.</p>
+    <p>Write $P_L = \prod_{i=1}^L(I + J_i)$ for the Jacobian of $L$ residual blocks, with $J_i = \partial F_i/\partial\mathbf x_i$, and $\lVert\cdot\rVert$ for the operator norm.</p>
+    <div class="result">
+      <div class="label">Theorem (conditioning of residual products)</div>
+      <p>If $\lVert J_i\rVert\le c/L$ for every $i$, with $c/L\le\frac12$, then for every vector $\mathbf v$</p>
+      <p>$$e^{-c - c^2/L}\lVert\mathbf v\rVert\ \le\ \lVert P_L\mathbf v\rVert\ \le\ e^{c}\lVert\mathbf v\rVert ,$$</p>
+      <p>so every singular value of $P_L$ lies in $[e^{-c-c^2/L}, e^c]$ and its condition number is at most $e^{2c + c^2/L}$, independent of $L$.</p>
+    </div>
+    <p><b>Proof.</b> For one factor, the triangle inequality gives $\lVert(I + J_i)\mathbf w\rVert\le\lVert\mathbf w\rVert + \lVert J_i\mathbf w\rVert\le(1 + c/L)\lVert\mathbf w\rVert$ and, in reverse, $\lVert(I + J_i)\mathbf w\rVert\ge\lVert\mathbf w\rVert - \lVert J_i\mathbf w\rVert\ge(1 - c/L)\lVert\mathbf w\rVert$. Apply this with $\mathbf w = (I + J_{i-1})\cdots(I + J_1)\mathbf v$ for $i = 1, \dots, L$ in turn: $(1 - c/L)^L\lVert\mathbf v\rVert\le\lVert P_L\mathbf v\rVert\le(1 + c/L)^L\lVert\mathbf v\rVert$. Since $\log(1 + x)\le x$, the upper factor is at most $e^c$. For $0\le x\le\frac12$, $\log(1 - x) = -\sum_{k\ge1}x^k/k\ge -x - x^2\sum_{k\ge0}x^k/2 = -x - \frac{x^2}{2(1-x)}\ge -x - x^2$, so $(1 - c/L)^L\ge e^{-c - c^2/L}$. The largest and smallest singular values of $P_L$ are the maximum and minimum of $\lVert P_L\mathbf v\rVert$ over unit vectors $\mathbf v$, and the others lie between them, so all of them lie in the interval. $\blacksquare$</p>
+    <p><b>The plain contrast.</b> For a product of independent random matrices $W_L\cdots W_1$ with i.i.d. Gaussian entries, the Furstenberg–Kesten and Oseledets theorems give $\frac1L\log\sigma_k(W_L\cdots W_1)\to\lambda_k$ almost surely, with distinct Lyapunov exponents $\lambda_1 &gt; \lambda_2 &gt; \dots &gt; \lambda_n$ (Newman, 1986, computed them for the Gaussian case). So the condition number grows like $e^{(\lambda_1 - \lambda_n)L}$: even a perfectly norm-preserving initialisation only fixes the <i>average</i> scale, not the spread. The Jacobian-product lab in the Playground shows both at once.</p>
+    <p><b>Random branches need only $1/\sqrt L$.</b> The theorem is worst case. If the $J_i$ are independent with mean zero and $\mathbb E\lVert J_i\mathbf w\rVert^2 = (\sigma^2/L)\lVert\mathbf w\rVert^2$, the cross terms vanish in expectation and $\mathbb E\lVert P_L\mathbf v\rVert^2 = (1 + \sigma^2/L)^L\lVert\mathbf v\rVert^2\le e^{\sigma^2}\lVert\mathbf v\rVert^2$. This is why scaling each branch by $1/\sqrt L$ (as in Fixup, or the $1/\sqrt{2L}$ residual scaling in GPT-2) is enough in practice.</p>
+    <p><b>The continuous limit.</b> With $F_i(\mathbf x) = \frac1Lf(\mathbf x, \theta(i/L))$, the recursion $\mathbf x_{i+1} = \mathbf x_i + \frac1Lf(\mathbf x_i, \theta(i/L))$ is Euler's method with step $1/L$ for the ODE $\dot{\mathbf x}(t) = f(\mathbf x(t), \theta(t))$ on $[0, 1]$. If $f$ is $K$-Lipschitz in $\mathbf x$, then $\lVert J_i\rVert\le K/L$ and the theorem applies with $c = K$, which is the discrete form of Grönwall's inequality. Taking $L\to\infty$ gives the <a href="/ml/arch/neural-odes-and-implicit-layers/">neural ODE</a>. Hardt and Ma (2017) proved a related optimisation fact: a deep <i>linear</i> residual network $\prod(I + A_i)$ has no spurious critical points in a neighbourhood of the identity, so gradient descent started at $A_i = 0$ can reach any target close enough to the identity.</p>
   </section>
 
   <section id="code">
@@ -83,7 +99,7 @@
 
 rng = np.random.default_rng(0)
 
-def spirals(n, noise=0.08):                        # lesson 12's data
+def spirals(n, noise=0.08):                        # the spirals from the MLP chapter
     t = np.sqrt(rng.uniform(0, 1, n)) * 3 * np.pi
     y = rng.integers(0, 2, n); r = t / (3 * np.pi)
     return np.c_[r * np.cos(t + np.pi * y), r * np.sin(t + np.pi * y)] + noise * rng.standard_normal((n, 2)), y
@@ -164,12 +180,14 @@ for depth in [4, 12, 24]:
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>Expand $(I + J_1)(I + J_2)(I + J_3)$. How many terms are there, and how many are products of exactly $k$ Jacobians? For $n$ blocks, how many paths have length $k$?</li>
-      <li>Suppose every $J_i$ in a plain network has all singular values equal to 0.9. How much is the gradient scaled after 50 layers? Now suppose a residual network's $J_i$ are small, with $\lVert J_i\rVert\le0.05$. Show that $\prod_{i=1}^{50}(I + J_i)$ has all singular values between $0.95^{50}\approx0.08$ and $1.05^{50}\approx11.5$.</li>
-      <li>VGG-16 ends with $7\times7\times512\to4096\to4096\to1000$ fully connected layers. Count their parameters. How many does global average pooling followed by one $512\to1000$ layer have?</li>
-      <li>A projection shortcut maps a $56\times56\times64$ feature map to $28\times28\times128$. What layer does it use, and how many parameters does it have?</li>
-      <li>Why does zero-initialising the second weight matrix of each residual block not stop it from learning? (Contrast with lesson 12's warning about initialising all weights equal.)</li>
-      <li>Explain why deleting a block from a trained ResNet changes its output only a little, while deleting a layer from a trained plain network wrecks it.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Expand $(I + J_1)(I + J_2)(I + J_3)$. How many terms are there, and how many are products of exactly $k$ Jacobians? For $n$ blocks, how many paths have length $k$?</li>
+      <li><span class="tag core">core</span> Suppose every $J_i$ in a plain network has all singular values equal to 0.9. How much is the gradient scaled after 50 layers? Now suppose a residual network's $J_i$ are small, with $\lVert J_i\rVert\le0.05$. Show that $\prod_{i=1}^{50}(I + J_i)$ has all singular values between $0.95^{50}\approx0.08$ and $1.05^{50}\approx11.5$.</li>
+      <li><span class="tag warm-up">warm-up</span> VGG-16 ends with $7\times7\times512\to4096\to4096\to1000$ fully connected layers. Count their parameters. How many does global average pooling followed by one $512\to1000$ layer have?</li>
+      <li><span class="tag warm-up">warm-up</span> A projection shortcut maps a $56\times56\times64$ feature map to $28\times28\times128$. What layer does it use, and how many parameters does it have?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Why does zero-initialising the second weight matrix of each residual block not stop it from learning? (Contrast with the MLP chapter's warning about initialising all weights equal.)</li>
+      <li><span class="tag core">core</span> Explain why deleting a block from a trained ResNet changes its output only a little, while deleting a layer from a trained plain network wrecks it.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Mean path length.</b> In the unrolled view, a path through $m$ of $L$ blocks carries a gradient proportional to $\rho^m$. Show that the gradient-weighted distribution of $m$ is $\operatorname{Binomial}(L, \rho/(1 + \rho))$, and find its mean. For $L = 54$ (a 110-layer ResNet), which $\rho$ puts the mean at 11 blocks?</li>
+      <li><span class="tag hard">hard</span> <b>Random branches.</b> Let $J_1, \dots, J_L$ be independent random matrices with $\mathbb E J_i = 0$ and $\mathbb E\lVert J_i\mathbf w\rVert^2 = (\sigma^2/L)\lVert\mathbf w\rVert^2$ for every fixed $\mathbf w$. Prove $\mathbb E\lVert\prod_i(I + J_i)\mathbf v\rVert^2 = (1 + \sigma^2/L)^L\lVert\mathbf v\rVert^2$.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -180,6 +198,8 @@ for depth in [4, 12, 24]:
         <p><b>4.</b> A $1\times1$ convolution with stride 2 from 64 to 128 channels: $64\cdot128 = 8{,}192$ weights (plus 128 biases or a batch norm).</p>
         <p><b>5.</b> The symmetry problem arises when units are interchangeable and receive identical gradients. Here $W_1$ is random, so the hidden units of the branch differ, and the gradient for $W_2$ is $\bar{\mathbf{u}}\,\mathbf{a}^\top$ with $\mathbf{a} = \operatorname{ReLU}(W_1\mathbf{h})$, which is nonzero and different for each entry. $W_2$ moves off zero at the first step, and then $W_1$ starts receiving gradient too.</p>
         <p><b>6.</b> In a ResNet each block adds a small correction to a representation that every later block also sees directly through the skip connections, so removing one block perturbs the input of the rest only slightly. In a plain network each layer's output is the next layer's entire input, in a format that layer was trained on; removing one feeds the next layer something it has never seen.</p>
+        <p><b>7.</b> Path $\mathcal S\subseteq\{1, \dots, L\}$ with $|\mathcal S| = m$ has weight $\rho^m$, so the weight of length $m$ is $\binom Lm\rho^m$, and dividing by the total $(1 + \rho)^L$ gives $\binom Lm q^m(1 - q)^{L-m}$ with $q = \rho/(1 + \rho)$. Mean $Lq = L\rho/(1 + \rho)$. Setting $54\rho/(1 + \rho) = 11$ gives $\rho = 11/43\approx0.26$, the tour's default.</p>
+        <p><b>8.</b> Induct on $L$. Let $\mathbf w = \prod_{i&lt;L}(I + J_i)\mathbf v$, which is independent of $J_L$. Then $\lVert(I + J_L)\mathbf w\rVert^2 = \lVert\mathbf w\rVert^2 + 2\mathbf w^\top J_L\mathbf w + \lVert J_L\mathbf w\rVert^2$. Conditioning on $\mathbf w$, the middle term has mean 0 because $\mathbb EJ_L = 0$, and the last has mean $(\sigma^2/L)\lVert\mathbf w\rVert^2$. So $\mathbb E\lVert P_L\mathbf v\rVert^2 = (1 + \sigma^2/L)\,\mathbb E\lVert\mathbf w\rVert^2$, and the induction gives $(1 + \sigma^2/L)^L\le e^{\sigma^2}$.</p>
       </div>
     </details>
   </section>

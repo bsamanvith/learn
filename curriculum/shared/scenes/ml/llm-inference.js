@@ -988,7 +988,7 @@
       const rot = S.basis === "rot", xs = rot ? c.xrr : c.xr, wsr = rot ? c.wcr : c.wc;
       const nx = xs.map(v => v / Math.max(...c.xr)), nw = wsr.map(v => v / Math.max(...c.wc));
       const A = boxIn(P.a, 0, D, -1, 1, 8, 36, 8, 22);
-      label(k, `input channels${rot ? " after rotation" : ""}: activation size (up), weight column size (down)`, P.a.x, P.a.y + 12, { size: 11 });
+      label(k, P.narrow ? `channels${rot ? ", rotated" : ""}: activation ↑, weight ↓` : `input channels${rot ? " after rotation" : ""}: activation size ↑, weight column size ↓`, P.a.x, P.a.y + 12, { size: 11 });
       for (let j = 0; j < D; j++) {
         const x0 = A.X(j) + 0.5, w = A.X(j + 1) - A.X(j) - 1;
         k.fillStyle = alpha(C.data, 0.85); k.fillRect(x0, A.Y(nx[j]), w, A.Y(0) - A.Y(nx[j]));
@@ -1117,8 +1117,8 @@
       const top = 22;
       for (const [p, M2, Mq, nm] of [[P.a, c.K, c.Kq, "keys"], [P.b, c.V, c.Vq, "values"]]) {
         const a1 = half(p, 0), a2 = half(p, 1), sc = nm === "keys" ? kmax : 3;
-        label(k, `${nm}: tokens ↓ × channels →`, a1.x, a1.y + 12, { size: 11 });
-        label(k, "error after quantising", a2.x, a2.y + 12, { size: 11 });
+        label(k, P.narrow ? nm : `${nm}: tokens ↓ × channels →`, a1.x, a1.y + 12, { size: 11 });
+        label(k, P.narrow ? "its error" : "error after quantising", a2.x, a2.y + 12, { size: 11 });
         heat(k, a1.x, a1.y + top, a1.w, a1.h - top - 2, M2, v => [v >= 0 ? C.data : C.accent, Math.min(1, Math.sqrt(Math.abs(v) / sc)) * 0.95 + 0.03]);
         heat(k, a2.x, a2.y + top, a2.w, a2.h - top - 2, M2.map((row, i) => row.map((v, j) => Math.abs(v - Mq[i][j]))), v => [C.bad, Math.min(1, v / 1.5)]);
       }

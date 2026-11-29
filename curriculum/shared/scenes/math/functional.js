@@ -300,4 +300,73 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- fitting N(μ, σ²): plain gradient descent in two parametrisations vs the natural gradient ----------
+  L.register("fisher-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mu0: 0, sig0: 0.2, logeta: -1, balls: "on" };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    const xbar = 2.952, s2 = 0.9768 ** 2;
+    const nll = (m, sg) => Math.log(sg) + (s2 + (m - xbar) ** 2) / (2 * sg * sg);
+    const best = nll(xbar, Math.sqrt(s2));
+    const grad = (m, sg) => [(m - xbar) / (sg * sg), 1 / sg - (s2 + (m - xbar) ** 2) / sg ** 3];
+    const METHODS = [
+      { key: "sigma", name: "GD in (μ, σ)", color: () => C.data,
+        step: (m, sg, e) => { const [a, b] = grad(m, sg); return [m - e * a, sg - e * b]; } },
+      { key: "logsig", name: "GD in (μ, log σ)", color: () => C.class1 || C.ink,
+        step: (m, sg, e) => { const [a, b] = grad(m, sg); return [m - e * a, sg * Math.exp(-e * b * sg)]; } },
+      { key: "natural", name: "natural gradient", color: () => C.accent,
+        step: (m, sg, e) => { const [a, b] = grad(m, sg); return [m - e * sg * sg * a, sg - e * sg * sg / 2 * b]; } },
+    ];
+    const run = M => {
+      const e = 10 ** S.logeta; let m = S.mu0, sg = S.sig0; const pts = [[m, sg]], gaps = [nll(m, sg) - best]; let hit = -1;
+      for (let k = 1; k <= 20000; k++) {
+        [m, sg] = M.step(m, sg, e);
+        if (!isFinite(m) || !isFinite(sg) || sg <= 0) return { pts, gaps, hit, bad: true };
+        const g = nll(m, sg) - best;
+        if (k <= 2000) { pts.push([m, sg]); gaps.push(g); }
+        if (hit < 0 && g < 1e-8) { hit = k; if (k > 2000) break; }
+        if (hit > 0 && k >= 2000) break;
+      }
+      return { pts, gaps, hit, bad: false };
+    };
+    let cacheKey = "", R = [];
+    function draw() {
+      const key = [S.mu0, S.sig0, S.logeta].join();
+      if (key !== cacheKey) { R = METHODS.map(run); cacheKey = key; }
+      const { k, a, b } = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.5 });
+      const A = boxIn(a, -1, 5, 0, 5, 40, 26, 10, 34);
+      // shade by NLL gap
+      const nx = 60, ny = 50;
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+        const m = -1 + (i + 0.5) * 6 / nx, sg = (j + 0.5) * 5 / ny, gap = nll(m, sg) - best;
+        k.fillStyle = alpha(C.data, 0.04 + 0.3 * Math.min(1, Math.log10(1 + gap) / 1.5));
+        const xa = Math.round(A.X(-1 + i * 6 / nx)), xb = Math.round(A.X(-1 + (i + 1) * 6 / nx));
+        const ya = Math.round(A.Y((j + 1) * 5 / ny)), yb = Math.round(A.Y(j * 5 / ny));
+        k.fillRect(xa, ya, xb - xa, yb - ya);
+      }
+      axes(k, A, { xs: [-1, 1, 3, 5], ys: [0, 1, 2, 3, 4, 5], xl: "μ", yl: "σ" });
+      if (S.balls === "on") {   // KL balls of radius 0.02: ellipses with semi-axes 0.2σ (μ) and 0.2σ/√2 (σ)
+        k.strokeStyle = alpha(C.ink, 0.45); k.lineWidth = 1;
+        for (const m of [0, 1.5, 3, 4.5]) for (const sg of [0.3, 1, 2, 3.5]) {
+          const rx = 0.2 * sg, ry = 0.2 * sg / Math.SQRT2;
+          k.beginPath(); k.ellipse(A.X(m), A.Y(sg), Math.abs(A.X(m + rx) - A.X(m)), Math.abs(A.Y(sg + ry) - A.Y(sg)), 0, 0, 2 * Math.PI); k.stroke();
+        }
+      }
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      R.forEach((r, i) => path(k, A, r.pts, METHODS[i].color(), 2.2));
+      k.restore();
+      dot(k, A.X(xbar), A.Y(Math.sqrt(s2)), 5, C.good || C.ink);
+      dot(k, A.X(S.mu0), A.Y(S.sig0), 5.5, C.panel, C.ink, 2);
+      label(k, "ellipses: equal-KL balls (the Fisher metric)", A.left, A.top - 10, { size: 10, color: C.muted });
+      // Right: NLL gap against iteration, log scales.
+      const B = boxIn(b, 0, 3.3, -10, 1, 44, 26, 10, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0, -4, -8], fx: v => `1e${v}`, fy: v => (v === 0 ? "1" : `1e${v}`), xl: "iteration", yl: "", grid: true });
+      label(k, "NLL − NLL*", B.left, B.top - 10, { size: 11 });
+      R.forEach((r, i) => path(k, B, r.gaps.map((g, t) => [Math.log10(t + 1), Math.max(-10, Math.min(1, Math.log10(Math.max(g, 1e-11))))]), METHODS[i].color(), 2));
+      const fmtHit = r => (r.bad ? "diverges" : r.hit < 0 ? "> 20,000" : `${r.hit}`);
+      out.innerHTML = `η = ${fmt(10 ** S.logeta, 3)} · steps to NLL gap < 10⁻⁸: ` + METHODS.map((M, i) => `<span style="color:${M.color()}">${M.name}</span> <b>${fmtHit(R[i])}</b>`).join(" · ");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

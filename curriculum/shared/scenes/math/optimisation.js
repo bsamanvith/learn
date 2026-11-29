@@ -299,4 +299,56 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- convex conjugates: the supporting line of slope y, f*(y), and the biconjugate f** ----------
+  L.register("conjugate-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { fn: "well", y: 0.5 };
+    const show = knobs(root, S, 2);
+    const FNS = {
+      quad: { name: "f(x) = x²/2", f: x => x * x / 2, yr: 2.5, star: "y²/2" },
+      exp: { name: "f(x) = eˣ", f: x => Math.exp(x), yr: 4, star: "y log y − y (y > 0)" },
+      abs: { name: "f(x) = |x|", f: x => Math.abs(x), yr: 1.5, star: "0 on [−1, 1], +∞ outside" },
+      softplus: { name: "f(x) = log(1 + eˣ)", f: x => Math.log1p(Math.exp(x)), yr: 1.2, star: "y log y + (1 − y) log(1 − y) on [0, 1]" },
+      well: { name: "f(x) = (x² − 1)², not convex", f: x => (x * x - 1) ** 2, yr: 4, star: "computed numerically" },
+    };
+    const ys = root.querySelector("input[data-k=y]");
+    wire(root, S, {}, key => { if (key === "fn") { const F = FNS[S.fn]; ys.min = -F.yr; ys.max = F.yr; S.y = Math.max(-F.yr, Math.min(F.yr, S.y)); if (S.fn === "exp" && S.y <= 0) S.y = 1; show(); } });
+    const nx = 601, X = Array.from({ length: nx }, (_, i) => -3 + 6 * i / (nx - 1));
+    const memo = {};
+    const star = (F, y) => { let best = -Infinity, at = 0; for (const x of X) { const v = y * x - F.f(x); if (v > best) { best = v; at = x; } } return [best, at]; };
+    function draw() {
+      const F = FNS[S.fn], { k, a, b } = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.4 });
+      const fx = X.map(F.f), top = Math.min(Math.max(...fx), S.fn === "exp" ? 8 : 4);
+      const A = boxIn(a, -3, 3, -1.5, top, 34, 44, 10, 36);
+      axes(k, A, { xs: [-3, -2, -1, 0, 1, 2, 3], ys: [0, Math.round(top)], xl: "x", yl: "" });
+      label(k, F.name, A.left, A.top - 26, { size: 11, color: C.ink });
+      // biconjugate: f**(x) = sup_y (xy − f*(y)) over a y grid.
+      if (!memo[S.fn]) {
+        let sm = 0; for (let i = 1; i < nx; i++) sm = Math.max(sm, Math.abs(F.f(X[i]) - F.f(X[i - 1])) / (X[i] - X[i - 1]));
+        const Yg = Array.from({ length: 801 }, (_, i) => -sm + 2 * sm * i / 800), Fs = Yg.map(y => star(F, y)[0]);
+        memo[S.fn] = X.map(x => { let m = -Infinity; Yg.forEach((y, j) => { m = Math.max(m, x * y - Fs[j]); }); return m; });
+      }
+      const fss = memo[S.fn];
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      path(k, A, X.map((x, i) => [x, fx[i]]), C.ink, 2.2);
+      path(k, A, X.map((x, i) => [x, fss[i]]), C.accent, 2, [5, 4]);
+      const [fsy, xstar] = star(F, S.y);
+      path(k, A, [[-3, -3 * S.y - fsy], [3, 3 * S.y - fsy]], C.data, 1.6);
+      k.restore();
+      dot(k, A.X(xstar), A.Y(F.f(xstar)), 5, C.data, C.panel);
+      dot(k, A.X(0), A.Y(-fsy), 4, C.data);
+      label(k, "−f*(y)", A.X(0) + 7, A.Y(-fsy) + 4, { size: 10, color: C.data });
+      label(k, "f** (dashed): the convex envelope", A.left, A.top - 11, { size: 10, color: C.accent });
+      // Right: f*(y).
+      const yr = F.yr, vals = Array.from({ length: 121 }, (_, i) => { const y = -yr + 2 * yr * i / 120; return [y, star(F, y)[0]]; });
+      const lo = Math.min(...vals.map(v => v[1])), hi = Math.max(...vals.map(v => v[1]));
+      const Bx = boxIn(b, -yr, yr, lo - 0.1 * (hi - lo + 0.1), hi + 0.1 * (hi - lo + 0.1), 40, 44, 10, 36);
+      axes(k, Bx, { xs: [-yr, 0, yr].map(v => Math.round(v * 10) / 10), ys: [Math.round(lo * 10) / 10, Math.round(hi * 10) / 10], xl: "slope y", yl: "f*(y)" });
+      path(k, Bx, vals, C.data, 2.2);
+      dot(k, Bx.X(S.y), Bx.Y(fsy), 5, C.data, C.panel);
+      const edge = Math.abs(xstar) > 2.99 ? " (touching point at the edge of the window: the true value is larger, +∞ for |x| outside [−1, 1])" : "";
+      out.innerHTML = `slope y = ${fmt(S.y, 2)} · f*(y) = sup over x of (yx − f(x)) = <b style="color:var(--data)">${fmt(fsy, 4)}</b>, attained at x = ${fmt(xstar, 3)}${edge} · Fenchel–Young: f(x) + f*(y) ≥ xy, with equality there: ${fmt(F.f(xstar) + fsy, 4)} = ${fmt(xstar * S.y, 4)} · closed form: f* = ${F.star}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

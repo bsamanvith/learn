@@ -1,0 +1,446 @@
+---
+// One chapter, in seven parts: Before you start, Tour, Text, Playground, Check yourself, Practice, Further.
+// Every part is in the page, so it reads top to bottom without JavaScript; with it, the tabs show one at a time
+// and the address follows the tab (#tour, #text, …), so a link can open any part.
+import { getCollection, render } from "astro:content";
+import Base from "../layouts/Base.astro";
+import MiniMap from "./MiniMap.astro";
+import Notebook from "./Notebook.astro";
+import {
+  chapter, card, chapterUrl, u, prepare, takeSection, sectionIds, scriptsFor, trail, areaTitle, edgesInto, edgesOutOf,
+  widgetsOf, simsOf, codeOf, setsCovering, setUrl, unlockedBy, references, courses, coursePlan, globalOrder, REPO, L, BASE, SITE_URL,
+} from "../lib/learn";
+import { chapterOf, anchorOf, type Edge } from "@learn/graph";
+
+interface Props { id: string }
+const { id } = Astro.props;
+const c = chapter(id)!;
+const r = c.src.record, d = c.detail;
+
+// ----- the bodies -----
+let tourHtml = c.src.tour ? prepare(c.src.tour) : "";
+let textHtml = "", exercisesHtml = "", readingHtml = "";
+if (c.src.textKind === "html") {
+  let rest = prepare(c.src.text!);
+  [rest, exercisesHtml] = takeSection(rest, "exercises");
+  [rest, readingHtml] = takeSection(rest, "reading");
+  textHtml = rest;
+}
+const md = c.src.textKind === "md" ? (await getCollection("text")).find((e) => e.id === id) : undefined;
+const Text = md ? (await render(md)).Content : undefined;
+const mdHeadings = md ? (await render(md)).headings : [];
+const ex = (await getCollection("exercises")).find((e) => e.id === id);
+const Exercises = ex ? (await render(ex)).Content : undefined;
+const scripts = scriptsFor(tourHtml + textHtml + exercisesHtml);
+const toc = c.src.textKind === "html" ? sectionIds(textHtml) : mdHeadings.filter((h) => h.depth === 2).map((h) => ({ slug: h.slug, text: h.text }));
+
+// ----- the parts -----
+const widgets = widgetsOf(id), sims = simsOf(id), code = codeOf(id);
+const liveFigures = (tourHtml + textHtml).match(/data-scene="/g)?.length ?? 0;
+const sets = setsCovering(id);
+const unlocks = unlockedBy(id);
+const LEVELS = ["key", "warm-up", "core", "hard", "code", "olympiad"];
+const keyProblems = d.problems.filter((p) => p.tags.includes("key"));
+const parts = [
+  { key: "start", label: "Before you start", has: true },
+  { key: "tour", label: "Tour", has: !!tourHtml, hint: "A short visual walk through the idea, one slide at a time." },
+  { key: "text", label: "Text", has: !!(textHtml || Text), hint: "The full working text: every derivation, in order." },
+  { key: "playground", label: "Playground", has: widgets.length + sims.length + code.length + liveFigures > 0, hint: "Things to play with: interactive figures and code you can run." },
+  { key: "checks", label: "Check yourself", has: d.checks.length > 0, hint: "Short questions to try from memory, with answers to reveal." },
+  { key: "practice", label: "Practice", has: !!(exercisesHtml || Exercises) || d.problems.length > 0 || unlocks.length > 0, hint: "Exercises and problems, with worked solutions." },
+  { key: "further", label: "Further", has: true },
+];
+
+// ----- the edges -----
+const named = (e: Edge, end: "from" | "to") => ({ e, id: e[end], card: card(e[end]) });
+const requires = edgesInto(id, "requires").map((e) => named(e, "from"));
+const helps = edgesInto(id, "helps").map((e) => named(e, "from"));
+const outRequires = edgesOutOf(id, "requires").map((e) => named(e, "to"));
+const applies = [...edgesOutOf(id, "applies").map((e) => named(e, "to")), ...edgesInto(id, "applies").map((e) => ({ ...named(e, "from"), inward: true }))];
+const related = index_related();
+function index_related() {
+  const kinds: [Edge["type"], string][] = [["generalises", "Special and general cases"], ["contrasts", "Read alongside"], ["history", "History"]];
+  return kinds.map(([t, title]) => ({
+    title,
+    items: [...edgesInto(id, t).map((e) => named(e, "from")), ...edgesOutOf(id, t).map((e) => named(e, "to"))],
+  })).filter((g) => g.items.length);
+}
+const inCourses = courses.filter((k) => coursePlan(k.id).items.some((i) => i.id === id));
+const i = globalOrder.indexOf(id);
+const next = outRequires[0]?.card ?? (globalOrder[i + 1] ? card(globalOrder[i + 1]) : undefined);
+
+// Margin cards for every chapter the page links to.
+const linked = new Set<string>();
+for (const m of (tourHtml + textHtml + exercisesHtml + readingHtml).matchAll(/data-ref="([^"]+)"|href="\/learn\/([a-z0-9-]+(?:\/[a-z0-9-]+){2,})\/(?:#([a-z0-9-]+))?"/g)) {
+  const ref = m[1] ?? (m[3] ? `${m[2]}#${m[3]}` : m[2]);
+  if (L.chapters.has(chapterOf(ref))) linked.add(ref);
+}
+for (const x of [...requires, ...helps, ...outRequires, ...applies]) linked.add(x.id);
+const cards = Object.fromEntries([...linked].map((k) => [k, card(k)]).filter(([, v]) => v));
+
+const crumbs = trail(c.row.area).map((t) => ({ label: t.title, href: `/${t.id}/` }));
+const DEPTH = { D1: "intuition", D2: "working math", D3: "rigour" } as const;
+const pretty = (s: string) => s[0].toUpperCase() + s.slice(1);
+const ytId = (url: string) => url.match(/(?:v=|youtu\.be\/)([\w-]{11})/)?.[1];
+const seconds = (t?: number | string) => typeof t === "number" ? t : t ? t.split(":").reduce((a, b) => a * 60 + Number(b), 0) : 0;
+const issueUrl = `${REPO}/issues/new?` + new URLSearchParams({ title: `[suggestion] ${id}`, body: `**Chapter:** \`${id}\`\n**Part:** \n\nWhat could be better, and where (slide, paragraph, equation):\n\n`, labels: "feedback" });
+---
+<Base title={`${r.title} · learn`} description={r.idea} trail={[...crumbs, { label: r.title }]}>
+  <Fragment slot="head">
+    <link rel="stylesheet" href={u("/curriculum/shared/engine/ml.css")} />
+    {scripts.map((s) => <script is:inline src={s} defer></script>)}
+  </Fragment>
+
+  <div class="chapter" data-entry={id} data-title={r.title} data-subject={crumbs[0].label}>
+    <header class="ch-head">
+      <p class="kicker">{crumbs.map((t, k) => <>{k > 0 && <span aria-hidden="true"> · </span>}<a href={u(t.href)}>{t.label}</a></>)}</p>
+      <h1>{r.title}</h1>
+      <p class="ch-idea" data-tex>{r.idea}</p>
+      <div class="ch-meta">
+        <span class="chip" title="How long it takes to read and work through, roughly">⏱ {r.minutes >= 90 ? `${Math.round(r.minutes / 30) / 2} h` : `${r.minutes} min`}</span>
+        {r.depths.map((x) => <span class="chip" title={`Depth ${x}: ${DEPTH[x]}`}>{x} · {DEPTH[x]}</span>)}
+        <span class={`chip level-${r.level}`}>{r.level}</span>
+        {r.status !== "reviewed" && <span class="chip status" title="Written chapters are complete; reviewed ones have been checked by a second reader">{r.status}</span>}
+        <button type="button" class="chip mark-read" data-mark-read aria-pressed="false">Mark as read</button>
+      </div>
+      {requires.length > 0 && (
+        <nav class="prereq-strip" aria-label="Prerequisites">
+          <span class="strip-label">Builds on</span>
+          {requires.map((p) => p.card && (
+            <a class="prereq" href={chapterUrl(p.id)} data-ref={p.id} data-progress={chapterOf(p.id)} title={p.e.why}>
+              <span class="dot" aria-hidden="true"></span>{p.card.topic ? `${p.card.title}: ${p.card.topic.title}` : p.card.title}{p.e.depth && <small> {p.e.depth}</small>}
+            </a>
+          ))}
+        </nav>
+      )}
+    </header>
+
+    <nav class="ch-tabs" role="tablist" aria-label="Parts of this chapter">
+      {parts.map((p) => <a href={`#${p.key}`} role="tab" data-tab={p.key} aria-selected="false" class:list={{ empty: !p.has }} title={p.has ? undefined : "Not written yet"}>{p.label}</a>)}
+    </nav>
+
+    <div class="ch-layout">
+      <div class="ch-panels">
+        <section class="ch-panel" id="start" data-panel="start" role="tabpanel">
+          <h2 class="panel-title">Before you start</h2>
+          <div class="start-grid">
+            <div>
+              <h3>What you'll learn</h3>
+              <ol class="topics" data-tex>
+                {r.topics.map((t) => <li id={`topic-${t.anchor}`}><b>{t.title}.</b> {t.statement}</li>)}
+              </ol>
+            </div>
+            <div>
+              <h3>You need</h3>
+              {requires.length === 0 ? <p class="muted">Nothing: this chapter starts from scratch.</p> : (
+                <ul class="need">
+                  {requires.map((p) => p.card && (
+                    <li data-progress={chapterOf(p.id)}>
+                      <a href={chapterUrl(p.id)} data-ref={p.id}>{p.card.title}{p.card.topic && <>: {p.card.topic.title}</>}</a>
+                      <span class="state" data-state></span>
+                      <p data-tex>{p.e.why}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {helps.length > 0 && <>
+                <h3>Helps to have read</h3>
+                <ul class="need">{helps.map((p) => p.card && <li><a href={chapterUrl(p.id)} data-ref={p.id}>{p.card.title}</a><p data-tex>{p.e.why}</p></li>)}</ul>
+              </>}
+              {inCourses.length > 0 && <>
+                <h3>In the courses</h3>
+                <p>{inCourses.map((k, n) => <>{n > 0 && ", "}<a href={u(`/courses/${k.id}/`)}>{k.title}</a></>)}</p>
+              </>}
+            </div>
+          </div>
+          <p class="start-go">
+            {parts.filter((p) => p.has && !["start", "further"].includes(p.key)).slice(0, 2).map((p, n) => <a class:list={["btn", { primary: n === 0 }]} href={`#${p.key}`} data-go={p.key}>{n === 0 ? "Start with the " : "Or the "}{p.label.toLowerCase()} →</a>)}
+          </p>
+        </section>
+
+        <section class="ch-panel" id="tour" data-panel="tour" role="tabpanel">
+          {tourHtml ? <div class="ml ml-main" data-tex set:html={tourHtml} /> : <div class="missing"><h2>No tour yet</h2><p>{parts[1].hint} This chapter doesn't have one.</p></div>}
+        </section>
+
+        <section class="ch-panel" id="text" data-panel="text" role="tabpanel">
+          {textHtml ? <div class="ml ml-main" data-tex set:html={textHtml} />
+            : Text ? <div class="prose" data-md><Text /></div>
+            : <div class="missing"><h2>No full text yet</h2><p>{parts[2].hint} {tourHtml && <>For now, the <a href="#tour" data-go="tour">tour</a> covers the idea.</>}</p></div>}
+          {(textHtml || Text) && next && <nav class="pager"><a class="next" href={chapterUrl(next.id)}><small>Next</small>{next.title} →</a></nav>}
+        </section>
+
+        <section class="ch-panel" id="playground" data-panel="playground" role="tabpanel">
+          <h2 class="panel-title">Playground</h2>
+          {widgets.map((w) => (
+            <figure class="widget" data-widget={w.file}>
+              <div class="widget-frame"><iframe data-src={w.src} title={w.title} loading="lazy"></iframe></div>
+              <figcaption><b>{w.title}.</b> {w.idea} <a class="widget-open" href={w.src} target="_blank" rel="noopener">Open full size ↗</a></figcaption>
+            </figure>
+          ))}
+          {liveFigures > 0 && <p>The {[tourHtml && "tour", textHtml && "text"].filter(Boolean).join(" and ")} {liveFigures === 1 ? "has a live figure" : `have ${liveFigures} live figures`}: drag, press and slide them where they appear.</p>}
+          {sims.length + code.length > 0 && <>
+            <h3>Code to run</h3>
+            <ul class="files">
+              {code.map((f) => <li><a href={`${REPO}/blob/main/curriculum/chapters/${id}/code/${f}`}><code>code/{f}</code></a> · the chapter's code, from scratch</li>)}
+              {sims.map((s) => <li><a href={u(`/${id}/sims/${s}/`)}><code>sims/{s}.py</code></a> · a simulation</li>)}
+            </ul>
+          </>}
+          {!parts[3].has && <div class="missing"><p>{parts[3].hint} Nothing here yet.</p></div>}
+        </section>
+
+        <section class="ch-panel" id="checks" data-panel="checks" role="tabpanel">
+          <h2 class="panel-title">Check yourself</h2>
+          {d.checks.length ? <>
+            <p class="muted">Answer from memory first, then reveal. Retrieval beats rereading. Your marks stay in this browser.</p>
+            <ol class="checks" data-tex>
+              {d.checks.map((k) => (
+                <li data-check={k.id}>
+                  <p class="q">{k.q}</p>
+                  <details><summary>Show the answer</summary><p>{k.a}</p>
+                    <div class="grade"><button type="button" data-grade="got">I had it</button><button type="button" data-grade="again">Not yet</button></div>
+                  </details>
+                  <span class="topic-tag">{r.topics.find((t) => t.anchor === k.topic)?.title}</span>
+                </li>
+              ))}
+            </ol>
+          </> : <div class="missing"><p>{parts[4].hint} None yet.</p></div>}
+        </section>
+
+        <section class="ch-panel" id="practice" data-panel="practice" role="tabpanel">
+          <h2 class="panel-title">Practice</h2>
+          {exercisesHtml && <div class="ml ml-main" data-tex set:html={exercisesHtml} />}
+          {Exercises && <div class="prose exercises" data-md><Exercises /></div>}
+          {sets.length > 0 && <>
+            <h3>In the problem books</h3>
+            <ul class="sets">
+              {sets.map((s) => {
+                const mine = d.problems.filter((p) => p.set === `${s.book}/${s.id}`);
+                return <li><a href={setUrl(s)}><span class="mono">{s.code}</span> {s.title}</a> · {s.problems.length} problems{mine.some((p) => p.tags.includes("key")) && `, ${mine.filter((p) => p.tags.includes("key")).length} key`}</li>;
+              })}
+            </ul>
+            {keyProblems.length > 0 && <>
+              <h4>Key problems</h4>
+              <ol class="key-problems" data-tex>
+                {keyProblems.slice(0, 8).map((p) => <li><span class="tags">{p.tags.filter((t) => LEVELS.includes(t)).map((t) => <span class={`tag ${t}`}>{t}</span>)}</span> {p.prompt.length > 280 ? p.prompt.slice(0, 280) + "…" : p.prompt} <a href={p.url.replace(SITE_URL, BASE)}>Solve it →</a></li>)}
+              </ol>
+            </>}
+          </>}
+          {unlocks.length > 0 && <>
+            <h3>Unlocked by this chapter</h3>
+            <ul class="sets">
+              {unlocks.map((x) => <li>{x.kind === "hard" ? <span title={`${x.stars} of 4`}>{"★".repeat(x.stars!)}</span> : <span class="mono">{x.time}</span>} {x.href ? <a href={x.href}>{x.title}</a> : x.title} · <span class="muted">{x.kind === "hard" ? "hard problem" : "assignment"}, {x.book.title.toLowerCase()} book</span></li>)}
+            </ul>
+          </>}
+          {!parts[5].has && <div class="missing"><p>{parts[5].hint} None yet.</p></div>}
+        </section>
+
+        <section class="ch-panel" id="further" data-panel="further" role="tabpanel">
+          <h2 class="panel-title">Further</h2>
+          {(outRequires.length + applies.length) > 0 && <>
+            <h3>Where this leads</h3>
+            <ul class="need">
+              {[...outRequires, ...applies].map((p) => p.card && <li><a href={chapterUrl(p.id)} data-ref={p.id}>{p.card.title}</a> <span class="muted">{"inward" in p ? "applies its idea here" : p.e.type === "applies" ? "uses this" : "needs this"}</span><p data-tex>{p.e.why}</p></li>)}
+            </ul>
+          </>}
+          {related.map((g) => <><h3>{g.title}</h3><ul class="need">{g.items.map((p) => p.card && <li><a href={chapterUrl(p.id)} data-ref={p.id}>{p.card.title}</a><p data-tex>{p.e.why}</p></li>)}</ul></>)}
+          {d.references.length > 0 && <>
+            <h3>References</h3>
+            <ul class="refs">
+              {d.references.map((x) => { const ref = references[x.cite]; return (
+                <li>
+                  <span class="kind">{ref?.kind}</span>
+                  {ref?.url ? <a href={ref.url}><i>{ref.title}</i></a> : <i>{ref?.title ?? x.cite}</i>}{ref?.authors && <>, {ref.authors.join(", ")}</>}{ref?.year && <> ({ref.year})</>}{x.where && <>, {x.where}</>}.
+                  {ref?.free && <span class="chip status">free</span>} <span class="why">{x.why}</span>
+                </li>
+              ); })}
+            </ul>
+          </>}
+          {d.videos.length > 0 && <>
+            <h3>Videos</h3>
+            <div class="videos">
+              {d.videos.map((v) => { const yt = ytId(v.url); return (
+                <figure class="video" data-yt={yt} data-start={seconds(v.start)} data-end={v.end ? seconds(v.end) : undefined}>
+                  <button type="button" class="video-load" disabled={!yt}><span aria-hidden="true">▶</span> {v.title}{v.start && <small> · from {v.start}{v.end && ` to ${v.end}`}</small>}</button>
+                  <figcaption><a href={v.url}>Watch on the site</a>{v.topic && <> · for <a href={`#topic-${v.topic}`} data-go="start">{r.topics.find((t) => t.anchor === v.topic)?.title}</a></>}. Loads from YouTube only when you press play.</figcaption>
+                </figure>
+              ); })}
+            </div>
+          </>}
+          {readingHtml && <div class="ml ml-main" data-tex set:html={readingHtml} />}
+          <div data-md-reading></div>
+          <p class="muted further-foot">Something wrong, unclear or missing? <a href={issueUrl} data-suggest>Suggest a change</a>. The source of this chapter is in <a href={d.urls.source}><code>{c.src.dir}/</code></a>.</p>
+        </section>
+      </div>
+
+      <aside class="ch-side" aria-label="Map and notes">
+        <MiniMap id={id} />
+        {r.fun_facts && r.fun_facts.length > 0 && (
+          <div class="side-box fun">
+            <h4>Did you know</h4>
+            {r.fun_facts.map((f) => <p data-tex>{f.text} <a href={f.source} title="Source">↗</a></p>)}
+          </div>
+        )}
+        {toc.length > 0 && (
+          <nav class="side-box page-toc-box" data-toc-for="text" aria-label="In the text">
+            <h4>In the text</h4>
+            <ol>{toc.map((h) => <li><a href={`#${h.slug}`} data-toc={h.slug}>{h.text}</a></li>)}</ol>
+          </nav>
+        )}
+        <Notebook id={id} title={r.title} issueUrl={issueUrl} />
+      </aside>
+    </div>
+  </div>
+  <script type="application/json" id="ref-cards" set:html={JSON.stringify(cards)} />
+</Base>
+
+<script>
+  import renderMathInElement from "katex/contrib/auto-render";
+  import { mark, statusOf, load, save } from "../scripts/progress.ts";
+  import { mountCards } from "../scripts/cards.ts";
+
+  const root = document.querySelector<HTMLElement>(".chapter")!;
+  const id = root.dataset.entry!;
+
+  // Hand-written HTML and YAML strings carry raw TeX between $...$ and $$...$$.
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tex]")) renderMathInElement(el, {
+    delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }],
+    ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"],
+    throwOnError: false,
+    trust: (ctx: { command: string; class?: string }) => ctx.command === "\\htmlClass" && /^k-[a-z]+$/.test(ctx.class ?? ""),
+    strict: "ignore",
+  });
+
+  // A markdown text's "Further reading" section belongs in Further.
+  const mdReading = document.querySelector("#text [data-md] .sec-reading");
+  if (mdReading) document.querySelector("[data-md-reading]")!.append(mdReading);
+
+  // ----- tabs -----
+  const tabs = [...document.querySelectorAll<HTMLAnchorElement>("[data-tab]")];
+  const panels = new Map([...document.querySelectorAll<HTMLElement>("[data-panel]")].map((p) => [p.dataset.panel!, p]));
+  root.classList.add("js-tabs");
+  function show(key: string, { scroll = false } = {}) {
+    if (!panels.has(key)) key = "start";
+    for (const [k, p] of panels) p.hidden = k !== key;
+    for (const t of tabs) t.setAttribute("aria-selected", String(t.dataset.tab === key));
+    root.dataset.part = key;
+    // Canvases measured while hidden have no width: let the scenes and decks re-measure.
+    window.dispatchEvent(new Event("resize"));
+    if (scroll) document.querySelector(".ch-tabs")!.scrollIntoView({ block: "start" });
+    for (const f of panels.get(key)!.querySelectorAll<HTMLIFrameElement>("iframe[data-src]")) f.dispatchEvent(new Event("learn:show"));
+  }
+  // An address like #tour opens that part; #some-id opens the part that holds it (a slide, a section, a problem).
+  function fromHash() {
+    const h = decodeURIComponent(location.hash.slice(1));
+    if (!h) return show("start");
+    if (panels.has(h)) return show(h);
+    const el = document.getElementById(h);
+    const p = el?.closest<HTMLElement>("[data-panel]");
+    if (p) { show(p.dataset.panel!); requestAnimationFrame(() => el!.scrollIntoView()); }
+  }
+  for (const t of tabs) t.addEventListener("click", (e) => {
+    e.preventDefault();
+    history.replaceState(null, "", `#${t.dataset.tab}`);
+    show(t.dataset.tab!);
+  });
+  document.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-go]");
+    if (!a) return;
+    e.preventDefault();
+    history.replaceState(null, "", `#${a.dataset.go}`);
+    show(a.dataset.go!, { scroll: true });
+  });
+  // In-page links to an id inside another part (a section in the text, a problem) switch part first.
+  document.addEventListener("click", (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[href^='#']");
+    if (!a || a.dataset.tab || a.dataset.go) return;
+    const el = document.getElementById(decodeURIComponent(a.hash.slice(1)));
+    const p = el?.closest<HTMLElement>("[data-panel]");
+    if (p && p.hidden) { show(p.dataset.panel!); }
+  });
+  addEventListener("hashchange", fromHash);
+  fromHash();
+
+  // ----- progress -----
+  mark(id, "started");
+  const readBtn = document.querySelector<HTMLButtonElement>("[data-mark-read]")!;
+  function paintProgress() {
+    const s = statusOf(id);
+    readBtn.setAttribute("aria-pressed", String(s === "read"));
+    readBtn.textContent = s === "read" ? "✓ Read" : "Mark as read";
+    for (const el of document.querySelectorAll<HTMLElement>("[data-progress]")) {
+      const st = statusOf(el.dataset.progress!);
+      el.dataset.state = st ?? "new";
+      const label = el.querySelector("[data-state]");
+      if (label) label.textContent = st === "read" ? "✓ read" : st === "started" ? "started" : "";
+    }
+  }
+  readBtn.addEventListener("click", () => {
+    const p = load();
+    if (p.read[id] === "read") { p.read[id] = "started"; save(p); } else mark(id, "read");
+    paintProgress();
+  });
+  document.addEventListener("learn:progress", paintProgress);
+  paintProgress();
+  // Where the reader is, for "Continue where you left off".
+  const sections = [...document.querySelectorAll<HTMLElement>("#text section[id] > h2, #text h2[id]")];
+  let t: number | undefined;
+  const remember = () => {
+    const p = load();
+    const above = sections.filter((h) => h.offsetParent && h.getBoundingClientRect().top < innerHeight * 0.4).at(-1);
+    p.last = { id, href: location.pathname + (root.dataset.part && root.dataset.part !== "start" ? `#${root.dataset.part}` : ""), title: root.dataset.title!, subject: root.dataset.subject, section: above?.textContent?.trim(), at: Date.now() };
+    save(p);
+    // Reaching the end of the text counts as reading it.
+    const text = panels.get("text")!;
+    if (!text.hidden && text.getBoundingClientRect().bottom < innerHeight + 200) mark(id, "read");
+  };
+  addEventListener("scroll", () => { clearTimeout(t); t = window.setTimeout(remember, 400); }, { passive: true });
+  remember();
+
+  // ----- check yourself -----
+  const CK = "learn-checks";
+  let grades: Record<string, string> = {};
+  try { grades = JSON.parse(localStorage.getItem(CK) || "{}"); } catch {}
+  for (const li of document.querySelectorAll<HTMLElement>("[data-check]")) {
+    const paint = () => { li.dataset.grade = grades[li.dataset.check!] ?? ""; for (const b of li.querySelectorAll<HTMLButtonElement>("[data-grade]")) b.setAttribute("aria-pressed", String(b.dataset.grade === grades[li.dataset.check!])); };
+    li.addEventListener("click", (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-grade]");
+      if (!b) return;
+      grades[li.dataset.check!] = b.dataset.grade!;
+      try { localStorage.setItem(CK, JSON.stringify(grades)); } catch {}
+      paint();
+    });
+    paint();
+  }
+
+  // ----- videos load only when asked -----
+  for (const fig of document.querySelectorAll<HTMLElement>(".video[data-yt]")) {
+    fig.querySelector("button")!.addEventListener("click", () => {
+      const q = new URLSearchParams({ autoplay: "1", start: fig.dataset.start || "0", ...(fig.dataset.end ? { end: fig.dataset.end } : {}) });
+      const f = document.createElement("iframe");
+      f.src = `https://www.youtube-nocookie.com/embed/${fig.dataset.yt}?${q}`;
+      f.allow = "autoplay; encrypted-media; picture-in-picture";
+      f.allowFullscreen = true;
+      f.title = fig.querySelector("button")!.textContent ?? "Video";
+      fig.querySelector("button")!.replaceWith(f);
+    });
+  }
+
+  // ----- the text's contents list -----
+  const links = new Map([...document.querySelectorAll<HTMLAnchorElement>("[data-toc]")].map((a) => [a.dataset.toc, a]));
+  const obs = new IntersectionObserver((es) => {
+    for (const e of es) if (e.isIntersecting) { links.forEach((a) => a.classList.remove("current")); links.get(e.target.id)?.classList.add("current"); }
+  }, { rootMargin: "-80px 0px -70% 0px" });
+  links.forEach((_, k) => { const h = document.getElementById(k!); if (h) obs.observe(h); });
+
+  // "Suggest a change" opens the notebook's form (the link itself is the no-JavaScript fallback).
+  for (const a of document.querySelectorAll<HTMLAnchorElement>("[data-suggest]")) a.addEventListener("click", (e) => {
+    const d = document.querySelector<HTMLDetailsElement>(".nb-suggest");
+    if (!d) return;
+    e.preventDefault();
+    d.open = true;
+    d.scrollIntoView({ block: "center", behavior: "smooth" });
+    d.querySelector("textarea")?.focus();
+  });
+
+  mountCards(JSON.parse(document.getElementById("ref-cards")!.textContent || "{}"));
+</script>

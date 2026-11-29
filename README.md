@@ -9,52 +9,54 @@ with solutions, simulations that check the maths, and figures you can play with.
 
 **Website:** https://bsamanvith.github.io/learn/
 
-**Status:**
-- Machine learning: Stage 1 written (linear regression, gradient descent, logistic regression).
-- Probability: Parts 0–1 drafted (8 chapters, exercises, widgets, sims).
-- Physics, astronomy and mathematics: problem books first (131 problems in 10 sets, each with a worked solution, plus named classics and key books). Lessons to follow.
+**Status:** 62 chapters across mathematics, machine learning, reinforcement learning and the
+frontier, all at draft; problem books for machine learning, mathematics, probability, physics and
+astronomy; three courses. Every chapter says what it builds on, so the site can draw the map (the
+Atlas) and plan a path to any goal.
 
 ## Layout
 
 ```
-site/                  the website (Astro): one book per subject, a library home page, the Playground
-subjects/index.json    every subject, in display order (slug, title, tagline)
-subjects/<subject>/
-  meta.json            book title, intro, part (or stage) titles and blurbs
-  PLAN.md              syllabus
-  text/                markdown chapters: hook → intuition → definitions → proofs → pitfalls
-  exercises/           markdown problems + full solutions
-  lessons/ + lessons.json   hand-written HTML lessons (machine learning uses these)
-  pages/               hand-written HTML pages inside the site layout
-  widgets/             standalone interactive HTML
-  sims/                Python simulations
-  assets/              figures, scripts and styles the subject needs
+curriculum/            the library as data: chapters, courses, problem books (field guide: curriculum/README.md)
+  chapters/<id>/       one chapter: chapter.yaml, tour.html, text.html or text.md, checks.yaml, scenes/, problems/
+  problems/<book>/     problem books: book.yaml, sets/, entries/, sims/
+  courses/             named paths: a goal and its milestones
+  shared/              the scene engine, scene scripts, figures and images chapters share
+  redirects.yaml       every old address and where it lives now
+site/                  the website (Astro): library, chapter pages, Atlas, courses, planner, problem books
+packages/graph/        @learn/graph: the schema, the validator rules, graph maths and the planner
+tools/                 pnpm validate | graph | new; widget template, theme tokens, figure style
+mcp/                   the learn MCP server (Cloudflare Worker), for Claude and the site's sign-in
 principles/            how we teach: philosophy, page anatomy, exercises, visuals, style guide
-tools/                 shared widget template, theme tokens + JS helpers, figure style
 ```
 
-A subject can be written as markdown (`text/`), as hand-crafted HTML (`lessons/`), or both. The
-site turns either into the same book, with navigation, contents, prev/next, "Recently added" and
-"Continue where you left off". Hand-written HTML is published as written. Write its links from
-the site root (`/machine-learning/02-gradient-descent/`) and the site adds the `/learn` prefix.
+A chapter is one folder, and its address on the site is its id: `curriculum/chapters/math/linalg/svd/`
+is `/math/linalg/svd/`. Its page has seven parts (Before you start, Tour, Text, Playground, Check
+yourself, Practice, Further); a part the chapter doesn't have yet shows as greyed out. Hand-written
+HTML is published as written. Write its links from the site root (`/ml/nn/mlp/`) and the site adds
+the `/learn` prefix; write cross-references as `<Ref to="math/linalg/svd#eckart-young">…</Ref>`.
 
 ## Run it locally
 
 ```
-pnpm -C site install
-pnpm -C site dev        # http://localhost:4321/learn/
+pnpm install            # once, at the top of the repo: installs the site, the tools and the graph package
+pnpm dev                # writes the graph, then serves http://localhost:4321/learn/
+pnpm validate           # check the curriculum (ids, edges, cycles, completeness)
+pnpm test               # unit tests
 ```
 
-`pnpm -C site build` writes the static site to `site/dist/`.
+`pnpm build` validates, writes the graph and builds the static site into `site/dist/`.
+The curriculum's data format is described in [curriculum/README.md](curriculum/README.md).
 
 ## Publishing
 
 `.github/workflows/pages.yml` builds the site on every push to `main` and publishes it to
 GitHub Pages. One-time setup: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-The old `ml/*.html` addresses redirect to their new pages.
+Every address the old site had still works: the build writes a small redirect page for each line
+of `curriculum/redirects.yaml`.
 
 ## Start here
 
 1. [principles/philosophy.md](principles/philosophy.md)
-2. [subjects/machine-learning/PLAN.md](subjects/machine-learning/PLAN.md) and
-   [subjects/probability/PLAN.md](subjects/probability/PLAN.md)
+2. [curriculum/README.md](curriculum/README.md), the field guide to chapters and edges
+3. [curriculum/plans/](curriculum/plans/), the syllabus plans for machine learning and probability

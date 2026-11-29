@@ -5,12 +5,14 @@ import "@fontsource-variable/public-sans";
 import "@fontsource-variable/jetbrains-mono";
 import "katex/dist/katex.min.css";
 import "../styles/global.css";
-import { u } from "../subjects";
+import "../styles/learn.css";
+import { u, legacyIds } from "../lib/learn";
 
-interface Props { title: string; description?: string; subject?: { slug: string; title: string }; crumb?: string; }
-const { title, subject, crumb, description = "Science from first questions to deep understanding: fun to read, detailed to understand." } = Astro.props;
+// trail: the breadcrumb after "learn", e.g. [{ label: "Mathematics", href: "/math/" }, { label: "SVD" }].
+interface Props { title: string; description?: string; trail?: { label: string; href?: string }[]; wide?: boolean; }
+const { title, trail = [], description = "Science from first questions to deep understanding: fun to read, detailed to understand." } = Astro.props;
 const path = Astro.url.pathname;
-const active = (p: string) => (path === u(p)) ? "active" : undefined;
+const active = (p: string) => (path === u(p) || (p !== "/" && path.startsWith(u(p)))) ? "active" : undefined;
 ---
 <!doctype html>
 <html lang="en">
@@ -34,12 +36,16 @@ const active = (p: string) => (path === u(p)) ? "active" : undefined;
   <header class="site-header">
     <nav class="crumbs" aria-label="Breadcrumb">
       <a class="brand" href={u("/")}>learn</a>
-      {subject && <><span class="crumb-sep" aria-hidden="true">›</span><a class="crumb" href={u(`/${subject.slug}/`)}>{subject.title}</a></>}
-      {crumb && <><span class="crumb-sep crumb-extra" aria-hidden="true">›</span><span class="crumb crumb-extra" aria-current="page">{crumb}</span></>}
+      {trail.map((t, i) => <><span class:list={["crumb-sep", { "crumb-extra": i > 0 }]} aria-hidden="true">›</span>{t.href ? <a class:list={["crumb", { "crumb-extra": i > 0 }]} href={u(t.href)}>{t.label}</a> : <span class:list={["crumb", { "crumb-extra": i > 0 }]} aria-current="page">{t.label}</span>}</>)}
     </nav>
     <nav class="site-nav">
-      <a href={u("/")} class={active("/")}>Subjects</a>
+      <a href={u("/")} class={path === u("/") ? "active" : undefined}>Library</a>
+      <a href={u("/atlas/")} class={active("/atlas/")}>Atlas</a>
+      <a href={u("/courses/")} class={active("/courses/")}>Courses</a>
+      <a href={u("/plan/")} class={active("/plan/")}>Plan</a>
+      <a href={u("/problems/")} class={active("/problems/")}>Problems</a>
       <a href={u("/animations/")} class={active("/animations/")}>Playground</a>
+      <button type="button" class="account" data-account hidden>Sign in</button>
       <a class="gh" href="https://github.com/bsamanvith/learn">GitHub</a>
     </nav>
     <div class="theme-switch" role="radiogroup" aria-label="Colour theme">
@@ -56,7 +62,25 @@ const active = (p: string) => (path === u(p)) ? "active" : undefined;
     <p>Written to be read slowly, played with, and argued over. Plain HTML, CSS and canvas, built by Astro. <a href="https://github.com/bsamanvith/learn">Source on GitHub</a>.</p>
   </footer>
 
+  <script type="application/json" id="learn-legacy" set:html={JSON.stringify(legacyIds)} />
   <script>
+    import { migrate } from "../scripts/progress.ts";
+    import { canSignIn, signIn, signOut, signedIn, me } from "../scripts/account.ts";
+    try { migrate(JSON.parse(document.getElementById("learn-legacy")!.textContent || "{}")); } catch {}
+
+    // The account button: only on the published site, where the sign-in redirect works.
+    const acct = document.querySelector<HTMLButtonElement>("[data-account]");
+    async function paintAccount() {
+      if (!acct) return;
+      acct.hidden = !canSignIn() && !signedIn();
+      const m = signedIn() ? await me() : undefined;
+      acct.textContent = m ? `@${m.login}` : "Sign in";
+      acct.title = m ? "Signed in: notes and progress also go to your account. Click to sign out." : "Sign in to keep notes and progress in your account (and reach them from Claude)";
+    }
+    acct?.addEventListener("click", () => { if (signedIn()) { if (confirm("Sign out? Your notes stay in your account.")) signOut(); } else signIn(); });
+    document.addEventListener("learn:account", paintAccount);
+    paintAccount();
+
     const root = document.documentElement;
     const media = matchMedia("(prefers-color-scheme: dark)");
     const effective = () => root.dataset.theme || (media.matches ? "dark" : "light");

@@ -1,6 +1,6 @@
 """Put a script and its real output into a lesson: replaces the @@CODE@@ marker with the
 HTML-escaped source followed by its stdout as comment lines.
-    python3 tools/inject_code.py <lesson.html> <script.py>"""
+    python3 tools/inject_code.py curriculum/chapters/<id>/text.html curriculum/chapters/<id>/code/<slug>.py"""
 import html, subprocess, sys
 from pathlib import Path
 

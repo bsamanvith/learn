@@ -131,13 +131,13 @@
         axes(k, A, { xs: [-2, -1, 0, 1, 2], ys: [], fx: v => fmt(v, 0), xl: "eigenvalue" });
         hist(k, A, W.ev, -2.6, 2.6, Math.max(12, Math.min(40, Math.round(n / 6))), alpha(C.accent, 0.5));
         curve(k, A, semi, -2.6, 2.6, C.ink, 2.2, { n: 300 });
-        label(k, `eigenvalues of one ${n} × ${n} GOE matrix · line: semicircle`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `${n} × ${n} GOE eigenvalues · semicircle`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 3, 0, 1.1, 30, 18, 12, 38);
         axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 0.5, 1], fx: v => fmt(v, 0), fy: v => fmt(v, 1), xl: "spacing / mean spacing", grid: true });
         hist(k, B, W.sp, 0, 3, 24, alpha(C.accent, 0.5));
         curve(k, B, s => Math.PI * s / 2 * Math.exp(-Math.PI * s * s / 4), 0, 3, C.ink, 2.2);
         curve(k, B, s => Math.exp(-s), 0, 3, C.data, 2, { dash: [5, 4] });
-        label(k, "bulk spacings · Wigner surmise (black) · independent points e^−s (blue)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "spacings · Wigner surmise · Poisson e^−s dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const small = W.sp.filter(s => s < 0.1).length / W.sp.length, mx = W.ev[W.ev.length - 1];
         out.innerHTML = `With entries of variance 1/n, the ${n} eigenvalues fill the semicircle on [−2, 2]; the largest is <b>${fmt(mx, 3)}</b>, within about n<sup>−2/3</sup> = ${fmt(n ** (-2 / 3), 3)} of the edge. `
           + `Neighbouring eigenvalues repel: only <b>${fmt(100 * small, 1)}%</b> of spacings are below 0.1 of the mean, against 9.5% for independent points.`;
@@ -149,7 +149,7 @@
         hist(k, A, M.ev, 0, xmax, 48, alpha(C.accent, 0.5));
         curve(k, A, x => Math.min(mpDen(x, gm), ymax), 0.001, xmax, C.ink, 2.2, { n: 600 });
         k.strokeStyle = alpha(C.data, 0.9); k.setLineDash([4, 3]); k.beginPath(); k.moveTo(A.X(1), A.top); k.lineTo(A.X(1), A.top + A.height); k.stroke(); k.setLineDash([]);
-        label(k, `n = 1000 samples, d = ${M.d}: sample eigenvalues · line: Marchenko–Pastur · dashed: truth`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `n = 1000, d = ${M.d} · Marchenko–Pastur · truth dashed`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 2, 0, 5, 30, 18, 12, 38);
         axes(k, B, { xs: [0, 0.5, 1, 1.5, 2], ys: [0, 1, 2, 3, 4, 5], fx: v => fmt(v, 1), fy: v => fmt(v, 0), xl: "γ = d/n", grid: true });
         const risk = x => (x < 1 ? 0.25 * x / (1 - x) : (1 - 1 / x) + 0.25 / (x - 1));
@@ -157,7 +157,7 @@
         curve(k, B, x => Math.min(risk(x), 5.2), 1.015, 2, C.accent, 2.4, { n: 200 });
         curve(k, B, () => 1, 0, 2, alpha(C.ink, 0.6), 1.4, { dash: [5, 4] });
         L.dot(k, B.X(gm), B.Y(Math.min(risk(gm), 5)), 6, C.accent, C.panel, 2);
-        label(k, "ridgeless regression risk, σ² = 0.25 · dashed: predicting 0", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "ridgeless risk, σ² = 0.25 · predict-0 dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `The true covariance is the identity, yet with d/n = ${fmt(M.d / M.n, 2)} the sample eigenvalues spread over [${fmt(M.ev[0], 3)}, ${fmt(M.ev[M.ev.length - 1], 3)}]; Marchenko–Pastur predicts [<b>${fmt(lo, 3)}</b>, <b>${fmt(hi, 3)}</b>], condition number ${fmt(hi / lo, hi / lo > 100 ? 0 : 1)}. `
           + `As γ → 1 the smallest eigenvalue reaches 0, and least squares, which inverts XᵀX, amplifies noise without bound: the double-descent peak on the right.`;
       } else {
@@ -169,12 +169,12 @@
         curve(k, A, x => mpDen(x, gm), 0.001, xmax, C.ink, 2, { n: 500 });
         k.strokeStyle = C.accent; k.lineWidth = 3; k.beginPath(); k.moveTo(A.X(Sd.top), A.Y(0)); k.lineTo(A.X(Sd.top), A.Y(0.55)); k.stroke();
         label(k, `top ${fmt(Sd.top, 2)}`, A.X(Sd.top) + 4, A.Y(0.55), { size: 11, color: C.accent });
-        label(k, `n = ${NS}, d = ${DS}, covariance I + θ e₁e₁ᵀ: sample eigenvalues`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `n = ${NS}, d = ${DS}, Σ = I + θ e₁e₁ᵀ`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 3, 0, 1, 30, 18, 12, 38);
         axes(k, B, { xs: [0, thr, 1, 2, 3], ys: [0, 0.5, 1], fx: v => (Math.abs(v - thr) < 1e-9 ? "√γ" : fmt(v, 0)), fy: v => fmt(v, 1), xl: "spike strength θ", grid: true });
         curve(k, B, t => (t > thr ? (1 - gm / (t * t)) / (1 + gm / t) : 0), 0, 3, C.data, 2.4, { n: 300 });
         L.dot(k, B.X(th), B.Y(Math.min(1, Sd.ov)), 6, C.data, C.panel, 2);
-        label(k, "overlap² of the top eigenvector with the signal: theory and this sample", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "overlap² ⟨v̂, v⟩²: theory and this sample", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `γ = d/n = ${fmt(gm, 2)}, so the threshold is √γ = ${fmt(thr, 3)}. ${th > thr ? `Above it the top eigenvalue leaves the bulk: <b>${fmt(Sd.top, 3)}</b> against the prediction (1 + θ)(1 + γ/θ) = ${fmt(pred, 3)}, though the true variance is ${fmt(1 + th, 2)}.` : `Below it the top eigenvalue (${fmt(Sd.top, 3)}) is just the bulk edge ${fmt(edge, 3)}, and PCA cannot see the signal.`} `
           + `The top eigenvector's squared overlap with the signal is <b>${fmt(Sd.ov, 3)}</b> (theory ${fmt(th > thr ? (1 - gm / (th * th)) / (1 + gm / th) : 0, 3)}; at this finite size it rises smoothly through the threshold).`;
       }

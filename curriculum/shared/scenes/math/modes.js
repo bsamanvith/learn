@@ -61,7 +61,7 @@
         curve(k, B, t => -t, 0, 10, alpha(C.muted, 0.9), 1.6, { dash: [4, 4] });
         curve(k, B, t => (r - 1) * t, 0, 10, C.accent, 2.4);
         curve(k, B, t => (2 * r - 1) * t, 0, 10, C.data, 2.4);
-        label(k, "E X_n (orange) · E X_n² (blue) · P(X_n ≠ 0) (dashed)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "E X_n orange · E X_n² blue · P(X_n≠0) dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const l1 = r < 1 ? "→ 0, so in L¹" : r === 1 ? "= 1 for every n: not in L¹" : "→ ∞: not in L¹";
         const l2 = 2 * r < 1 ? "→ 0, so in L²" : "does not → 0: not in L²";
         out.innerHTML = `Every point ω > 0 is eventually outside [0, 1/n), so X<sub>n</sub> → 0 <b>almost surely</b> for every r. But E X<sub>n</sub> = n<sup>r−1</sup> ${l1}, and E X<sub>n</sub>² = n<sup>2r−1</sup> ${l2}. `
@@ -78,14 +78,14 @@
           for (let n = 1; n <= NB; n++) if (U[n] < n ** -s) { c++; const x = Math.log2(n); p.push([x, c]); k.fillStyle = alpha(C.accent, 0.85); k.fillRect(A.X(x) - 1.2, A.Y(ROWS - 1 - r) - 7, 2.4, 14); }
           p.push([lg, c]); cnt.push(p);
         });
-        label(k, `independent events, P(A_n) = n^−${fmt(s, 2)}: ticks where A_n happens`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `A_n happens, P(A_n) = n^−${fmt(s, 2)}`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const ex = []; let e = 0; for (let n = 1, i = 0; n <= NB; n++) { e += n ** -s; if (n === 2 ** i || n === NB) { ex.push([Math.log2(n), e]); i++; } }
         const ymax = Math.max(4, ...cnt.map(p => p[p.length - 1][1]), e) * 1.1;
         const B = boxIn(b, 0, lg, 0, ymax, 34, 18, 12, 38);
         axes(k, B, { xs: [0, 3, 6, 9, 12], ys: [0, Math.round(ymax / 2), Math.round(ymax / 1.1)], fx: v => String(2 ** v), fy: v => fmt(v, 0), xl: "n (log scale)", grid: true });
         cnt.forEach(p => { const st = []; for (let i = 0; i < p.length; i++) { if (i) st.push([p[i][0], p[i - 1][1]]); st.push(p[i]); } path(k, B, st, alpha(C.accent, 0.45), 1.2); });
         path(k, B, ex, C.ink, 2.4);
-        label(k, "events so far in each run · line: Σ P(A_k)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "count per run · line: Σ P(A_k)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const tot = cnt.reduce((t, p) => t + p[p.length - 1][1], 0) / ROWS;
         out.innerHTML = `Σ<sub>n≤${NB}</sub> P(A<sub>n</sub>) = <b>${fmt(e, 2)}</b>; the runs average <b>${fmt(tot, 2)}</b> events. `
           + (s > 1 ? `For s > 1 the series converges, so by the <b>first</b> Borel–Cantelli lemma only finitely many A<sub>n</sub> happen: the ticks stop and the counts level off.`

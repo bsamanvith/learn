@@ -45,7 +45,7 @@
         axes(k, A, { xs: [0, 100, 200, 300, 400], ys: [0, Math.round(ymax / 2), ymax], fx: v => fmt(v, 0), fy: v => fmt(v, 0), xl: "time (mean service times)", grid: true });
         curve(k, A, () => rho / (1 - rho), 0, Q.T1, alpha(C.ink, 0.7), 1.6, { dash: [5, 4] });
         path(k, A, Q.pts, C.accent, 1.4);
-        label(k, "customers in system, from empty · dashed: stationary mean ρ/(1−ρ)", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, "customers in system · dashed: mean ρ/(1−ρ)", A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const nmax = Math.min(60, Math.max(12, Math.ceil(Math.log(0.004) / Math.log(rho))));
         const pm = Math.max(1 - rho, Q.occ[0]) * 1.12;
         const B = boxIn(b, -0.7, nmax + 0.7, 0, pm, 34, 18, 12, 38), w = Math.max(1, 0.42 * (B.X(1) - B.X(0)));
@@ -54,15 +54,15 @@
           k.fillStyle = alpha(C.accent, 0.55); k.fillRect(B.X(n) - w, B.Y(Q.occ[n]), w, B.Y(0) - B.Y(Q.occ[n]));
           const p = (1 - rho) * rho ** n; k.fillStyle = alpha(C.data, 0.7); k.fillRect(B.X(n), B.Y(p), w, B.Y(0) - B.Y(p));
         }
-        label(k, "time fractions, 40,000 time units (orange) · (1−ρ)ρⁿ (blue)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "time fractions orange · (1−ρ)ρⁿ blue", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `Arrivals at rate ρ = ${fmt(rho, 2)}, service at rate 1. Detailed balance gives π<sub>n</sub> = (1 − ρ)ρ<sup>n</sup>, so the mean number in system is ρ/(1 − ρ) = <b>${fmt(rho / (1 - rho), 2)}</b> (long simulation: ${fmt(Q.Lbar, 2)}) and by Little's law each customer spends 1/(1 − ρ) = <b>${fmt(1 / (1 - rho), 1)}</b> service times in the system. `
           + (rho > 0.9 ? `Near ρ = 1 the queue makes long excursions, and even 40,000 time units give a noisy average.` : `Push ρ towards 1 and both blow up.`);
       } else if (S.mode === "two") {
         const av = 0.1 + 2.9 * S.u, T = two(av), pi0 = 1 / (1 + av); if (ou) ou.textContent = `a = ${fmt(av, 2)}`;
-        const A = boxIn(a, 0, 10, -0.4, 1.4, 44, 18, 12, 38);
-        axes(k, A, { xs: [0, 2, 4, 6, 8, 10], ys: [0, 1], fx: v => fmt(v, 0), fy: v => (v ? "state 1" : "state 0"), xl: "time t", grid: true });
+        const A = boxIn(a, 0, 10, -0.4, 1.4, 30, 18, 12, 38);
+        axes(k, A, { xs: [0, 2, 4, 6, 8, 10], ys: [0, 1], fx: v => fmt(v, 0), fy: v => (v ? "1" : "0"), xl: "time t", grid: true });
         path(k, A, T.pts, C.accent, 2);
-        label(k, `one path: leave 0 at rate a = ${fmt(av, 2)}, leave 1 at rate b = 1`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `state: 0 → 1 at rate ${fmt(av, 2)}, 1 → 0 at rate 1`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 4, 0, 1, 34, 18, 12, 38);
         axes(k, B, { xs: [0, 1, 2, 3, 4], ys: [0, 0.5, 1], fx: v => fmt(v, 0), fy: v => fmt(v, 1), xl: "time t", grid: true });
         const r = av + 1;
@@ -71,7 +71,7 @@
         curve(k, B, t => pi0 - pi0 * Math.exp(-r * t), 0, 4, C.data, 2.4);
         k.strokeStyle = alpha(C.ink, 0.5); k.setLineDash([3, 4]); k.beginPath(); k.moveTo(B.X(1 / r), B.top); k.lineTo(B.X(1 / r), B.top + B.height); k.stroke(); k.setLineDash([]);
         label(k, "1/(a+b)", B.X(1 / r) + 4, B.top + 10, { size: 10, color: C.muted });
-        label(k, "P₀₀(t) (orange) · P₁₀(t) (blue) · dashed: π₀", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "P₀₀(t) orange · P₁₀(t) blue · π₀ dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `Q = [[−a, a], [1, −1]] has eigenvalues 0 and −(a + 1), so e<sup>tQ</sup> = I + (1 − e<sup>−(a+1)t</sup>) Q/(a + 1): P<sub>00</sub>(t) = π<sub>0</sub> + (1 − π<sub>0</sub>)e<sup>−(a+1)t</sup>. `
           + `Both rows forget their start at rate a + 1 = ${fmt(r, 2)} and settle at π = (1, a)/(1 + a) = (<b>${fmt(pi0, 3)}</b>, ${fmt(1 - pi0, 3)}). The path made ${T.jumps} jumps; the long-run fraction of time in state 0 is π<sub>0</sub>.`;
       } else {
@@ -84,13 +84,13 @@
           k.strokeStyle = m ? alpha(C.muted, 0.8) : C.accent; k.lineWidth = 1.2; k.strokeRect(x, y, cw - 8, ch);
           label(k, m ? "[MASK]" : wd, x + (cw - 8) / 2, y + ch / 2, { align: "center", base: "middle", size: m ? 11 : 13, color: m ? C.muted : C.ink });
         });
-        label(k, "each token jumps to [MASK] at rate 1, independently", a.x + 4, a.y + 18, { size: 11, color: C.muted });
+        label(k, "each token → [MASK] at rate 1", a.x + 4, a.y + 18, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 3, 0, 3, 34, 18, 12, 38);
         axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 1, 2, 3], fx: v => fmt(v, 0), fy: v => fmt(v, 0), xl: "time t", grid: true });
         curve(k, B, s => 1 - Math.exp(-s), 0, 3, C.accent, 2.4);
         curve(k, B, s => Math.min(3.2, Math.exp(-s) / (1 - Math.exp(-s))), 0.25, 3, C.data, 2.4);
         L.dot(k, B.X(t), B.Y(masked / WORDS.length), 5.5, C.accent, C.panel, 2);
-        label(k, "fraction masked 1 − e^−t (orange) · reverse unmask rate e^−t/(1 − e^−t) (blue)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "masked 1 − e^−t orange · unmask rate blue", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const rr = t > 0 ? Math.exp(-t) / (1 - Math.exp(-t)) : Infinity;
         out.innerHTML = `At t = ${fmt(t, 2)}, ${masked} of ${WORDS.length} tokens are masked (expected fraction ${fmt(1 - Math.exp(-t), 3)}). This is the forward process of a masked discrete diffusion model. `
           + `Run backwards, each masked token unmasks at rate e<sup>−t</sup>/(1 − e<sup>−t</sup>) = <b>${isFinite(rr) ? fmt(rr, 3) : "∞"}</b>, choosing its word from the network's prediction given the visible ones: slowly at first, then all at once as t → 0.`;

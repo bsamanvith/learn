@@ -54,13 +54,13 @@
         const R = Math.min(a.w, a.h - 30) / 2 - 8, cx = a.x + a.w / 2, cy = a.y + 20 + (a.h - 20) / 2, X = q => cx + R * q[0], Y = q => cy + R * q[1];
         for (let e = 0; e < m; e++) { const [, i, j] = E[e], inG = U.find(i) === best; k.strokeStyle = inG ? alpha(C.accent, 0.55) : alpha(C.data, 0.55); k.lineWidth = inG ? 1 : 1.3; k.beginPath(); k.moveTo(X(P[i]), Y(P[i])); k.lineTo(X(P[j]), Y(P[j])); k.stroke(); }
         for (let i = 0; i < N; i++) { const inG = U.find(i) === best && bs > 1; L.dot(k, X(P[i]), Y(P[i]), inG ? 3.2 : 2.6, inG ? C.accent : alpha(C.muted, 0.8), inG ? C.accent : alpha(C.muted, 0.8), 1); }
-        label(k, `${N} vertices, ${m} edges · largest component in orange`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
+        label(k, `${N} vertices, ${m} edges · giant orange`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
         const B = boxIn(b, 0, 3, 0, 1, 34, 18, 12, 38);
         axes(k, B, { xs: [0, 1, 2, 3], ys: [0, 0.5, 1], fx: v => fmt(v, 0), fy: v => fmt(v, 1), xl: "average degree c", grid: true });
         curve(k, B, zeta, 0, 3, C.ink, 2, { dash: [5, 4], n: 200 });
         path(k, B, curveG, C.accent, 2.4);
         L.dot(k, B.X(c), B.Y(bs / N), 6, C.accent, C.panel, 2);
-        label(k, "largest component / n: this graph (orange), ζ(c) for n → ∞ (dashed)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "largest / n: this graph orange, ζ(c) dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `At average degree c = ${fmt(c, 2)} the largest component has <b>${bs}</b> of ${N} vertices (${fmt(100 * bs / N, 1)}%); the limit n → ∞ predicts ζ(c) = <b>${fmt(100 * zeta(c), 1)}%</b>, the survival probability of a Poisson(c) branching process. `
           + (c < 1 ? `Below c = 1 every component is small, of order log n.` : `Above c = 1 one giant component takes over; the others stay small trees.`) + ` With only ${N} vertices the transition is blurred; it sharpens as n grows.`;
       } else if (S.mode === "branch") {
@@ -73,13 +73,13 @@
         for (let i = 0; i < 40; i++) { const t = Gf(s); cob.push([s, t]); cob.push([t, t]); s = t; }
         path(k, A, cob, alpha(C.accent, 0.85), 1.3);
         L.dot(k, A.X(q), A.Y(q), 6, C.accent, C.panel, 2);
-        label(k, `G(s) = e^(c(s − 1)) (blue), the diagonal, and q_(k+1) = G(q_k) from 0`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `G(s) = e^(c(s − 1)) blue · cobweb from 0`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0.5, 3, 0, 1, 34, 18, 12, 38);
         axes(k, B, { xs: [0.5, 1, 2, 3], ys: [0, 0.5, 1], fx: v => fmt(v, 1), fy: v => fmt(v, 1), xl: "mean offspring c", grid: true });
         curve(k, B, x => 1 - zeta(x), 0.5, 3, C.data, 2.4, { n: 200 });
         curve(k, B, zeta, 0.5, 3, C.accent, 2.4, { n: 200 });
         L.dot(k, B.X(c), B.Y(zeta(c)), 6, C.accent, C.panel, 2);
-        label(k, "extinction q (blue) · survival ζ = 1 − q (orange)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "extinction q blue · survival ζ orange", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `q<sub>k</sub> = P(extinct by generation k) obeys q<sub>k+1</sub> = G(q<sub>k</sub>), climbing the cobweb from 0 to the first crossing of the diagonal: q = <b>${fmt(q, 4)}</b>. `
           + (c <= 1 ? `With mean c ≤ 1 the convex curve G stays above the diagonal until s = 1, so extinction is certain.` : `With mean c > 1 the slope G′(1) = c exceeds 1, so G dips below the diagonal and there is a root below 1. The survival probability ζ = ${fmt(1 - q, 4)} is the giant component's share of G(n, c/n).`);
       } else {
@@ -92,14 +92,14 @@
         for (let r = 0; r < G; r++) for (let c = 0; c < G - 1; c++) if (H[r * (G - 1) + c] < p) { k.strokeStyle = colOf(r * G + c); k.beginPath(); k.moveTo(x0 + c * cell, y0 + r * cell); k.lineTo(x0 + (c + 1) * cell, y0 + r * cell); k.stroke(); }
         for (let r = 0; r < G - 1; r++) for (let c = 0; c < G; c++) if (V[r * G + c] < p) { k.strokeStyle = colOf(r * G + c); k.beginPath(); k.moveTo(x0 + c * cell, y0 + r * cell); k.lineTo(x0 + c * cell, y0 + (r + 1) * cell); k.stroke(); }
         k.lineCap = "butt";
-        label(k, `${G} × ${G} grid, each bond open with probability p · orange: clusters crossing left to right`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
+        label(k, `${G} × ${G} bonds · crossing clusters orange`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
         const cc = crossCurve();
         const B = boxIn(b, 0.38, 0.62, 0, 1, 34, 18, 12, 38);
         axes(k, B, { xs: [0.4, 0.5, 0.6], ys: [0, 0.5, 1], fx: v => fmt(v, 1), fy: v => fmt(v, 1), xl: "p", grid: true });
         k.strokeStyle = alpha(C.ink, 0.5); k.setLineDash([3, 4]); k.beginPath(); k.moveTo(B.X(0.5), B.top); k.lineTo(B.X(0.5), B.top + B.height); k.stroke(); k.setLineDash([]);
         path(k, B, cc, C.accent, 2.4);
         if (p >= 0.38 && p <= 0.62) L.dot(k, B.X(p), B.Y(Cl.crosses ? 1 : 0), 6, Cl.crosses ? C.accent : C.panel, C.accent, 2);
-        label(k, `P(left–right crossing), ${G} × ${G}, 60 samples · dot: this grid`, B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, `P(left–right crossing), 60 samples`, B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `Each bond carries a fixed random number and is open when it is below p = ${fmt(p, 3)}, so raising p only opens bonds. This grid ${Cl.crosses ? "<b>has</b>" : "has <b>no</b>"} open left–right crossing; its largest cluster has ${bs} of ${G * G} sites. `
           + `On the infinite lattice an infinite cluster exists exactly when p > p<sub>c</sub> = ½ (Kesten 1980); on a finite grid the crossing probability rises steeply through ½, more steeply the larger the grid.`;
       }

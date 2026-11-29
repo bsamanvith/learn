@@ -150,7 +150,7 @@ Let $X_1, X_2, \dots$ be i.i.d. Poisson($\lambda$). Find the limit law of $\sqrt
 
 1. The CLT gives $\sqrt n(\bar X_n - \lambda) \xrightarrow{d} N(0, \sigma^2)$ with $\sigma^2 =$ ____.
 2. Take $g(x) = \sqrt x$, so $g'(\lambda) =$ ____.
-3. The delta method gives $\sqrt n\big(\sqrt{\bar X_n} - \sqrt\lambda\big) \xrightarrow{d} N(0, g'(\lambda)^2\sigma^2) = N(0, \text{____})$.
+3. The delta method gives $\sqrt n\big(\sqrt{\bar X_n} - \sqrt\lambda\big) \xrightarrow{d} N(0, g'(\lambda)^2\sigma^2) = N(0, \underline{\quad\quad})$.
 4. The limit variance does not depend on $\lambda$. Why is that useful?
 
 (Answers: $\lambda$; $1/(2\sqrt\lambda)$; $\frac14$; the square root is a **variance-stabilising**

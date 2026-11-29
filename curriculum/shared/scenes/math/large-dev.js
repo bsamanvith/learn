@@ -56,7 +56,7 @@
         axes(k, A, { xs: [1, 2, 3], ys: [0, +(ymax / 2).toPrecision(2), +(ymax).toPrecision(2)], fx: v => String(10 ** v), fy: v => fmt(v, ymax < 0.1 ? 3 : 2), xl: "number of flips n (log scale)", grid: true });
         curve(k, A, () => I, 1, 3, C.ink, 2, { dash: [5, 4] });
         path(k, A, cl, C.data, 2); path(k, A, ex, C.accent, 2.6);
-        label(k, `−(1/n) log P(at least ${fmt(100 * av, 0)}% heads): exact (orange), CLT (blue)`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `−(1/n) log P(≥ ${fmt(100 * av, 0)}% heads): exact orange, CLT blue`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         label(k, `I(a) = ${fmt(I, 4)}`, A.left + A.width - 4, A.Y(I) - 6, { align: "right", size: 11, color: C.ink });
         // Right: the rate function against the Gaussian approximation.
         const B = boxIn(b, 0, 1, 0, 0.75, 34, 18, 12, 38);
@@ -64,7 +64,7 @@
         curve(k, B, x => 2 * (x - 0.5) ** 2, 0, 1, C.data, 2, { dash: [5, 4] });
         curve(k, B, x => kl(Math.min(Math.max(x, 1e-9), 1 - 1e-9), 0.5), 0.0005, 0.9995, C.accent, 2.6);
         L.dot(k, B.X(av), B.Y(I), 6, C.accent, C.panel, 2);
-        label(k, "I(a) = KL(a ‖ ½) (orange) · CLT's (a − ½)²/2σ² (dashed)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "I(a) = KL(a ‖ ½) orange · CLT's quadratic dashed", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const e1 = ex[ex.length - 1][1], c1 = cl[cl.length - 1][1];
         out.innerHTML = `I(${fmt(av, 2)}) = KL(${fmt(av, 2)} ‖ 0.5) = <b>${fmt(I, 4)}</b>. The exact −(1/n) log P falls towards it, reaching ${fmt(e1, 4)} at n = 1000; the polynomial prefactor fades like (log n)/2n. `
           + `The CLT's version tends to the quadratic ${fmt(2 * (av - 0.5) ** 2, 4)} instead, so at n = 1000 it is off by a factor of about <b>${(Math.exp(1000 * Math.abs(e1 - c1))).toPrecision(2)}</b>${av > 0.7 ? ", and that factor grows exponentially with n" : ""}.`;
@@ -77,7 +77,7 @@
           k.fillStyle = alpha(C.accent, 0.75); k.fillRect(A.X(f) + 1, A.Y(q[i]), w, A.Y(0) - A.Y(q[i]));
           label(k, fmt(q[i], 3), A.X(f) + 1 + w / 2, A.Y(q[i]) - 5, { align: "center", size: 9, color: C.accent });
         });
-        label(k, `fair die (grey) and the tilted die q_k ∝ e^(${fmt(lam, 3)}k) (orange)`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, `fair die grey · tilted q_k ∝ e^(${fmt(lam, 3)}k) orange`, A.left + 4, A.top - 4, { size: 11, color: C.muted });
         // Right: Λ(λ) with the tangent of slope a; its intercept is −I(a).
         const B = boxIn(b, -1.6, 1.6, -2.5, 4.5, 34, 18, 12, 38);
         axes(k, B, { xs: [-1.5, 0, 1.5], ys: [-2, 0, 2, 4], fx: v => fmt(v, 1), fy: v => fmt(v, 0), xl: "λ", grid: true });
@@ -86,24 +86,24 @@
         L.dot(k, B.X(lam), B.Y(dieLam(lam)), 5, C.accent, C.panel, 2);
         L.dot(k, B.X(0), B.Y(-I), 5, C.ink, C.panel, 2);
         label(k, `−I(a) = ${fmt(-I, 3)}`, B.X(0) + 8, B.Y(-I) + 4, { base: "middle", size: 11, color: C.ink });
-        label(k, "Λ(λ) = log E e^(λX) (blue) · tangent of slope a (orange)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "Λ(λ) blue · tangent of slope a orange", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `To make an average of ${fmt(av, 2)} typical, tilt the die by e<sup>λk</sup> with λ* = <b>${fmt(lam, 3)}</b>. Conditioned on a long run averaging ${fmt(av, 2)}, the faces appear with these tilted frequencies. `
           + `The cost is I(a) = KL(q ‖ uniform) = <b>${fmt(I, 4)}</b> per roll: the tangent to Λ with slope a meets the axis at −I(a), which is the Legendre transform.`;
       } else {
         const q = 0.5 + 0.3 * S.u, W = runs(q), rv = relVar(q); if (ou) ou.textContent = `q = ${fmt(q, 2)}`;
         const ally = [...W.nv, ...W.tv].filter(p => p[0] > 2).map(p => p[1]);
         const ymax = Math.min(0.12, Math.max(0.06, ...ally) * 1.1);
-        const A = boxIn(a, 1, Math.log10(R), 0, ymax, 44, 18, 12, 38);
+        const A = boxIn(a, 1, Math.log10(R), 0, ymax, 52, 18, 12, 38);
         axes(k, A, { xs: [1, 2, 3, 4], ys: [0, +PTRUE.toFixed(4), +(ymax).toFixed(2)], fx: v => String(10 ** v), fy: v => fmt(v, v && v < 0.05 ? 4 : 2), xl: "samples (log scale)", grid: true });
         curve(k, A, () => PTRUE, 1, Math.log10(R), C.ink, 1.8, { dash: [5, 4] });
         path(k, A, W.nv.map(([x, y]) => [x, Math.min(y, ymax)]), alpha(C.muted, 0.95), 1.8);
         path(k, A, W.tv.map(([x, y]) => [x, Math.min(y, ymax)]), C.accent, 2.4);
-        label(k, "running estimates of P(S₁₀₀ ≥ 60): fair coin (grey), tilted (orange)", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+        label(k, "estimates of P(S₁₀₀ ≥ 60): fair grey, tilted orange", A.left + 4, A.top - 4, { size: 11, color: C.muted });
         const B = boxIn(b, 0.5, 0.8, 0, 5, 34, 18, 12, 38);
         axes(k, B, { xs: [0.5, 0.6, 0.7, 0.8], ys: [0, 1, 2, 3, 4, 5], fx: v => fmt(v, 1), fy: v => (v === 0 ? "1" : `10^${v}`), xl: "tilt q (bias of the sampling coin)", grid: true });
         curve(k, B, x => Math.log10(relVar(x)), 0.5, 0.8, C.accent, 2.4, { n: 120 });
         L.dot(k, B.X(q), B.Y(Math.log10(rv)), 6, C.accent, C.panel, 2);
-        label(k, "relative variance per sample (log scale)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
+        label(k, "relative variance per sample", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const est = W.tv[W.tv.length - 1][1], nai = W.nv[W.nv.length - 1][1];
         out.innerHTML = `P(S<sub>100</sub> ≥ 60) = ${fmt(PTRUE, 5)}. Flip a coin with bias ${fmt(q, 2)} and weight each hit by the likelihood ratio: after ${R.toLocaleString()} samples the estimate is <b>${fmt(est, 5)}</b> (fair coin: ${fmt(nai, 5)}). `
           + `The relative variance per sample is <b>${rv < 100 ? fmt(rv, 2) : Math.round(rv).toLocaleString()}</b> against 34.2 for the fair coin. It is smallest near the Cramér tilt q = 0.6${q > 0.7 ? "; overshooting puts most samples deep in the event, where the weights are tiny, so the few near 60 dominate" : ""}.`;

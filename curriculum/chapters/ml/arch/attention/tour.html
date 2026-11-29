@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>Attention in eight slides</h1>
+  <p class="lede">Attention is a dictionary lookup made soft: a query is compared with every key, the scores go through a <b>softmax</b>, and the answer is the weighted average of the values. This tour builds the formula, shows with a live figure why the scores are divided by $\sqrt d$, proves that a saturated softmax passes no gradient, and meets attention's oldest relative, the kernel smoother.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/softmax-regression">softmax</Ref>, <Ref to="ml/arch/embeddings">embeddings</Ref>, <Ref to="ml/arch/rnns">RNNs</Ref> · <b>Next:</b> <a href="/ml/arch/transformer/">the transformer</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-lookup" class="slide">
+    <h2>A dictionary that never says "key not found"</h2>
+    <p class="say">A Python dictionary returns the value whose key <b>equals</b> the query, or fails. Attention returns a blend of <b>all</b> values, weighted by how well each key matches:</p>
+    <div class="eq" data-step>$$\operatorname{attn}(\mathbf q) = \sum_{i=1}^n a_i\,\mathbf v_i, \qquad a_i = \frac{\exp(\mathbf q^\top\mathbf k_i/\sqrt d)}{\sum_j\exp(\mathbf q^\top\mathbf k_j/\sqrt d)} .$$</div>
+    <p class="say" data-step>The weights are a <Ref to="ml/classical/softmax-regression">softmax</Ref> over similarity scores, so they are positive and sum to 1. If one key matches far better than the rest, $\mathbf a$ is nearly one-hot and we get the hard lookup back. Because everything is smooth, the model can <b>learn</b> what to look for.</p>
+  </section>
+
+  <section id="tour-why" class="slide">
+    <h2>Why it was invented</h2>
+    <p class="say">An <Ref to="ml/arch/rnns">RNN</Ref> translating a sentence squeezes the whole input into one fixed-size state vector, then decodes from it. Long sentences don't fit.</p>
+    <p class="say" data-step>Bahdanau, Cho and Bengio (2014) let the decoder look back: at every output step it attends over <b>all</b> the encoder's states. Translation of long sentences stopped degrading, and the attention weights turned out to be readable word alignments.</p>
+    <p class="say" data-step>Three years later, "Attention is all you need" dropped the recurrence entirely. That is the <a href="/ml/arch/transformer/">transformer</a>, the next stop.</p>
+  </section>
+
+  <section id="tour-matrix" class="slide">
+    <h2>All queries at once: two matrix products</h2>
+    <p class="say">Stack $m$ queries as rows of $Q \in \mathbb R^{m\times d}$, and $n$ keys and values as rows of $K \in \mathbb R^{n\times d}$, $V \in \mathbb R^{n\times d_v}$:</p>
+    <div class="result" data-step><span class="label">Scaled dot-product attention</span>$$\operatorname{Attention}(Q, K, V) = \operatorname{softmax}\!\left(\frac{QK^\top}{\sqrt d}\right)V ,$$</div>
+    <p class="say" data-step>with the softmax applied to each row. In <b>self-attention</b> the queries, keys and values are all linear maps of the same token <Ref to="ml/arch/embeddings">embeddings</Ref>: $Q = XW_Q$, $K = XW_K$, $V = XW_V$.</p>
+    <p class="q" data-step>For a sequence of $T$ tokens, what does computing $QK^\top$ cost, in time and memory?</p>
+    <p class="say" data-step>$T^2d$ multiply-adds and a $T\times T$ score matrix. Quadratic in the length: at $T = 10^5$ that is $10^{10}$ scores per head per layer, which is why long context is hard.</p>
+  </section>
+
+  <section id="tour-temperature" class="slide">
+    <h2>Why divide by √d? Watch the softmax saturate</h2>
+    <p class="say">Left: one random query scored against eight random keys, all with unit-variance entries. Right: the attention weights. Raise the dimension $d$ with and without the scaling.</p>
+    <figure class="plate" data-scene="attn-temp">
+      <div class="stage">
+        <canvas aria-label="Left: eight query-key scores as bars. Right: the softmax attention weights, for the chosen dimension, with or without dividing by the square root of d."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="at-d">log₂ dimension <input id="at-d" type="range" data-k="ld" min="1" max="12" step="1"><output data-out="d"></output></label>
+            <div class="seg" data-opt="scaled" role="group" aria-label="Divide by root d"><button type="button" data-v="yes">divide by √d</button><button type="button" data-v="no">raw scores</button></div>
+            <button type="button" data-act="resample">New query and keys</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>With raw scores, at what $d$ does the largest weight pass 0.99? With the scaling, does it ever?</p>
+    <p class="say" data-step>$\mathbf q^\top\mathbf k$ is a sum of $d$ unit-variance terms, so its variance is $d$. Raw scores spread like $\sqrt d$ and the softmax goes one-hot within a few doublings; then every slope $a_i(1 - a_i)$ is nearly 0 and nothing learns. Divided by $\sqrt d$, the spread stays 1 at any size.</p>
+  </section>
+
+  <section id="tour-saturation" class="slide">
+    <h2>Rigour: a saturated softmax passes no gradient</h2>
+    <p class="say">The softmax Jacobian is $J = \operatorname{diag}(\mathbf a) - \mathbf a\mathbf a^\top$, a covariance matrix, so it is symmetric and positive semidefinite, and its size is at most its trace:</p>
+    <div class="eq" data-step>$$\|J\|_2 \le \operatorname{tr}J = \sum_i a_i(1 - a_i) \le 2\,(1 - a_\text{max}) .$$</div>
+    <p class="say" data-step>If the top score beats every other by a gap $\Delta$, then $1 - a_\text{max} = \sum_{j\ne\text{max}}a_j \le (n - 1)e^{-\Delta}$. So</p>
+    <div class="result" data-step><span class="label">Saturation bound</span>$$\|J\|_2 \le 2(n - 1)\,e^{-\Delta} .$$</div>
+    <p class="say" data-step>The gradient reaching the queries and keys dies <b>exponentially</b> in the score gap. Unscaled, gaps grow like $\sqrt d$: at $d = 1024$ the scores have standard deviation 32, gaps of 20 are ordinary, and $e^{-20} \approx 2\times10^{-9}$. The text also proves $\|J\|_2 \le \frac12$ for every input. $\blacksquare$</p>
+  </section>
+
+  <section id="tour-set" class="slide">
+    <h2>Attention sees a set, not a sequence</h2>
+    <p class="say">Permute the (key, value) pairs: the scores and weights permute the same way, and $\sum_ia_i\mathbf v_i$ doesn't change.</p>
+    <p class="q" data-step>So what does self-attention do to "dog bites man" versus "man bites dog"?</p>
+    <p class="say" data-step>Each word gets the same output in both sentences: self-attention is <b>permutation equivariant</b>, and it can't tell them apart. Order must be put in by hand, with position encodings. The transformer does this with sinusoids or by rotating queries and keys (RoPE).</p>
+  </section>
+
+  <section id="tour-smoother" class="slide">
+    <h2>An old idea in new clothes: the kernel smoother</h2>
+    <p class="say">In 1964 Nadaraya and Watson proposed predicting $y$ at a point $x$ by averaging the training labels, weighted by a kernel:</p>
+    <div class="eq" data-step>$$\hat y(x) = \frac{\sum_iK(x, x_i)\,y_i}{\sum_jK(x, x_j)} .$$</div>
+    <p class="say" data-step>That is attention with query $x$, keys $x_i$, values $y_i$ and kernel $K = \exp(\mathbf q^\top\mathbf k/\sqrt d)$. With unit vectors, $\exp(\mathbf q^\top\mathbf k/\tau) \propto \exp(-\|\mathbf q - \mathbf k\|^2/2\tau)$: a Gaussian kernel with bandwidth set by the temperature.</p>
+    <p class="say" data-step>The chapter's playground is that smoother. Drag the query, add points and change the bandwidth $\tau$: small $\tau$ copies the nearest label, large $\tau$ averages everything.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>$\operatorname{softmax}(QK^\top/\sqrt d)V$: compare, normalise, average.</li>
+      <li data-step>Divide by $\sqrt d$ so the scores have unit variance; otherwise the softmax saturates and its Jacobian, at most $2(n-1)e^{-\Delta}$, kills the gradient.</li>
+      <li data-step>It costs $O(T^2d)$ for $T$ tokens and treats its input as a set.</li>
+      <li data-step>Stack it with MLPs, residuals and positions, and you have the <a href="/ml/arch/transformer/">transformer</a>.</li>
+    </ul>
+  </section>
+
+</article>

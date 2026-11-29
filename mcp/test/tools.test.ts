@@ -48,7 +48,7 @@ describe('a learner’s day', () => {
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).toContain('export_my_data');
     expect(names).not.toContain('propose_chapter'); // learners don't see maintainer tools
-    expect(names.length).toBe(32); // 29 learner tools + 3 account tools; maintainers also get 4 authoring tools + manage_invites
+    expect(names.length).toBe(39); // 36 learner tools (incl. 7 profile and project tools) + 3 account tools; maintainers also get 4 authoring tools + manage_invites
 
     // Plan
     const next = await call('what_next', { goal: 'road-to-llms' });

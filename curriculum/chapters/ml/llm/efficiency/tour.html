@@ -1,0 +1,161 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Large language models</div>
+  <h1>Making LLMs fast in ten slides</h1>
+  <p class="lede">A GPU can do about 150 to 300 arithmetic operations in the time it takes to read one byte from its memory, depending on the chip. Generating text does about one. So making LLMs efficient is mostly about moving fewer bytes, or getting more out of each byte you move. This tour does the memory arithmetic, then takes each trick in turn: the KV cache, FlashAttention's online softmax, quantisation, LoRA, mixture of experts, and speculative decoding, which is fast and exactly right.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>, <Ref to="ml/arch/transformer">the transformer</Ref>, <Ref to="math/linalg/eigen-svd-pca">eigenvectors, SVD and PCA</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>Where does the time go?</h2>
+    <p class="say">An H100 does about $989\times10^{12}$ bfloat16 FLOPs per second and reads its memory at about $3.35\times10^{12}$ bytes per second.</p>
+    <p class="q" data-step>Generating one token for one user multiplies every weight matrix by a single vector: 2 FLOPs per 2-byte weight. Which limit do you hit first?</p>
+    <div class="result" data-step>
+      <div class="label">Memory bandwidth, by a factor of about 300</div>
+      <p>That's 1 FLOP per byte, while the chip could do $989/3.35\approx295$. A 70B model in 16 bits is 141 GB; streaming it once takes about 42 ms per token on one H100's bandwidth, while the arithmetic needs about 0.14 ms. The arithmetic units sit idle more than 99% of the time.</p>
+    </div>
+  </section>
+
+  <section id="memory" class="slide">
+    <h2>Where the memory goes</h2>
+    <div class="twocol">
+      <div class="why"><b>Training: 16 bytes per parameter</b><p>16-bit weight and gradient (2 + 2), a 32-bit master copy (4), Adam's two moments (8). A 70B model needs 1.1 TB before any activations, so the state is split across GPUs (ZeRO/FSDP, tensor and pipeline parallelism), and activations are recomputed instead of stored.</p></div>
+      <div class="why"><b>Inference: 2 bytes per parameter</b><p>Only the weights, plus the KV cache. 140 GB for 70B in 16 bits, 35 GB in 4 bits.</p></div>
+    </div>
+    <p class="say" data-step>This is the same accounting as <Ref to="ml/llm/pretraining-and-scaling">$C\approx6ND$</Ref>, now in bytes instead of FLOPs.</p>
+  </section>
+
+  <section id="roofline" class="slide">
+    <h2>Batching is the first fix</h2>
+    <p class="say">One read of each weight can serve a whole batch of users. Time per step is the larger of <i>bytes / bandwidth</i> and <i>FLOPs / peak</i>.</p>
+    <p class="q" data-step>Raise the batch size. When does the total throughput stop growing for free? And what does a long context do to it?</p>
+    <figure class="plate" data-scene="decode-roofline" data-step>
+      <div class="stage">
+        <canvas aria-label="Tokens per second against batch size on log axes, for the whole batch and for each user"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>log₂ batch <input type="range" data-k="lb" min="0" max="10" step="1"><output data-out="lb"></output></label>
+            <label>log₂ context <input type="range" data-k="lc" min="9" max="15" step="1"><output data-out="lc"></output></label>
+            <div class="seg" data-opt="model" role="group"><button type="button" data-v="8b">8B</button><button type="button" data-v="70b">70B</button></div>
+            <div class="seg" data-opt="bits" role="group"><button type="button" data-v="16">16-bit</button><button type="button" data-v="8">8-bit</button><button type="button" data-v="4">4-bit</button></div>
+            <div class="seg" data-opt="attn" role="group"><button type="button" data-v="gqa">grouped-query</button><button type="button" data-v="mha">multi-head</button></div>
+            <div class="seg" data-opt="chip" role="group"><button type="button" data-v="a100">A100</button><button type="button" data-v="h100">H100</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>With 512-token contexts, throughput grows almost linearly until the batch reaches a few hundred, where arithmetic finally becomes the limit. Longer contexts change the picture: every sequence's KV cache must be read at every step, batching doesn't share it, and soon it doesn't even fit in memory. Switch to multi-head attention and watch the cache take over.</p>
+  </section>
+
+  <section id="kv" class="slide">
+    <h2>The KV cache</h2>
+    <p class="say">In causal attention, token $j$'s key and value depend only on tokens $1..j$, so they never change once computed. Keep them, and each step computes one new token's projections instead of all of them: $O(T)$ projections for $T$ tokens instead of $O(T^2)$.</p>
+    <div class="eq" data-step>$$\text{KV bytes per token} = 2\times n_\text{layer}\times n_\text{kv heads}\times d_\text{head}\times\text{bytes}.$$</div>
+    <p class="q" data-step>80 layers, 64 heads of size 128, 16 bits. How big is the cache for one 4,096-token conversation?</p>
+    <p class="say" data-step>$2\times80\times64\times128\times2 = 2.6$ MB per token, 10.7 GB per conversation. <b>Grouped-query attention</b> lets groups of query heads share key–value heads: Llama 2 70B uses 8, cutting this eightfold to 1.3 GB.</p>
+  </section>
+
+  <section id="flash" class="slide">
+    <h2>FlashAttention: softmax without the whole row</h2>
+    <p class="say">Standard attention writes the $n\times n$ score matrix to GPU memory and reads it back twice. FlashAttention processes one block of keys at a time in on-chip memory. The catch: softmax normalises over the <i>whole</i> row.</p>
+    <p class="say" data-step>Keep three running numbers per query: the max $m$, $\ell = \sum_j e^{s_j - m}$ and $\mathbf a = \sum_j e^{s_j - m}\mathbf v_j$. When a new block raises the max to $m'$, multiply the old sums by $e^{m - m'}$ and add the new terms.</p>
+    <figure class="plate" data-scene="online-softmax" data-step>
+      <div class="stage">
+        <canvas aria-label="Twelve attention scores processed block by block, with the running maximum and the rescaled weights"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="blk" role="group"><button type="button" data-v="2">blocks of 2</button><button type="button" data-v="3">blocks of 3</button><button type="button" data-v="4">blocks of 4</button></div>
+            <button type="button" data-act="next">Next block</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>At the end $\mathbf a/\ell$ is exactly the softmax-weighted average. The result is exact, not approximate, uses $O(n)$ memory, and is several times faster because the score matrix never leaves the chip.</p>
+  </section>
+
+  <section id="quant" class="slide">
+    <h2>Quantisation: fewer bytes per weight</h2>
+    <p class="say">Store $\hat w = s\cdot\operatorname{round}(w/s)$ with $b$-bit integers and the absmax scale $s = \max|w|/(2^{b-1} - 1)$. The rounding error is at most $s/2$.</p>
+    <p class="q" data-step>LLMs have a few hidden dimensions with values tens of times larger than the rest. What does one outlier do to everyone sharing its scale?</p>
+    <figure class="plate" data-scene="quant" data-step>
+      <div class="stage">
+        <canvas aria-label="A histogram of 4,000 weights with the grid of quantisation levels, for adjustable bit width, with or without outliers"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>bits <input type="range" data-k="bits" min="2" max="8" step="1"><output data-out="bits"></output></label>
+            <div class="seg" data-opt="keep" role="group"><button type="button" data-v="0">one scale for all</button><button type="button" data-v="1">outliers kept in 16 bits</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>It stretches the grid so that ordinary weights round to zero. The fixes give outliers their own scale: per channel, per group of 32 to 128 weights (4-bit schemes), or keep them in 16 bits (LLM.int8). GPTQ also corrects each rounding error using the remaining weights.</p>
+  </section>
+
+  <section id="lora" class="slide">
+    <h2>LoRA: fine-tune a low-rank change</h2>
+    <p class="say">Freeze $W_0$ and train only $\Delta = \frac{\alpha}{r}BA$ with $B\in\mathbb R^{d\times r}$, $A\in\mathbb R^{r\times k}$: $r(d + k)$ numbers instead of $dk$. $B$ starts at zero, so training starts exactly at the pretrained model.</p>
+    <p class="q" data-step>The task needs a rank-4 change. What does rank 1 or 2 lose? (<Ref to="math/linalg/eigen-svd-pca">Eckart–Young</Ref> answers this exactly.)</p>
+    <figure class="plate" data-scene="lora-rank" data-step>
+      <div class="stage">
+        <canvas aria-label="Squared singular values of the needed change, kept or lost by a rank-r adapter, and predicted against measured test error"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>rank r <input type="range" data-k="r" min="0" max="8" step="1"><output data-out="r"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>The best rank-$r$ update keeps the top $r$ singular directions, and the error is the energy in the rest. QLoRA keeps $W_0$ in 4 bits and trains 16-bit adapters: a 65B model fine-tuned on one 48 GB GPU.</p>
+  </section>
+
+  <section id="moe" class="slide">
+    <h2>Mixture of experts: parameters without the FLOPs</h2>
+    <p class="say">Replace the feed-forward block with $E$ experts and a router that sends each token to the top $k$ of them, weighted by the router's softmax.</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Mixtral 8x7B</b><p>8 experts per layer, 2 used per token: 46.7B parameters stored, 12.9B used for each token. The speed of a 13B model, with much of the quality of a larger one.</p></div>
+      <div class="why"><b>The catch</b><p>All experts must sit in memory, so MoE saves compute, not memory. And an auxiliary loss is needed, or the router sends most tokens to a few favourite experts.</p></div>
+    </div>
+  </section>
+
+  <section id="spec" class="slide">
+    <h2>Speculative decoding: free tokens, exactly</h2>
+    <p class="say">Checking 5 tokens costs the big model about as much as generating 1, since both read the weights once. So let a small draft model $q$ propose $\gamma$ tokens, and verify them in one big pass. Accept each with probability $\min(1, p/q)$; on rejection, sample from $(p - q)_+/Z$.</p>
+    <p class="q" data-step>Is the output now only approximately what the big model would say?</p>
+    <div class="result" data-step>
+      <div class="label">No: it is distributed exactly as $p$</div>
+      <p>$P(x) = \min(p, q) + (p - q)_+ = p(x)$, since the rejection probability is exactly $Z$. The acceptance rate is $\sum_x\min(p, q) = 1 - \operatorname{TV}(p, q)$.</p>
+    </div>
+    <figure class="plate" data-scene="spec-decode" data-step>
+      <div class="stage">
+        <canvas aria-label="Expected tokens per big-model pass and the overall speed-up against the number of drafted tokens"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>acceptance a <input type="range" data-k="a" min="0.3" max="0.98" step="0.005"><output data-out="a"></output></label>
+            <label>drafted γ <input type="range" data-k="g" min="0" max="12" step="1"><output data-out="g"></output></label>
+            <label>draft cost <input type="range" data-k="c" min="0" max="0.3" step="0.005"><output data-out="c"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="recap" class="slide">
+    <h2>One question behind every trick</h2>
+    <p class="say">How many bytes does each useful FLOP cost?</p>
+    <ul data-step>
+      <li><b>Batching, speculative decoding</b>: more tokens per read of the weights.</li>
+      <li><b>Quantisation, grouped-query attention</b>: fewer bytes to read.</li>
+      <li><b>FlashAttention</b>: keep the intermediate in fast memory instead of writing it out.</li>
+      <li><b>LoRA, MoE</b>: train or use fewer parameters than you store.</li>
+    </ul>
+    <details data-step><summary>Check: why does the KV cache make long-context serving expensive even with large batches?</summary><p>The weights are shared across the batch, but each sequence has its own cache, which must be read at every step. Cache traffic grows with batch × context and is never amortised; grouped-query attention and cache quantisation shrink it.</p></details>
+  </section>
+
+</article>

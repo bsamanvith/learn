@@ -1,0 +1,93 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>Backpropagation in nine slides</h1>
+  <p class="lede">A network has a billion weights and one loss. Backpropagation gets all billion partial derivatives for about the price of <b>one extra forward pass</b>. This tour runs the chain rule backwards on a tiny graph, shows why backwards beats forwards by a factor of the parameter count, writes the backward rule for each layer, and proves that the gradient is never much dearer than the function.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/mlp">the MLP</Ref>, <Ref to="math/calculus/matrix-calculus">matrix calculus</Ref> · <b>Next:</b> <a href="/ml/nn/training-deep-networks/">training deep networks</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-problem" class="slide">
+    <h2>A billion derivatives, one loss</h2>
+    <p class="say">Training needs $\nabla_\theta J$, one partial derivative per weight. The obvious way is <b>finite differences</b>: nudge one weight by $h$, rerun the network, see how the loss moved.</p>
+    <p class="q" data-step>With $n = 10^9$ weights, how many forward passes is that per step?</p>
+    <p class="say" data-step>$n + 1$: a billion and one. At one forward pass per millisecond, that is twelve days for a <b>single</b> gradient step. And each estimate is only accurate to about half the machine's digits.</p>
+    <p class="say" data-step>Backpropagation gives the exact gradient for about the cost of <b>two or three</b> forward passes, however large $n$ is. That one fact is why deep learning is possible at all.</p>
+  </section>
+
+  <section id="tour-graph" class="slide">
+    <h2>The chain rule, run backwards</h2>
+    <p class="say">Take one neuron with squared loss: $z = wx + b$, $r = z - y$, $J = r^2$. With $w = 2$, $x = 3$, $b = 1$, $y = 5$ the forward pass gives $z = 7$, $r = 2$, $J = 4$.</p>
+    <p class="say" data-step>Now go backwards, writing $\bar v = \partial J/\partial v$ (the <b>adjoint</b> of $v$). Each step multiplies by one local derivative:</p>
+    <div class="eq" data-step>$$\bar J = 1, \quad \bar r = 2r\,\bar J = 4, \quad \bar z = \bar r = 4, \quad \bar w = x\,\bar z = 12, \quad \bar b = \bar z = 4 .$$</div>
+    <p class="say" data-step>Check: $\partial J/\partial w = 2(wx + b - y)\,x = 2\cdot2\cdot3 = 12$. If a value feeds several later nodes, its adjoint is the <b>sum</b> of what comes back along each edge: the chain rule sums over paths, and the backward sweep adds the paths up one node at a time.</p>
+  </section>
+
+  <section id="tour-modes" class="slide">
+    <h2>Why backwards? Count the multiplications</h2>
+    <p class="say">A network is a chain $\theta \to \mathbf h_1 \to \cdots \to \mathbf h_L \to J$. Its gradient is a product of Jacobians, a row vector on the left:</p>
+    <div class="eq">$$\nabla_\theta J^\top = \underbrace{\tfrac{\partial J}{\partial\mathbf h_L}}_{1\times w}\;\underbrace{J_L}_{w\times w}\cdots\underbrace{J_2}_{w\times w}\;\underbrace{J_1}_{w\times n} .$$</div>
+    <p class="q" data-step>Matrix products are associative. Which end should we start from?</p>
+    <p class="say" data-step><b>From the left (reverse mode).</b> A row vector times a matrix is again a row vector, so every product is a cheap vector–Jacobian product, and the last one gives all $n$ partials at once.</p>
+    <p class="say" data-step><b>From the right (forward mode)</b>, every intermediate is a $w\times n$ matrix: we push $n$ directions through the network at once, which is $n$ times the work. Forward mode wins only for functions with few inputs and many outputs; a loss is the opposite.</p>
+  </section>
+
+  <section id="tour-cost" class="slide">
+    <h2>See the factor of n</h2>
+    <p class="say">The bars count multiply-adds for one gradient (log scale), relative to one forward pass, for a chain with $n$ parameters feeding $L$ layers of width $w$.</p>
+    <figure class="plate" data-scene="bp-modes">
+      <div class="stage">
+        <canvas aria-label="Bar chart on a log scale: the cost of one forward pass, reverse mode, forward mode and finite differences, for the chosen network size."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="bm-n">log₁₀ parameters <input id="bm-n" type="range" data-k="ln" min="3" max="10" step="0.5"><output data-out="n"></output></label>
+            <label for="bm-w">width w <input id="bm-w" type="range" data-k="w" min="64" max="4096" step="64"><output data-out="w"></output></label>
+            <label for="bm-d">layers L <input id="bm-d" type="range" data-k="depth" min="2" max="96" step="1"><output data-out="depth"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Slide the parameter count from $10^3$ to $10^{10}$. Which bars move, and which stay put?</p>
+    <p class="say" data-step>Reverse mode stays at about one forward pass of Jacobian products, whatever $n$ is. Forward mode and finite differences grow in proportion to $n$: at $10^9$ they are a billion times dearer.</p>
+  </section>
+
+  <section id="tour-layers" class="slide">
+    <h2>Every layer needs only its own backward rule</h2>
+    <p class="say">No one builds a Jacobian. Each operation receives $\bar Y = \partial J/\partial Y$ and returns the adjoints of its inputs. For a batch, with rows as examples:</p>
+    <div class="eq" data-step>$$Y = XW^\top + \mathbf b:\quad \bar X = \bar Y W,\quad \bar W = \bar Y^\top X,\quad \bar{\mathbf b} = \textstyle\sum_{\text{rows}}\bar Y .$$</div>
+    <div class="eq" data-step>$$Y = \phi(Z):\quad \bar Z = \bar Y \odot \phi'(Z) \qquad (\text{ReLU: zero the gradient where } Z \le 0) .$$</div>
+    <p class="say" data-step>Shapes check the algebra: $\bar W$ must have the shape of $W$, and $\bar Y^\top X$ is the only product of the two that does. The affine rule costs two matrix products, each the size of the forward one. That is where <b>"backward costs about twice forward"</b> comes from.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Trust, but verify: the gradient check</h2>
+    <p class="say">A wrong backward rule still trains, just badly, so bugs hide. Compare backprop with a finite difference. Taylor's theorem gives</p>
+    <div class="eq" data-step>$$\frac{f(\theta + h) - f(\theta)}{h} = f'(\theta) + O(h), \qquad \frac{f(\theta + h) - f(\theta - h)}{2h} = f'(\theta) + \frac{h^2}{6}f'''(\theta) + O(h^4) .$$</div>
+    <p class="say" data-step>Shrinking $h$ cuts the truncation error, but rounding adds about $\epsilon_\text{mach}|f|/h$, which grows. The total is a V on a log–log plot. The bottom of the V is at $h \approx \sqrt{\epsilon}$ for the forward difference and $h \approx \epsilon^{1/3}$ for the centred one: about $10^{-8}$ and $10^{-5}$ in double precision.</p>
+    <p class="say" data-step>The chapter's <b>gradient-check lab</b> lets you watch both V's for a real network, switch to single precision, and plant a bug in the backward pass to see what a mismatch looks like.</p>
+  </section>
+
+  <section id="tour-memory" class="slide">
+    <h2>The price is memory</h2>
+    <p class="say">$\bar W_\ell = \Delta_\ell^\top H_{\ell-1}$ needs the layer's input $H_{\ell-1}$, and the ReLU rule needs $Z_\ell$. So the forward pass must <b>keep every activation</b> until the backward pass comes back for it.</p>
+    <p class="q" data-step>A 32-layer model, batch of 8 sequences of 4,096 tokens, width 4,096, and about 16 stored vectors of that width per token per layer, in 16-bit floats. How much memory?</p>
+    <p class="say" data-step>$32 \times 8 \times 4096 \times 4096 \times 16 \times 2$ bytes $\approx 1.4\times10^{11}$ bytes, about 137 GB. That is more than the weights of a 7-billion-parameter model (14 GB) by a factor of ten. For big models, <b>activations</b> fill the GPU.</p>
+    <p class="say" data-step>The fix is <b>checkpointing</b>: keep only every $k$-th layer's activations and recompute the rest during the backward pass. The text proves that $k = \sqrt L$ is optimal and costs just one extra forward pass.</p>
+  </section>
+
+  <section id="tour-cheap" class="slide">
+    <h2>Rigour: the gradient is never much dearer</h2>
+    <div class="result"><span class="label">Cheap gradient principle</span><p>If a function is computed by $F$ elementary operations of at most two arguments, reverse mode computes its whole gradient in at most a constant times $F$ operations, with a constant that does not depend on the number of inputs.</p></div>
+    <p class="say" data-step><b>Why.</b> Each operation $v_i = \varphi_i(v_j, v_k)$ is visited once going back. It computes two local partials (cheap, from stored values), and does two multiply-adds: $\bar v_j \mathrel{+}= \bar v_i\,\partial_j\varphi_i$ and the same for $k$. That is a fixed amount of work per forward operation. Summing over all $F$ operations bounds the backward pass by a constant times $F$. $\blacksquare$</p>
+    <p class="say" data-step>Baur and Strassen proved it in 1983 for arithmetic circuits; Linnainmaa had the algorithm in his 1970 master's thesis. Neural networks rediscovered it in 1986.</p>
+  </section>
+
+  <section id="tour-zero-grad" class="slide">
+    <h2>Two habits every framework makes you learn</h2>
+    <p class="say"><b>Gradients accumulate.</b> The backward sweep uses $\mathrel{+}=$, because a value used twice gets two contributions. So the stored gradients must be reset before each step: forget <code>zero_grad()</code> and you add this step's gradient to all the earlier ones.</p>
+    <p class="say" data-step><b>Some values are constants.</b> A target, or a "stop-gradient" branch, must not pass gradient back. <code>detach()</code> cuts the edge in the graph.</p>
+    <p class="say" data-step>The text builds a 60-line autodiff engine that does all of this, and it trains the MLP from the last chapter. Next stop: what goes wrong when the network gets <a href="/ml/nn/training-deep-networks/">deep</a>, and how to keep signals at the right size.</p>
+  </section>
+
+</article>

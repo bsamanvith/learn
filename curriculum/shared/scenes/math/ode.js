@@ -144,4 +144,86 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Fokker–Planck: Langevin particles in a potential against the density the PDE predicts ----------
+  const POTS = {
+    double: { name: "double well U = (x² − 1)²", U: x => (x * x - 1) ** 2, dU: x => 4 * x * (x * x - 1), kramers: T => Math.sqrt(8 * 4) / (2 * Math.PI) * Math.exp(-1 / T) },
+    tilted: { name: "tilted well U = (x² − 1)² + 0.4x", U: x => (x * x - 1) ** 2 + 0.4 * x, dU: x => 4 * x * (x * x - 1) + 0.4 },
+    harmonic: { name: "harmonic U = x²", U: x => x * x, dU: x => 2 * x },
+  };
+  L.register("fp-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { pot: "double", temp: 0.25, speed: 5, mode: "sde" };
+    knobs(root, S, 2);
+    const n = 160, a = -2, b = 2, dx = (b - a) / n, xs = Array.from({ length: n }, (_, i) => a + (i + 0.5) * dx);
+    let p, pi, cface, dtFP, X, t, r = rng(5);
+    const setup = () => {
+      const P = POTS[S.pot], U = xs.map(P.U), m = Math.min(...U);
+      pi = U.map(u => Math.exp(-(u - m) / S.temp)); const Z = pi.reduce((s, v) => s + v, 0) * dx; pi = pi.map(v => v / Z);
+      cface = xs.slice(1).map((_, i) => S.temp * Math.sqrt(pi[i] * pi[i + 1]) / (dx * dx));
+      let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, ((i > 0 ? cface[i - 1] : 0) + (i < n - 1 ? cface[i] : 0)) / pi[i]);
+      dtFP = 0.45 / mx;
+    };
+    const restart = () => {
+      setup(); t = 0;
+      const v0 = 0.03; p = xs.map(x => Math.exp(-((x + 1) ** 2) / (2 * v0))); const Z = p.reduce((s, v) => s + v, 0) * dx; p = p.map(v => v / Z);
+      X = Array.from({ length: 800 }, () => -1 + Math.sqrt(v0) * gauss(r));
+    };
+    restart();
+    root.querySelectorAll("input[data-k=temp]").forEach(el => el.addEventListener("input", setup));
+    wire(root, S, { restart }, key => { if (key === "pot") setup(); });
+    const stepFP = h => {
+      const q = p.map((v, i) => v / pi[i]), f = new Array(n - 1);
+      for (let i = 0; i < n - 1; i++) f[i] = cface[i] * (q[i] - q[i + 1]); // flux i -> i+1, times 1/dx
+      for (let i = 0; i < n; i++) p[i] += h * ((i > 0 ? f[i - 1] : 0) - (i < n - 1 ? f[i] : 0));
+    };
+    // The probability-flow velocity is -U' - T d/dx log p = -T d/dx log(p/pi): use that form, so the large U' cancels exactly,
+    // with the gradient taken at cell faces and interpolated linearly (a nearest-cell lookup would pin particles to cell centres).
+    let rg = null;
+    const refreshRatio = () => {
+      const r = p.map((v, i) => Math.log(Math.max(v, 1e-300) / pi[i]));
+      rg = r.slice(1).map((v, i) => (v - r[i]) / dx); // at faces a + (i + 1) dx
+    };
+    const pfVel = z => {
+      const u = (z - a) / dx - 1, i = Math.max(0, Math.min(n - 3, Math.floor(u))), w = Math.max(0, Math.min(1, u - i));
+      return -S.temp * ((1 - w) * rg[i] + w * rg[i + 1]);
+    };
+    function advance(simdt) {
+      const P = POTS[S.pot], h = 0.004, steps = Math.ceil(simdt / h), hh = simdt / steps;
+      for (let s = 0; s < steps; s++) {
+        if (S.mode === "sde") X = X.map(z => z - P.dU(z) * hh + Math.sqrt(2 * S.temp * hh) * gauss(r));
+        else {
+          refreshRatio(); const k1 = X.map(pfVel), Xp = X.map((z, i) => z + hh * k1[i]);
+          const m = Math.ceil(hh / dtFP); for (let j = 0; j < m; j++) stepFP(hh / m);
+          refreshRatio(); X = Xp.map((z, i) => X[i] + hh / 2 * (k1[i] + pfVel(z)));
+          t += hh; continue;
+        }
+        const m = Math.ceil(hh / dtFP); for (let j = 0; j < m; j++) stepFP(hh / m);
+        t += hh;
+      }
+      X = X.map(z => Math.max(a + 1e-6, Math.min(b - 1e-6, z)));
+    }
+    function draw(dt) {
+      if (dt && t < 400) advance(S.speed * dt / 1000);
+      const P = POTS[S.pot], { k, W, H } = L.shape(cv, 0.5, 0.9);
+      const bins = 40, w = (b - a) / bins, cnt = new Array(bins).fill(0);
+      X.forEach(z => { const i = Math.floor((z - a) / w); if (i >= 0 && i < bins) cnt[i]++; });
+      const hist = cnt.map(c => c / X.length / w);
+      const ymax = 1.12 * Math.max(...pi, ...p, ...hist);
+      const B = boxIn({ x: 0, y: 0, w: W, h: H }, a, b, 0, ymax, 40, 14, 12, 34);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [0], xl: "x", yl: "density" });
+      // The potential, faintly, on its own scale.
+      const Umin = Math.min(...xs.map(P.U));
+      curve(k, B, x => Math.min(P.U(x) - Umin, 2.5) / 2.5 * ymax * 0.92, a, b, alpha(C.muted, 0.6), 1.5, { dash: [2, 3] });
+      label(k, "U(x)", B.X(-1.93), B.Y(ymax * 0.8), { size: 11 });
+      k.fillStyle = alpha(S.mode === "sde" ? C.data : C.good, 0.45);
+      hist.forEach((hv, i) => { const x0 = a + i * w; k.fillRect(B.X(x0) + 0.5, B.Y(hv), B.X(x0 + w) - B.X(x0) - 1, B.Y(0) - B.Y(hv)); });
+      path(k, B, xs.map((x, i) => [x, pi[i]]), C.ink, 1.4, [5, 4]);
+      path(k, B, xs.map((x, i) => [x, p[i]]), C.accent, 2.4);
+      const right = p.reduce((s, v, i) => s + (xs[i] > 0 ? v : 0), 0) * dx, rightX = X.filter(z => z > 0).length / X.length;
+      let kl = 0; p.forEach((v, i) => { if (v > 1e-300) kl += v * Math.log(v / pi[i]) * dx; });
+      const kr = P.kramers ? ` · Kramers hop time 1/k ≈ ${fmt(1 / P.kramers(S.temp), 0)}` : "";
+      out.innerHTML = `${P.name}, temperature T = ${fmt(S.temp, 2)} · t = ${fmt(t, 1)} · mass in x > 0: PDE <b style="color:var(--accent)">${fmt(right, 3)}</b>, ${S.mode === "sde" ? "Langevin particles" : "probability-flow particles"} ${fmt(rightX, 3)} · KL(pₜ ‖ π) = ${fmt(Math.max(kl, 0), 4)}${kr}`;
+    }
+    return { el: root, tick(dt) { draw(dt); } };
+  });
 })();

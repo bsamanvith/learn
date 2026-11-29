@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computing for ML</div>
+  <h1>Pushing tangents, pulling gradients</h1>
+  <p class="lede">Automatic differentiation comes in two directions. Forward mode carries a tangent alongside every value and computes a Jacobian–vector product. Reverse mode records the run and sweeps back, computing a vector–Jacobian product. This tour derives both, shows with dual numbers why forward mode has no step-size error, counts what each costs, and proves that Hessian–vector products are almost as cheap as gradients.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/autodiff/computational-graphs">computational graphs</Ref>, <Ref to="math/calculus/jacobians-and-hessians">Jacobians and Hessians</Ref> · <b>Next:</b> <a href="/computing/autodiff/tiny-autograd/">writing a tiny autograd</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-products" class="slide">
+    <h2>Two products with the Jacobian</h2>
+    <p class="say">A program $F: \mathbb R^n \to \mathbb R^m$ has a <Ref to="math/calculus/jacobians-and-hessians">Jacobian</Ref> $J \in \mathbb R^{m\times n}$ at each input. Autodiff never builds $J$. It multiplies by it:</p>
+    <div class="eq" data-step>$$\text{forward mode: } \dot{\mathbf y} = J\,\dot{\mathbf x} \quad(\text{JVP}), \qquad \text{reverse mode: } \bar{\mathbf x}^\top = \bar{\mathbf y}^\top J \quad(\text{VJP}).$$</div>
+    <p class="say" data-step>One JVP gives one column of $J$ (seed $\dot{\mathbf x} = \mathbf e_j$); one VJP gives one row (seed $\bar{\mathbf y} = \mathbf e_i$). Each costs a small multiple of running $F$ once.</p>
+    <p class="q" data-step>A loss has $n = 10^9$ weights and $m = 1$ output. Which mode, and how many passes?</p>
+    <p class="say" data-step>Reverse, and one pass: the single row of $J$ is the gradient. Forward mode would need $10^9$ passes.</p>
+  </section>
+
+  <section id="tour-dual" class="slide">
+    <h2>Dual numbers: the derivative falls out of the arithmetic</h2>
+    <p class="say">Invent a number $\varepsilon \ne 0$ with $\varepsilon^2 = 0$, and compute with pairs $a + b\varepsilon$. Then $(a + b\varepsilon)(c + d\varepsilon) = ac + (ad + bc)\varepsilon$: the $\varepsilon$ part obeys the product rule by itself. For any polynomial, $p(x + \varepsilon) = p(x) + p'(x)\,\varepsilon$, since every higher term in the Taylor series has a factor $\varepsilon^2$.</p>
+    <figure class="plate" data-scene="dual-tangent">
+      <div class="stage">
+        <canvas aria-label="A function's graph with a draggable point and its tangent line, next to the program run step by step on the dual number x + ε, showing the value and the ε part at each step."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="dt-x">x <input id="dt-x" type="range" data-k="x" min="-1.8" max="1.8" step="0.01"><output data-out="x"></output></label>
+            <div class="seg" data-opt="fn" role="group" aria-label="Function"><button type="button" data-v="poly">x³ − x</button><button type="button" data-v="sinx">x sin 3x</button><button type="button" data-v="gauss">exp(−x²)</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>A finite difference $(f(x + h) - f(x))/h$ has an error from $h$. Why does the $\varepsilon$ part have none?</p>
+    <p class="say" data-step>Nothing is approximated. $\sin(a + b\varepsilon) = \sin a + b\cos a\,\varepsilon$ is exact, because $\varepsilon^2 = 0$ kills the rest of the series. The only error left is ordinary rounding, as in computing $f$ itself.</p>
+  </section>
+
+  <section id="tour-reverse" class="slide">
+    <h2>Reverse mode: record, then sweep back</h2>
+    <p class="say">Run the program once, storing every intermediate value on a <b>tape</b>. Then set $\bar v_{\text{out}} = 1$ and visit the tape backwards, sending adjoints to parents:</p>
+    <div class="eq" data-step>$$\bar v_p \mathrel{+}= \bar v_c\,\frac{\partial v_c}{\partial v_p}\quad\text{for each edge } p \to c .$$</div>
+    <p class="say" data-step>The local derivatives need the stored forward values: $\partial(v_1v_2)/\partial v_1 = v_2$ must be on the tape. So reverse mode trades <b>memory</b> for passes. Forward mode stores nothing, because tangents travel with the values and are discarded as soon as they are used.</p>
+  </section>
+
+  <section id="tour-cost" class="slide">
+    <h2>The cheap gradient principle</h2>
+    <div class="result"><span class="label">Theorem (Baur–Strassen 1983, Griewank)</span><p>If $f: \mathbb R^n \to \mathbb R$ is computed with $W$ elementary operations, reverse mode computes $\nabla f$ with at most $c\,W$ operations, for a constant $c$ (about 3 to 5 in practice) that does not depend on $n$.</p></div>
+    <p class="say" data-step><b>Why.</b> Each elementary operation has at most two inputs, so its backward step is a constant number of multiply-adds. Summing over the tape gives a constant times $W$.</p>
+    <p class="say" data-step>The chapter's code counts operations for a function of $n$ inputs: forward mode costs $n$ times one evaluation, and reverse mode a fixed 5 times, whatever $n$ is.</p>
+  </section>
+
+  <section id="tour-memory" class="slide">
+    <h2>Memory, and buying it back with compute</h2>
+    <p class="say">A network of $L$ layers stores $L$ layers of activations for the backward pass. For large models that, not the weights, is what overflows the GPU.</p>
+    <p class="say" data-step><b>Checkpointing.</b> Keep only every $k$-th layer's activations. During the backward pass, recompute each segment of $k$ layers from its checkpoint. Memory is $L/k$ checkpoints plus one segment of $k$, minimised at $k = \sqrt L$ with $2\sqrt L$ in all.</p>
+    <p class="say" data-step>The price is one extra forward pass, about 33% more compute. This is the "activation checkpointing" switch used to fit large models in <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>.</p>
+  </section>
+
+  <section id="tour-hvp" class="slide">
+    <h2>Rigour: Hessian–vector products cost a constant times f</h2>
+    <div class="result"><span class="label">Claim</span><p>For $f: \mathbb R^n \to \mathbb R$ and any $\mathbf v$, the product $H\mathbf v = \nabla^2 f(\mathbf x)\,\mathbf v$ can be computed in a constant multiple of the cost of $f$, without forming $H$.</p></div>
+    <p class="say" data-step><b>Proof.</b> Reverse mode turns the program for $f$ into a program $G$ for $\nabla f$ that costs at most $c_1 W$. The Jacobian of $\nabla f$ is $H$. Running forward mode on $G$ with tangent $\mathbf v$ returns $J_G\mathbf v = H\mathbf v$, at a cost of at most $c_2$ times that of $G$.</p>
+    <p class="say" data-step>So $H\mathbf v$ costs at most $c_1c_2 W$ operations, which does not depend on $n$. Equivalently, $H\mathbf v = \frac{d}{dt}\nabla f(\mathbf x + t\mathbf v)\big|_{t=0}$, computed exactly with dual numbers. $\blacksquare$</p>
+    <p class="say" data-step>This is "forward-over-reverse" (Pearlmutter 1994). The chapter's code checks it against finite differences of the gradient. It powers Newton–CG solvers and curvature probes of neural network losses.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Forward mode computes $J\dot{\mathbf x}$; reverse mode computes $\bar{\mathbf y}^\top J$. Each pass costs a constant times $F$.</li>
+      <li data-step>Dual numbers make forward mode exact: $f(x + \varepsilon) = f(x) + f'(x)\varepsilon$.</li>
+      <li data-step>Few outputs, many inputs: use reverse mode. It needs the tape, and checkpointing cuts that to $O(\sqrt L)$.</li>
+      <li data-step>Forward-over-reverse gives $H\mathbf v$ at a constant times the cost of $f$. Next: <a href="/computing/autodiff/tiny-autograd/">writing a tiny autograd</a>.</li>
+    </ul>
+  </section>
+
+</article>

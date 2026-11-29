@@ -1,0 +1,91 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>Learn the correction, not the map</h1>
+  <p class="lede">From 2012 to 2015 image classifiers went from 8 layers to 152. The idea that made the depth usable is one addition: each block outputs its input plus a learned correction, $\mathbf x + F(\mathbf x)$. This tour shows the puzzle it solved, why the gradient then reaches every layer, how a residual network behaves like an ensemble of short networks, and a theorem that says how deep you can go.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref> · <b>Next:</b> <a href="/ml/vision/image-classification/">image classification</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-puzzle" class="slide">
+    <h2>Deeper was worse, on the training set</h2>
+    <p class="say">With batch norm and He initialisation, 20-layer plain CNNs trained fine. He et al. (2015) stacked more layers and a 56-layer network had <b>higher training error</b> than the 20-layer one.</p>
+    <p class="q" data-step>Is that overfitting?</p>
+    <p class="say" data-step>No: overfitting would lower the training error. It is an optimisation failure, and a strange one. The deep network could copy the shallow one and set its extra 36 layers to the identity, so a solution at least as good exists. Gradient descent just can't find it, because a stack of ReLU layers finds it hard to represent the identity.</p>
+  </section>
+
+  <section id="tour-identity" class="slide">
+    <h2>Make the identity the default</h2>
+    <p class="say">Instead of asking a block to learn the map $H(\mathbf x)$, ask it for the residual $F(\mathbf x) = H(\mathbf x) - \mathbf x$ and add the input back through a <b>skip connection</b>:</p>
+    <div class="eq" data-step>$$\mathbf x_{\ell+1} = \mathbf x_\ell + F(\mathbf x_\ell;\theta_\ell) .$$</div>
+    <p class="say" data-step>With the block's last weights at zero, $F = 0$ and the block is exactly the identity. Each block only has to learn how its output should differ from its input. In the chapter's code, a 50-layer plain network never leaves the starting loss (0.693, test accuracy 49%), while the 50-layer residual network reaches zero training loss and 95%.</p>
+  </section>
+
+  <section id="tour-grad" class="slide">
+    <h2>The gradient has a highway</h2>
+    <p class="say">Unroll from block $\ell$ to the top: $\mathbf x_L = \mathbf x_\ell + \sum_{i=\ell}^{L-1}F(\mathbf x_i)$. Differentiate:</p>
+    <div class="eq" data-step>$$\frac{\partial\mathcal L}{\partial\mathbf x_\ell} = \frac{\partial\mathcal L}{\partial\mathbf x_L}\Bigl(I + \frac{\partial}{\partial\mathbf x_\ell}\sum_{i=\ell}^{L-1}F(\mathbf x_i)\Bigr).$$</div>
+    <p class="say" data-step>The $I$ carries the top gradient to every block unchanged. In a plain network the same derivative is a product of $L - \ell$ Jacobians $\prod J_i$, which shrinks or explodes geometrically. In a residual network it is $\prod(I + J_i)$, and expanding the product gives a sum over every subset of blocks.</p>
+  </section>
+
+  <section id="tour-paths" class="slide">
+    <h2>An ensemble of short paths</h2>
+    <p class="say">So a residual network with $L$ blocks is a sum of $2^L$ paths, and a path through $m$ blocks is multiplied by $m$ Jacobians. If each shrinks the gradient by about $\rho$, the path counts are binomial but the gradient they carry is weighted by $\rho^m$.</p>
+    <figure class="plate" data-scene="res-paths">
+      <div class="stage">
+        <canvas aria-label="Two bar charts over path length m. Left: the binomial number of paths of each length. Right: the share of the gradient carried by paths of each length."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rp-l">blocks L <input id="rp-l" type="range" data-k="L" min="2" max="110" step="1"><output data-out="L"></output></label>
+            <label for="rp-r">branch gain ρ <input id="rp-r" type="range" data-k="rho" min="0.02" max="1.5" step="0.01"><output data-out="rho"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The gradient comes from paths of mean length $L\rho/(1 + \rho)$, far shorter than the typical $L/2$. Veit et al. measured this in a trained 110-layer ResNet: most of the gradient came from paths only 10 to 34 layers deep, and deleting a single block barely changed the test error. Deleting one layer of a plain network destroys it.</p>
+  </section>
+
+  <section id="tour-blocks" class="slide">
+    <h2>The blocks people use</h2>
+    <ul class="say">
+      <li><b>Basic block</b>: two $3\times3$ convolutions with batch norm, ReLU, then add.</li>
+      <li data-step><b>Bottleneck</b>: $1\times1$ down to a quarter of the channels, $3\times3$, $1\times1$ back up. At 256 channels: $256\cdot64 + 9\cdot64^2 + 64\cdot256 = 69{,}632$ weights against $2\cdot9\cdot256^2 = 1{,}179{,}648$.</li>
+      <li data-step><b>Projection shortcut</b>: when a block halves the resolution and doubles the channels, the skip is a stride-2 $1\times1$ convolution.</li>
+      <li data-step><b>Pre-activation</b>: norm → ReLU → conv inside the branch, nothing after the addition, so the skip path is a pure identity end to end. This is exactly the transformer's pre-norm layout.</li>
+      <li data-step><b>Zero-init</b> the last layer (or batch-norm scale) of each branch, so the network starts as a shallow one plus identities.</li>
+    </ul>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: depth without decay</h2>
+    <div class="result"><div class="label">Theorem</div><p>If every branch Jacobian has $\lVert J_i\rVert \le c/L$ with $c/L \le \frac12$, then every singular value of $\prod_{i=1}^L(I + J_i)$ lies in $[e^{-c - c^2/L},\ e^{c}]$, whatever the depth.</p></div>
+    <p class="say" data-step><b>Proof.</b> For any $\mathbf v$, $\lVert(I + J_i)\mathbf v\rVert$ is between $(1 - c/L)\lVert\mathbf v\rVert$ and $(1 + c/L)\lVert\mathbf v\rVert$ by the triangle inequality, and these bounds multiply over $L$ factors. Then $(1 + c/L)^L \le e^c$, and $\log(1 - x) \ge -x - x^2$ for $0 \le x \le \frac12$ gives $(1 - c/L)^L \ge e^{-c - c^2/L}$. $\blacksquare$</p>
+    <p class="say" data-step>A product of $L$ random Gaussian matrices instead has singular values spreading like $e^{\lambda_kL}$ with distinct Lyapunov exponents $\lambda_k$, so its condition number grows exponentially with depth. And $\mathbf x_{\ell+1} = \mathbf x_\ell + \frac1Lf(\mathbf x_\ell)$ is Euler's method for $\dot{\mathbf x} = f(\mathbf x)$: a very deep residual network is a discretised ODE, the starting point of <a href="/ml/arch/neural-odes-and-implicit-layers/">neural ODEs</a>.</p>
+  </section>
+
+  <section id="tour-history" class="slide">
+    <h2>Five networks, five ideas</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>network</th><th>year</th><th>idea still in use</th></tr></thead>
+      <tbody>
+        <tr><td>LeNet-5</td><td>1998</td><td>convolution, pooling and a classifier, trained end to end</td></tr>
+        <tr><td>AlexNet</td><td>2012</td><td>the same recipe on GPUs, with ReLU, dropout and augmentation; top-5 error 15.3% against 26%</td></tr>
+        <tr><td>VGG</td><td>2014</td><td>only $3\times3$ convolutions, stacked deep</td></tr>
+        <tr><td>GoogLeNet</td><td>2014</td><td>$1\times1$ bottlenecks and global average pooling</td></tr>
+        <tr><td>ResNet</td><td>2015</td><td>residual connections; 152 layers, top-5 error 3.6%</td></tr>
+      </tbody>
+    </table></div>
+    <p class="say" data-step>Then the field turned around. A ResNet pretrained on ImageNet is a feature extractor for every other vision task: fine-tune it on a few thousand images and it beats training from scratch by a wide margin. That template, pretrain big and adapt cheaply, is the one language models later followed.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why is the degradation problem not overfitting?</summary><div><p>The deeper network's <i>training</i> error was higher. Overfitting lowers training error and raises test error.</p></div></details>
+    <details><summary>2. Expand $(I + J_1)(I + J_2)$. How many paths of length $k$ does a stack of $n$ blocks have?</summary><div><p>$I + J_1 + J_2 + J_1J_2$ (order kept). $\binom nk$ paths of length $k$, $2^n$ in all.</p></div></details>
+    <details><summary>3. If all singular values of each plain-layer Jacobian are 0.9, what happens to the gradient after 50 layers?</summary><div><p>It is scaled by $0.9^{50} \approx 0.005$. With residual branches of norm at most 0.05, it stays between $0.95^{50} \approx 0.08$ and $1.05^{50} \approx 11.5$.</p></div></details>
+    <details><summary>4. Why zero-initialise the last layer of each residual branch?</summary><div><p>So every block starts as the identity and the network starts as a shallow one; the branches still learn, because the first layer of each branch is random and the gradient for the zero layer is nonzero.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/image-classification/">image classification and the ImageNet story</a>, where these backbones are trained.</p>
+  </section>
+
+</article>

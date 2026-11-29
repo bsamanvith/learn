@@ -1,0 +1,185 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>CPU scheduling</h1>
+  <p class="lede">When more threads are ready than there are cores, the scheduler chooses. This chapter defines the metrics a scheduler is judged by, works through the classic policies and the multi-level feedback queue that approximates the optimal one without knowing the future, covers proportional-share scheduling up to Linux's CFS and EEVDF, and uses queueing theory to explain why latency explodes near full utilisation. The rigour section proves that shortest-remaining-time-first is optimal.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">processes, threads and context switches</Ref></span><span><b>Used in:</b> <a href="/computing/os/virtualisation-and-containers/">containers and cgroups</a>, <a href="/computing/distributed/cloud-and-cluster-computing/">cluster scheduling</a>, <a href="/computing/systems/serving/">model serving</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="scheduling-goals">
+    <h2>Scheduling goals</h2>
+    <p>Model the workload as jobs. Job $i$ arrives at time $a_i$, needs $p_i$ units of CPU time, first runs at $s_i$ and completes at $C_i$. The standard metrics are</p>
+    <ul>
+      <li><b>turnaround time</b> $C_i - a_i$ (also called flow time or response time in queueing texts), averaged over jobs;</li>
+      <li><b>response time</b> $s_i - a_i$, the delay before a job first runs, which is what an interactive user notices;</li>
+      <li><b>throughput</b>, jobs completed per unit time, and <b>utilisation</b>, the fraction of time the CPU is busy;</li>
+      <li><b>fairness</b>, whether jobs get CPU in proportion to their entitlement, and whether any job <b>starves</b> (waits without bound).</li>
+    </ul>
+    <p>These conflict. Minimising average turnaround favours short jobs, which can starve long ones; minimising response time means switching often, which costs throughput and finishes every job late. Schedulers also have practical constraints: they run on every timer tick and every wake-up, so they must be fast, and they don't know how long a job will run.</p>
+  </section>
+
+  <section id="classic-policies">
+    <h2>Classic policies</h2>
+    <p>The running example has four jobs, given as (arrival, length): A (0, 8), B (1, 4), C (2, 9), D (3, 5).</p>
+    <p><b>FIFO</b> (first-come first-served) runs jobs to completion in arrival order: AAAAAAAA BBBB CCCCCCCCC DDDDD, average turnaround 15.25. It is simple and starvation-free, but a long job at the front delays every short job behind it, the <b>convoy effect</b>.</p>
+    <p><b>Shortest job first</b> (SJF) runs, whenever the CPU becomes free, the waiting job with the smallest length. It is non-preemptive: A has the CPU alone at time 0 and runs to completion, then B, D and C. Average turnaround 14.25. <b>Shortest time-to-completion first</b> (STCF), better known as <b>shortest remaining processing time</b> (SRPT), is the preemptive version: whenever a job arrives, run the job with the least remaining work. B arrives at time 1 with 4 units against A's remaining 7, so B preempts A, and so on: A BBBB DDDDD AAAAAAA CCCCCCCCC, average turnaround 13.00, the optimum (proved below).</p>
+    <p><b>Round robin</b> (RR) keeps a queue of ready jobs and runs each for a quantum $q$, then moves it to the back. With $q = 2$: AABBCCAADDBBCCAADDCCAADCCC, average response time 2.00 (against 4.25 for STCF) but average turnaround 19.25, the worst of the four. When all jobs have equal length RR is the worst possible for turnaround, since all finish at nearly the same late time. Its cost depends on the quantum: short quanta give better response and more <Ref to="computing/os/processes-and-threads#context-switches">context-switch overhead</Ref>.</p>
+    <p>Real jobs alternate between computing and waiting for I/O. A sensible scheduler runs an I/O-bound job as soon as its I/O completes, since it will soon block again and the CPU can overlap with its I/O. Treating each CPU burst as a separate job, SRPT says to favour jobs with short bursts, which are exactly the interactive ones.</p>
+    <p><b>The multi-level feedback queue</b> (MLFQ) approximates SRPT without knowing lengths, by learning them. It has queues at priorities $1, \dots, K$, each round robin, and always runs a job from the highest non-empty queue. The rules, as OSTEP states them:</p>
+    <ol>
+      <li>A new job enters the top queue.</li>
+      <li>Once a job uses up its time allotment at a level, however many times it gave up the CPU in between, it moves down one level. (Counting total use, not single quanta, stops a job from gaming the scheduler by yielding just before its quantum ends.)</li>
+      <li>After every period $S$, move all jobs to the top queue. This prevents starvation and lets a job whose behaviour changed become interactive again.</li>
+    </ol>
+    <p>Short and interactive jobs finish or block while still near the top; long CPU-bound jobs sink and share the leftovers. Lower queues usually get longer quanta, since their jobs are long anyway. Variants of MLFQ were used by CTSS in 1962 and are used by the Windows and macOS schedulers today.</p>
+  </section>
+
+  <section id="proportional-share">
+    <h2>Proportional share</h2>
+    <p>A different goal is to guarantee each job a share of the CPU. Give job $i$ a weight $w_i$ (tickets); its target share is $w_i / \sum_j w_j$.</p>
+    <p><b>Lottery scheduling</b> (Waldspurger and Weihl, 1994) draws a random ticket every quantum and runs its holder. Over $n$ quanta, a job with share $s$ runs $X \sim \text{Binomial}(n, s)$ times, so its share is right on average and the relative error is $\sqrt{(1 - s)/(ns)}$: about 13% after 60 quanta for $s = 1/2$, but only 1.3% after 6,000. Lotteries are simple, need no global state, and handle new jobs gracefully, and tickets can be transferred, for example from a client to the server working for it.</p>
+    <p><b>Stride scheduling</b> removes the randomness. Each job has a <i>stride</i> $L/w_i$ for some large constant $L$ and a counter <i>pass</i>, initially 0. Run the job with the smallest pass, then add its stride to its pass. After any number of quanta, every job's pass is within one stride of every other's, so the number of quanta job $i$ has received differs from its exact share by at most one. With tickets 3 : 2 : 1 over 60 quanta, stride gives exactly 30, 20, 10; one run of lottery gave 33, 16, 11.</p>
+    <p>Linux's <b>Completely Fair Scheduler</b> (2007–2023) is stride scheduling in continuous time. Each thread has a <b>virtual runtime</b> $v_i$ that advances at rate $w_0/w_i$ while it runs, where the weight $w_i$ falls by a factor of about 1.25 per step of the <code>nice</code> value (nice 0 has weight 1024). The scheduler always runs the thread with the smallest $v_i$, kept in a red–black tree, and sizes the time slice so every runnable thread runs within a target latency of a few milliseconds. A thread that wakes from sleep gets $v_i$ set near the current minimum, so it can't bank credit while sleeping. Since version 6.6 (2023) Linux uses <b>EEVDF</b> (earliest eligible virtual deadline first): it keeps CFS's virtual time but tracks each thread's <i>lag</i>, the service it is owed, and among threads with non-negative lag picks the one whose virtual deadline is earliest, which gives latency-sensitive threads with short slices a more principled advantage.</p>
+  </section>
+
+  <section id="queueing-view">
+    <h2>Queueing view</h2>
+    <p>Treat the CPU, a disk or a web server as a <b>queue</b>: jobs arrive at rate $\lambda$, a server completes them at rate $\mu$ when busy, and the <b>utilisation</b> is $\rho = \lambda/\mu$, which must be below 1 for the queue to be stable.</p>
+    <div class="result">
+      <div class="label">Little's law</div>
+      <p>In any system where the long-run arrival rate $\lambda$, the mean number of jobs present $L$ and the mean time each spends inside $T$ exist, $L = \lambda T$.</p>
+    </div>
+    <p><i>Why.</i> Plot the number of jobs present, $N(t)$, over $[0, \tau]$. The area under it is $\int_0^\tau N(t)\,dt$, and it is also the sum, over jobs, of the time each spends inside (each job contributes a strip of height 1 and width its time in system), up to the jobs still inside at $\tau$, whose contribution is negligible as $\tau \to \infty$ in a stable system. Divide by $\tau$: the left side tends to $L$; the right is (number of arrivals $/\tau$) $\times$ (average time per job) $\to \lambda T$. $\blacksquare$ No assumption about distributions or scheduling order is needed.</p>
+    <p>For a concrete model take the <b>M/M/1 queue</b>: Poisson arrivals at rate $\lambda$ (independent exponential gaps), exponential service times at rate $\mu$, one server. The number in system $N(t)$ is then a birth–death <a href="/math/probability/continuous-time-markov-chains/">continuous-time Markov chain</a> on $\{0, 1, 2, \dots\}$ with rate $\lambda$ from $n$ to $n + 1$ and $\mu$ from $n + 1$ to $n$. In equilibrium the probability flow across the cut between $n$ and $n + 1$ balances: $\lambda\pi_n = \mu\pi_{n+1}$, so $\pi_n = \rho^n \pi_0$, and normalising, $\pi_n = (1 - \rho)\rho^n$, a geometric distribution. Hence</p>
+    <div class="eq">$$L = \sum_n n\,\pi_n = \frac{\rho}{1 - \rho}, \qquad T = \frac{L}{\lambda} = \frac{1}{\mu - \lambda} = \frac{1/\mu}{1 - \rho}.$$</div>
+    <p>The factor $1/(1 - \rho)$ is the lesson: a server at 50% utilisation has requests taking twice their service time, at 90% ten times, at 99% a hundred. The curve is flat and then a cliff, which is why services are run well below full utilisation and why a small increase in load can turn a healthy system into an overloaded one. The variance is worse than the mean: the time in system is exponential with mean $T$, so its tail percentiles scale by the same factor. With $k$ servers sharing one queue (M/M/k), the cliff moves closer to $\rho = 1$, which is why one shared queue beats separate queues per server.</p>
+  </section>
+
+  <section id="optimality">
+    <h2>Rigour: why shortest-first is optimal</h2>
+    <p class="muted"><b>Depth D2.</b> Two exchange arguments: one for jobs all present at the start, one for arbitrary arrivals with preemption.</p>
+    <div class="result">
+      <div class="label">Theorem (SJF)</div>
+      <p>For jobs with lengths $p_1, \dots, p_n$, all available at time 0 and run without preemption or idling, the order that minimises $\sum_i C_i$ is the order of increasing length, and the minimum is $\sum_k (n - k + 1)\,p_{(k)}$, where $p_{(1)} \le \dots \le p_{(n)}$.</p>
+    </div>
+    <p><i>Proof.</i> In an order $\pi$, the $k$-th job finishes at $p_{\pi(1)} + \dots + p_{\pi(k)}$, so $\sum_i C_i = \sum_k (n - k + 1)\,p_{\pi(k)}$: the job in position $k$ delays itself and the $n - k$ jobs after it. If some adjacent pair has $p_{\pi(k)} &gt; p_{\pi(k+1)}$, swapping them changes the sum by $p_{\pi(k+1)} - p_{\pi(k)} &lt; 0$ (the coefficients $n - k + 1$ and $n - k$ trade places). So an optimal order has no such pair, so it is sorted. (Equivalently, the rearrangement inequality pairs the largest coefficients with the smallest lengths.) $\blacksquare$</p>
+    <div class="result">
+      <div class="label">Theorem (SRPT, Schrage 1968)</div>
+      <p>With integer arrival times and lengths, unit time slots and free preemption, the schedule that in every slot runs a present job with the least remaining work minimises $\sum_i (C_i - a_i)$ over all schedules.</p>
+    </div>
+    <p><i>Proof.</i> Since $\sum_i a_i$ is fixed, minimise $\sum_i C_i$. A schedule that idles while a job is present can be improved by running that job in the idle slot, so consider only non-idling schedules. Take any optimal schedule $\sigma$ and let $t$ be the first slot where it differs from SRPT: at time $t$, $\sigma$ runs job $a$ although a job $b$ is present with remaining work $r_b &lt; r_a$. Let $S = \{s_1 &lt; s_2 &lt; \dots &lt; s_m\}$ be the slots from $t$ on in which $\sigma$ runs $a$ or $b$, so $m = r_a + r_b$. Build $\sigma'$ by giving the first $r_b$ slots of $S$ to $b$ and the rest to $a$, leaving all other slots alone. This is feasible, since both jobs are present from $t$ on, and other jobs are unaffected. In $\sigma'$, $C'_b = s_{r_b}$ and $C'_a = s_m$. In $\sigma$, the later of $a$ and $b$ finishes at $s_m$, and the earlier one needs at least $\min(r_a, r_b) = r_b$ slots of $S$, so it finishes no earlier than $s_{r_b}$. Hence $C'_a + C'_b \le C_a + C_b$, so $\sigma'$ is also optimal, and it agrees with SRPT one slot longer (it runs $b$ at $t$; if several jobs tie for the least remaining work, any of them will do). Repeating at most as many times as there are slots before all jobs finish turns $\sigma$ into SRPT without increasing $\sum C_i$. $\blacksquare$</p>
+    <p>A stronger statement holds: SRPT minimises the <i>number</i> of jobs in the system at every moment, not just its time average, which is how Schrage stated it. Both proofs need the job lengths in advance, which a CPU scheduler doesn't have; MLFQ is the practical approximation, and in queueing models SRPT's mean response time is known exactly, which is how its advantage over round robin is measured.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A unit-step simulator for the four classic policies on the running example, stride and lottery scheduling with tickets 3 : 2 : 1, and an M/M/1 queue simulated with the Lindley recursion (each job starts at the later of its arrival and the previous departure) compared with $1/(1 - \rho)$ and with Little's law.</p>
+<pre><code>import heapq, math, random
+
+JOBS = [("A", 0, 8), ("B", 1, 4), ("C", 2, 9), ("D", 3, 5)]     # name, arrival, run time
+
+def schedule(jobs, policy, q=2):
+    """Simulate one CPU in unit time steps. Returns the timeline and per-job (first run, finish)."""
+    left = [b for _, _, b in jobs]; first = [None] * len(jobs); done = [None] * len(jobs)
+    t, queue, cur, used, arrived, line = 0, [], None, 0, set(), []
+    def admit():
+        for i, (_, a, _) in enumerate(jobs):
+            if a &lt;= t and i not in arrived: arrived.add(i); queue.append(i)
+    admit()
+    while None in done:
+        if cur is None or policy == "stcf" or (policy == "rr" and used &gt;= q):
+            if cur is not None: queue.append(cur)              # preempted, back in line
+            if not queue: t += 1; admit(); continue
+            if policy in ("fifo", "rr"): cur = queue.pop(0)
+            else: queue.sort(key=lambda i: (left[i], jobs[i][1])); cur = queue.pop(0)
+            used = 0
+        if first[cur] is None: first[cur] = t
+        line.append(jobs[cur][0]); left[cur] -= 1; t += 1; used += 1; admit()
+        if left[cur] == 0: done[cur] = t; cur = None
+    turn = sum(d - a for d, (_, a, _) in zip(done, jobs)) / len(jobs)
+    resp = sum(f - a for f, (_, a, _) in zip(first, jobs)) / len(jobs)
+    return "".join(line), turn, resp
+
+for p in ["fifo", "sjf", "stcf", "rr"]:
+    line, turn, resp = schedule(JOBS, p)
+    print(f"{p:4}  {line}  turnaround {turn:5.2f}  response {resp:4.2f}")
+
+# Stride scheduling: deterministic proportional share. Tickets 3:2:1 -&gt; CPU share 3:2:1.
+def stride(tickets, slices):
+    big = 10_000; heap = [(0, i) for i in range(len(tickets))]; got = [0] * len(tickets)
+    for _ in range(slices):
+        passv, i = heapq.heappop(heap); got[i] += 1
+        heapq.heappush(heap, (passv + big // tickets[i], i))
+    return got
+print("stride, tickets 3:2:1, 60 slices -&gt;", stride([3, 2, 1], 60))
+
+# Lottery scheduling: the same shares, but only on average.
+rng = random.Random(1); wins = [0, 0, 0]
+for _ in range(60): wins[rng.choices(range(3), weights=[3, 2, 1])[0]] += 1
+print("lottery, tickets 3:2:1, 60 slices -&gt;", wins)
+
+# M/M/1 queue: Poisson arrivals at rate lam, exponential service at rate 1.
+def mm1(lam, n=200_000, seed=2):
+    rng = random.Random(seed); t = free = total = 0.0
+    for _ in range(n):
+        t += rng.expovariate(lam)                  # arrival time
+        start = max(t, free); free = start + rng.expovariate(1.0)
+        total += free - t                          # time in system
+    return total / n
+for rho in [0.5, 0.8, 0.9, 0.95]:
+    print(f"rho {rho}: simulated T = {mm1(rho):6.2f}, theory 1/(1-rho) = {1 / (1 - rho):6.2f}, "
+          f"jobs in system L = lam*T = {rho * mm1(rho):5.2f} (theory {rho / (1 - rho):5.2f})")
+
+# fifo  AAAAAAAABBBBCCCCCCCCCDDDDD  turnaround 15.25  response 8.75
+# sjf   AAAAAAAABBBBDDDDDCCCCCCCCC  turnaround 14.25  response 7.75
+# stcf  ABBBBDDDDDAAAAAAACCCCCCCCC  turnaround 13.00  response 4.25
+# rr    AABBCCAADDBBCCAADDCCAADCCC  turnaround 19.25  response 2.00
+# stride, tickets 3:2:1, 60 slices -&gt; [30, 20, 10]
+# lottery, tickets 3:2:1, 60 slices -&gt; [33, 16, 11]
+# rho 0.5: simulated T =   2.00, theory 1/(1-rho) =   2.00, jobs in system L = lam*T =  1.00 (theory  1.00)
+# rho 0.8: simulated T =   4.94, theory 1/(1-rho) =   5.00, jobs in system L = lam*T =  3.95 (theory  4.00)
+# rho 0.9: simulated T =   9.74, theory 1/(1-rho) =  10.00, jobs in system L = lam*T =  8.77 (theory  9.00)
+# rho 0.95: simulated T =  18.87, theory 1/(1-rho) =  20.00, jobs in system L = lam*T = 17.92 (theory 19.00)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Three jobs arrive at time 0 with lengths 10, 1 and 1. Compute the average turnaround and response time under FIFO (in that order), SJF and round robin with quantum 1.</li>
+      <li><span class="tag warm-up">warm-up</span> A disk serves a request in 5 ms on average and receives 150 requests per second. Using the M/M/1 model, find $\rho$, the mean number of requests in the system and the mean response time.</li>
+      <li><span class="tag core">core</span> Show that when all $n$ jobs have the same length $p$ and arrive at time 0, round robin with quantum $q \ll p$ has average turnaround close to $np$, while FIFO has $(n + 1)p/2$.</li>
+      <li><span class="tag core">core</span> Design an MLFQ workload that starves a long job if rule 3 (the periodic boost) is removed, and one that games the scheduler if rule 2 counts single quanta rather than the total allotment.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove that in stride scheduling, after any number of quanta, the pass values of any two runnable jobs differ by at most the largest stride. Deduce that job $i$'s count of quanta is within a constant of its exact share.</li>
+      <li><span class="tag core">core</span> In CFS, a nice-0 thread (weight 1024) and a nice-5 thread (weight about 335) both run continuously. What fraction of the CPU does each get?</li>
+      <li><span class="tag core">core</span> A web service at utilisation 0.6 has 20 ms mean response time. Assuming M/M/1, what is its mean service time, and what will the response time be if traffic doubles?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Derive the M/M/1 stationary distribution from the balance equations, and show that the time in system of a job is exponentially distributed with rate $\mu - \lambda$. (Condition on the number of jobs the arrival finds, using PASTA: Poisson arrivals see the time average $\pi$.)</li>
+      <li><span class="tag hard">hard</span> Show by example that non-preemptive SJF is not optimal when jobs arrive at different times, even among non-preemptive schedules, if the CPU may be left idle on purpose.</li>
+      <li><span class="tag code">code</span> Add MLFQ to the simulator (three levels, quanta 1, 2 and 4, allotment equal to two quanta, boost every 20 units) and compare its average turnaround and response with SRPT and round robin on a workload of many short jobs and a few long ones.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> FIFO: finish 10, 11, 12, turnaround 11, response (0 + 10 + 11)/3 = 7. SJF: finish 1, 2, 12, turnaround 5, response (0 + 1 + 2)/3 = 1. RR: the slots go L S S L L L…, so the short jobs finish at 2 and 3 and the long one at 12: turnaround 17/3 ≈ 5.67, response (0 + 1 + 2)/3 = 1.</p>
+        <p><b>2.</b> $\rho = 150 \times 0.005 = 0.75$; $L = 0.75/0.25 = 3$; $T = 5/(1 - 0.75) = 20$ ms (check: $L = \lambda T = 150 \times 0.02 = 3$).</p>
+        <p><b>3.</b> Under RR all jobs progress together and finish in the last round, between $(n - 1)p + q$ and $np$, so the average is about $np$. FIFO finishes them at $p, 2p, \dots, np$: average $(n + 1)p/2$, about half.</p>
+        <p><b>4.</b> Without the boost: a long job sinks to the bottom while a steady stream of short interactive jobs keeps the upper queues non-empty, so the long job never runs. With per-quantum accounting: a job that runs for 99% of its quantum and then does a trivial I/O never uses a full quantum, so it stays at top priority while effectively being CPU-bound.</p>
+        <p><b>5.</b> Induction on quanta: the job that runs has the minimum pass $m$ and its pass becomes $m + L/w_i$, while every other pass is at least $m$; so the maximum minus the minimum never exceeds $\max_i L/w_i$. Job $i$'s pass is $n_i L/w_i$ after $n_i$ quanta, so all the $n_i/w_i$ agree within a constant, and with $\sum n_i = n$, each $n_i$ is $n\,w_i/\sum w_j$ up to a constant independent of $n$.</p>
+        <p><b>6.</b> $1024/(1024 + 335) \approx 75\%$ and $25\%$.</p>
+        <p><b>7.</b> $T = s/(1 - \rho)$ gives $s = 20 \times 0.4 = 8$ ms. Doubling the traffic gives $\rho = 1.2 &gt; 1$: the queue is unstable and response times grow without bound.</p>
+        <p><b>8.</b> Balance gives $\pi_n = (1 - \rho)\rho^n$. An arriving job finds $n$ jobs with probability $\pi_n$ and then waits for $n + 1$ exponential services (memorylessness makes the residual service of the job in progress exponential too), so its time is a sum of a Geometric($1 - \rho$) number (on $\{1, 2, \dots\}$) of Exp($\mu$) variables, which is Exp($\mu(1 - \rho)$) $=$ Exp($\mu - \lambda$), as you can check with moment generating functions.</p>
+        <p><b>9.</b> Job A (length 10) at time 0 and job B (length 1) at time 1. SJF runs A at once: completions 10 and 11, total turnaround $10 + 10 = 20$. Idling until 1 and running B first: completions 2 and 12, total $1 + 12 = 13$. Non-preemptive SJF can't see the future arrival.</p>
+        <p><b>10.</b> Open-ended. Expect MLFQ's response time to be close to round robin's and its turnaround to lie between round robin's and SRPT's.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, ch. 7–10. Metrics, MLFQ, lottery and stride, and multiprocessor scheduling.</li>
+      <li><b>Harchol-Balter, <i>Performance Modeling and Design of Computer Systems</i></b> (2013). Queueing theory written for computer scientists, including the analysis of SRPT and processor sharing.</li>
+      <li><b>Schrage, "A proof of the optimality of the shortest remaining processing time discipline"</b> (1968). Two pages.</li>
+      <li><b>Linux kernel documentation, "CFS Scheduler" and "EEVDF Scheduler"</b>. How the default Linux scheduler works today.</li>
+    </ul>
+  </section>
+</article>

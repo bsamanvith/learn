@@ -1,0 +1,131 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Fairness in machine learning</h1>
+  <p class="lede">When a model's predictions decide who gets a loan, a job interview or extra medical attention, its errors fall on people, and they can fall unevenly. This chapter traces where unfairness enters a learning pipeline, states the three families of group criteria precisely in terms of conditional independence, proves that they conflict whenever base rates differ, and shows how each can be imposed before, during or after training, with the accuracy each costs.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/evaluating-classifiers#base-rates">confusion matrices, error rates and base rates</Ref>, conditional independence</span></div>
+</header>
+
+<article class="lesson">
+  <section id="sources-of-bias">
+    <h2>Sources of bias</h2>
+    <p>"The algorithm is biased" usually means something earlier in the pipeline is. Suresh and Guttag's taxonomy follows the data from the world to the decision:</p>
+    <ul>
+      <li><b>Historical bias:</b> the world itself is unequal, and an accurate model of it reproduces the inequality. A model predicting who will be promoted learns who was promoted.</li>
+      <li><b>Representation bias:</b> some groups are rare in the data, so the model is worse for them. The Gender Shades audit (Buolamwini &amp; Gebru, 2018) found commercial gender classifiers wrong on up to 34.7% of darker-skinned women and at most 0.8% of lighter-skinned men.</li>
+      <li><b>Measurement (label) bias:</b> the label is a proxy recorded unevenly. "Arrested" stands in for "offended" but depends on where police patrol. Obermeyer et al. (2019) found a health algorithm that predicted future <em>cost</em> as a proxy for medical <em>need</em>. Because less was spent on Black patients with the same needs, at the same score Black patients were sicker. Changing the label to a measure of health would have raised the share of Black patients flagged for extra care from 17.7% to 46.5%.</li>
+      <li><b>Aggregation and evaluation bias:</b> one model for groups whose relationships differ, and benchmarks that don't measure the groups that matter.</li>
+      <li><b>Feedback loops:</b> decisions shape future data. Loans go only to those predicted to repay, so we never learn whether the rejected would have; patrols go where crime was recorded, so more crime is recorded there.</li>
+    </ul>
+    <p>The code simulates label bias. In group B, 30% of true positives are recorded as negatives. Trained on the true labels, logistic regression has true-positive rates 0.805 and 0.885 in groups A and B. Trained on the recorded labels, B's falls to 0.648 (A's to 0.763), and B's selection rate from 0.499 to 0.335. Nothing in the learning algorithm changed; the model learned exactly what it was shown.</p>
+  </section>
+
+  <section id="group-fairness-criteria">
+    <h2>Group fairness criteria</h2>
+    <p>Let $A$ be a protected attribute (the group), $Y \in \{0, 1\}$ the true outcome, $R$ a score and $\hat Y = \mathbb 1[R \ge t]$ a decision. Barocas, Hardt and Narayanan organise the many proposed criteria into three conditional-independence statements.</p>
+    <div class="result"><span class="label">Definitions</span><p>
+    <b>Independence</b> (demographic or statistical parity): $R \perp A$. For decisions, $P(\hat Y = 1 \mid A = a)$ is the same for all $a$.<br>
+    <b>Separation</b> (equalised odds): $R \perp A \mid Y$. For decisions, equal true-positive rates $P(\hat Y = 1 \mid Y = 1, A = a)$ and equal false-positive rates $P(\hat Y = 1 \mid Y = 0, A = a)$. <b>Equal opportunity</b> asks only for equal TPR.<br>
+    <b>Sufficiency</b> (calibration by group): $Y \perp A \mid R$. A score $r$ means the same probability of $Y = 1$ in every group; for decisions, equal positive predictive values.</p></div>
+    <p>Each has a natural argument. Independence says outcomes should be distributed equally, whatever the data say, which makes sense if the differences in $Y$ are themselves the product of injustice. Separation says people with the same true outcome should face the same error rates: a person who would repay a loan should be equally likely to get one whatever their group. Sufficiency says a score should mean the same thing for everyone, so that decision-makers can use it without adjusting for group.</p>
+    <p>Each also has known failures. Independence can be met by a classifier that is accurate in one group and random in another, as long as the selection rates match. Separation and sufficiency both take $Y$ as ground truth, so they can't detect label bias. And the three are mutually incompatible in general:</p>
+    <div class="result"><span class="label">Proposition</span><p>(a) If $A \not\perp Y$, independence and sufficiency can't both hold. (b) If $Y$ is binary, $A \not\perp Y$ and $R \not\perp Y$, independence and separation can't both hold. (c) If $A \not\perp Y$ and every event in the joint distribution of $(A, R, Y)$ has positive probability, separation and sufficiency can't both hold.</p></div>
+    <p><i>Proof of (a).</i> Sufficiency gives $A \perp Y \mid R$ and independence gives $A \perp R$. By the contraction property of conditional independence, these imply $A \perp (Y, R)$, hence $A \perp Y$. $\square$ Parts (b) and (c) follow from similar graphoid arguments (Barocas et al., ch. 3); (c) is the subject of the next section in its most useful form.</p>
+    <p>Beyond groups, <b>individual fairness</b> (Dwork et al., 2012) asks that similar individuals be treated similarly, a Lipschitz condition $D(M(x), M(x')) \le d(x, x')$ that needs a task-specific similarity metric $d$. <b>Counterfactual fairness</b> (Kusner et al., 2017) asks that a person's prediction be unchanged in the counterfactual world where their group were different, which needs a <a href="/math/statistics/causal-inference/">causal model</a>.</p>
+  </section>
+
+  <section id="impossibility-results">
+    <h2>Impossibility results</h2>
+    <p>Fix one group and a threshold. Let $p = P(Y = 1)$ be the base rate, and write TPR, FPR, FNR $= 1 - $ TPR and PPV for the group's rates. Counting positive predictions two ways gives:</p>
+    <div class="result"><span class="label">Chouldechova's identity</span><p>$$\mathrm{FPR} = \frac{p}{1 - p}\cdot\frac{1 - \mathrm{PPV}}{\mathrm{PPV}}\cdot(1 - \mathrm{FNR}).$$</p></div>
+    <p><i>Proof.</i> True positives are $p\cdot\mathrm{TPR}$ and false positives $(1 - p)\cdot\mathrm{FPR}$ (as fractions of the group). By definition $\mathrm{PPV} = \frac{p\,\mathrm{TPR}}{p\,\mathrm{TPR} + (1 - p)\mathrm{FPR}}$, so $(1 - p)\mathrm{FPR}\cdot\mathrm{PPV} = p\,\mathrm{TPR}(1 - \mathrm{PPV})$. Divide by $(1 - p)\mathrm{PPV}$ and use $\mathrm{TPR} = 1 - \mathrm{FNR}$. $\square$</p>
+    <p>Now take two groups with base rates $p_A \ne p_B$. If PPV is equal across them (the decision version of sufficiency) and FNR is equal (half of separation), then the FPRs are in the ratio $\frac{p_A/(1 - p_A)}{p_B/(1 - p_B)} \ne 1$. Equal FPR is possible only if $\mathrm{PPV} = 1$ (no false positives) or $\mathrm{FNR} = 1$ (no positives predicted at all). This is the COMPAS dispute: the score had roughly equal PPV for Black and white defendants, the base rates of rearrest differed, and so the false-positive rates had to differ.</p>
+    <p>The code checks the identity in both groups: FPR 0.0597 equals the right-hand side 0.0597 in group A, and 0.1143 equals 0.1143 in group B. The tour's figure lets you hunt for thresholds that equalise everything and watch the identity stop you.</p>
+    <p>Two remarks soften the result without removing it. The impossibility concerns exact equality; approximate versions trade off continuously, and when the base rates are close or the classifier is very accurate the tension is small. And it is not a reason to give up but a reason to choose deliberately: which errors matter more, for whom, and why do the base rates differ?</p>
+  </section>
+
+  <section id="interventions">
+    <h2>Interventions</h2>
+    <p><b>Pre-processing</b> changes the data. Reweighing (Kamiran &amp; Calders, 2012) gives each example weight $\frac{P(A = a)P(Y = y)}{P(A = a, Y = y)}$, so that in the weighted data $A \perp Y$, and any learner trained on it tends toward independence. Learning fair representations maps inputs to features from which $A$ can't be predicted.</p>
+    <p><b>In-processing</b> changes the objective: minimise the loss subject to (or penalised by) a fairness gap, e.g. $\min_\theta\hat R(\theta)$ subject to $|\widehat{\mathrm{TPR}}_A(\theta) - \widehat{\mathrm{TPR}}_B(\theta)| \le \gamma$. The reductions approach of Agarwal et al. turns such constrained problems into a sequence of cost-sensitive classification problems solved by a two-player game.</p>
+    <p><b>Post-processing</b> keeps the score and changes the decision rule. Hardt, Price and Srebro (2016) showed that, given a score $R$, the accuracy-optimal decision rule satisfying equalised odds is a group-specific (possibly randomised) threshold: each group's achievable (FPR, TPR) pairs form its ROC curve, the feasible equalised-odds points are in the intersection of the groups' ROC regions, and the best one is found by a small linear program. For equal opportunity, group-specific deterministic thresholds suffice.</p>
+    <p>The code's two groups have the same score distributions given $Y$ (the same ROC curve) and base rates 0.3 and 0.5:</p>
+    <table>
+      <thead><tr><th>rule</th><th>thresholds A, B</th><th>selection A, B</th><th>TPR A, B</th><th>FPR A, B</th><th>PPV A, B</th><th>accuracy</th></tr></thead>
+      <tbody>
+        <tr><td>one threshold</td><td>0.500, 0.500</td><td>0.282, 0.499</td><td>0.800, 0.885</td><td>0.060, 0.114</td><td>0.852, 0.885</td><td>0.8918</td></tr>
+        <tr><td>demographic parity</td><td>0.203, 0.790</td><td>0.390, 0.390</td><td>0.921, 0.742</td><td>0.163, 0.040</td><td>0.707, 0.949</td><td>0.8569</td></tr>
+        <tr><td>equal opportunity</td><td>0.501, 0.704</td><td>0.282, 0.429</td><td>0.800, 0.800</td><td>0.060, 0.059</td><td>0.852, 0.931</td><td>0.8845</td></tr>
+      </tbody>
+    </table>
+    <p>Because the ROC curves coincide, equalising TPR also equalises FPR: full equalised odds, at an accuracy cost of under one point, and with PPVs now unequal, as the identity demands. Demographic parity costs 3.5 points and makes the score mean very different things in the two groups. Note also that using group-specific thresholds requires using the protected attribute at decision time, which is legally restricted in some settings (disparate treatment), even when the aim is to reduce disparate impact.</p>
+  </section>
+
+  <section id="kmr-theorem">
+    <h2>Rigour: the Kleinberg–Mullainathan–Raghavan theorem</h2>
+    <p>The identity above is about thresholded decisions. Kleinberg, Mullainathan and Raghavan (2017) proved the analogous statement for scores themselves.</p>
+    <p>Each person in group $t \in \{1, 2\}$ receives a score $s \in [0, 1]$. Define three conditions:</p>
+    <ul>
+      <li><b>Calibration within groups:</b> in each group, among the people with score $s$, a fraction $s$ are positive.</li>
+      <li><b>Balance for the positive class:</b> the average score of positives is the same in both groups, $y_1 = y_2$.</li>
+      <li><b>Balance for the negative class:</b> the average score of negatives is the same in both groups, $x_1 = x_2$.</li>
+    </ul>
+    <div class="result"><span class="label">Theorem</span><p>All three conditions hold only if either prediction is perfect (every positive has score 1 and every negative score 0) or the groups have equal base rates.</p></div>
+    <p><i>Proof.</i> Fix a group $t$ with $N_t$ people and base rate $p_t$. Calibration says that within each score level, the number of positives equals the sum of the scores. Summing over levels, the total score in the group equals the number of positives:
+    $$\sum_{i\in t}s_i = p_tN_t .$$
+    The total score is also (negatives' total) + (positives' total) $= (1 - p_t)N_tx_t + p_tN_ty_t$. Dividing by $N_t$,
+    $$(1 - p_t)\,x_t + p_t\,y_t = p_t, \qquad\text{equivalently}\qquad (1 - p_t)\,x_t = p_t\,(1 - y_t).$$
+    For each group this is a line in the $(x, y)$ plane, and every such line passes through $(0, 1)$. With balance, both groups share one point $(x, y)$, which must lie on both lines. If $p_1 \ne p_2$ the lines have different slopes, so they meet only at $(0, 1)$: $x = 0$ and $y = 1$. Since scores lie in $[0, 1]$, an average of 0 over the negatives means every negative scores 0, and an average of 1 over the positives means every positive scores 1: perfect prediction. If $p_1 = p_2$ the lines coincide and there is no contradiction. $\square$</p>
+    <p>The authors also prove an approximate version: if the conditions hold up to $\varepsilon$, then the base rates are close or the prediction is nearly perfect, with explicit dependence on $\varepsilon$. The theorem is about the world, not the algorithm: no amount of data, compute or cleverness escapes it.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/fairness.py</code> generates two groups with calibrated scores, computes group metrics, checks Chouldechova's identity, finds post-processing thresholds by bisection, and simulates label bias. The thresholds are found by bisection on the monotone metric:</p>
+<pre><code>def thr_for(g, target, key):
+    x, y, s = G[g]; lo, hi = 0.0, 1.0
+    for _ in range(60):
+        mid = (lo + hi) / 2; v = metrics(y, (s &gt;= mid).astype(int))[key]
+        if v &gt; target: lo = mid
+        else: hi = mid
+    return (lo + hi) / 2</code></pre>
+<pre><code>2. Chouldechova's identity FPR = p/(1-p) * (1-PPV)/PPV * (1-FNR), checked in each group at threshold 0.5
+   group A: FPR 0.0597   right-hand side 0.0597
+   group B: FPR 0.1143   right-hand side 0.1143
+
+4. label bias: in group B, 30% of true positives are recorded as negatives in the training labels
+   trained on true labels              : true TPR A 0.805, B 0.885   selection A 0.284, B 0.499
+   trained on recorded (biased) labels : true TPR A 0.763, B 0.648   selection A 0.261, B 0.335</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/fairness/scenes/impossibility.html">The impossibility, live</a> fixes PPV and FNR across two groups and shows the false-positive rates the identity forces.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Fairness through unawareness.</b> Dropping $A$ from the inputs doesn't remove it: postcode, name and purchase history predict it. It also makes the disparities harder to measure and correct.</li>
+      <li><b>Treating labels as truth.</b> Separation and sufficiency inherit any bias in $Y$. Ask how the labels were produced before choosing a criterion.</li>
+      <li><b>One metric, one number.</b> A single gap hides intersections (groups defined by two attributes at once) and hides which direction errors go.</li>
+      <li><b>Equalising by making things worse.</b> Parity can be reached by degrading the better-served group. Check absolute rates, not just gaps.</li>
+      <li><b>Ignoring the decision.</b> A score is not a decision; who acts on it, with what threshold and what consequence, determines the harm.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/classical/evaluating-classifiers#base-rates">Evaluating classifiers</Ref>: every quantity here is a group-wise confusion-matrix rate.</li>
+      <li>→ <Ref to="math/statistics/causal-inference">Causal inference</Ref> gives counterfactual and path-specific definitions.</li>
+      <li>→ <a href="/ml/trust/distribution-shift/">Distribution shift</a> uses worst-group accuracy and group DRO, the same idea for robustness.</li>
+      <li>→ <a href="/ml/trust/uncertainty-quantification/">Calibration</a> within groups is sufficiency.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Barocas, Hardt &amp; Narayanan, <i>Fairness and Machine Learning</i></b> (2023, free), ch. 3. The three criteria, their relations, and their limits.</li>
+      <li><b>Kleinberg, Mullainathan &amp; Raghavan, "Inherent trade-offs in the fair determination of risk scores"</b> (2017). The theorem above and its approximate version.</li>
+      <li><b>Hardt, Price &amp; Srebro, "Equality of opportunity in supervised learning"</b> (2016). Separation and optimal post-processing.</li>
+      <li><b>Obermeyer et al., "Dissecting racial bias in an algorithm used to manage the health of populations"</b> (2019). Label bias in a deployed system, and the fix.</li>
+    </ul>
+  </section>
+</article>

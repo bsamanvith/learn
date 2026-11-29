@@ -1,0 +1,95 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>One CPU, a hundred programs</h1>
+  <p class="lede">Your laptop has a handful of cores and hundreds of programs that all seem to run at once. The operating system creates that illusion with three ideas: the process, a program with a private copy of the machine; the system call, the one door into the kernel; and the context switch, which swaps programs on a core many times a second. This tour builds all three, and ends with threads, which share one process between several flows of control.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/architecture/instruction-sets">registers, the stack and traps</Ref> · <b>Next:</b> <a href="/computing/os/scheduling/">CPU scheduling</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-illusion" class="slide">
+    <h2>A private machine for every program</h2>
+    <p class="say">A <b>process</b> is a program in execution. It believes it has the machine to itself: its own registers, its own memory starting at address 0, its own open files. Underneath, the kernel keeps one record per process (the <b>process control block</b>) holding its saved registers, its page table, its open files and its state: running, ready or blocked.</p>
+    <div class="tablewrap" data-step><table>
+      <thead><tr><th>part of the address space</th><th>holds</th></tr></thead>
+      <tbody>
+        <tr><td>code (text)</td><td>the machine instructions, read-only</td></tr>
+        <tr><td>data</td><td>global variables</td></tr>
+        <tr><td>heap</td><td><code>malloc</code>'d memory, growing upwards</td></tr>
+        <tr><td>stack</td><td>call frames, growing downwards from the top</td></tr>
+      </tbody>
+    </table></div>
+    <p class="q" data-step>Two processes both store to address <code>0x1000</code>. Do they clash?</p>
+    <p class="say" data-step>No. Each address is <i>virtual</i>: the hardware translates it through that process's own page table, so the two stores land in different physical memory. That is the subject of the <a href="/computing/os/virtual-memory/">virtual memory</a> chapter.</p>
+  </section>
+
+  <section id="tour-fork" class="slide">
+    <h2>fork() returns twice</h2>
+    <p class="say">On Unix a new process is made by copying an old one. <code>fork()</code> duplicates the caller, registers, memory and files. Both copies continue from the same instruction, the return from <code>fork</code>, and the only difference is the return value: <b>0 in the child</b>, the child's process id in the parent.</p>
+    <pre><code>pid_t pid = fork();
+if (pid == 0) { /* child */ }
+else          { /* parent: pid is the child's id */ }</code></pre>
+    <p class="q" data-step>How many times does <code>for (i = 0; i &lt; 3; i++) fork(); printf("hi");</code> print?</p>
+    <p class="say" data-step>Every process alive at a fork makes one copy, so the count doubles at each of the 3 forks: 8 processes, 8 "hi"s. Watch it on the next slide.</p>
+  </section>
+
+  <section id="tour-tree" class="slide">
+    <h2>Watch the processes multiply</h2>
+    <p class="say">Each horizontal line is a process, from the moment it's born to the end of the program. A vertical tick is a fork: the parent continues on its own line, the child starts a new one.</p>
+    <figure class="plate" data-scene="os-fork-tree">
+      <div class="stage">
+        <canvas aria-label="A timeline of processes: each fork in the loop draws a new horizontal line for every existing one, so the number of lines doubles at every fork column."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ft-k">forks in the loop <input id="ft-k" type="range" data-k="k" min="1" max="5" step="1"><output data-out="k"></output></label>
+            <button type="button" data-act="step">Next fork</button>
+            <button type="button" data-act="all">All</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>After $k$ forks there are $2^k$ processes. The children born at fork $j$ go on to make $k - j$ forks of their own, so the tree is a <b>binomial tree</b>: the root has $k$ children, its first child $k - 1$, and so on.</p>
+  </section>
+
+  <section id="tour-shell" class="slide">
+    <h2>How a shell runs a command</h2>
+    <p class="say">Copying would be useless if every process ran the same program. <code>exec(path)</code> throws away the caller's memory and loads a new program in its place; the process id and open files stay. A shell runs <code>ls</code> like this:</p>
+    <pre><code>pid = fork();
+if (pid == 0) exec("/bin/ls");   // child becomes ls
+else          wait(&amp;status);     // parent sleeps until ls exits</code></pre>
+    <p class="say" data-step>Splitting creation into fork and exec is what makes Unix shells simple: between the two calls the child can rearrange its own file descriptors, which is how <code>ls &gt; out.txt</code> and pipes work, with no special support in <code>ls</code>.</p>
+    <p class="say" data-step>When a child exits, it lingers as a <b>zombie</b> holding its exit status until the parent calls <code>wait</code>. If the parent dies first, the orphan is adopted by process 1, which waits for everyone.</p>
+  </section>
+
+  <section id="tour-kernel" class="slide">
+    <h2>The only door into the kernel</h2>
+    <p class="say">Why can't a process just write to the disk itself? Because the CPU runs it in <b>user mode</b>, where instructions that touch devices, page tables or interrupt settings fault. Only <b>kernel mode</b> may run them.</p>
+    <p class="say" data-step>A <b>system call</b> is a special instruction (<code>syscall</code> on x86-64, <code>ecall</code> on RISC-V) that switches to kernel mode and jumps to one fixed entry point. The kernel checks the request (is this file yours?), does it, and returns to user mode. The program can't jump into the middle of the kernel, so the kernel alone decides what is allowed.</p>
+    <p class="q" data-step>Which of these needs a system call: adding two numbers, calling <code>malloc</code>, printing a line?</p>
+    <p class="say" data-step>Adding: never. Printing: always, eventually a <code>write</code>. <code>malloc</code>: only sometimes, when it has run out of memory it got earlier and asks the kernel for more with <code>mmap</code> or <code>brk</code>.</p>
+  </section>
+
+  <section id="tour-switch" class="slide">
+    <h2>Taking the CPU back</h2>
+    <p class="say">A process in an infinite loop never makes a system call. So the kernel programs a <b>timer interrupt</b>, say every few milliseconds. When it fires, the CPU traps into the kernel, which saves the running process's registers in its control block, picks another ready process, restores its registers and returns into it. That is a <b>context switch</b>.</p>
+    <div class="result" data-step><span class="label">The quantum trade-off</span><p>With quantum $q$ and switch cost $c$, the useful fraction of the CPU is $q/(q + c)$, and with $n$ threads in turn, one waits up to $(n-1)(q + c)$ to run again.</p></div>
+    <p class="say" data-step>The switch itself takes a few microseconds. The hidden cost is that the new process finds the caches and TLB full of the old one's data. The playground lets you trade the two.</p>
+  </section>
+
+  <section id="tour-threads" class="slide">
+    <h2>Threads: one process, several flows</h2>
+    <p class="say">A web server handling a thousand clients doesn't want a thousand address spaces. A <b>thread</b> is a flow of control inside a process: it has its own registers and its own stack, but shares the code, heap, globals and open files with the process's other threads.</p>
+    <p class="say" data-step>Sharing memory makes threads cheap to create and to talk between: one thread writes a value, another reads it. It also makes them dangerous: two threads updating the same variable can interleave and lose an update. Taming that is <a href="/computing/os/concurrency-and-synchronisation/">concurrency and synchronisation</a>.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does fork() return, and to whom?</summary><p>It returns twice: 0 in the new child, and the child's process id in the parent (or −1 in the parent if it failed).</p></details>
+    <details><summary>Why can't a user program disable interrupts to keep the CPU forever?</summary><p>Disabling interrupts is a privileged instruction. In user mode it traps to the kernel, which refuses, so the timer always fires and the kernel always gets the CPU back.</p></details>
+    <details><summary>What do two threads of one process share, and what is private to each?</summary><p>Shared: code, globals, heap, open files, the address space. Private: registers (including the program counter and stack pointer) and the stack.</p></details>
+    <p class="say">Next: <a href="/computing/os/scheduling/">CPU scheduling</a>, how the kernel chooses who runs after a switch.</p>
+  </section>
+
+</article>

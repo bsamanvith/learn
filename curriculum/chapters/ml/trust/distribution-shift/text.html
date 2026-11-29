@@ -1,0 +1,147 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Distribution shift and out-of-distribution detection</h1>
+  <p class="lede"><Ref to="ml/classical/generalisation">Generalisation</Ref> bounds promise that training error predicts test error when both come from one distribution. In deployment they rarely do. This chapter classifies shifts by which factor of the joint law changes, derives the correction each one allows (importance weighting for covariate shift, confusion-matrix inversion for label shift), proves when they are valid and what they cost, and then turns to inputs that no correction can handle: those from outside the training distribution altogether, and features that stop working at test time.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/generalisation">generalisation</Ref>, <Ref to="math/statistics/monte-carlo">Monte Carlo and importance sampling</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="kinds-of-shift">
+    <h2>Kinds of shift</h2>
+    <p>Call the training (source) distribution $p(\mathbf x, y)$ and the deployment (target) distribution $q(\mathbf x, y)$. We have a labelled sample from $p$ and, usually, an unlabelled sample from $q$. Without any assumption linking $p$ and $q$ nothing can be said: $q$ could relabel every point. Each useful assumption fixes one factor of the joint law.</p>
+    <div class="result"><span class="label">Definitions</span><p>
+    <b>Covariate shift:</b> $q(y \mid \mathbf x) = p(y \mid \mathbf x)$ for all $\mathbf x$, while $q(\mathbf x)$ may differ from $p(\mathbf x)$.<br>
+    <b>Label (prior) shift:</b> $q(\mathbf x \mid y) = p(\mathbf x \mid y)$ for all $y$, while $q(y)$ may differ from $p(y)$.<br>
+    <b>Concept shift:</b> $q(y \mid \mathbf x) \ne p(y \mid \mathbf x)$ (or $q(\mathbf x \mid y) \ne p(\mathbf x \mid y)$ for the other factorisation).</p></div>
+    <p>The two invariances are not the same, and generally can't both hold. If $\mathbf x$ causes $y$ (a patient's measurements determine a diagnosis), covariate shift is the natural assumption: changing who arrives at the clinic changes $p(\mathbf x)$ but not the mechanism. If $y$ causes $\mathbf x$ (a disease produces symptoms), label shift is natural: an epidemic changes $p(y)$, and the disease still looks the same. Schölkopf and colleagues call this the causal versus anticausal direction.</p>
+    <p>The assumptions are <em>untestable</em> from unlabelled target data. Concept shift can leave $q(\mathbf x) = p(\mathbf x)$ unchanged while flipping every label. Label shift and covariate shift can produce the same $q(\mathbf x)$. A few labelled target examples, or domain knowledge about what changed, are what make the choice.</p>
+    <p>Shift also needs <b>support overlap</b>. If $q$ puts mass where $p$ has none, no reweighting of $p$-data says anything about the model's behaviour there. That is the province of out-of-distribution detection, later in this chapter.</p>
+  </section>
+
+  <section id="importance-weighting">
+    <h2>Importance weighting</h2>
+    <p>The test risk of a model $h$ is $R_q(h) = \mathbb E_q[\ell(h(\mathbf x), y)]$. Under covariate shift, with $w(\mathbf x) = q(\mathbf x)/p(\mathbf x)$,</p>
+    <div class="eq">$$\mathbb E_p\bigl[w(\mathbf x)\,\ell(h(\mathbf x), y)\bigr] = \int\!\!\int p(\mathbf x)\,p(y \mid \mathbf x)\,\frac{q(\mathbf x)}{p(\mathbf x)}\,\ell\,dy\,d\mathbf x = \int\!\!\int q(\mathbf x)\,q(y \mid \mathbf x)\,\ell\,dy\,d\mathbf x = R_q(h),$$</div>
+    <p>provided $p(\mathbf x) &gt; 0$ wherever $q(\mathbf x) &gt; 0$. The second equality is exactly where $p(y \mid \mathbf x) = q(y \mid \mathbf x)$ is used. So the <b>importance-weighted empirical risk</b> $\hat R_w(h) = \frac1n\sum_iw(\mathbf x_i)\ell(h(\mathbf x_i), y_i)$ is unbiased for $R_q(h)$, and minimising it is <Ref to="math/statistics/monte-carlo">importance sampling</Ref> with the training distribution as the proposal.</p>
+    <h3>When it matters: misspecification</h3>
+    <p>If the model class contains the true regression function $f(\mathbf x) = \mathbb E[y \mid \mathbf x]$ and the loss is squared error, then $f$ minimises the risk pointwise in $\mathbf x$, so it is optimal under every $p(\mathbf x)$ at once. Weighting then changes nothing in the limit and only adds variance. Shimodaira (2000) made this precise for maximum likelihood: unweighted MLE is consistent and efficient when the model is correct, and the weighted version is needed only when it is misspecified. Since real models are always somewhat misspecified, the question is whether the bias you remove is worth the variance you add.</p>
+    <p>The chapter's example fits a straight line to $y = \sin 2x + x/2 + \text{noise}$, trained on $x \sim \mathcal N(0, 1)$ and tested on $x \sim \mathcal N(1.5, 0.5^2)$. Over 300 repetitions with $n = 500$, the unweighted fit has test MSE $0.809 \pm 0.077$, the importance-weighted fit $0.160 \pm 0.006$, and the best line for the test distribution 0.157. The tour's figure lets you move the test distribution.</p>
+    <h3>The price: variance and effective sample size</h3>
+    <p>Since $\mathbb E_p[w] = \int q = 1$, the variance of a weighted average of bounded losses is governed by $\mathbb E_p[w^2]$. For a fixed $h$,</p>
+    <div class="eq">$$\operatorname{Var}\bigl(\hat R_w(h)\bigr) = \frac1n\Bigl(\mathbb E_p\bigl[w^2\ell^2\bigr] - R_q(h)^2\Bigr) \le \frac{\mathbb E_p[w^2]\,\|\ell\|_\infty^2}{n}.$$</div>
+    <p>So the weighted estimate is roughly as good as an unweighted one from $n_{\text{eff}} = n/\mathbb E_p[w^2]$ samples. The usual plug-in estimate is $\hat n_{\text{eff}} = (\sum_iw_i)^2/\sum_iw_i^2$ (Kish's effective sample size), which equals $n$ for equal weights and 1 when a single weight dominates. Note $\mathbb E_p[w^2] = 1 + \chi^2(q\,\|\,p)$, the chi-squared divergence: the cost is a divergence between the two distributions.</p>
+    <div class="result"><span class="label">Gaussian case</span><p>For $p = \mathcal N(0, 1)$ and $q = \mathcal N(\mu, s^2)$ with $s^2 &lt; 2$,
+    $$\mathbb E_p[w^2] = \int\frac{q(x)^2}{p(x)}dx = \frac{1}{s\sqrt{2 - s^2}}\exp\Bigl(\frac{\mu^2}{2 - s^2}\Bigr),$$
+    and it is infinite for $s^2 \ge 2$.</p></div>
+    <p><i>Proof.</i> $q^2/p = \frac{1}{2\pi s^2}\sqrt{2\pi}\exp\bigl(-\frac{(x - \mu)^2}{s^2} + \frac{x^2}{2}\bigr)$. The exponent is $-\frac{a}{2}x^2 + \frac{2\mu}{s^2}x - \frac{\mu^2}{s^2}$ with $a = \frac{2}{s^2} - 1 = \frac{2 - s^2}{s^2}$, which is integrable iff $a &gt; 0$. Completing the square, the integral is $\frac{1}{\sqrt{2\pi}s^2}\sqrt{\frac{2\pi}{a}}\exp\bigl(\frac{(2\mu/s^2)^2}{2a} - \frac{\mu^2}{s^2}\bigr) = \frac{1}{s\sqrt{2 - s^2}}\exp\bigl(\frac{2\mu^2}{s^2(2 - s^2)} - \frac{\mu^2}{s^2}\bigr)$, and the exponent simplifies to $\mu^2/(2 - s^2)$. $\square$</p>
+    <p>With $\mu = 1.5$, $s = 0.5$ this is $1.512 \times e^{1.286} = 5.469$, so 500 training points are worth about 91 test points. The code's average Kish estimate is 91.6. The exponential in $\mu^2$ is the warning: a test distribution a few standard deviations away makes importance weighting useless, and if the target is wider than $\sqrt2$ times the source the variance is infinite.</p>
+    <h3>In practice</h3>
+    <ul>
+      <li><b>Estimating $w$.</b> Densities in high dimension are hard, but their ratio is easier: train a classifier $c(\mathbf x) \approx P(\text{target} \mid \mathbf x)$ to tell source from target inputs, then $w(\mathbf x) = \frac{n_p}{n_q}\frac{c(\mathbf x)}{1 - c(\mathbf x)}$. Direct methods (KLIEP, uLSIF, kernel mean matching) fit $w$ without densities.</li>
+      <li><b>Taming variance.</b> Clip or flatten weights ($w^\lambda$ with $0 &lt; \lambda &lt; 1$), trading bias for variance. In the code, clipping at 3 raises the test MSE slightly, from 0.160 to 0.169.</li>
+      <li><b>Deep networks.</b> Byrd and Lipton found that importance weights have little effect on overparameterised networks trained to zero loss: with separable data the weights change the loss but not the max-margin direction gradient descent converges to. Weighting needs regularisation or early stopping to bite.</li>
+    </ul>
+  </section>
+
+  <section id="label-shift">
+    <h2>Label shift and BBSE</h2>
+    <p>Under label shift the target posterior is a reweighting of the source posterior. By Bayes' rule, with $w_y = q(y)/p(y)$,</p>
+    <div class="eq">$$q(y \mid \mathbf x) = \frac{q(\mathbf x \mid y)\,q(y)}{q(\mathbf x)} = \frac{p(\mathbf x \mid y)\,p(y)\,w_y}{\sum_{y'}p(\mathbf x \mid y')\,p(y')\,w_{y'}} = \frac{w_y\,p(y \mid \mathbf x)}{\sum_{y'}w_{y'}\,p(y' \mid \mathbf x)}.$$</div>
+    <p>So a calibrated source model and the prior ratios $w$ give the Bayes classifier for the target. The problem is estimating $w$ without target labels.</p>
+    <div class="result"><span class="label">Theorem (black-box shift estimation; Lipton, Wang &amp; Smola, 2018)</span><p>Let $h$ be any fixed classifier, $C_{ij} = p(h(\mathbf x) = i, y = j)$ its joint confusion matrix on the source, and $\mu_i = q(h(\mathbf x) = i)$ its prediction frequencies on the target. Under label shift, $\mu = C w$. If $C$ is invertible, $w = C^{-1}\mu$, and the plug-in estimate $\hat w = \hat C^{-1}\hat\mu$ is consistent.</p></div>
+    <p><i>Proof.</i> Because $h$ depends only on $\mathbf x$ and $q(\mathbf x \mid y) = p(\mathbf x \mid y)$, the conditional law of the prediction given the label is the same in both worlds: $q(h = i \mid y = j) = p(h = i \mid y = j)$. Then $\mu_i = \sum_jq(h = i \mid y = j)\,q(y = j) = \sum_jp(h = i \mid y = j)\,p(y = j)\,w_j = \sum_jC_{ij}w_j$. Consistency follows because $\hat C \to C$ and $\hat\mu \to \mu$ almost surely and matrix inversion is continuous at an invertible $C$. Lipton et al. give the rate $\|\hat w - w\|^2 = O\bigl(\frac{1}{\sigma_{\min}(C)^2}(\frac{\log K}{n} + \frac{\log K}{m})\bigr)$ for $n$ source and $m$ target points. $\square$</p>
+    <p>The classifier need not be accurate, or calibrated, or even good: it only needs an invertible confusion matrix. A better classifier makes $C$ better conditioned and the estimate less noisy. In the code three Gaussian classes are trained with uniform priors and tested with priors $(0.7, 0.2, 0.1)$. BBSE estimates $(0.692, 0.193, 0.108)$ from 20,000 unlabelled target points, and reweighting the posteriors raises accuracy from 0.741 to 0.819, the same as using the true priors.</p>
+    <p>An older alternative is the EM algorithm of Saerens et al. (2002): alternate between reweighting posteriors with the current prior estimate and setting the prior to the average reweighted posterior. It is the maximum-likelihood estimate of the priors, but relies on calibrated posteriors, while BBSE needs only hard predictions.</p>
+  </section>
+
+  <section id="ood-detection">
+    <h2>OOD detection</h2>
+    <p>Some inputs come from no distribution the model has seen: a photo of a cat sent to a chest X-ray classifier, a sentence in a new language. The model will still output a confident-looking answer. An <b>out-of-distribution detector</b> computes a score $s(\mathbf x)$ and flags $\mathbf x$ when $s(\mathbf x) &gt; \tau$. Because $\tau$ is a choice, detectors are compared by threshold-free metrics: <b>AUROC</b>, the probability that a random OOD input scores higher than a random in-distribution input, and FPR at 95% TPR.</p>
+    <p>Common scores:</p>
+    <ul>
+      <li><b>Maximum softmax probability</b> (MSP; Hendrycks &amp; Gimpel, 2017): $s = -\max_kp_\theta(k \mid \mathbf x)$. Cheap and a strong baseline. The energy score $-\log\sum_ke^{z_k}$ uses the logits instead.</li>
+      <li><b>Feature-space distance:</b> fit class means $\boldsymbol\mu_k$ and a shared covariance $\Sigma$ to the penultimate-layer features; $s = \min_k(\mathbf f - \boldsymbol\mu_k)^\top\Sigma^{-1}(\mathbf f - \boldsymbol\mu_k)$ (Lee et al., 2018). Nearest-neighbour distances work similarly.</li>
+      <li><b>Density and likelihood</b> from a generative model. Surprisingly unreliable: Nalisnick et al. found that flows trained on CIFAR-10 assign <em>higher</em> likelihood to SVHN digits, because likelihood is dominated by low-level statistics such as smoothness.</li>
+    </ul>
+    <div class="result"><span class="label">Proposition (softmax confidence far from the data)</span><p>Let $z_k(\mathbf x) = \mathbf a_k^\top\mathbf x + b_k$ and $\mathbf v$ a direction with $\mathbf a_1^\top\mathbf v &gt; \mathbf a_k^\top\mathbf v$ for all $k \ne 1$. Then $\operatorname{softmax}(z(\mathbf x + t\mathbf v))_1 \to 1$ as $t \to \infty$, for every $\mathbf x$.</p></div>
+    <p><i>Proof.</i> $p_1 = \bigl(1 + \sum_{k\ne1}e^{z_k - z_1}\bigr)^{-1}$ and $z_k - z_1$ at $\mathbf x + t\mathbf v$ equals $z_k(\mathbf x) - z_1(\mathbf x) + t(\mathbf a_k - \mathbf a_1)^\top\mathbf v \to -\infty$. $\square$</p>
+    <p>Every direction except a measure-zero set of ties has some winning class, so a linear-softmax model is arbitrarily confident far from the data in almost every direction. Hein et al. proved the same for ReLU networks, which are piecewise linear and so linear far enough out. In the code's two-class Gaussian example, OOD points around $(8, 0)$, far along the class axis, get mean MSP 1.000 against 0.844 in distribution: MSP's AUROC is 0.000, perfectly wrong. Points around $(1, 6)$, off to the side, get AUROC 0.644. Mahalanobis distance gets 1.000 on both. The playground lets you move the OOD cluster and watch the two scores.</p>
+    <p>Distance-based scores have their own failure: they depend on the feature space, and features trained only to classify may collapse OOD inputs onto in-distribution ones (feature collapse). OOD detection is not solved, and good detectors combine a well-trained representation with a distance in it.</p>
+  </section>
+
+  <section id="robustness-benchmarks">
+    <h2>Spurious correlations and benchmarks</h2>
+    <p>A <b>spurious correlation</b> is a feature that predicts the label in the training distribution for reasons that won't hold at deployment: the hospital a scan came from, a ruler next to malignant skin lesions, water behind waterbirds. Formally, split the data into groups $g = (y, a)$ by label and spurious attribute $a$. Training has most mass on groups where $a$ agrees with $y$; deployment may not.</p>
+    <p>Minimising average loss on the training distribution <em>should</em> use $a$: it is genuinely predictive there. In the code, the core feature is $c \sim \mathcal N(y, 1)$ and the spurious one $s \sim \mathcal N(a, 0.1^2)$ with $a = y$ for 95% of training points. Logistic regression puts weight 2.99 on $s$ and 2.04 on $c$. Tested where $a$ is a coin flip, it is right 99.1% of the time on the majority groups and 31.9% on the minority groups (65.1% on average).</p>
+    <p>Two fixes target the <b>worst-group</b> loss directly:</p>
+    <ul>
+      <li><b>Group reweighting:</b> weight each example by $1/(G\,\hat p(g))$, so each group counts equally. In the code this drops the spurious weight to 0.02 and gives 84.6% and 84.1% on the two kinds of group, matching a model given only the core feature.</li>
+      <li><b>Group DRO</b> (Sagawa et al., 2020): $\min_\theta\max_g\mathbb E[\ell \mid g]$, optimised by online mirror ascent on group weights. With overparameterised networks it only works with strong regularisation or early stopping, because a network that fits the training set perfectly has zero loss in every group.</li>
+    </ul>
+    <p>Both need group labels. When they are missing, methods such as JTT train once, upweight the examples the first model got wrong (mostly minority groups), and train again.</p>
+    <p><b>Benchmarks.</b> Synthetic corruptions (ImageNet-C: noise, blur, weather at five severities) measure robustness to low-level change. Natural shifts are harder to fake, so WILDS (Koh et al., 2021) collects ten: tumour patches from new hospitals, camera-trap photos from new locations, satellite images from new countries and years, code from new repositories. Across them, out-of-distribution accuracy falls well below in-distribution accuracy, and no method consistently beats plain ERM by much. An empirical regularity (Miller et al., "accuracy on the line") is that, across many models, OOD accuracy is close to a linear function of in-distribution accuracy on a probit scale: better models are better OOD too, but the gap rarely closes.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Four experiments in <code>code/distribution-shift.py</code>: covariate shift with and without weights, BBSE, MSP against Mahalanobis, and worst-group accuracy. The BBSE step is three lines:</p>
+<pre><code>Cm = np.zeros((K, K))                                    # C[i, j] = P_source(prediction i, label j)
+for i, j in zip(pred_s, ys): Cm[i, j] += 1
+Cm /= len(ys)
+mu_t = np.bincount(posterior(Xt, src).argmax(1), minlength=K) / len(yt)   # target prediction frequencies
+wts = np.linalg.solve(Cm, mu_t)                          # w_j = q(y=j)/p(y=j)</code></pre>
+<pre><code>1. covariate shift, n = 500, 300 repetitions; test MSE (mean ± sd)
+   unweighted                 0.809 ± 0.077
+   importance weighted        0.160 ± 0.006
+   clipped weights (max 3)    0.169 ± 0.011
+   best line for the test distribution: 0.157
+   effective sample size (sum w)^2 / sum w^2: mean 91.6 of 500
+   E_p[w^2] = 5.469  -&gt;  n / E_p[w^2] = 91.4
+
+2. label shift (BBSE): true target priors [0.7 0.2 0.1]  estimated [0.692 0.193 0.108]
+   accuracy on target using source priors  : 0.7407
+   accuracy on target using BBSE-corrected : 0.8187
+   accuracy on target using oracle priors  : 0.8187
+
+3. OOD detection, AUROC (1 = perfect, 0.5 = chance)
+   far along the class axis, x = (8, 0)   max-softmax 0.000   Mahalanobis 1.000
+   off to the side, x = (1, 6)            max-softmax 0.644   Mahalanobis 1.000
+
+4. spurious feature agrees with the label 95% in training, 50% at test
+   ERM                                test acc 0.651  majority groups 0.991  minority groups 0.319
+   group-balanced reweighting         test acc 0.844  majority groups 0.846  minority groups 0.841
+   core feature only (oracle)         test acc 0.844  majority groups 0.844  minority groups 0.843</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/distribution-shift/scenes/ood-scores.html">Two OOD scores</a> lets you drag an OOD cluster and compare the scores' histograms and AUROC.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Correcting the wrong shift.</b> Importance weighting assumes $p(y \mid \mathbf x)$ is fixed; BBSE assumes $p(\mathbf x \mid y)$ is fixed. Under label shift, $p(y \mid \mathbf x)$ changes, so covariate-shift weighting is biased, and vice versa.</li>
+      <li><b>Weights from a bad density model.</b> Estimated weights inherit the density model's errors, and errors in the tails, where weights are largest, matter most. Prefer classifier-based ratio estimates, and always report the effective sample size.</li>
+      <li><b>Validating on the source.</b> Hyperparameters chosen on a source validation set optimise source performance. Use importance-weighted validation or a small labelled target set.</li>
+      <li><b>Equating confidence with in-distribution.</b> High softmax confidence is not evidence that an input is familiar; see the proposition above.</li>
+      <li><b>Reporting only averages.</b> A model can gain average accuracy while losing on the group that matters most. Report worst-group accuracy when groups are known.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/classical/generalisation">Generalisation</Ref> assumed $p = q$; <Ref to="math/statistics/monte-carlo">importance sampling</Ref> gives the weights and their variance.</li>
+      <li>→ <Ref to="ml/trust/uncertainty-quantification">Uncertainty and calibration</Ref>: OOD scores and calibrated probabilities are two sides of knowing what you don't know, and calibration degrades under shift.</li>
+      <li>→ <a href="/ml/trust/fairness/">Fairness</a> asks the worst-group question for social groups; <a href="/ml/trust/adversarial-robustness/">adversarial robustness</a> asks it for the worst point near each input.</li>
+      <li>→ Causal reasoning explains which factor is invariant; see <a href="/math/statistics/causal-inference/">causal inference</a>.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Quiñonero-Candela et al. (eds.), <i>Dataset Shift in Machine Learning</i></b> (2009), ch. 1 by Storkey. The taxonomy and when each correction applies.</li>
+      <li><b>Lipton, Wang &amp; Smola, "Detecting and correcting for label shift with black box predictors"</b> (2018). BBSE with its error bound.</li>
+      <li><b>Sagawa et al., "Distributionally robust neural networks for group shifts"</b> (2020). Worst-group accuracy and group DRO.</li>
+      <li><b>Koh et al., "WILDS: a benchmark of in-the-wild distribution shifts"</b> (2021). What real shift looks like, across ten domains.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,216 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Numerical methods</div>
+  <h1>Iterative solvers and Krylov methods</h1>
+  <p class="lede">A finite-element mesh, a graph Laplacian or the Hessian of a large model gives a linear system with millions of unknowns but only a few nonzeros per row. Factorising it would fill it in and run out of memory. Iterative methods only multiply by the matrix. This chapter starts with the classical splittings (Jacobi, Gauss–Seidel, SOR) and why they slow down as grids get finer. Then it builds Krylov subspaces, derives conjugate gradients as the optimal method for symmetric positive definite systems and GMRES for the rest, and shows how preconditioning makes them fast. The proof of CG's $\sqrt\kappa$ rate, through Chebyshev polynomials, closes the chapter.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/numerical/linear-solvers">direct solvers</Ref>, <Ref to="math/linalg/conditioning-and-norms">condition numbers</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="jacobi-and-gauss-seidel">
+    <h2>Jacobi and Gauss–Seidel</h2>
+    <p>Split $A = M - N$ with $M$ easy to invert. Then $A\mathbf x = \mathbf b$ is $M\mathbf x = N\mathbf x + \mathbf b$, which suggests the iteration</p>
+    $$\mathbf x_{k+1} = \mathbf x_k + M^{-1}(\mathbf b - A\mathbf x_k), \qquad \mathbf e_{k+1} = (I - M^{-1}A)\,\mathbf e_k ,$$
+    <p>where $\mathbf e_k = \mathbf x_k - \mathbf x^*$. The error is multiplied by the same matrix $G = I - M^{-1}A$ every step, so the iteration converges from every start exactly when the <b>spectral radius</b> $\rho(G) = \max|\lambda_i(G)| &lt; 1$, and the error falls like $\rho(G)^k$.</p>
+    <ul>
+      <li><b>Jacobi</b>: $M = D$, the diagonal of $A$. Each unknown is updated from its neighbours' old values, so all updates can run in parallel.</li>
+      <li><b>Gauss–Seidel</b>: $M = D + L$, the lower triangle. Each unknown uses the neighbours already updated in this sweep. It is usually about twice as fast as Jacobi, and it is sequential.</li>
+      <li><b>SOR</b> (successive over-relaxation): move a factor $\omega$ past the Gauss–Seidel value, $M = D/\omega + L$. With the best $\omega \in (1, 2)$ the rate improves dramatically.</li>
+    </ul>
+    <p>The model problem is the 2-D Poisson equation on an $m \times m$ grid, the five-point Laplacian. Jacobi's spectral radius is $\rho = \cos(\pi/(m + 1)) \approx 1 - \pi^2/(2m^2)$, so the number of iterations needed grows like $m^2$. The code measures:</p>
+    <table>
+      <thead><tr><th>grid</th><th>Jacobi</th><th>Gauss–Seidel</th><th>SOR with optimal $\omega$</th><th>predicted Jacobi $\log(10^{-6})/\log\rho$</th></tr></thead>
+      <tbody><tr><td>8×8</td><td>222</td><td>113</td><td>27</td><td>222</td></tr><tr><td>16×16</td><td>797</td><td>400</td><td>51</td><td>804</td></tr><tr><td>32×32</td><td>3006</td><td>1505</td><td>98</td><td>3044</td></tr></tbody>
+    </table>
+    <p>Doubling the grid quadruples Jacobi's work per digit, while SOR's only doubles. The reason is visible in the playground. These methods smooth the error locally, averaging each value with its neighbours, so jagged error disappears in a few sweeps while smooth error, which looks locally correct, takes a long time. <b>Multigrid</b> methods exploit this by moving the smooth error to a coarser grid, where it is jagged again, and they solve Poisson problems in $O(n)$ work.</p>
+  </section>
+
+  <section id="krylov-subspaces">
+    <h2>Krylov subspaces</h2>
+    <p>Start from $\mathbf x_0 = 0$. Any method that only multiplies by $A$ produces, after $k$ products, an iterate in the <b>Krylov subspace</b></p>
+    $$\mathcal K_k(A, \mathbf b) = \operatorname{span}\{\mathbf b, A\mathbf b, A^2\mathbf b, \ldots, A^{k-1}\mathbf b\} .$$
+    <p>Equivalently, $\mathbf x_k = p(A)\mathbf b$ for some polynomial $p$ of degree below $k$, and the residual is $\mathbf b - A\mathbf x_k = q(A)\mathbf b$ with $q(z) = 1 - zp(z)$, a polynomial with $q(0) = 1$. Stationary iterations pick one fixed polynomial, $q(z) = (1 - z/d)^k$ for Jacobi on a constant diagonal $d$. <b>Krylov methods</b> instead pick the <em>best</em> element of $\mathcal K_k$ at every step, by some measure. The question is how to do that cheaply, since the vectors $A^j\mathbf b$ quickly become nearly parallel and are useless as a basis.</p>
+    <p>The <b>Arnoldi process</b> builds an orthonormal basis $\mathbf q_1, \ldots, \mathbf q_k$ of $\mathcal K_k$ by Gram–Schmidt on $A\mathbf q_j$, and records the coefficients in an upper Hessenberg matrix $H_k$ with $AQ_k = Q_{k+1}\tilde H_k$. When $A$ is symmetric, $H_k$ is tridiagonal, and each new vector need only be orthogonalised against the previous two: the <b>Lanczos process</b>, with constant work and memory per step. Both appear again in <a href="/computing/numerical/eigen-algorithms/">eigenvalue algorithms</a>, where the eigenvalues of $H_k$ approximate those of $A$.</p>
+  </section>
+
+  <section id="conjugate-gradients">
+    <h2>Conjugate gradients</h2>
+    <p>For symmetric positive definite (SPD) $A$, solving $A\mathbf x = \mathbf b$ is minimising $\phi(\mathbf x) = \frac12\mathbf x^\top A\mathbf x - \mathbf b^\top\mathbf x$, whose gradient is $A\mathbf x - \mathbf b$. Up to a constant, $\phi(\mathbf x) = \frac12\lVert\mathbf x - \mathbf x^*\rVert_A^2$ in the <b>energy norm</b> $\lVert\mathbf e\rVert_A = \sqrt{\mathbf e^\top A\mathbf e}$.</p>
+    <p>Steepest descent moves along the residual $\mathbf r_k = \mathbf b - A\mathbf x_k$ with an exact line search. Its error shrinks by up to $(\kappa - 1)/(\kappa + 1)$ per step, and on a long thin valley it zigzags. The <b>conjugate gradient method</b> chooses directions $\mathbf p_0, \mathbf p_1, \ldots$ that are <b>A-conjugate</b>, $\mathbf p_i^\top A\mathbf p_j = 0$ for $i \ne j$. Minimising along such directions one at a time never undoes earlier progress, so $\mathbf x_k$ minimises $\phi$ over the whole of $\mathcal K_k$:</p>
+    <div class="result"><span class="label">Algorithm (CG)</span><p>$\mathbf r_0 = \mathbf p_0 = \mathbf b$. For $k = 0, 1, \ldots$: $\alpha_k = \dfrac{\mathbf r_k^\top\mathbf r_k}{\mathbf p_k^\top A\mathbf p_k}$, $\ \mathbf x_{k+1} = \mathbf x_k + \alpha_k\mathbf p_k$, $\ \mathbf r_{k+1} = \mathbf r_k - \alpha_kA\mathbf p_k$, $\ \beta_k = \dfrac{\mathbf r_{k+1}^\top\mathbf r_{k+1}}{\mathbf r_k^\top\mathbf r_k}$, $\ \mathbf p_{k+1} = \mathbf r_{k+1} + \beta_k\mathbf p_k$.</p></div>
+    <p>Each step costs one product $A\mathbf p_k$ and a few vector operations, and needs only four vectors of memory. The short recurrence is the Lanczos process in disguise. The code checks the optimality directly: at steps 2, 4 and 6 the CG error in the energy norm equals the best possible over $\mathcal K_k$ (2.331025, 1.497844, 0.850517), computed by an explicit projection.</p>
+    <p>Two consequences of optimality. In exact arithmetic CG terminates in at most $n$ steps, since $\mathcal K_n$ is everything. More usefully, if $A$ has only $d$ distinct eigenvalues, CG terminates in $d$ steps: the code's $60 \times 60$ matrix with three distinct eigenvalues is solved in 3 iterations. In general the error after $k$ steps is controlled by how well a degree-$k$ polynomial with $q(0) = 1$ can be small on the spectrum, which gives the bound proved below,</p>
+    $$\frac{\lVert\mathbf e_k\rVert_A}{\lVert\mathbf e_0\rVert_A} \le 2\left(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\right)^k .$$
+    <p>Reaching accuracy $\epsilon$ takes about $\frac12\sqrt\kappa\log(2/\epsilon)$ iterations, against $\frac12\kappa\log(1/\epsilon)$ for steepest descent. The code (with $n = 1000$) measures 94, 293 and 892 iterations for $\kappa = 10^2, 10^3, 10^4$, just under the bound's 96, 302 and 956. In floating point the directions slowly lose conjugacy, so CG can take more than $n$ steps, but the bound is what it achieves in practice. The same polynomial idea gives <a href="/math/optimisation/momentum-and-adam/">momentum methods</a> their $\sqrt\kappa$ speed-up on convex quadratics.</p>
+  </section>
+
+  <section id="gmres">
+    <h2>GMRES for nonsymmetric systems</h2>
+    <p>Without symmetry there is no energy norm to minimise and no short recurrence. <b>GMRES</b> (generalised minimal residual) minimises the residual instead: $\mathbf x_k = \arg\min_{\mathbf x\in\mathcal K_k}\lVert\mathbf b - A\mathbf x\rVert$. Writing $\mathbf x = Q_k\mathbf y$ and using $AQ_k = Q_{k+1}\tilde H_k$ reduces this to a small least-squares problem,</p>
+    $$\min_{\mathbf y}\bigl\lVert\,\lVert\mathbf b\rVert\mathbf e_1 - \tilde H_k\mathbf y\,\bigr\rVert,$$
+    <p>with a $(k + 1)\times k$ Hessenberg matrix. The price is that Arnoldi must keep and orthogonalise against all $k$ basis vectors, so work and memory grow with $k$. In practice GMRES is restarted every 20–100 steps. Convergence depends on the eigenvalues, and also on how far $A$ is from normal. When the eigenvalues lie in a disc of radius $r$ around $c$ away from 0, the residual of a normal matrix shrinks roughly like $(r/|c|)^k$. The code's $400 \times 400$ nonsymmetric matrix, with eigenvalues near $2 \pm 0.5$, reaches residual $3\times10^{-9}$ in 14 iterations. Other Krylov methods for nonsymmetric systems, BiCGSTAB and QMR, use short recurrences at the cost of optimality.</p>
+  </section>
+
+  <section id="preconditioning">
+    <h2>Preconditioning</h2>
+    <p>Krylov methods are fast when the spectrum is favourable: a small condition number, or eigenvalues in a few tight clusters. A <b>preconditioner</b> $M \approx A$ that is cheap to invert transforms the system into one with a better spectrum. Solve $M^{-1}A\mathbf x = M^{-1}\mathbf b$ instead. For CG, symmetry is kept by working with $M^{-1/2}AM^{-1/2}$ implicitly, which amounts to one extra solve with $M$ per step, $\mathbf z_k = M^{-1}\mathbf r_k$.</p>
+    <p>The two requirements pull against each other. $M = A$ makes the spectrum perfect and the solve as hard as the original problem; $M = I$ is free and does nothing. Useful choices in between:</p>
+    <ul>
+      <li><b>Jacobi</b> (diagonal) preconditioning, $M = \operatorname{diag}(A)$, fixes bad scaling. The code's $900 \times 900$ system with rows and columns scaled over three orders of magnitude has $\kappa = 1.9\times10^3$ and needs 386 CG iterations. Diagonal scaling brings $\kappa$ to 8.8 and the count to 29.</li>
+      <li><b>Incomplete Cholesky or LU</b>: factor $A$ but discard fill-in outside a sparsity pattern.</li>
+      <li><b>Multigrid</b> as a preconditioner gives iteration counts independent of the grid size for elliptic problems.</li>
+      <li><b>Problem-specific</b> approximations: a coarser physical model, a low-rank-plus-diagonal approximation, or in optimisation a quasi-Newton or Kronecker-factored approximation of the Hessian (Shampoo and K-FAC precondition gradient descent this way).</li>
+    </ul>
+    <p>A good preconditioner is often worth more than any choice of Krylov method. The best ones come from understanding where the matrix came from.</p>
+  </section>
+
+  <section id="cg-convergence">
+    <h2>Rigour: the convergence of conjugate gradients</h2>
+    <p class="muted"><b>Depth D3.</b> Here is the proof of the $\sqrt\kappa$ bound: optimality over Krylov subspaces turns convergence into a polynomial approximation problem, and Chebyshev polynomials solve it.</p>
+    <div class="result"><span class="label">Lemma (optimality)</span><p>For SPD $A$, CG's iterate $\mathbf x_k$ minimises $\lVert\mathbf x - \mathbf x^*\rVert_A$ over $\mathbf x \in \mathcal K_k(A, \mathbf b)$. Equivalently, with $\mathcal P_k^0$ the polynomials of degree at most $k$ with $q(0) = 1$,
+    $$\lVert\mathbf e_k\rVert_A = \min_{q\in\mathcal P_k^0}\lVert q(A)\mathbf e_0\rVert_A .$$</p></div>
+    <p><em>Proof.</em> By induction, $\operatorname{span}\{\mathbf p_0, \ldots, \mathbf p_{k-1}\} = \operatorname{span}\{\mathbf r_0, \ldots, \mathbf r_{k-1}\} = \mathcal K_k$, the residuals are mutually orthogonal and the directions are A-conjugate (each a short computation from the update formulas). Since $\mathbf r_k = A(\mathbf x^* - \mathbf x_k)$ is orthogonal to $\mathcal K_k$, we have $(\mathbf x_k - \mathbf x^*)^\top A\mathbf v = 0$ for every $\mathbf v \in \mathcal K_k$. That is the condition for $\mathbf x_k$ to be the A-orthogonal projection of $\mathbf x^*$ onto $\mathcal K_k$, the closest point in the energy norm. Every $\mathbf x \in \mathcal K_k$ is $p(A)\mathbf b = p(A)A\mathbf x^*$, so $\mathbf x - \mathbf x^* = -(I - Ap(A))\mathbf x^* = q(A)\mathbf e_0$ with $q \in \mathcal P_k^0$ and $\mathbf e_0 = -\mathbf x^*$. ∎</p>
+    <p>Expand $\mathbf e_0 = \sum_ic_i\mathbf v_i$ in the eigenvectors of $A$. Then $\lVert q(A)\mathbf e_0\rVert_A^2 = \sum_i\lambda_iq(\lambda_i)^2c_i^2 \le \max_i q(\lambda_i)^2\,\lVert\mathbf e_0\rVert_A^2$, so</p>
+    $$\frac{\lVert\mathbf e_k\rVert_A}{\lVert\mathbf e_0\rVert_A} \le \min_{q\in\mathcal P_k^0}\ \max_{\lambda\in[\lambda_{\min}, \lambda_{\max}]}|q(\lambda)| .$$
+    <p>This min–max problem has an explicit solution. The Chebyshev polynomial $T_k$, defined by $T_k(\cos\theta) = \cos k\theta$, has $|T_k| \le 1$ on $[-1, 1]$ and grows faster than any other polynomial of degree $k$ outside it. Map $[\lambda_{\min}, \lambda_{\max}]$ onto $[-1, 1]$ by $t(\lambda) = (\lambda_{\max} + \lambda_{\min} - 2\lambda)/(\lambda_{\max} - \lambda_{\min})$, and set</p>
+    $$q(\lambda) = \frac{T_k(t(\lambda))}{T_k(t(0))}, \qquad t(0) = \frac{\kappa + 1}{\kappa - 1} .$$
+    <p>Then $q(0) = 1$ and $\max|q| = 1/T_k\bigl(\frac{\kappa+1}{\kappa-1}\bigr)$ on the spectrum. For $|z| \ge 1$, $T_k(z) = \frac12\bigl[(z + \sqrt{z^2 - 1})^k + (z - \sqrt{z^2 - 1})^k\bigr] \ge \frac12(z + \sqrt{z^2 - 1})^k$. At $z = (\kappa + 1)/(\kappa - 1)$, $z + \sqrt{z^2 - 1} = (\sqrt\kappa + 1)/(\sqrt\kappa - 1)$. Putting it together:</p>
+    <div class="result"><span class="label">Theorem</span><p>For SPD $A$ with condition number $\kappa$, conjugate gradients satisfies
+    $$\frac{\lVert\mathbf e_k\rVert_A}{\lVert\mathbf e_0\rVert_A} \le \frac{1}{T_k\bigl(\frac{\kappa+1}{\kappa-1}\bigr)} \le 2\left(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\right)^k .$$</p></div>
+    <p>The bound uses only the extreme eigenvalues, so it is pessimistic when the spectrum is clustered: a polynomial with roots at the clusters does much better, which is the termination result for $d$ distinct eigenvalues and the reason preconditioners aim at clustering, not just at a small $\kappa$. Steepest descent, restricted to $q(z) = \prod(1 - \alpha_jz)$ with greedy $\alpha_j$, only achieves $((\kappa - 1)/(\kappa + 1))^k$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>Jacobi, Gauss–Seidel and SOR on 2-D Poisson grids, against the predicted spectral radius.</li>
+      <li>CG's iterate against the best approximation in the Krylov subspace.</li>
+      <li>CG iteration counts against the $\sqrt\kappa$ bound, and termination with three eigenvalues.</li>
+      <li>GMRES with Arnoldi on a nonsymmetric matrix.</li>
+      <li>Jacobi preconditioning of a badly scaled system.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+def poisson2d(m):                                          # 5-point Laplacian on an m x m interior grid
+    T = 2 * np.eye(m) - np.eye(m, k=1) - np.eye(m, k=-1)
+    return np.kron(np.eye(m), T) + np.kron(T, np.eye(m))
+
+# 1. Stationary iterations: x &lt;- x + M^{-1}(b - A x) converges iff rho(I - M^{-1}A) &lt; 1
+def stationary(A, b, M_solve, tol=1e-6, maxit=20000):
+    x = np.zeros_like(b)
+    for k in range(1, maxit):
+        r = b - A @ x
+        if np.linalg.norm(r) &lt; tol * np.linalg.norm(b): return k
+        x = x + M_solve(r)
+    return maxit
+print(" grid    Jacobi   Gauss-Seidel   SOR(ω*)   rho(Jacobi)   predicted Jacobi its")
+for m in [8, 16, 32]:
+    A = poisson2d(m); b = np.ones(m * m); D = np.diag(A); Lw = np.tril(A)
+    rhoJ = np.cos(np.pi / (m + 1)); w = 2 / (1 + np.sqrt(1 - rhoJ**2))
+    Lsor = np.diag(D) / w + np.tril(A, -1)
+    kj = stationary(A, b, lambda r: r / D)
+    kg = stationary(A, b, lambda r: np.linalg.solve(Lw, r))
+    ks = stationary(A, b, lambda r: np.linalg.solve(Lsor, r))
+    print(f"{m:3d}x{m:&lt;3d} {kj:6d}   {kg:8d}      {ks:6d}     {rhoJ:.5f}      {np.log(1e-6) / np.log(rhoJ):8.0f}")
+
+# 2. Krylov subspaces: CG's k-th iterate is the best A-norm approximation from K_k(A, b)
+def cg(A, b, tol=1e-10, maxit=None, M_solve=None, hist=None):
+    M_solve = M_solve or (lambda r: r)
+    x = np.zeros_like(b); r = b.copy(); z = M_solve(r); p = z.copy(); rz = r @ z
+    for k in range(1, (maxit or 10 * len(b)) + 1):
+        Ap = A @ p; a = rz / (p @ Ap); x = x + a * p; r = r - a * Ap
+        if hist is not None: hist.append(x.copy())
+        if np.linalg.norm(r) &lt; tol * np.linalg.norm(b): return x, k
+        z = M_solve(r); rzn = r @ z; p = z + rzn / rz * p; rz = rzn
+    return x, k
+n = 60; Q, _ = np.linalg.qr(rng.standard_normal((n, n))); A = Q @ np.diag(np.geomspace(1, 50, n)) @ Q.T; b = rng.standard_normal(n)
+xs = np.linalg.solve(A, b); hist = []; cg(A, b, maxit=6, hist=hist)
+for k in [2, 4, 6]:
+    K = np.column_stack([np.linalg.matrix_power(A, j) @ b for j in range(k)]); K, _ = np.linalg.qr(K)
+    y = np.linalg.solve(K.T @ A @ K, K.T @ b); best = K @ y                     # A-orthogonal projection onto K_k
+    e = lambda v: np.sqrt((v - xs) @ A @ (v - xs))
+    print(f"k = {k}: CG A-norm error {e(hist[k - 1]):.6f}, best in Krylov space {e(best):.6f}")
+
+# 3. CG convergence: the sqrt(kappa) bound, and clustered eigenvalues
+print(" kappa   CG its (1e-8)   bound log(2/1e-8)·√κ/2   (n = 1000)")
+Qb, _ = np.linalg.qr(rng.standard_normal((1000, 1000))); bb = rng.standard_normal(1000)
+for kap in [100, 1000, 10000]:
+    A = Qb @ np.diag(np.geomspace(1, kap, 1000)) @ Qb.T
+    _, k = cg(A, bb, tol=1e-8); print(f"{kap:6d}   {k:5d}           {np.log(2 / 1e-8) * np.sqrt(kap) / 2:6.0f}")
+A3 = Q @ np.diag(rng.choice([1.0, 5.0, 40.0], n)) @ Q.T
+_, k = cg(A3, b, tol=1e-10); print(f"60x60 matrix with only 3 distinct eigenvalues: CG converges in {k} iterations")
+
+# 4. GMRES for nonsymmetric systems: minimise the residual over K_k with Arnoldi
+def gmres(A, b, tol=1e-8, maxit=200):
+    n = len(b); Qa = np.zeros((n, maxit + 1)); H = np.zeros((maxit + 1, maxit)); beta = np.linalg.norm(b); Qa[:, 0] = b / beta
+    for k in range(maxit):
+        v = A @ Qa[:, k]
+        for j in range(k + 1): H[j, k] = Qa[:, j] @ v; v -= H[j, k] * Qa[:, j]
+        H[k + 1, k] = np.linalg.norm(v); Qa[:, k + 1] = v / H[k + 1, k]
+        e1 = np.zeros(k + 2); e1[0] = beta
+        y = np.linalg.lstsq(H[:k + 2, :k + 1], e1, rcond=None)[0]
+        if np.linalg.norm(H[:k + 2, :k + 1] @ y - e1) &lt; tol * beta: return Qa[:, :k + 1] @ y, k + 1
+    return Qa[:, :maxit] @ y, maxit
+m = 400; Ad = 2 * np.eye(m) + rng.standard_normal((m, m)) / (2 * np.sqrt(m))   # eigenvalues in the disc |z - 2| &lt;= 1/2
+bd = np.ones(m); xg, k = gmres(Ad, bd)
+print(f"nonsymmetric 400x400 (eigenvalues near 2 ± 0.5): GMRES residual {np.linalg.norm(Ad @ xg - bd) / np.linalg.norm(bd):.0e} after {k} iterations")
+
+# 5. Preconditioning: badly scaled SPD system, plain CG vs Jacobi-preconditioned CG
+m = 30; P2 = poisson2d(m); s = np.geomspace(1, 1e3, m * m); rng.shuffle(s)
+A = (P2 + np.eye(m * m)) * np.sqrt(np.outer(s, s)); b = np.ones(m * m); d = np.diag(A)
+_, k0 = cg(A, b, tol=1e-8); _, k1 = cg(A, b, tol=1e-8, M_solve=lambda r: r / d)
+Dm = 1 / np.sqrt(d); kA = np.linalg.cond(A); kP = np.linalg.cond(Dm[:, None] * A * Dm[None, :])
+print(f"badly scaled 900x900: cond {kA:.1e}, CG {k0} its; Jacobi-preconditioned cond {kP:.1e}, CG {k1} its")
+
+#  grid    Jacobi   Gauss-Seidel   SOR(ω*)   rho(Jacobi)   predicted Jacobi its
+#   8x8      222        113          27     0.93969           222
+#  16x16     797        400          51     0.98297           804
+#  32x32    3006       1505          98     0.99547          3044
+# k = 2: CG A-norm error 2.331025, best in Krylov space 2.331025
+# k = 4: CG A-norm error 1.497844, best in Krylov space 1.497844
+# k = 6: CG A-norm error 0.850517, best in Krylov space 0.850517
+#  kappa   CG its (1e-8)   bound log(2/1e-8)·√κ/2   (n = 1000)
+#    100      94               96
+#   1000     293              302
+#  10000     892              956
+# 60x60 matrix with only 3 distinct eigenvalues: CG converges in 3 iterations
+# nonsymmetric 400x400 (eigenvalues near 2 ± 0.5): GMRES residual 3e-09 after 14 iterations
+# badly scaled 900x900: cond 1.9e+03, CG 386 its; Jacobi-preconditioned cond 8.8e+00, CG 29 its</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Run two Jacobi steps by hand on $\begin{pmatrix}4 &amp; 1\\ 1 &amp; 3\end{pmatrix}\mathbf x = \begin{pmatrix}1\\ 2\end{pmatrix}$ from $\mathbf x_0 = 0$. What is $\rho(I - D^{-1}A)$?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that Jacobi converges for every strictly diagonally dominant matrix, $|a_{ii}| &gt; \sum_{j\ne i}|a_{ij}|$. (Bound $\lVert I - D^{-1}A\rVert_\infty$.)</li>
+      <li><span class="tag core">core</span> Show that the eigenvalues of the 1-D Laplacian $\operatorname{tridiag}(-1, 2, -1)$ of size $m$ are $2 - 2\cos(j\pi/(m + 1))$, and deduce its condition number and Jacobi's spectral radius.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove that CG's residuals are orthogonal, $\mathbf r_i^\top\mathbf r_j = 0$, and its directions A-conjugate, $\mathbf p_i^\top A\mathbf p_j = 0$, for $i \ne j$.</li>
+      <li><span class="tag core">core</span> Show that if $A$ has $d$ distinct eigenvalues, CG terminates in at most $d$ steps in exact arithmetic. (Find a polynomial in $\mathcal P_d^0$ that vanishes on the spectrum.)</li>
+      <li><span class="tag hard">hard</span> Show that a Krylov method can't do well on $A$ = the cyclic shift matrix with $\mathbf b = \mathbf e_1$: GMRES makes no progress for $n - 1$ steps. What does this say about using eigenvalues alone to predict GMRES?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Derive preconditioned CG: apply CG to $\tilde A = L^{-1}AL^{-\top}$ where $M = LL^\top$, and rewrite the iteration so that only solves with $M$ appear.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\mathbf x_1 = (1/4, 2/3)$, $\mathbf x_2 = ((1 - 2/3)/4, (2 - 1/4)/3) = (1/12, 7/12)$. The exact solution is $(1/11, 7/11)$. $I - D^{-1}A = \begin{pmatrix}0 &amp; -1/4\\ -1/3 &amp; 0\end{pmatrix}$ has eigenvalues $\pm1/\sqrt{12}$, so $\rho \approx 0.289$.</p>
+        <p><b>2.</b> Row $i$ of $I - D^{-1}A$ has entries $-a_{ij}/a_{ii}$ off the diagonal and 0 on it, so $\lVert I - D^{-1}A\rVert_\infty = \max_i\sum_{j\ne i}|a_{ij}|/|a_{ii}| &lt; 1$. Every induced norm bounds the spectral radius, so $\rho &lt; 1$.</p>
+        <p><b>3.</b> Try $v_k = \sin(jk\pi/(m + 1))$: $-v_{k-1} + 2v_k - v_{k+1} = (2 - 2\cos(j\pi/(m+1)))v_k$, and $v_0 = v_{m+1} = 0$ hold automatically. So $\kappa = \frac{1 - \cos(m\pi/(m+1))}{1 - \cos(\pi/(m+1))} \approx \frac{4(m+1)^2}{\pi^2}$, and Jacobi's iteration matrix $I - A/2$ has $\rho = \cos(\pi/(m + 1))$.</p>
+        <p><b>4.</b> Induction on $k$. Suppose the claims hold up to index $k$. $\mathbf r_{k+1}^\top\mathbf r_k = \mathbf r_k^\top\mathbf r_k - \alpha_k\mathbf p_k^\top A\mathbf r_k = 0$ by the choice of $\alpha_k$, using $\mathbf p_k^\top A\mathbf r_k = \mathbf p_k^\top A\mathbf p_k$ (since $\mathbf r_k = \mathbf p_k - \beta_{k-1}\mathbf p_{k-1}$ and conjugacy). For $j &lt; k$, $\mathbf r_{k+1}^\top\mathbf r_j = -\alpha_k\mathbf p_k^\top A\mathbf r_j = 0$ because $\mathbf r_j$ lies in the span of $\mathbf p_0, \ldots, \mathbf p_j$. Conjugacy of $\mathbf p_{k+1}$ with $\mathbf p_k$ is the choice of $\beta_k$; with earlier $\mathbf p_j$, $\mathbf r_{k+1}^\top A\mathbf p_j = (\mathbf r_{k+1}^\top(\mathbf r_j - \mathbf r_{j+1}))/\alpha_j = 0$.</p>
+        <p><b>5.</b> $q(z) = \prod_{i=1}^d(1 - z/\lambda_i)$ has $q(0) = 1$ and $q(A) = 0$. By optimality, $\lVert\mathbf e_d\rVert_A \le \lVert q(A)\mathbf e_0\rVert_A = 0$.</p>
+        <p><b>6.</b> The shift maps $\mathbf e_j \mapsto \mathbf e_{j+1}$, so $\mathcal K_k = \operatorname{span}\{\mathbf e_1, \ldots, \mathbf e_k\}$ and the solution $\mathbf x = \mathbf e_n$ is not in $\mathcal K_k$ for $k &lt; n$. The best residual from $\mathcal K_k$ is $\mathbf b$ itself. Yet the eigenvalues are the $n$-th roots of unity, a perfectly well-conditioned set. GMRES convergence depends on more than the eigenvalues when $A$ is far from normal.</p>
+        <p><b>7.</b> CG on $\tilde A\tilde{\mathbf x} = L^{-1}\mathbf b$ with $\tilde{\mathbf x} = L^\top\mathbf x$ has residuals $\tilde{\mathbf r} = L^{-1}\mathbf r$ and directions $\tilde{\mathbf p} = L^\top\mathbf p$. Then $\tilde{\mathbf r}^\top\tilde{\mathbf r} = \mathbf r^\top M^{-1}\mathbf r = \mathbf r^\top\mathbf z$ with $\mathbf z = M^{-1}\mathbf r$, and $\tilde{\mathbf p}^\top\tilde A\tilde{\mathbf p} = \mathbf p^\top A\mathbf p$. The iteration becomes: $\alpha = \mathbf r^\top\mathbf z/\mathbf p^\top A\mathbf p$, update $\mathbf x$ and $\mathbf r$ as before, $\mathbf z_{\text{new}} = M^{-1}\mathbf r_{\text{new}}$, $\beta = \mathbf r_{\text{new}}^\top\mathbf z_{\text{new}}/\mathbf r^\top\mathbf z$, $\mathbf p = \mathbf z_{\text{new}} + \beta\mathbf p$. Only $M^{-1}$ appears, never $L$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Trefethen &amp; Bau, <i>Numerical Linear Algebra</i></b> (1997), lectures 32–40. Arnoldi, GMRES, Lanczos, CG and preconditioning.</li>
+      <li><b>Shewchuk, "An introduction to the conjugate gradient method without the agonizing pain"</b> (1994, free). The most readable derivation of CG, with pictures.</li>
+      <li><b>Saad, <i>Iterative Methods for Sparse Linear Systems</i></b> (2nd ed., 2003, free). The reference for Krylov methods and preconditioners.</li>
+      <li><b>Greenbaum, <i>Iterative Methods for Solving Linear Systems</i></b> (1997). Convergence theory, including CG in finite precision.</li>
+      <li><b>Hestenes &amp; Stiefel, "Methods of conjugate gradients for solving linear systems"</b> (1952). The original paper.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>One filter, every position</h1>
+  <p class="lede">A convolutional layer slides one small filter over the whole image. This tour shows why that is the right layer for pictures: it needs thousands of times fewer weights than a dense layer, it sees further with every layer you stack, and it treats a pattern the same wherever it appears. It ends with the theorem behind that last fact, which says convolution is the only linear layer that can.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/mlp">the MLP</Ref>, <Ref to="ml/nn/backpropagation">backpropagation</Ref> · <b>Next:</b> <a href="/ml/arch/resnets/">residual networks</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-dense" class="slide">
+    <h2>What's wrong with a dense layer on pixels?</h2>
+    <p class="say">Map a $224\times224$ colour image to 64 feature maps of the same size with a fully connected layer. Every output unit connects to every input value.</p>
+    <p class="q" data-step>How many weights is that, and how many would a $3\times3$ filter bank need?</p>
+    <div class="eq" data-step>$$\underbrace{(224\cdot224)^2\cdot3\cdot64 \approx 4.8\times10^{11}}_{\text{dense}} \qquad\text{vs}\qquad \underbrace{3\cdot3\cdot3\cdot64 + 64 = 1{,}792}_{3\times3\text{ convolution}}$$</div>
+    <p class="say" data-step>The convolution uses two facts about images. <b>Locality</b>: a useful feature (an edge, a corner) depends on a small patch. <b>Translation symmetry</b>: an edge is an edge wherever it is, so the detector should be the same everywhere. Both are constraints on the weight matrix, and together they remove all but 1,792 of the 480 billion weights.</p>
+  </section>
+
+  <section id="tour-slide" class="slide">
+    <h2>The layer</h2>
+    <p class="say">With $C$ input channels, $F$ filters of size $k\times k$, the output at filter $f$ and position $(i, j)$ is a dot product of the filter with the patch under it:</p>
+    <div class="eq" data-step>$$Y_{f,i,j} = b_f + \sum_{c=1}^{C}\sum_{u,v=0}^{k-1}K_{f,c,u,v}\,X_{c,\,i+u,\,j+v}, \qquad \text{parameters } FCk^2 + F .$$</div>
+    <p class="say" data-step>In one dimension this is a matrix that is zero away from a band and constant down each diagonal (a Toeplitz matrix): sparsity is locality, constant diagonals are weight sharing. Strictly the formula is a cross-correlation (true convolution flips the kernel), but the kernel is learned, so nobody minds.</p>
+    <div class="result" data-step><div class="label">Output size</div><p>$H_\text{out} = \left\lfloor\dfrac{H + 2p - d(k-1) - 1}{s}\right\rfloor + 1$ for padding $p$, dilation $d$, stride $s$. A $32\times32$ input through conv 5, pool 2, conv 3 (pad 1, stride 2), pool 2 goes $28 \to 14 \to 7 \to 3$.</p></div>
+  </section>
+
+  <section id="tour-rf" class="slide">
+    <h2>Each layer sees further</h2>
+    <p class="say">A unit in layer $L$ depends on a window of the input, its <b>receptive field</b>. Pick a top unit, add layers, and switch between plain, wide, strided, dilated and pooled stacks.</p>
+    <figure class="plate" data-scene="rf-stack">
+      <div class="stage">
+        <canvas aria-label="A one-dimensional stack of convolution layers above 48 input cells. The chosen top unit's connections are traced down to the input, and each input cell is shaded by the number of paths that reach it."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rf-l">layers <input id="rf-l" type="range" data-k="layers" min="1" max="6" step="1"><output data-out="layers"></output></label>
+            <div class="seg" data-opt="mode" role="group" aria-label="Kind of layer"><button type="button" data-v="plain">3-tap</button><button type="button" data-v="wide">5-tap</button><button type="button" data-v="stride">stride 2</button><button type="button" data-v="dilate">dilated</button><button type="button" data-v="pool">with pooling</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>$r_L = 1 + \sum_\ell d_\ell(k_\ell - 1)\prod_{i&lt;\ell}s_i$. Stacked 3-taps grow by 2 per layer; strides and pooling multiply the growth; dilation doubles it each layer for free. And the shading shows the catch: the centre is reached by far more paths than the edge, so the <i>effective</i> receptive field is smaller than $r_L$ and roughly Gaussian.</p>
+  </section>
+
+  <section id="tour-equi" class="slide">
+    <h2>Shift the input, the output shifts</h2>
+    <p class="say">Let $T_\mathbf a$ shift an image by $\mathbf a$. Substituting into the formula,</p>
+    <div class="eq" data-step>$$\operatorname{conv}_K(T_\mathbf aX) = T_\mathbf a\operatorname{conv}_K(X) .$$</div>
+    <p class="say" data-step>That is <b>equivariance</b>. ReLUs commute with shifts too, so a whole stack is equivariant. A final <b>global max or average pool</b> throws away <i>where</i> and keeps <i>whether</i>: the network becomes <b>invariant</b>, which is what a classifier wants.</p>
+    <p class="q" data-step>Train on patterns that only ever appear in the left half of the image. What happens on the right half?</p>
+    <p class="say" data-step>In the chapter's code a 16,578-weight MLP gets 91.6% where it trained and 51% (chance) on the unseen positions. A 226-weight CNN gets 100% on both. The architecture supplied what the MLP would have needed every pattern at every position to learn.</p>
+  </section>
+
+  <section id="tour-depth" class="slide">
+    <h2>The shape of a CNN</h2>
+    <p class="say">Typical networks alternate convolutions with downsampling: the spatial size halves while the channels double, $64 \to 128 \to 256 \to 512$. Early layers see small patches with few features, late layers see large regions with many.</p>
+    <p class="say" data-step>Small kernels win. Three stacked $3\times3$ layers see $7\times7$, like one $7\times7$ layer, but cost $27C^2$ weights instead of $49C^2$ and add two more nonlinearities. That is the VGG design, and every modern CNN follows it.</p>
+    <p class="say" data-step>What the hierarchy learns, visualised by Zeiler and Fergus: oriented edges and colour blobs in layer 1, textures in layer 2, object parts by layer 4, whole objects at the top.</p>
+  </section>
+
+  <section id="tour-backward" class="slide">
+    <h2>The backward pass is another convolution</h2>
+    <p class="say">Each weight is used at every position, so its gradient sums over positions; each input feeds $k^2$ outputs per filter:</p>
+    <div class="eq" data-step>$$\bar K_{f,c,u,v} = \sum_{n,i,j}\bar Y_{n,f,i,j}\,X_{n,c,i+u,j+v}, \qquad \bar X_{n,c,p,q} = \sum_{f,u,v}\bar Y_{n,f,p-u,q-v}\,K_{f,c,u,v} .$$</div>
+    <p class="say" data-step>The kernel gradient correlates the input with the output gradient. The input gradient convolves the output gradient with the <i>flipped</i> kernel: a <b>transposed convolution</b>, which run forwards is the upsampling layer of U-Nets and decoders. In practice, <b>im2col</b> copies every patch into a row of a matrix so the whole layer is one matrix product, and the chain rule from <Ref to="ml/nn/backpropagation">backpropagation</Ref> does the rest.</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: why it had to be a convolution</h2>
+    <div class="result"><div class="label">Theorem</div><p>On signals of length $n$ with circular indexing, a linear map $T$ commutes with the shift $S$ if and only if $T$ is a circular convolution, $(T\mathbf x)_i = \sum_a k_{i-a}x_a$. Every such $T$ is diagonalised by the discrete Fourier basis.</p></div>
+    <p class="say" data-step><b>Proof.</b> Let $\mathbf k = T\mathbf e_0$. Then $T\mathbf e_a = TS^a\mathbf e_0 = S^aT\mathbf e_0 = S^a\mathbf k$, so $T\mathbf x = \sum_a x_aS^a\mathbf k$, whose $i$-th entry is $\sum_a x_ak_{i-a}$. Conversely a convolution commutes with shifts by the substitution above. The Fourier vectors $\mathbf f_\omega = (e^{2\pi i\omega j/n})_j$ satisfy $S\mathbf f_\omega = e^{-2\pi i\omega/n}\mathbf f_\omega$ with $n$ distinct eigenvalues, and a map commuting with $S$ preserves each one-dimensional eigenspace. $\blacksquare$</p>
+    <p class="say" data-step>So weight sharing is not a design choice once you demand equivariance: it is forced. The same argument with other symmetry groups gives <a href="/ml/arch/equivariant-networks/">equivariant networks</a> for rotations, and graph networks for permutations.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. How many parameters does a $3\times3$ convolution from 64 to 128 channels have?</summary><div><p>$128\cdot64\cdot9 + 128 = 73{,}856$. On a $56\times56$ map with same padding it does $56^2\cdot128\cdot64\cdot9 \approx 2.3\times10^8$ multiply-adds: few weights, each used 3,136 times.</p></div></details>
+    <details><summary>2. Receptive field of conv 3, conv 3, pool 2 (stride 2), conv 3, conv 3?</summary><div><p>$1 + 2 + 2 + 1 + 2\cdot2 + 2\cdot2 = 14$.</p></div></details>
+    <details><summary>3. What turns an equivariant stack into an invariant classifier?</summary><div><p>A global pool (max or average over all positions), which discards where a feature occurred and keeps how strongly.</p></div></details>
+    <details><summary>4. What does a $1\times1$ convolution compute?</summary><div><p>The same linear map of the channel vector at every pixel: a dense layer across channels, shared over positions. It changes the channel count cheaply.</p></div></details>
+    <p class="say">Next: <a href="/ml/arch/resnets/">modern CNNs and residual networks</a>, which make these stacks 100 layers deep.</p>
+  </section>
+
+</article>

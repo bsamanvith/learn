@@ -1,0 +1,244 @@
+// Scenes for the number theory chapters (math/number-theory/*): divisibility and primes, modular arithmetic,
+// quadratic reciprocity, analytic and algebraic number theory, elliptic curves.
+// Each scene is an interactive figure: <figure class="plate" data-scene="name"> with a canvas, buttons and a readout.
+(() => {
+  const L = window.Learn; if (!L) return;
+  const { C, alpha, knobs, wire, label, dot, panes, shape, boxIn, axes, path } = L;
+
+  const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
+  const mod = (a, n) => ((a % n) + n) % n;
+  const tok = (n, d) => getComputedStyle(document.documentElement).getPropertyValue(n).trim() || d;
+  const kinds = () => [C.accent, C.data, tok("--event-both", C.class1), C.good, C.bad, C.muted];
+  const sub = v => String(v).split("").map(c => "₀₁₂₃₄₅₆₇₈₉"[+c]).join("");
+  // Extended Euclid: the division steps, and x, y with ax + by = gcd.
+  function euclid(a, b) {
+    const steps = []; let [r0, r1, s0, s1, t0, t1] = [a, b, 1, 0, 0, 1];
+    while (r1) { const q = Math.floor(r0 / r1); steps.push({ a: r0, b: r1, q, r: r0 - q * r1 }); [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; [t0, t1] = [t1, t0 - q * t1]; }
+    return { g: r0, x: s0, y: t0, steps };
+  }
+  // Primes up to N by the sieve of Eratosthenes; spf[i] is the smallest prime factor of i.
+  let SIEVE = null;
+  function sieve(N) {
+    if (SIEVE && SIEVE.N >= N) return SIEVE;
+    const spf = new Uint32Array(N + 1);
+    for (let i = 2; i <= N; i++) if (!spf[i]) for (let j = i; j <= N; j += i) if (!spf[j]) spf[j] = i;
+    const pi = new Uint32Array(N + 1); for (let i = 2; i <= N; i++) pi[i] = pi[i - 1] + (spf[i] === i ? 1 : 0);
+    return (SIEVE = { N, spf, pi });
+  }
+  // The logarithmic integral li(x) by Ramanujan's series.
+  function li(x) {
+    const g = 0.5772156649015329, lx = Math.log(x); let s = 0, term = 1, ins = 0;
+    for (let n = 1; n < 160; n++) {
+      term *= lx / n; // (ln x)^n / n!
+      if ((n - 1) % 2 === 0) ins += 1 / n; // Σ_{k ≤ (n−1)/2} 1/(2k+1) gains 1/n when n is odd
+      s += ((n - 1) % 2 ? -1 : 1) * term / 2 ** (n - 1) * ins;
+      if (n > 2 * lx && Math.abs(term / 2 ** (n - 1)) < 1e-18) break;
+    }
+    return g + Math.log(lx) + Math.sqrt(x) * s;
+  }
+
+  // ---------- divisibility · the Euclidean algorithm as squares cut from a rectangle ----------
+  L.register("pm-euclid", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 84, b: 30, shown: 99 };
+    const show = knobs(root, S, 0);
+    const P = { ex: [84, 30], fib: [89, 55], coprime: [97, 35], big: [144, 21] };
+    root.querySelectorAll("[data-preset]").forEach(b => b.addEventListener("click", () => { [S.a, S.b] = P[b.dataset.preset]; S.shown = 0; show(); }));
+    wire(root, S, { step: () => { S.shown++; }, all: () => { S.shown = 99; } });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { S.shown = 99; }));
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 0.9);
+      let a = Math.max(S.a, S.b), b = Math.min(S.a, S.b); if (b < 1) b = 1;
+      const E = euclid(a, b);
+      const narrow = W < 600, rw = narrow ? W - 24 : W * 0.6, rh = narrow ? H * 0.62 : H - 30;
+      const s = Math.min(rw / a, rh / b), ox = 12, oy = 14 + (rh - b * s) / 2;
+      k.strokeStyle = C.ink; k.lineWidth = 1.5; k.strokeRect(ox, oy, a * s, b * s);
+      const K = kinds();
+      let x = 0, y = 0, w = a, h = b, step = 0;
+      while (w > 0 && h > 0 && step < S.shown) {
+        const side = Math.min(w, h), q = Math.floor(Math.max(w, h) / side), col = K[step % K.length];
+        for (let i = 0; i < q; i++) {
+          const sx = w >= h ? x + i * side : x, sy = w >= h ? y : y + i * side;
+          k.fillStyle = alpha(col, 0.22); k.fillRect(ox + sx * s, oy + sy * s, side * s, side * s);
+          k.strokeStyle = col; k.lineWidth = 1.5; k.strokeRect(ox + sx * s, oy + sy * s, side * s, side * s);
+          if (side * s > 26) label(k, String(side), ox + (sx + side / 2) * s, oy + (sy + side / 2) * s, { align: "center", base: "middle", size: 11, color: C.ink });
+        }
+        if (w >= h) { x += q * side; w -= q * side; } else { y += q * side; h -= q * side; }
+        step++;
+      }
+      // the text column: division steps
+      const tx = narrow ? 12 : W * 0.6 + 32; let ty = narrow ? oy + b * s + 26 : 26;
+      const rows = E.steps.slice(0, Math.min(S.shown, E.steps.length));
+      rows.forEach((r, i) => {
+        if (ty > H - 6) return;
+        label(k, `${r.a} = ${r.q}·${r.b} + ${r.r}`, tx, ty, { size: 12.5, color: i === rows.length - 1 ? C.ink : C.muted }); ty += 19;
+      });
+      const done = S.shown >= E.steps.length;
+      out.innerHTML = `gcd(${a}, ${b}) = <b>${done ? E.g : "…"}</b>` + (done ? ` after <b>${E.steps.length}</b> division step${E.steps.length > 1 ? "s" : ""}: the last nonzero remainder, and the side of the smallest square that tiles the whole rectangle.` +
+        `<br>Bézout, by running the steps backwards: ${a}·(${E.x}) + ${b}·(${E.y}) = <b>${a * E.x + b * E.y}</b>` +
+        ` · Lamé's bound for b = ${b}: at most ${Math.floor(1 + Math.log(b) / Math.log((1 + Math.sqrt(5)) / 2) + 1e-9)} steps` : ` · press "step" to cut the next squares.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- primes · the sieve, and how primes thin out ----------
+  L.register("pm-primes", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "count", lg: 4, p: 7 };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => show());
+    const lab = key => root.querySelector(`input[data-k=${key}]`)?.closest("label");
+    function draw() {
+      const { k, W, H } = shape(cv, 0.44, 0.95);
+      const lp = lab("p"), ll = lab("lg");
+      if (lp) lp.style.display = S.mode === "sieve" ? "" : "none";
+      if (ll) ll.style.display = S.mode === "sieve" ? "none" : "";
+      const op = root.querySelector("[data-out=p]"); if (op) op.textContent = String(Math.round(S.p));
+      if (S.mode === "sieve") return drawSieve(k, W, H);
+      const N = Math.round(10 ** S.lg), T = sieve(Math.max(N, 1000));
+      const nice = v => { const e = 10 ** Math.floor(Math.log10(v)), m = v / e; return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * e; };
+      const ys = nice(li(N) / 4), top = Math.ceil(li(N) * 1.04 / ys) * ys, xsS = nice(N / 4);
+      const B = boxIn({ x: 0, y: 0, w: W, h: H }, 0, N, 0, top, 58, 22, 34, 40);
+      const xs = []; for (let v = 0; v <= N + 1e-9; v += xsS) xs.push(v);
+      const yt = []; for (let v = 0; v <= top + 1e-9; v += ys) yt.push(v);
+      axes(k, B, { xs: xs.filter((_, i) => W >= 600 || i % 2 === 0), fx: v => v.toLocaleString("en"), ys: yt, fy: v => v.toLocaleString("en"), grid: true });
+      const M = 320, pts = [], pl = [], pr = [];
+      for (let i = 0; i <= M; i++) { const x = 2 + (N - 2) * i / M, xi = Math.floor(x); pts.push([x, T.pi[xi]]); if (x > 2.5) { pl.push([x, x / Math.log(x)]); pr.push([x, li(x) - li(2)]); } }
+      path(k, B, pr, C.data, 2, [6, 4]); path(k, B, pl, C.accent, 2, [2, 3]); path(k, B, pts, C.ink, 2.4);
+      const lx = B.left + 10; let ly = B.top + 14;
+      [["π(x), counted", C.ink, null], ["Li(x) = ∫₂ˣ dt/ln t", C.data, [6, 4]], ["x / ln x", C.accent, [2, 3]]].forEach(([t, c, d]) => {
+        k.strokeStyle = c; k.lineWidth = 2; k.setLineDash(d || []); k.beginPath(); k.moveTo(lx, ly - 4); k.lineTo(lx + 22, ly - 4); k.stroke(); k.setLineDash([]);
+        label(k, t, lx + 28, ly, { size: 12, color: C.ink }); ly += 18;
+      });
+      const p = T.pi[N], a1 = N / Math.log(N), a2 = li(N) - li(2);
+      out.innerHTML = `x = <b>${N.toLocaleString("en")}</b>: π(x) = <b>${p.toLocaleString("en")}</b> primes · x/ln x = ${Math.round(a1).toLocaleString("en")} (ratio ${(p / a1).toFixed(3)}) · Li(x) = ${Math.round(a2).toLocaleString("en")} (ratio ${(p / a2).toFixed(4)})` +
+        `<br>The prime number theorem says both ratios tend to 1. Li is far better: its error is about √x · ln x if the Riemann hypothesis holds.`;
+    }
+    function drawSieve(k, W, H) {
+      const cols = W < 600 ? 10 : 20, rows = Math.ceil(119 / cols), n = cols * rows + 1;
+      const T = sieve(1000), primes = []; for (let i = 2; i <= n; i++) if (T.spf[i] === i) primes.push(i);
+      const upto = Math.round(S.p); // sieve with the first `upto` primes... as a prime value
+      const cw = Math.min((W - 20) / cols, (H - 20) / rows), ox = (W - cw * cols) / 2, oy = 10;
+      const K = kinds(), pIdx = p => primes.indexOf(p);
+      for (let i = 2; i <= n; i++) {
+        const r = Math.floor((i - 2) / cols), c = (i - 2) % cols, x = ox + c * cw, y = oy + r * cw;
+        const sp = T.spf[i], crossed = sp <= upto && sp !== i, isP = sp === i;
+        const col = K[pIdx(sp) % K.length];
+        k.fillStyle = crossed ? alpha(col, 0.16) : isP && sp <= upto ? alpha(col, 0.85) : isP && (upto + 1) ** 2 > i ? alpha(C.accent, 0.12) : C.panel;
+        k.fillRect(x + 1, y + 1, cw - 2, cw - 2);
+        k.strokeStyle = isP && (sp <= upto || (upto + 1) ** 2 > i) ? C.ink : alpha(C.line, 0.8); k.lineWidth = 1; k.strokeRect(x + 1, y + 1, cw - 2, cw - 2);
+        label(k, String(i), x + cw / 2, y + cw / 2 + 0.5, { align: "center", base: "middle", size: cw > 34 ? 12 : 10, color: crossed ? C.muted : C.ink });
+        if (crossed) { k.strokeStyle = alpha(col, 0.9); k.lineWidth = 1.5; k.beginPath(); k.moveTo(x + 5, y + cw - 5); k.lineTo(x + cw - 5, y + 5); k.stroke(); }
+      }
+      const done = (upto + 1) ** 2 > n;
+      out.innerHTML = `Crossing out multiples of every prime up to <b>${upto}</b>. ` + (done ? `Every composite up to ${n} has a prime factor ≤ √${n} ≤ ${upto}, so every number left is prime: there are <b>${T.pi[n]}</b> primes up to ${n}.` : `Survivors below ${(upto + 1) ** 2} are certainly prime (outlined); beyond that, wait for bigger primes.`) +
+        ` A composite m always has a prime factor ≤ √m.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- modular arithmetic · powers and multiplication on a clock ----------
+  L.register("pm-modclock", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "times", n: 12, a: 5 };
+    const show = knobs(root, S, 0);
+    wire(root, S, {}, () => show());
+    const phi = n => { let r = 0; for (let i = 1; i <= n; i++) if (gcd(i, n) === 1) r++; return r; };
+    function draw() {
+      const { k, W, H } = shape(cv, 0.46, 0.95);
+      const n = S.n, a = mod(S.a, n), narrow = W < 600;
+      const R = Math.min(narrow ? W * 0.42 : W * 0.3, H * 0.42), cx = narrow ? W / 2 : W * 0.32, cy = H / 2;
+      const P = i => [cx + R * Math.sin(2 * Math.PI * i / n), cy - R * Math.cos(2 * Math.PI * i / n)];
+      k.strokeStyle = alpha(C.line, 0.8); k.lineWidth = 1; k.beginPath(); k.arc(cx, cy, R, 0, 2 * Math.PI); k.stroke();
+      let info = "";
+      const lit = new Set();
+      if (S.mode === "times") {
+        for (let x = 0; x < n; x++) {
+          const y = mod(a * x, n), [x0, y0] = P(x), [x1, y1] = P(y);
+          k.strokeStyle = alpha(gcd(a, n) === 1 ? C.data : C.bad, 0.55); k.lineWidth = 1.3;
+          if (x !== y) L.arrow(k, x0, y0, x0 + (x1 - x0) * 0.94, y0 + (y1 - y0) * 0.94, alpha(gcd(a, n) === 1 ? C.data : C.bad, 0.6), 1.3, 7);
+          lit.add(y);
+        }
+        const img = lit.size;
+        info = `x ↦ ${a}x mod ${n} hits <b>${img}</b> of the ${n} residues. ` + (gcd(a, n) === 1 ? `gcd(${a}, ${n}) = 1, so it is a permutation and ${a} has an inverse mod ${n}: <b>${inv(a, n)}</b> (${a}·${inv(a, n)} = ${a * inv(a, n)} ≡ 1).` : `gcd(${a}, ${n}) = ${gcd(a, n)} > 1: not a permutation, so ${a} has no inverse mod ${n}.`);
+      } else {
+        // the cycle 1, a, a², … mod n
+        const seen = new Map(); let x = 1 % n, e = 0;
+        while (!seen.has(x) && e < 200) { seen.set(x, e); lit.add(x); const y = mod(x * a, n); const [x0, y0] = P(x), [x1, y1] = P(y); if (x !== y) L.arrow(k, x0, y0, x0 + (x1 - x0) * 0.93, y0 + (y1 - y0) * 0.93, C.accent, 2, 9); x = y; e++; }
+        const loopsTo1 = x === 1 % n, ord = loopsTo1 ? e : null, ph = phi(n);
+        info = gcd(a, n) !== 1 ? `gcd(${a}, ${n}) = ${gcd(a, n)}: the powers of ${a} never return to 1, they fall into a loop that misses it.` :
+          `${a} has order <b>${ord}</b> mod ${n} (the smallest k with ${a}ᵏ ≡ 1). φ(${n}) = <b>${ph}</b>, and ${ord} divides ${ph}, as Euler's theorem needs. ` + (ord === ph ? `<b>${a} is a primitive root</b>: its powers reach every unit.` : `Not a primitive root.`);
+      }
+      for (let i = 0; i < n; i++) {
+        const [x, y] = P(i), unit = gcd(i, n) === 1, on = lit.has(i);
+        dot(k, x, y, n > 30 ? 8 : 11, on ? alpha(C.accent, 0.85) : C.panel, unit ? C.ink : alpha(C.muted, 0.7), unit ? 2 : 1);
+        label(k, String(i), x, y + 0.5, { align: "center", base: "middle", size: n > 30 ? 9 : 11, color: on ? C.panel : unit ? C.ink : C.muted });
+      }
+      if (!narrow) {
+        const lx = W * 0.64; let ly = 30;
+        label(k, S.mode === "powers" ? `powers of ${a} mod ${n}` : `multiply by ${a} mod ${n}`, lx, ly, { size: 13, color: C.ink }); ly += 24;
+        if (S.mode === "powers") {
+          let x = 1 % n; for (let e = 0; e <= Math.min(12, n); e++) { label(k, `${a}${sup(e)} ≡ ${x}`, lx, ly, { size: 12, color: x === 1 && e ? C.ink : C.muted }); ly += 18; x = mod(x * a, n); if (ly > H - 10) break; }
+        } else {
+          label(k, `units (circled dark): ${phi(n)} of ${n}`, lx, ly, { size: 12 }); ly += 18;
+          label(k, `non-units are faint: they`, lx, ly, { size: 12 }); label(k, `share a factor with ${n}`, lx, ly + 16, { size: 12 });
+        }
+      }
+      out.innerHTML = info;
+    }
+    const inv = (a, n) => { const E = euclid(n, a); return mod(E.y, n); };
+    const sup = k => String(k).split("").map(c => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+c]).join("");
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- modular arithmetic · the Chinese remainder theorem as a walk on a torus grid ----------
+  L.register("pm-crt", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { m: 3, n: 5, t: 15, play: 0, pick: null };
+    const show = knobs(root, S, 0);
+    wire(root, S, { play: () => { S.t = 0; S.play = 1; }, reset: () => { S.t = 0; S.play = 0; show(); } });
+    root.querySelectorAll("input[data-k=m],input[data-k=n]").forEach(el => el.addEventListener("input", () => { S.t = S.m * S.n; S.pick = null; show(); }));
+    let G = null;
+    cv.addEventListener("pointerdown", e => {
+      if (!G) return; const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const i = Math.floor((x - G.ox) / G.c), j = Math.floor((y - G.oy) / G.c);
+      if (i >= 0 && i < S.m && j >= 0 && j < S.n) S.pick = [i, S.n - 1 - j];
+    });
+    function draw() {
+      const { k, W, H } = shape(cv, 0.44, 0.95);
+      const m = S.m, n = S.n, g = gcd(m, n), lcm = m * n / g, T = Math.min(Math.floor(S.t), lcm);
+      const narrow = W < 600, c = Math.min((narrow ? W - 40 : W * 0.56) / m, (narrow ? H * 0.7 : H - 60) / n), ox = 30, oy = 22;
+      G = { ox, oy, c };
+      for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) {
+        const x = ox + i * c, y = oy + (n - 1 - j) * c;
+        k.fillStyle = S.pick && S.pick[0] === i && S.pick[1] === j ? alpha(C.data, 0.3) : C.panel; k.fillRect(x, y, c, c);
+        k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x, y, c, c);
+      }
+      for (let i = 0; i < m; i++) label(k, String(i), ox + (i + 0.5) * c, oy + n * c + 15, { align: "center", size: 11 });
+      for (let j = 0; j < n; j++) label(k, String(j), ox - 8, oy + (n - 1 - j + 0.5) * c, { align: "right", base: "middle", size: 11 });
+      label(k, `x mod ${m} →`, ox + m * c, oy + n * c + 30, { align: "right", size: 11 });
+      label(k, `↑ x mod ${n}`, ox - 26, oy - 2, { size: 11, base: "bottom" });
+      for (let x = 0; x < T; x++) {
+        const i = x % m, j = x % n, px = ox + (i + 0.5) * c, py = oy + (n - 1 - j + 0.5) * c;
+        if (x > 0) { const pi = (x - 1) % m, pj = (x - 1) % n; if (pi + 1 === i && pj + 1 === j) { k.strokeStyle = alpha(C.accent, 0.45); k.lineWidth = 2; k.beginPath(); k.moveTo(ox + (pi + 0.5) * c, oy + (n - 1 - pj + 0.5) * c); k.lineTo(px, py); k.stroke(); } }
+        dot(k, px, py, Math.min(15, c * 0.36), x === T - 1 ? C.accent : alpha(C.accent, 0.2), C.accent, 1.5);
+        label(k, String(x), px, py + 0.5, { align: "center", base: "middle", size: c > 44 ? 12 : 10, color: x === T - 1 ? C.panel : C.ink });
+      }
+      if (!narrow) {
+        const lx = W * 0.62 + 20; let ly = 30;
+        label(k, `x ↦ (x mod ${m}, x mod ${n})`, lx, ly, { size: 13, color: C.ink }); ly += 22;
+        label(k, `gcd(${m}, ${n}) = ${g}`, lx, ly, { size: 12 }); ly += 18;
+        label(k, `cells reached: ${Math.min(T, lcm)} of ${m * n}`, lx, ly, { size: 12 }); ly += 18;
+        label(k, "click a cell to solve for it", lx, ly, { size: 12 });
+      }
+      let msg = `Counting x = 0, 1, 2, … steps one right and one up, wrapping round: a straight line on a torus. `;
+      msg += g === 1 ? `Since gcd(${m}, ${n}) = 1 it reaches all <b>${m * n}</b> cells before repeating, so every pair of remainders comes from exactly one x mod ${m * n}.` : `Since gcd(${m}, ${n}) = ${g}, it repeats after lcm = ${lcm} and only reaches cells with i ≡ j mod ${g}.`;
+      if (S.pick) {
+        const [i, j] = S.pick; let sol = null; for (let x = 0; x < lcm; x++) if (x % m === i && x % n === j) { sol = x; break; }
+        msg += `<br>x ≡ ${i} (mod ${m}) and x ≡ ${j} (mod ${n}): ` + (sol === null ? `<b>no solution</b>, since ${i} ≢ ${j} mod ${g}.` : `<b>x ≡ ${sol} (mod ${lcm})</b>.`);
+      }
+      out.innerHTML = msg;
+    }
+    return { el: root, tick(dt) { if (S.play) { S.t += dt / 260; if (S.t >= S.m * S.n / gcd(S.m, S.n)) { S.t = S.m * S.n; S.play = 0; } } draw(); } };
+  });
+})();

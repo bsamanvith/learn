@@ -627,4 +627,213 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ======================================================================================
+  // Segmentation
+  // ======================================================================================
+
+  // A fixed noisy image: background noise (class 0), one rectangle of horizontal stripes (class 1) and one of
+  // vertical stripes (class 2). Every stripe pixel is ±1.5, so brightness alone can't name the class.
+  function stripesImage(Wd, Ht, seed) {
+    const r = rng(seed), X = [], Y = [];
+    const R1 = [3, 4, 11, 13], R2 = [Wd - 15, Ht - 13, 11, 10];   // x, y, w, h
+    for (let i = 0; i < Ht; i++) {
+      X.push([]); Y.push([]);
+      for (let j = 0; j < Wd; j++) {
+        let v = 0.5 * gauss(r), c = 0;
+        if (j >= R1[0] && j < R1[0] + R1[2] && i >= R1[1] && i < R1[1] + R1[3]) { c = 1; v += i % 2 ? -1.5 : 1.5; }
+        if (j >= R2[0] && j < R2[0] + R2[2] && i >= R2[1] && i < R2[1] + R2[3]) { c = 2; v += j % 2 ? -1.5 : 1.5; }
+        X[i].push(v); Y[i].push(c);
+      }
+    }
+    return { X, Y };
+  }
+  const segColor = c => c === 1 ? C.data : c === 2 ? C.accent : alpha(C.ink, 0.06);
+  function segScores(P, Y, K = 3) {
+    const n = Array.from({ length: K }, () => [0, 0, 0]);   // [intersection, predicted, true]
+    let ok = 0, tot = 0;
+    for (let i = 0; i < Y.length; i++) for (let j = 0; j < Y[0].length; j++) { const p = P[i][j], y = Y[i][j]; n[p][1]++; n[y][2]++; if (p === y) { n[p][0]++; ok++; } tot++; }
+    const iou = n.map(([a, b, c]) => b + c - a ? a / (b + c - a) : 1), dice = n.map(([a, b, c]) => b + c ? 2 * a / (b + c) : 1);
+    return { iou, dice, acc: ok / tot, miou: iou.reduce((a, b) => a + b, 0) / K };
+  }
+  // Draws the boundary between cells of different class in M as lines.
+  function outline(k, M, x, y, cell, color, lw = 1.5) {
+    k.strokeStyle = color; k.lineWidth = lw; k.beginPath();
+    for (let i = 0; i < M.length; i++) for (let j = 0; j < M[0].length; j++) {
+      if (j + 1 < M[0].length && M[i][j] !== M[i][j + 1]) { k.moveTo(x + (j + 1) * cell, y + i * cell); k.lineTo(x + (j + 1) * cell, y + (i + 1) * cell); }
+      if (i + 1 < M.length && M[i][j] !== M[i + 1][j]) { k.moveTo(x + j * cell, y + (i + 1) * cell); k.lineTo(x + (j + 1) * cell, y + (i + 1) * cell); }
+    }
+    k.stroke();
+  }
+
+  // Tour: label each pixel from a k×k window around it. With k = 1 the class is invisible; with larger k it
+  // appears, and the boundaries blur.
+  L.register("rf-seg", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 3 }; knobs(root, S, 0);
+    const Wd = 34, Ht = 24, { X, Y } = stripesImage(Wd, Ht, 11);
+    function predict(k) {
+      const h = Math.floor(k / 2), P = [];
+      for (let i = 0; i < Ht; i++) {
+        P.push([]);
+        for (let j = 0; j < Wd; j++) {
+          if (k === 1) { P[i].push(Math.abs(X[i][j]) > 1 ? 1 : 0); continue; }   // brightness only: can't tell 1 from 2
+          let dv = 0, nv = 0, dh = 0, nh = 0;
+          for (let a = Math.max(0, i - h); a <= Math.min(Ht - 1, i + h); a++) for (let b = Math.max(0, j - h); b <= Math.min(Wd - 1, j + h); b++) {
+            if (a + 1 <= Math.min(Ht - 1, i + h)) { dv += (X[a + 1][b] - X[a][b]) ** 2; nv++; }
+            if (b + 1 <= Math.min(Wd - 1, j + h)) { dh += (X[a][b + 1] - X[a][b]) ** 2; nh++; }
+          }
+          dv /= nv || 1; dh /= nh || 1;
+          P[i].push(Math.max(dv, dh) < 2.5 ? 0 : dv > dh ? 1 : 2);
+        }
+      }
+      return P;
+    }
+    function draw() {
+      const k0 = Math.round(S.k) | 1, P = predict(k0), nr = narrowOf(cv), pn = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.5 }), k = pn.k;
+      const cell = Math.floor(Math.min((pn.a.w - 8) / Wd, (pn.a.h - 28) / Ht)), ox = Math.round(pn.a.x + (pn.a.w - cell * Wd) / 2), oy = Math.round(pn.a.y + 24);
+      grid(k, X, ox, oy, cell, v => div(v / 2.2));
+      outline(k, Y, ox, oy, cell, C.ink, 1.2);
+      // the window around one pixel on the edge of the striped rectangle
+      const pi = 9, pj = 13, h = Math.floor(k0 / 2);
+      k.strokeStyle = C.ink; k.lineWidth = 2; k.strokeRect(ox + (pj - h) * cell, oy + (pi - h) * cell, k0 * cell, k0 * cell);
+      label(k, "input, true regions outlined", pn.a.x + 4, pn.a.y + 14, { size: 11 });
+      const ox2 = Math.round(pn.b.x + (pn.b.w - cell * Wd) / 2), oy2 = Math.round(pn.b.y + 24);
+      grid(k, P, ox2, oy2, cell, c => segColor(c));
+      outline(k, Y, ox2, oy2, cell, C.ink, 1.2);
+      label(k, nr ? `prediction from a ${k0}×${k0} window` : `each pixel labelled from its ${k0}×${k0} window`, pn.b.x + 4, pn.b.y + 14, { size: 11 });
+      const R = segScores(P, Y);
+      out.innerHTML = `window ${k0}×${k0} · pixel accuracy ${fmt(R.acc, 3)} · IoU background ${fmt(R.iou[0], 2)}, <span style="color:${C.data}">horizontal stripes</span> ${fmt(R.iou[1], 2)}, <span style="color:${C.accent}">vertical stripes</span> ${fmt(R.iou[2], 2)} · <b>mIoU ${fmt(R.miou, 3)}</b>` +
+        (k0 === 1 ? " · one pixel can say \"stripe\" but not which kind" : k0 >= 7 ? " · the class is clear, but windows that straddle a boundary smear it" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: expected Dice and IoU of the mask {p ≥ t} for a calibrated probability map, and the theorem that
+  // both are best where Dice = 2t.
+  L.register("dice-threshold", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { t: 0.5, blur: 1.6 }; knobs(root, S, 2);
+    const Wd = 40, Ht = 26, sg = z => 1 / (1 + Math.exp(-z));
+    function pmap() {
+      const M = [];
+      for (let i = 0; i < Ht; i++) { M.push([]); for (let j = 0; j < Wd; j++) {
+        const d1 = Math.hypot((j - 14) / 1.3, i - 12) - 7, d2 = Math.hypot(j - 31, i - 8) - 3;
+        M[i].push(Math.max(sg(-d1 / S.blur), 0.9 * sg(-d2 / S.blur)));
+      } }
+      return M;
+    }
+    function draw() {
+      const M = pmap(), ps = M.flat(), Pos = ps.reduce((a, b) => a + b, 0);
+      const stats = t => { let tp = 0, fp = 0; ps.forEach(p => { if (p >= t) { tp += p; fp += 1 - p; } }); return { d: 2 * tp / (tp + fp + Pos), j: tp / (fp + Pos) }; };
+      const ts = Array.from({ length: 99 }, (_, i) => (i + 1) / 100), cur = ts.map(stats);
+      let bi = 0; cur.forEach((c, i) => { if (c.d > cur[bi].d) bi = i; });
+      const nr = narrowOf(cv), pn = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.4 }), k = pn.k;
+      const cell = Math.floor(Math.min((pn.a.w - 8) / Wd, (pn.a.h - 28) / Ht)), ox = Math.round(pn.a.x + (pn.a.w - cell * Wd) / 2), oy = Math.round(pn.a.y + 24);
+      grid(k, M, ox, oy, cell, p => alpha(C.accent, 0.04 + 0.9 * p));
+      outline(k, M.map(r => r.map(p => p >= S.t ? 1 : 0)), ox, oy, cell, C.ink, 2);
+      label(k, nr ? "P(pixel in object); line: mask at t" : "probability of each pixel; outlined: the mask p ≥ t", pn.a.x + 4, pn.a.y + 14, { size: 11 });
+      const B = boxIn(pn.b, 0, 1, 0, 1, 36, 26, 14, 36);
+      axes(k, B, { xs: [0, 0.5, 1], ys: [0, 0.5, 1], xl: "threshold t", grid: true });
+      label(k, nr ? "expected Dice, IoU" : "expected Dice (orange) and IoU (teal) of the mask", pn.b.x + 4, pn.b.y + 14, { size: 11 });
+      path(k, B, [[0, 0], [0.5, 1]], C.muted, 1.2, [5, 4]); label(k, "Dice = 2t", B.X(0.36), B.Y(0.86), { size: 10.5, align: "right" });
+      path(k, B, ts.map((t, i) => [t, cur[i].d]), C.accent, 2.2); path(k, B, ts.map((t, i) => [t, cur[i].j]), C.data, 2.2);
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.beginPath(); k.moveTo(B.X(S.t), B.top); k.lineTo(B.X(S.t), B.top + B.height); k.stroke();
+      dot(k, B.X(ts[bi]), B.Y(cur[bi].d), 5, C.accent, C.ink, 1.5);
+      const c = stats(S.t), h = stats(0.5);
+      out.innerHTML = `t = ${fmt(S.t, 2)}: Dice <b>${fmt(c.d, 3)}</b>, IoU <b>${fmt(c.j, 3)}</b> · best t* = ${fmt(ts[bi], 2)} with Dice* = ${fmt(cur[bi].d, 3)}, and Dice*/2 = ${fmt(cur[bi].d / 2, 3)} · at t = 0.5: Dice ${fmt(h.d, 3)}` + (S.blur > 2.5 ? " · the blurrier the map, the lower Dice*, and the further below 0.5 the best threshold" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Playground: paint a predicted mask and watch pixel accuracy, IoU, Dice and boundary F-score respond.
+  L.register("mask-metrics-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { brush: 2, cls: 1 }; knobs(root, S, 0);
+    const Wd = 48, Ht = 32;
+    const GT = Array.from({ length: Ht }, (_, i) => Array.from({ length: Wd }, (_, j) => {
+      if (j >= 33 && j < 35 && i >= 4 && i < 25) return 2;                    // a thin pole
+      if (j >= 30 && j < 38 && i >= 3 && i < 8) return 2;                     // its sign
+      if (i >= 20 && Math.abs(j - 18) < 4 + (i - 20) * 1.3) return 1;         // a road, wider near the camera
+      return 0;
+    }));
+    let Pm = GT.map(r => r.slice());
+    let geom = null;
+    const paint = (x, y) => {
+      if (!geom) return; const j = Math.floor((x - geom.ox) / geom.cell), i = Math.floor((y - geom.oy) / geom.cell), r = Math.round(S.brush) - 1;
+      for (let a = i - r; a <= i + r; a++) for (let b = j - r; b <= j + r; b++) if (a >= 0 && a < Ht && b >= 0 && b < Wd) Pm[a][b] = S.cls;
+    };
+    pointer(cv, { down: paint, move: paint });
+    const shift = (di, dj) => { Pm = Pm.map((r, i) => r.map((_, j) => { const a = i - di, b = j - dj; return a >= 0 && a < Ht && b >= 0 && b < Wd ? Pm[a][b] : 0; })); };
+    const morph = grow => { const Q = Pm.map(r => r.slice()); for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) {
+      const nb = [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]].filter(([a, b]) => a >= 0 && a < Ht && b >= 0 && b < Wd).map(([a, b]) => Pm[a][b]);
+      if (grow && Pm[i][j] === 0) { const f = nb.find(v => v); if (f) Q[i][j] = f; }
+      if (!grow && Pm[i][j] && nb.some(v => v !== Pm[i][j])) Q[i][j] = 0;
+    } Pm = Q; };
+    wire(root, S, { truth: () => { Pm = GT.map(r => r.slice()); }, empty: () => { Pm = GT.map(r => r.map(() => 0)); }, shift: () => shift(0, 2), grow: () => morph(true), shrink: () => morph(false) });
+    // boundary F-score for class c with a tolerance of one pixel (Chebyshev distance)
+    function bf(c) {
+      const edge = M => { const E = []; for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) if (M[i][j] === c && [[i - 1, j], [i + 1, j], [i, j - 1], [i, j + 1]].some(([a, b]) => a < 0 || a >= Ht || b < 0 || b >= Wd || M[a][b] !== c)) E.push([i, j]); return E; };
+      const Ep = edge(Pm), Eg = edge(GT);
+      if (!Ep.length || !Eg.length) return Ep.length === Eg.length ? 1 : 0;
+      const near = (E, F) => { const set = new Set(F.map(([i, j]) => i * Wd + j)); return E.filter(([i, j]) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (set.has((i + a) * Wd + j + b)) return true; return false; }).length / E.length; };
+      const pr = near(Ep, Eg), rc = near(Eg, Ep); return pr + rc ? 2 * pr * rc / (pr + rc) : 0;
+    }
+    function draw() {
+      const nr = narrowOf(cv), pn = panes(cv, { frac: 0.6, wide: 0.42, narrow: 1.25 }), k = pn.k;
+      const cell = Math.floor(Math.min((pn.a.w - 8) / Wd, (pn.a.h - 28) / Ht)), ox = Math.round(pn.a.x + (pn.a.w - cell * Wd) / 2), oy = Math.round(pn.a.y + 24);
+      geom = { ox, oy, cell };
+      grid(k, Pm, ox, oy, cell, c => c ? alpha(c === 1 ? C.data : C.accent, 0.75) : alpha(C.ink, 0.05));
+      outline(k, GT, ox, oy, cell, C.ink, 1.6);
+      label(k, nr ? "your mask; lines: the truth" : "your predicted mask (paint on it); lines: the true regions", pn.a.x + 4, pn.a.y + 14, { size: 11 });
+      const R = segScores(Pm, GT), bfs = [0, 1, 2].map(bf);
+      // right: grouped bars per class, IoU / Dice / boundary F
+      const B = boxIn(pn.b, 0, 3, 0, 1, 34, 26, 8, 36);
+      axes(k, B, { xs: [], ys: [0, 0.5, 1], grid: true });
+      label(k, "IoU, Dice, boundary F per class", pn.b.x + 4, pn.b.y + 14, { size: 11 });
+      const names = ["background", "road", "pole + sign"], cols = [alpha(C.ink, 0.45), C.data, C.accent];
+      for (let c = 0; c < 3; c++) {
+        [R.iou[c], R.dice[c], bfs[c]].forEach((v, m) => {
+          const x0 = B.X(c + 0.12 + m * 0.26), w = B.X(0.24) - B.X(0);
+          k.fillStyle = alpha(cols[c], [1, 0.6, 0.3][m]); k.fillRect(x0, B.Y(v), w, B.Y(0) - B.Y(v));
+        });
+        label(k, nr ? names[c].split(" ")[0] : names[c], B.X(c + 0.5), B.top + B.height + 16, { size: 10.5, align: "center" });
+      }
+      out.innerHTML = `pixel accuracy <b>${fmt(R.acc, 3)}</b> · mIoU <b>${fmt(R.miou, 3)}</b> · IoU: road ${fmt(R.iou[1], 2)}, pole ${fmt(R.iou[2], 2)} · Dice: road ${fmt(R.dice[1], 2)}, pole ${fmt(R.dice[2], 2)} · boundary F: road ${fmt(bfs[1], 2)}, pole ${fmt(bfs[2], 2)} <span class="muted">(bars in each group: IoU, Dice, boundary F)</span>`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: the input pixels that reach one output through L layers of 3×3 convolutions, ordinary or dilated.
+  L.register("dilation-rf", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { L: 3, mode: "dilated" }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    const N = 33, c0 = 16;
+    function counts(L, dil) {
+      let M = Array.from({ length: N }, () => new Float64Array(N)); M[c0][c0] = 1;
+      for (let l = 0; l < L; l++) {
+        const r = dil ? 2 ** l : 1, Q = Array.from({ length: N }, () => new Float64Array(N));
+        for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if (M[i][j]) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const u = i + a * r, v = j + b * r; if (u >= 0 && u < N && v >= 0 && v < N) Q[u][v] += M[i][j]; }
+        M = Q;
+      }
+      return M;
+    }
+    function draw() {
+      const L0 = Math.round(S.L), nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.1 : 0.42);
+      const sg = root.querySelector("[data-opt=mode]"); if (sg) sg.style.display = nr ? "" : "none";
+      const both = !nr, cell = Math.floor(Math.min((both ? W / 2 - 24 : W - 16) / N, (H - 34) / N));
+      const draws = both ? [["plain", false], ["dilated", true]] : [[S.mode, S.mode === "dilated"]];
+      draws.forEach(([name, dil], q) => {
+        const M = counts(L0, dil), mx = Math.max(...M.map(r => Math.max(...r)));
+        const ox = Math.round(both ? q * W / 2 + (W / 2 - cell * N) / 2 : (W - cell * N) / 2), oy = 26;
+        grid(k, M.map(r => Array.from(r)), ox, oy, cell, v => v ? alpha(dil ? C.accent : C.data, 0.15 + 0.85 * v / mx) : alpha(C.ink, 0.03));
+        k.strokeStyle = C.ink; k.lineWidth = 1.5; k.strokeRect(ox + c0 * cell, oy + c0 * cell, cell, cell);
+        const side = dil ? 2 ** (L0 + 1) - 1 : 2 * L0 + 1;
+        label(k, `${dil ? "dilations 1, 2, 4, …" : "ordinary 3×3"}: ${side}×${side}`, ox, 16, { size: 11 });
+      });
+      const sp = 2 * L0 + 1, sd = 2 ** (L0 + 1) - 1;
+      out.innerHTML = `${L0} layer${L0 > 1 ? "s" : ""} of 3×3 convolutions, 9 weights per channel pair each · receptive field <span style="color:${C.data}">${sp}×${sp}</span> ordinary, <span style="color:${C.accent}">${sd}×${sd}</span> with doubling dilations` + (nr ? ` · showing: ${S.mode === "dilated" ? "dilated" : "ordinary"}` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

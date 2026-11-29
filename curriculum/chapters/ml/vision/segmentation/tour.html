@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>A label for every pixel</h1>
+  <p class="lede">Segmentation turns an image into a map of labels the same size as the image. This tour covers what each output pixel needs to see, the architectures that give it that, masks for individual objects, models you can point at anything, and how to score the result honestly.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/vision/object-detection">object detection</Ref> · <b>Next:</b> <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-tasks" class="slide">
+    <h2>Three ways to label pixels</h2>
+    <ul class="say">
+      <li><b>Semantic</b>: a class per pixel. Two touching cars are one "car" region.</li>
+      <li data-step><b>Instance</b>: a mask per object, so the two cars come apart.</li>
+      <li data-step><b>Panoptic</b>: both. Countable "things" get ids; "stuff" like sky and road doesn't.</li>
+    </ul>
+  </section>
+
+  <section id="tour-context" class="slide">
+    <h2>One pixel isn't enough</h2>
+    <p class="say">Two rectangles of stripes, horizontal and vertical, on noise. Every stripe pixel is equally bright. Label each pixel from the $k\times k$ window around it.</p>
+    <figure class="plate" data-scene="rf-seg">
+      <div class="stage">
+        <canvas aria-label="Left: a noisy image with two striped rectangles and the window around one pixel. Right: the label each pixel gets from its window, with the true regions outlined."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rs-k">window k <input id="rs-k" type="range" data-k="k" min="1" max="9" step="2"><output data-out="k"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With $k = 1$ the classes are invisible. Larger windows see the stripes, but smear the boundaries. Segmentation networks need big receptive fields and sharp outputs at once.</p>
+  </section>
+
+  <section id="tour-fcn" class="slide">
+    <h2>Make the classifier fully convolutional</h2>
+    <p class="say">A CNN's fully connected layers are convolutions in disguise. Rewrite them as $1\times1$ convolutions and the network outputs a coarse map of class scores, one per $32\times32$ block.</p>
+    <p class="say" data-step>Upsample it with a learned transposed convolution, and add scores from earlier, sharper layers: the FCN (2015).</p>
+  </section>
+
+  <section id="tour-unet" class="slide">
+    <h2>Down for "what", up for "where"</h2>
+    <p class="say">The U-Net halves the resolution on the way down and doubles it on the way up, concatenating each encoder stage onto the decoder stage of the same size.</p>
+    <p class="q" data-step>Can we get context without throwing resolution away?</p>
+    <p class="say" data-step>Dilated convolutions: space a $3\times3$ kernel's taps $r$ apart. With dilations $1, 2, 4, \dots$ the receptive field doubles per layer, at full resolution.</p>
+  </section>
+
+  <section id="tour-mask" class="slide">
+    <h2>Masks for objects: Mask R-CNN</h2>
+    <p class="say">Add a mask head to Faster R-CNN: for each region, a small FCN predicts a $28\times28$ mask, one binary mask per class.</p>
+    <p class="say" data-step>RoIAlign replaces RoIPool's rounding with bilinear sampling. Half a feature cell is 8 pixels at stride 16: harmless for a label, fatal for an outline.</p>
+  </section>
+
+  <section id="tour-sam" class="slide">
+    <h2>Segment anything you point at</h2>
+    <p class="say">SAM encodes the image once with a big ViT, then a tiny decoder turns each click or box into a mask in about 50 ms.</p>
+    <p class="q" data-step>A click on a shirt: shirt, or person?</p>
+    <p class="say" data-step>SAM answers with three masks and a predicted IoU for each, and trains only the best one, so the outputs specialise instead of averaging. Its training set, built with the model in the loop, has 1.1 billion masks.</p>
+  </section>
+
+  <section id="tour-metrics" class="slide">
+    <h2>Scoring: IoU, not accuracy</h2>
+    <p class="say">Pixel accuracy is dominated by road and sky. Per-class IoU, $\mathrm{TP}/(\mathrm{TP} + \mathrm{FP} + \mathrm{FN})$, averaged over classes (mIoU), counts a missed pole as much as a missed road.</p>
+    <p class="say" data-step>Dice is the pixel F1, and $\text{Dice} = 2\,\text{IoU}/(1 + \text{IoU})$: same ranking on one image, different averages.</p>
+  </section>
+
+  <section id="tour-threshold" class="slide">
+    <h2>Rigour: don't threshold at 0.5</h2>
+    <p class="say">With calibrated probabilities, add a pixel of probability $p$ to the mask. Dice $= N/M$ becomes $(N + 2p)/(M + 1)$, a mediant, so it rises exactly when $2p &gt; $ Dice.</p>
+    <p class="say" data-step>So the best mask is $\{p \ge D^*/2\}$, where $D^*$ is the best Dice: always at most $\tfrac12$, and far below it when the network is unsure.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why can't a $1\times1$ network separate the two striped classes?</summary><div><p>Each output sees one pixel, and stripe pixels of both classes have the same brightness distribution; the class is only visible in the neighbourhood.</p></div></details>
+    <details><summary>2. What is the receptive field of $L$ $3\times3$ layers with dilations $1, 2, \dots, 2^{L-1}$?</summary><div><p>$2^{L+1} - 1$ on a side.</p></div></details>
+    <details><summary>3. What does RoIAlign fix?</summary><div><p>The rounding of region coordinates to the feature grid, which misaligns masks by up to half a cell; it samples features by bilinear interpolation instead.</p></div></details>
+    <details><summary>4. What is the Dice-optimal threshold for calibrated probabilities?</summary><div><p>Half the optimal Dice, $D^*/2$, which equals $J^*/(1 + J^*)$.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>, whose features segment objects without any labels.</p>
+  </section>
+
+</article>

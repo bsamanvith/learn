@@ -1,0 +1,225 @@
+<header class="lesson-head">
+  <div class="eyebrow">Interpretability · Deeper</div>
+  <h1>Superposition and sparse autoencoders</h1>
+  <p class="lede">If every neuron stood for one concept, interpreting a network would mean reading a list. Instead, most neurons respond to several unrelated things. The leading explanation is <b>superposition</b>: a layer with $d$ dimensions stores many more than $d$ features, as directions that are almost but not quite orthogonal, and gets away with it because only a few features are active at once. This chapter builds the idea from the geometry of high dimensions, reproduces the toy models in which it was first seen (with their surprising pentagons and phase changes), and then undoes it: a <b>sparse autoencoder</b> trained on a layer's activations pulls the overlapping features back apart. That is how millions of interpretable features were found in production language models. The code does all three with numpy.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/interp/probing/">probing</a>, <a href="/ml/generative/vaes/">autoencoders</a>, <a href="/math/linalg/vectors-and-dot-product/">vectors and the dot product</a></span><span><b>Math pulled in:</b> near-orthogonality and concentration of measure, interference terms, L1 and L0 sparsity, dictionary learning, Adam</span></div>
+</header>
+
+<article class="lesson">
+  <section id="polysemanticity">
+    <h2>Polysemantic neurons</h2>
+    <p>Look at what makes a single neuron fire, by collecting the inputs that activate it most. In image models some neurons are clean: a curve detector, a dog-head detector. Many are not. Olah et al. (2020) found a neuron in InceptionV1 that responds to cat faces, fronts of cars and cat legs. In language models such <b>polysemantic</b> neurons are the rule: one neuron might fire on academic citations, on English dialogue, on HTTP requests and on Korean text (Bricken et al., 2023).</p>
+    <p>That breaks the simplest plan for interpretation. Why should a network mix concepts in one unit at all? Neurons are a natural basis only because of the elementwise nonlinearity: a ReLU acts on each coordinate separately, so the coordinate axes are <b>privileged</b>, and a feature aligned with one neuron can be gated by it cleanly. Yet if a network has more features to represent than neurons, it can't give each its own. Then it must either drop features or overlap them.</p>
+  </section>
+
+  <section id="superposition">
+    <h2>Superposition</h2>
+    <p>The <a href="/ml/interp/probing/">linear representation hypothesis</a> says features are directions. Suppose the layer holds $n$ features with directions $\mathbf w_1, \dots, \mathbf w_n\in\mathbb R^d$ and activations $x_1, \dots, x_n\ge0$, so</p>
+    <div class="eq">$$\mathbf h = \sum_{j=1}^{n}x_j\mathbf w_j .$$</div>
+    <p>Reading feature $i$ back with its own direction gives</p>
+    <div class="eq">$$\mathbf w_i^\top\mathbf h = x_i\lVert\mathbf w_i\rVert^2 + \underbrace{\sum_{j\ne i}x_j\,\mathbf w_i^\top\mathbf w_j}_{\text{interference}} .$$</div>
+    <p>With $n\le d$ the directions can be orthogonal and the interference vanishes. With $n > d$ they can't, but two facts make overlap cheap.</p>
+    <p><b>High dimensions have room.</b> Random unit vectors in $\mathbb R^d$ have dot products of typical size $1/\sqrt d$. By the Johnson–Lindenstrauss lemma, the number of unit vectors whose pairwise $\lvert\cos\rvert$ stay below $\varepsilon$ can grow like $e^{c\varepsilon^2d}$, exponentially in the dimension. In the code, among 2,000 random directions in 1,024 dimensions the largest $\lvert\cos\rvert$ is 0.157. A model's residual stream with $d$ in the thousands can hold vastly more almost-orthogonal directions than it has dimensions.</p>
+    <p><b>Sparse features rarely collide.</b> Interference only costs anything when features are active together. If each feature is active with probability $1 - S$, two given features are both active with probability $(1 - S)^2$. For a word-level feature like "this token is part of a URL", $1 - S$ might be $10^{-3}$, and collisions are a millionth of inputs. Moreover the network can filter small interference out: a ReLU with a negative bias, $\operatorname{ReLU}(\mathbf w_i^\top\mathbf h + b_i)$ with $b_i &lt; 0$, ignores the small positive leaks from other features.</p>
+    <p>So there is a trade-off. Represent only $d$ features exactly, or $n > d$ of them with occasional interference. For dense features the first wins; for sparse ones, the second. That is superposition (Elhage et al., 2022), and it explains polysemanticity: if features are stored along directions not aligned with neurons, every neuron's coordinate mixes several of them.</p>
+  </section>
+
+  <section id="toy-models">
+    <h2>Toy models</h2>
+    <p>Elhage et al. made the trade-off concrete with a model small enough to see. Take $n$ features $x_i\in[0, 1]$, each zero with probability $S$ (the sparsity), compress them linearly to $m &lt; n$ dimensions, and reconstruct with the transpose and a ReLU:</p>
+    <div class="eq">$$\mathbf h = W\mathbf x,\qquad\mathbf x' = \operatorname{ReLU}(W^\top\mathbf h + \mathbf b),\qquad\mathcal L = \mathbb E\sum_i I_i(x_i - x'_i)^2 ,$$</div>
+    <p>with $W\in\mathbb R^{m\times n}$ and importances $I_i$ that decrease with $i$. Column $\mathbf w_i$ is feature $i$'s direction; $\lVert\mathbf w_i\rVert\approx1$ means it is represented, $\approx0$ that it was dropped.</p>
+    <p>With 5 features in 2 dimensions the code finds the behaviour the paper reports. Dense features ($S = 0$): the two most important features get orthogonal directions and the rest are dropped, as PCA would do. At $S = 0.7$ and 0.9, four features are represented as two <b>antipodal pairs</b>, at 90° steps: each pair shares a line with opposite signs, which costs nothing as long as both are never active together, since the ReLU removes the negative leak. At $S = 0.97$ all five are represented, at angles about 72° apart: a <b>regular pentagon</b>. The transitions between these arrangements are sharp, like phase changes, as sparsity and importance vary.</p>
+    <figure class="plate wide" data-scene="toy-superposition">
+      <div class="stage">
+        <canvas aria-label="The columns of W for a toy model compressing 5 features into 2 dimensions, trained live, for a chosen sparsity"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>sparsity S <input type="range" data-k="S" min="0" max="0.99" step="0.01"><output data-out="S"></output></label>
+            <label>importance decay <input type="range" data-k="decay" min="0.5" max="1" step="0.01"><output data-out="decay"></output></label>
+            <button type="button" data-act="retrain">Retrain</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The toy model trains live in the page. Each arrow is a feature's direction $\mathbf w_i$, darker for more important features. Start dense and raise the sparsity: two orthogonal features become antipodal pairs, then a pentagon. With importance decay near 1 (all features equally important) the arrangements are more symmetric. The right panel shows $W^\top W$: off-diagonal entries are the interference.</p>
+    <p>With more features and dimensions, the number of features stored per dimension, $\sum_i\lVert\mathbf w_i\rVert^2/m$, rises with sparsity. For 20 features in 5 dimensions the code finds 1.00 when dense, 1.58 at $S = 0.8$, 1.99 at 0.95 and 2.85 at 0.99. Elhage et al. found that individual features tend to settle at particular fractions of a dimension, such as 1/2 (antipodal pairs) or 2/5 (pentagons), with the geometry of uniform polytopes.</p>
+  </section>
+
+  <section id="saes">
+    <h2>Sparse autoencoders</h2>
+    <p>If a layer's activations are sparse combinations of many feature directions, $\mathbf h\approx\sum_jx_j\mathbf w_j$ with few $x_j\ne0$, then recovering the features is <b>dictionary learning</b>: find an overcomplete dictionary of directions and sparse codes that reconstruct the data. PCA can't do it, since its directions are orthogonal and there are only $d$ of them. In the code, none of 48 true feature directions lies within $\cos > 0.9$ of any principal axis.</p>
+    <p>A <b>sparse autoencoder</b> (SAE) learns the dictionary with a wide, shallow network (Cunningham et al., 2023; Bricken et al., 2023):</p>
+    <div class="eq">$$\mathbf z = \operatorname{ReLU}\big(W_e(\mathbf h - \mathbf b_d) + \mathbf b_e\big),\qquad\hat{\mathbf h} = W_d\mathbf z + \mathbf b_d,\qquad\mathcal L = \lVert\mathbf h - \hat{\mathbf h}\rVert^2 + \lambda\lVert\mathbf z\rVert_1 ,$$</div>
+    <p>with $\mathbf z\in\mathbb R^M$, $M$ several times to thousands of times $d$. The columns of $W_d$ are the learned feature directions, kept at unit norm; otherwise the model would shrink $\mathbf z$ and grow $W_d$ to dodge the penalty. The L1 term is a convex stand-in for the number of active latents, $\lVert\mathbf z\rVert_0$.</p>
+    <p><b>The sparsity has to be right.</b> In the code, activations in 16 dimensions are built from 48 features, about 1.9 active per input, and an SAE with 96 latents is trained at several strengths. With a small $\lambda$ it reconstructs perfectly using 24 latents per input and finds none of the features: it has learned some other dense code. With $\lambda = 0.3$ it uses 10 latents and finds 32 of the 48. With $\lambda = 1$, 39, but the reconstruction loses 38% of the variance. The L1 penalty also <b>shrinks</b> the latents it keeps, so it can't be both sparse and accurate.</p>
+    <p>Newer SAEs fix this by enforcing sparsity directly. <b>TopK</b> SAEs (Gao et al., 2024) keep the $k$ largest latents and zero the rest, with no penalty; <b>JumpReLU</b> (Rajamanoharan et al., 2024) uses a learned threshold per latent. In the code, TopK with $k = 2$ or 4 recovers all 48 features, with mean best cosine 0.996 and 0.982. TopK with $k = 8$, four times the true number of active features, finds only 10: too many latents per input again lets the SAE find a denser code. Choosing the sparsity is choosing the scale at which features are found.</p>
+  </section>
+
+  <section id="scaling-saes">
+    <h2>Features at scale</h2>
+    <p>Bricken et al. (2023), "Towards Monosemanticity", trained SAEs on the 512-neuron MLP layer of a one-layer transformer. Dictionaries of a few thousand latents turned the polysemantic neurons into features that people judged far more interpretable: Arabic script, DNA sequences, base64, Hebrew. Growing the dictionary made features <b>split</b>: one "base64" feature became several for different kinds of base64 content. Features don't come in one true list; the dictionary size picks a resolution.</p>
+    <p>Templeton et al. (2024) scaled this to Claude 3 Sonnet, a production model, with SAEs of up to 34 million latents on its residual stream. The features were often abstract: the same feature fired for the Golden Gate Bridge in English, in other languages and in images; others for bugs in code, for sycophantic praise, for secrecy and deception. And they were causal: clamping a feature high changed behaviour accordingly. With the Golden Gate Bridge feature amplified, the model brought the bridge into every answer and described itself as the bridge. Gao et al. (2024) trained a 16-million-latent TopK SAE on GPT-4 and measured clean scaling laws for reconstruction against dictionary size and $k$.</p>
+    <p><b>What remains hard.</b> SAE reconstructions leave some of the variance unexplained, and splicing them into the model costs noticeable language-modelling loss: the "dark matter" not captured as sparse features. Features found depend on dictionary size, sparsity and seed. On practical tasks such as probing for a concept, SAE features have so far often not beaten simple linear probes on the raw activations (Kantamneni et al., 2025). And it remains open whether the latents are the model's own features or a convenient basis for describing it (Sharkey et al., 2025). The next step, in the <a href="/ml/interp/circuits/">circuits chapter</a>, uses SAE-like replacements of the MLPs to trace how features connect.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Three parts. The toy model of superposition, trained with Adam from three seeds (keeping the best) at several sparsities, for 5 features in 2 dimensions and 20 in 5. The largest and typical cosines among random unit vectors as the dimension grows. And sparse autoencoders with L1 and TopK sparsity, on synthetic activations built from 48 known features in 16 dimensions, compared with PCA.</p>
+<pre><code>import numpy as np
+
+class Adam:
+    def __init__(self, params, lr):
+        self.p, self.lr, self.t = params, lr, 0
+        self.m = [np.zeros_like(x) for x in params]; self.v = [np.zeros_like(x) for x in params]
+    def step(self, grads):
+        self.t += 1
+        for p, g, m, v in zip(self.p, grads, self.m, self.v):
+            m *= 0.9; m += 0.1 * g; v *= 0.999; v += 0.001 * g * g
+            p -= self.lr * (m / (1 - 0.9 ** self.t)) / (np.sqrt(v / (1 - 0.999 ** self.t)) + 1e-8)
+
+def sparse_batch(rng, B, n, S):
+    # each feature is 0 with probability S, otherwise uniform on [0, 1]
+    return rng.random((B, n)) * (rng.random((B, n)) &gt; S)
+
+# ---- 1. The toy model of superposition (Elhage et al., 2022) ----
+# n features squeezed into m dimensions: h = W x, then x' = ReLU(W^T h + b).
+# Loss: sum_i I_i (x_i - x'_i)^2, with importance I_i = 0.7^i.
+def train_toy(n, m, S, seed, steps=4000, B=1024):
+    rng = np.random.default_rng(seed)
+    W = rng.normal(0, 0.3, (m, n)); b = np.zeros(n); I = 0.7 ** np.arange(n)
+    opt = Adam([W, b], 0.01)
+    for _ in range(steps):
+        x = sparse_batch(rng, B, n, S)
+        h = x @ W.T; pre = h @ W + b; out = np.maximum(pre, 0)
+        dout = 2 * I * (out - x) / B; dpre = dout * (pre &gt; 0)
+        dh = dpre @ W.T
+        opt.step([h.T @ dpre + dh.T @ x, dpre.sum(0)])
+    x = sparse_batch(rng, 20000, n, S)
+    loss = (I * (np.maximum(x @ W.T @ W + b, 0) - x) ** 2).sum(1).mean()
+    return W, b, loss
+
+def best_toy(n, m, S):
+    return min((train_toy(n, m, S, seed) for seed in range(3)), key=lambda r: r[2])
+
+print("5 features in 2 dimensions; lengths |W_i| of each feature's direction (1 = represented):")
+for S in [0.0, 0.7, 0.9, 0.97]:
+    W, b, loss = best_toy(5, 2, S)
+    norms = np.linalg.norm(W, axis=0)
+    ang = np.degrees(np.arctan2(W[1], W[0]))
+    shown = [f"{a:.0f}" for a, nn in sorted(zip(ang, norms)) if nn &gt; 0.5]
+    print(f"  sparsity {S:.2f}: |W_i| = {' '.join(f'{x:.2f}' for x in norms)}; angles of represented features: {', '.join(shown)}; loss {loss:.4f}")
+
+print("20 features in 5 dimensions: features stored per dimension, sum |W_i|^2 / m")
+for S in [0.0, 0.5, 0.8, 0.9, 0.95, 0.99]:
+    W, b, loss = best_toy(20, 5, S)
+    print(f"  sparsity {S:.2f}: {(W ** 2).sum() / 5:.2f}")
+
+# ---- 2. Almost-orthogonal directions are plentiful ----
+rng = np.random.default_rng(0)
+print("\nlargest |cosine| among 2,000 random unit vectors:")
+for d in [16, 64, 256, 1024]:
+    V = rng.normal(size=(2000, d)); V /= np.linalg.norm(V, axis=1, keepdims=True)
+    G = np.abs(V @ V.T); np.fill_diagonal(G, 0)
+    print(f"  d = {d:4d}: {G.max():.3f} (typical |cos| {np.median(G[np.triu_indices(2000, 1)]):.3f}; 1/sqrt(d) = {1 / np.sqrt(d):.3f})")
+
+# ---- 3. A sparse autoencoder recovers features stored in superposition ----
+# Activations in d = 16 dimensions are sparse sums of 48 ground-truth unit directions.
+d, F = 16, 48
+truth = rng.normal(size=(F, d)); truth /= np.linalg.norm(truth, axis=1, keepdims=True)
+def acts(B):
+    on = rng.random((B, F)) &lt; 0.04
+    return (on * rng.uniform(0.5, 1.5, (B, F))) @ truth
+
+def train_sae(m, l1=None, k=None, steps=6000, B=512, seed=0):
+    r = np.random.default_rng(seed)
+    Wd = r.normal(size=(d, m)); Wd /= np.linalg.norm(Wd, axis=0)
+    We = Wd.T.copy(); be = np.zeros(m); bd = np.zeros(d)
+    opt = Adam([We, be, bd, Wd], 0.003)
+    for _ in range(steps):
+        h = acts(B); pre = (h - bd) @ We.T + be; z = np.maximum(pre, 0)
+        if k is not None:                       # TopK: keep the k largest latents
+            kth = -np.partition(-z, k - 1, axis=1)[:, k - 1:k]
+            z = z * (z &gt;= kth)
+        rec = z @ Wd.T + bd; dr = 2 * (rec - h) / B
+        dz = dr @ Wd + (l1 / B if l1 else 0)
+        dpre = dz * (z &gt; 0)
+        opt.step([dpre.T @ (h - bd), dpre.sum(0), dr.sum(0) - (dpre @ We).sum(0), dr.T @ z])
+        Wd /= np.linalg.norm(Wd, axis=0)        # unit decoder columns, so the L1 can't be dodged
+    h = acts(5000); z = np.maximum((h - bd) @ We.T + be, 0)
+    if k is not None:
+        kth = -np.partition(-z, k - 1, axis=1)[:, k - 1:k]; z = z * (z &gt;= kth)
+    rec = z @ Wd.T + bd
+    fvu = ((rec - h) ** 2).sum() / ((h - h.mean(0)) ** 2).sum()
+    cos = truth @ Wd                            # F x m cosines
+    best = np.abs(cos).max(1)
+    dead = (z.max(0) == 0).mean()
+    return fvu, (z &gt; 0).sum(1).mean(), best, dead
+
+print(f"\nSAE with 96 latents on 16-dim activations built from {F} features (about {0.04 * F:.1f} active per input)")
+print("                 unexplained var   active latents   features found (cos &gt; 0.9)   mean best cos   dead")
+for name, kw in [("L1 0.01", dict(l1=0.01)), ("L1 0.1", dict(l1=0.1)), ("L1 0.3", dict(l1=0.3)), ("L1 1.0", dict(l1=1.0)),
+                 ("TopK k=2", dict(k=2)), ("TopK k=4", dict(k=4)), ("TopK k=8", dict(k=8))]:
+    fvu, l0, best, dead = train_sae(96, **kw)
+    print(f"  {name:12s}       {fvu:.3f}            {l0:5.1f}               {(best &gt; 0.9).sum():2d} / {F}               {best.mean():.3f}       {dead:.2f}")
+# For comparison: the best 16 orthogonal directions (PCA) can't line up with 48 features.
+h = acts(20000); U = np.linalg.svd(h - h.mean(0), full_matrices=False)[2]
+print(f"PCA directions: features with cos &gt; 0.9 to some principal axis: {(np.abs(truth @ U.T).max(1) &gt; 0.9).sum()} / {F}")
+
+# Output:
+# 5 features in 2 dimensions; lengths |W_i| of each feature's direction (1 = represented):
+#   sparsity 0.00: |W_i| = 1.00 1.00 0.02 0.00 0.01; angles of represented features: 81, 172; loss 0.0892
+#   sparsity 0.70: |W_i| = 1.02 1.03 0.97 0.96 0.01; angles of represented features: -133, -43, 47, 137; loss 0.0535
+#   sparsity 0.90: |W_i| = 1.01 1.01 1.01 0.98 0.02; angles of represented features: -152, -62, 28, 118; loss 0.0118
+#   sparsity 0.97: |W_i| = 1.13 1.14 1.15 1.11 1.07; angles of represented features: -153, -85, -15, 61, 137; loss 0.0020
+# 20 features in 5 dimensions: features stored per dimension, sum |W_i|^2 / m
+#   sparsity 0.00: 1.00
+#   sparsity 0.50: 1.17
+#   sparsity 0.80: 1.58
+#   sparsity 0.90: 1.77
+#   sparsity 0.95: 1.99
+#   sparsity 0.99: 2.85
+# 
+# largest |cosine| among 2,000 random unit vectors:
+#   d =   16: 0.899 (typical |cos| 0.176; 1/sqrt(d) = 0.250)
+#   d =   64: 0.597 (typical |cos| 0.085; 1/sqrt(d) = 0.125)
+#   d =  256: 0.310 (typical |cos| 0.042; 1/sqrt(d) = 0.062)
+#   d = 1024: 0.157 (typical |cos| 0.021; 1/sqrt(d) = 0.031)
+# 
+# SAE with 96 latents on 16-dim activations built from 48 features (about 1.9 active per input)
+#                  unexplained var   active latents   features found (cos > 0.9)   mean best cos   dead
+#   L1 0.01            0.000             24.4                0 / 48               0.686       0.19
+#   L1 0.1             0.025             19.8                2 / 48               0.811       0.03
+#   L1 0.3             0.104             10.0               32 / 48               0.914       0.05
+#   L1 1.0             0.382              2.8               39 / 48               0.932       0.15
+#   TopK k=2           0.167              1.7               48 / 48               0.996       0.07
+#   TopK k=4           0.100              4.0               48 / 48               0.982       0.05
+#   TopK k=8           0.048              8.0               10 / 48               0.824       0.19
+# PCA directions: features with cos > 0.9 to some principal axis: 0 / 48</code></pre>
+    <p><b>Reading the output.</b> The toy model shows the three regimes: two orthogonal features when dense (and two dropped, $\lVert\mathbf w_i\rVert\approx0$), four as antipodal pairs at 90° when moderately sparse, and five at roughly 72° spacing, a pentagon, at $S = 0.97$. With 20 features in 5 dimensions the features stored per dimension climb from 1 to 2.85. Random directions become nearly orthogonal quickly as $d$ grows: the median $\lvert\cos\rvert$ follows $0.67/\sqrt d$, the median of the absolute value of a normal with standard deviation $1/\sqrt d$. For the SAEs, the pattern is that matching the true sparsity is what matters: L1 at a strength that keeps about 3 latents per input, or TopK with $k$ near the true number of active features, recovers the features; denser codes reconstruct better and find fewer.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> Let $\mathbf u, \mathbf v$ be independent uniformly random unit vectors in $\mathbb R^d$. Show $\mathbb E[\mathbf u^\top\mathbf v] = 0$ and $\mathbb E[(\mathbf u^\top\mathbf v)^2] = 1/d$.</p>
+        <details><summary>Solution</summary><div><p>By symmetry ($\mathbf v\mapsto-\mathbf v$) the mean is 0. Fix $\mathbf u$; by rotational symmetry take $\mathbf u = \mathbf e_1$, so $\mathbf u^\top\mathbf v = v_1$. Since $\sum_iv_i^2 = 1$ and all coordinates have the same distribution, $\mathbb E[v_1^2] = 1/d$. So dot products are of size $1/\sqrt d$, which is why random directions in high dimensions are nearly orthogonal.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Two features in one dimension: $W = (1, -1)$, $b = 0$, so $x'_1 = \operatorname{ReLU}(x_1 - x_2)$ and $x'_2 = \operatorname{ReLU}(x_2 - x_1)$. Each $x_i$ is 0 with probability $S$ and uniform on $[0, 1]$ otherwise, independently. Compute the expected loss $\mathbb E[(x_1 - x'_1)^2 + (x_2 - x'_2)^2]$, and compare it with the best one-feature solution, $W = (1, 0)$. For which $S$ does superposition win?</p>
+        <details><summary>Solution</summary><div><p>Antipodal: if at most one feature is active, reconstruction is exact. If both are active (probability $(1 - S)^2$), say $x_1 > x_2$, then $x'_1 = x_1 - x_2$ and $x'_2 = 0$, with error $x_2^2 + x_2^2 = 2\min(x_1, x_2)^2$. For independent uniforms, $\mathbb E[\min^2] = 1/6$, so the loss is $(1 - S)^2/3$. One feature: $x_2$ is always lost, loss $\mathbb E[x_2^2] = (1 - S)/3$. Superposition wins when $(1 - S)^2/3 &lt; (1 - S)/3$, i.e. for every $S > 0$. With a bias, or with unequal importances, the boundary moves, and with more features the trade-off becomes the phase diagram the toy model shows.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Why must an SAE's decoder columns be constrained (for example to unit norm) when the sparsity penalty is $\lambda\lVert\mathbf z\rVert_1$? What goes wrong without the constraint?</p>
+        <details><summary>Solution</summary><div><p>The reconstruction depends on $W_d\mathbf z$ only. Replacing $W_d\to cW_d$ and $\mathbf z\to\mathbf z/c$ leaves it unchanged and divides the penalty by $c$. Without a constraint, the optimum sends $c\to\infty$ and the penalty to zero without any sparsity. Fixing the column norms (or penalising $\sum_jz_j\lVert\mathbf w_{d,j}\rVert$) removes this symmetry.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Shrinkage. Take one feature with fixed unit direction and an SAE latent $z = \operatorname{ReLU}(a + b)$ fitted to minimise $(a - z)^2 + \lambda z$ for a true activation $a > 0$. Show that the optimal output is $z = a - \lambda/2$ (when positive): L1 systematically underestimates active features. How do TopK and JumpReLU avoid this?</p>
+        <details><summary>Solution</summary><div><p>For $z > 0$, $\frac{d}{dz}[(a - z)^2 + \lambda z] = -2(a - z) + \lambda = 0$ gives $z = a - \lambda/2$. Every kept latent is pulled towards zero by $\lambda/2$, and small ones are zeroed entirely: soft-thresholding. TopK selects which latents are active by rank and then reconstructs with their unpenalised values; JumpReLU passes $z$ unchanged above a learned threshold and zeroes it below. Both decide <i>whether</i> a latent is on separately from <i>how large</i> it is, so active latents aren't shrunk.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Feature splitting. Activations contain a feature "animal" that is always active together with exactly one of "cat", "dog", "bird", with $\mathbf h = \mathbf w_\text{animal} + \mathbf w_\text{species}$. An SAE with 1 latent and one with 3 latents are trained on this data. What would you expect each to learn, and what does that say about "the" features of a model?</p>
+        <details><summary>Solution</summary><div><p>With one latent, the best sparse code is a single direction close to the average of the three combined vectors, an "animal" feature. With three latents and sparsity pressure, each input is best reconstructed by one latent for its combination: "animal and cat", "animal and dog", "animal and bird", absorbing the shared direction into all three. So a small dictionary finds the general feature and a large one splits it into specific ones, and neither recovers $\mathbf w_\text{animal}$ and $\mathbf w_\text{species}$ as separate units, because that would need two active latents where one suffices. The features an SAE reports depend on its size and sparsity; they describe the activations at a chosen resolution rather than a unique decomposition.</p></div></details></li>
+      <li><p><span class="tag code">code</span> In the toy model, set all importances to 1 and train 6 features in 2 dimensions at $S = 0.99$. What arrangement do you get? Then 4 features in 3 dimensions at high sparsity.</p>
+        <details><summary>Solution</summary><div><p>With equal importance the solutions are symmetric: 6 features in 2-D sit at 60° intervals, a regular hexagon, three antipodal pairs (some seeds find a pentagon plus a dropped feature, a local minimum; compare losses). 4 features in 3-D form a regular tetrahedron, where every pair has $\cos = -1/3$, the most spread-out arrangement of four directions in three dimensions.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Train the SAE with more latents (192, then 384) at TopK $k = 2$. Do you still find all 48 features? How many latents are dead, and how many are near-duplicates (cos > 0.95 with another latent)?</p>
+        <details><summary>Solution</summary><div><p>All 48 features are still found, with more latents dead or duplicated: with a dictionary larger than the number of features, the extra latents either never win the top-$k$ (dead) or copy an existing feature. On real data, where features have more structure (as in the previous exercise), larger dictionaries split features instead. Dead latents are why practical SAE training adds auxiliary losses or resamples dead latents.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

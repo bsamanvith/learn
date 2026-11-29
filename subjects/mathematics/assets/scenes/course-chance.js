@@ -90,6 +90,7 @@
       uniform: { draw: () => r(), mu: 0.5, sd: Math.sqrt(1 / 12), pdf: x => x >= 0 && x <= 1 ? 1 : 0, lo: -0.2, hi: 1.2 },
       exponential: { draw: () => -Math.log(1 - r()), mu: 1, sd: 1, pdf: x => x < 0 ? 0 : Math.exp(-x), lo: -0.3, hi: 5 },
       coin: { draw: () => r() < 0.2 ? 1 : 0, mu: 0.2, sd: 0.4, pdf: null, lo: -0.3, hi: 1.3 },
+      cauchy: { draw: () => Math.tan(Math.PI * (r() - 0.5)), mu: 0, sd: 1, heavy: true, pdf: x => 1 / (Math.PI * (1 + x * x)), lo: -5, hi: 5 },
       twohump: { draw: () => r() < 0.5 ? -2 + 0.4 * gauss(r) : 2 + 0.4 * gauss(r), mu: 0, sd: Math.sqrt(4 + 0.16), pdf: x => 0.5 * (phi((x + 2) / 0.4) + phi((x - 2) / 0.4)) / 0.4, lo: -3.5, hi: 3.5 },
     };
     const S = { src: "exponential", n: 1, z: [], playing: !L.reduced(), tween: null };
@@ -102,7 +103,7 @@
       const P = panes(cv, { frac: 0.36, wide: 0.42, narrow: 1.2 }), { k } = P;
       const src = SRC[S.src], n = Math.round(S.n);
       // left: the source distribution
-      const top = S.src === "coin" ? 1 : S.src === "exponential" ? 1.05 : S.src === "uniform" ? 1.3 : 0.55;
+      const top = S.src === "coin" ? 1 : S.src === "exponential" ? 1.05 : S.src === "uniform" ? 1.3 : S.src === "cauchy" ? 0.36 : 0.55;
       const A = boxIn(P.a, src.lo, src.hi, 0, top, 34, 22, 10, 34);
       axes(k, A, { xs: [], ys: [0], xl: "one draw X" });
       label(k, "the population", A.left, A.top - 8, { size: 12, color: C.ink });
@@ -114,19 +115,20 @@
       const dens = counts.map(c => c / (S.z.length || 1) / (2 * ZL / BINS));
       const yTop = Math.min(1.2, Math.max(0.62, ...dens) * 1.05);
       const Bx = boxIn(P.b, -ZL, ZL, 0, yTop, 34, 22, 10, 34);
-      axes(k, Bx, { xs: [-3, -2, -1, 0, 1, 2, 3], ys: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2].filter(v => v <= yTop), fy: v => v.toFixed(1), xl: "standardised mean (X̄ − μ)/(σ/√n)" });
+      axes(k, Bx, { xs: [-3, -2, -1, 0, 1, 2, 3], ys: [0, 0.2, 0.4, 0.6, 0.8, 1, 1.2].filter(v => v <= yTop), fy: v => v.toFixed(1), xl: src.heavy ? "plain mean X̄ (there is no σ to divide by)" : "standardised mean (X̄ − μ)/(σ/√n)" });
       label(k, `${S.z.length} sample means, n = ${n} each`, Bx.left, Bx.top - 8, { size: 12, color: C.ink });
       histo(k, Bx, dens.map(d => Math.min(d, yTop)), alpha(C.accent, 0.7), -ZL, ZL);
       curve(k, Bx, phi, -ZL, ZL, C.ink, 2, { dash: [6, 4] });
+      if (src.heavy) curve(k, Bx, src.pdf, -ZL, ZL, C.bad, 2.2, { n: 300, dash: [2, 4] });
       // distance from the bell: max |F_emp − Φ|
       const sorted = [...S.z].sort((a, b) => a - b); let ks = 0; sorted.forEach((z, i) => { ks = Math.max(ks, Math.abs((i + 1) / sorted.length - Phi(z)), Math.abs(i / sorted.length - Phi(z))); });
-      out.innerHTML = `n = <b>${n}</b> draws averaged per sample · dashed: the standard normal · largest gap between the histogram's cumulative curve and the bell's: <b>${sorted.length > 50 ? fmt(ks, 3) : "—"}</b>`;
+      out.innerHTML = `n = <b>${n}</b> draws averaged per sample · dashed: the standard normal · largest gap between the histogram's cumulative curve and the bell's: <b>${sorted.length > 50 ? fmt(ks, 3) : "—"}</b>` + (src.heavy ? ` · red dots: the standard Cauchy. The mean of n Cauchy draws is <b>again standard Cauchy</b>, so it never narrows` : "");
     }
     return {
       el: root,
       tick(dt) {
         stepTween(S, dt, show);
-        if (S.playing && S.z.length < 6000) { const src = SRC[S.src], n = Math.round(S.n); for (let t = 0; t < 30; t++) { let s = 0; for (let i = 0; i < n; i++) s += src.draw(); S.z.push((s / n - src.mu) / (src.sd / Math.sqrt(n))); } }
+        if (S.playing && S.z.length < 6000) { const src = SRC[S.src], n = Math.round(S.n); for (let t = 0; t < 30; t++) { let s = 0; for (let i = 0; i < n; i++) s += src.draw(); S.z.push(src.heavy ? s / n : (s / n - src.mu) / (src.sd / Math.sqrt(n))); } }
         draw();
       },
     };

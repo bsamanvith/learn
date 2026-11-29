@@ -1,0 +1,84 @@
+<header class="lesson-head">
+  <div class="eyebrow">Optimisation · 7</div>
+  <h1>Newton's method and second-order optimisation</h1>
+  <p class="lede">Gradient descent knows only the slope, so it can't tell a steep narrow valley from a gentle wide one. Newton's method also uses the curvature. It fits a quadratic to the function, jumps to the quadratic's minimum, and near a solution doubles the number of correct digits every step. This deck covers why that works, how it fails far from the solution, and the cheaper approximations that make the idea usable at scale: quasi-Newton methods, Gauss–Newton, the natural gradient, and Hessian-free and Kronecker-factored methods for neural networks.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Drag the start point in the lab.</span><span><b>Builds on:</b> <a href="/math/optimisation/gd-rates/">GD rates</a>, <a href="/math/calculus/taylor-series/">Taylor series</a> · <b>Feeds:</b> <a href="/math/functional/information-geometry/">information geometry</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>Digits that double</h2>
+    <p class="say">Newton's method minimises $f(x) = e^x - 2x$ from $x_0 = 1.5$. The minimiser is $\ln 2$. The distances from it after each step are $0.81$, $0.25$, $0.030$, $4.3\times10^{-4}$, $9.3\times10^{-8}$.</p>
+    <p class="q" data-step>Guess the next error. About $10^{-9}$? $10^{-11}$? $10^{-15}$?</p>
+    <p class="say" data-step>$4.3\times10^{-15}$. Each error is about half the square of the one before: $0.5\times(9.3\times10^{-8})^2 = 4.3\times10^{-15}$. The factor $0.5$ is $f'''/(2f'')$ at the minimiser. This is <b>quadratic convergence</b>: the number of correct digits doubles each step. Gradient descent, which adds a fixed number of digits per step, can't compete once it is close.</p>
+  </section>
+
+  <section id="newton" class="slide">
+    <h2>Jump to the bottom of the model</h2>
+    <p class="say">Near $\mathbf x_k$, the second-order Taylor model (<Ref to="math/calculus/taylor-series">Taylor's theorem</Ref>) is</p>
+    <div class="eq">$$m_k(\mathbf d) = f(\mathbf x_k) + \nabla f(\mathbf x_k)^\top\mathbf d + \tfrac12\mathbf d^\top\nabla^2f(\mathbf x_k)\,\mathbf d .$$</div>
+    <p class="say" data-step>If the Hessian (<Ref to="math/calculus/jacobians-and-hessians">the Hessian</Ref>) is positive definite, the model is a bowl, and its minimum is at the <b>Newton step</b> $\mathbf d = -\nabla^2f(\mathbf x_k)^{-1}\nabla f(\mathbf x_k)$. On a quadratic the model is exact, so Newton lands on the minimiser in one step, whatever the condition number. Gradient descent at its best step needs 67,345 steps for the same accuracy on a quadratic with $\kappa = 10^4$ (<Ref to="math/optimisation/gd-rates">GD rates</Ref>).</p>
+    <div class="result" data-step>
+      <div class="label">Local quadratic convergence</div>
+      <p>If $\nabla^2f$ is $M$-Lipschitz near a minimiser $\mathbf x^*$ with $\nabla^2f(\mathbf x^*) \succeq \mu I$, then once $\lVert\mathbf x_k - \mathbf x^*\rVert \le \mu/(2M)$, $\;\lVert\mathbf x_{k+1} - \mathbf x^*\rVert \le \dfrac{M}{\mu}\lVert\mathbf x_k - \mathbf x^*\rVert^2$.</p>
+    </div>
+    <p class="say" data-step>Newton is also <b>affine invariant</b>. Rescale or rotate the coordinates and the iterates transform with them. So the condition number, which governs gradient descent, does not appear in its local rate.</p>
+  </section>
+
+  <section id="damping" class="slide">
+    <h2>Far from the solution</h2>
+    <p class="say">The model is only trustworthy nearby. On the convex bowl $f(x) = \sqrt{1 + x^2}$, the Newton step is $x \mapsto -x^3$. From $0.9$ it converges ($-0.73$, $0.39$, $-0.058$, $0.0002$). From $1.1$ it explodes ($-1.33$, $2.36$, $-13.1$, $2250$).</p>
+    <p class="say" data-step>Two fixes. A <b>line search</b> keeps the Newton direction and shrinks the step until $f$ decreases enough; from $x_0 = 3$ it converges in 5 steps. A <b>trust region</b> minimises the model only within a ball where it is believed, and grows or shrinks the ball according to how well the model predicted the actual decrease.</p>
+    <p class="say" data-step>A non-convex $f$ adds a worse problem. Newton solves $\nabla f = 0$, and saddles and maxima satisfy that too. On $\frac12x^2 + \frac14y^4 - \frac12y^2$ from $(1, 0.3)$, pure Newton converges to the saddle at the origin. Replacing negative curvature by its absolute value, or adding $\lambda I$ until the Hessian is positive definite, turns the step downhill again.</p>
+  </section>
+
+  <section id="newton-lab-slide" class="slide">
+    <h2>Lab: Newton, damped Newton, BFGS and GD</h2>
+    <p class="say">Drag the start. The orange rings are contours of the quadratic model at the start, and the orange arrow is the pure Newton step to its centre. The right panel shows the gradient norm on a log scale: a straight line is linear convergence, and a curve that bends sharply down is quadratic.</p>
+    <p class="q" data-step>On the saddle function, where must the start be for pure Newton to find a minimum? On the bowl, how far out can you start before pure Newton diverges?</p>
+    <figure class="plate" data-scene="newton-lab" data-step>
+      <div class="stage">
+        <canvas aria-label="Contours of a function with the paths of gradient descent, pure Newton, damped Newton and BFGS, the quadratic model at the start, and the gradient norm per iteration."></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="fn" role="group" aria-label="Function"><button type="button" data-v="rosen">Rosenbrock</button><button type="button" data-v="quad">quadratic</button><button type="button" data-v="saddle">saddle</button><button type="button" data-v="bowl">√(1 + r²)</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>On the saddle function, pure Newton reaches a minimum from every start with $\lvert y\rvert > 1/\sqrt3$, where the curvature in $y$ is positive, and the saddle from every start with $\lvert y\rvert < 1/\sqrt5 \approx 0.447$. In between, it mostly overshoots to the opposite minimum: from $y = 0.5$, one step lands exactly on $y = -1$. On the bowl, pure Newton diverges once the start is more than distance 1 from the centre, because the step maps the radius $r$ to $-r^3$. Damped Newton and BFGS reach a minimum from almost every start in both cases.</p>
+  </section>
+
+  <section id="quasi-newton" class="slide">
+    <h2>Quasi-Newton: learn the curvature from gradients</h2>
+    <p class="say">Forming and factoring the Hessian costs $O(n^2)$ memory and $O(n^3)$ time. Quasi-Newton methods instead keep an estimate $B_k$ and demand only the <b>secant condition</b> $B_{k+1}\mathbf s_k = \mathbf y_k$, with $\mathbf s_k = \mathbf x_{k+1} - \mathbf x_k$ and $\mathbf y_k = \nabla f(\mathbf x_{k+1}) - \nabla f(\mathbf x_k)$: along the last step, the curvature must match what the gradients saw.</p>
+    <div class="eq" data-step>$$B_{k+1} = B_k - \frac{B_k\mathbf s_k\mathbf s_k^\top B_k}{\mathbf s_k^\top B_k\mathbf s_k} + \frac{\mathbf y_k\mathbf y_k^\top}{\mathbf y_k^\top\mathbf s_k}\qquad\text{(BFGS)}$$</div>
+    <p class="say" data-step>BFGS is a rank-two update that stays positive definite while $\mathbf y_k^\top\mathbf s_k > 0$, and it converges superlinearly. On Rosenbrock from $(-1.2, 1)$, gradient descent needs 19,435 iterations, damped Newton 21, and BFGS 35. <b>L-BFGS</b> stores only the last $m$ pairs $(\mathbf s, \mathbf y)$ and applies the inverse estimate in $O(mn)$. On an ill-conditioned logistic regression with 200 weights, it needs 171 iterations where gradient descent needs 12,693.</p>
+  </section>
+
+  <section id="gauss-newton" class="slide">
+    <h2>Gauss–Newton and the natural gradient</h2>
+    <p class="say">For least squares, $f = \frac12\lVert\mathbf r(\boldsymbol\theta)\rVert^2$, the Hessian is $J^\top J + \sum_ir_i\nabla^2r_i$. Dropping the second term gives <b>Gauss–Newton</b>, which needs only first derivatives and is always positive semidefinite. <b>Levenberg–Marquardt</b> adds damping, $J^\top J + \lambda\operatorname{diag}(J^\top J)$, and adapts $\lambda$ like a trust region.</p>
+    <p class="say" data-step>Fitting $a e^{-bt}$ to noisy data from $(a, b) = (1, 5)$, Gauss–Newton blows up after 6 steps, while Levenberg–Marquardt reaches $(2.004, 1.301)$ in 10.</p>
+    <p class="say" data-step>For a likelihood, the analogue of $J^\top J$ is the <b>Fisher information</b> $F = \mathbb E[\nabla\log p\,\nabla\log p^\top]$, and the step $-F^{-1}\nabla\mathcal L$ is the <b>natural gradient</b> (<Ref to="math/functional/information-geometry">information geometry</Ref>). For logistic regression it equals Newton's method exactly. The "empirical Fisher", which uses the observed labels instead of the model's, is not the same: at the optimum of our example it is off by 24%.</p>
+  </section>
+
+  <section id="large-scale" class="slide">
+    <h2>Second order at scale</h2>
+    <ul class="say">
+      <li><b>Hessian-free (Newton–CG).</b> Solve $H\mathbf d = -\mathbf g$ by conjugate gradients, which needs only Hessian–vector products. Automatic differentiation computes those at the cost of about two gradients. On the logistic regression, 7 outer iterations took 175 products.</li>
+      <li><b>K-FAC.</b> Approximate each layer's Fisher block by a Kronecker product $A\otimes G$ of input and output-gradient covariances, so the inverse costs two small inverses.</li>
+      <li><b>Shampoo and Muon.</b> Precondition a weight matrix's gradient from both sides, $L^{-1/4}GR^{-1/4}$, or orthogonalise it outright (<a href="/math/optimisation/momentum-and-adam/">momentum and Adam</a>).</li>
+    </ul>
+    <p class="say" data-step>The common thread: exact curvature is unaffordable for a billion parameters, but a structured approximation of it can still remove much of the conditioning that slows gradient descent.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is the Newton step for f(x) = ½xᵀAx − bᵀx with A positive definite?</summary><div><p>$\mathbf d = -A^{-1}(A\mathbf x - \mathbf b)$, so $\mathbf x + \mathbf d = A^{-1}\mathbf b$: the exact minimiser, in one step.</p></div></details>
+    <details><summary>2. An error sequence goes 10⁻², 10⁻⁴, 10⁻⁸. What kind of convergence is this?</summary><div><p>Quadratic: each error is about the square of the last.</p></div></details>
+    <details><summary>3. Why can pure Newton converge to a saddle point?</summary><div><p>It solves $\nabla f = 0$ by linearising the gradient, and saddles are zeros of the gradient. Where the Hessian is indefinite, the model's stationary point is a saddle, and Newton jumps to it.</p></div></details>
+    <details><summary>4. What does L-BFGS store, and what does each step cost?</summary><div><p>The last $m$ pairs $(\mathbf s_i, \mathbf y_i)$; the two-loop recursion applies the inverse-Hessian estimate in $O(mn)$.</p></div></details>
+    <p class="say">Next: <a href="/math/functional/information-geometry/">information geometry and the natural gradient</a>, or <a href="/math/optimisation/stochastic-approximation/">stochastic approximation</a>.</p>
+  </section>
+</article>

@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>When the model doesn't fit</h1>
+  <p class="lede">A 70B model in 16 bits needs 141 GB just for its weights, more than any single GPU holds. Yet people run such models on laptops, desktops with gaming cards, and smaller ones on phones. This tour shows how: shrink the weights, put them where there is room, and accept the speed that the bandwidth of that place allows. One rule decides everything: generating a token reads every weight once.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>, <Ref to="computing/systems/gpus-and-memory">GPUs and memory</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A 70B model on a laptop</h2>
+    <p class="say">In March 2023, days after LLaMA's weights appeared, Georgi Gerganov's llama.cpp ran them on a MacBook. Today a laptop with 128 GB of unified memory runs a 70B model in 4-bit form.</p>
+    <p class="q" data-step>Its memory delivers 546 GB/s, and the 4.5-bit model is 39.7 GB. How many tokens per second, at most?</p>
+    <p class="say" data-step>$546/39.7 \approx 14$. Each token reads all the weights, so at batch 1 the ceiling is bandwidth divided by model size, whatever the processor. Real speeds come close to it.</p>
+  </section>
+
+  <section id="tour-budget" class="slide">
+    <h2>The memory budget</h2>
+    <p class="say">Weights at $b$ bits take $Nb/8$ bytes. The KV cache adds $2 \times$ layers $\times$ KV heads $\times$ head size $\times$ bytes per token: 128 KiB for the 8B model, 320 KiB for the 70B.</p>
+    <p class="q" data-step>The 70B model in 16 bits, 8.5 bits (llama.cpp's Q8_0) and 4.5 bits?</p>
+    <p class="say" data-step>141, 75 and 40 GB. An 8,192-token conversation adds 2.7 GB of cache to the 70B. At 4.5 bits it fits a 48 GB pair of cards or a 64 GB Mac; at 16 bits, two 80 GB GPUs.</p>
+  </section>
+
+  <section id="tour-ladder" class="slide">
+    <h2>Where the weights live sets the speed</h2>
+    <p class="say">The ceiling on tokens per second at batch 1, for different devices: memory bandwidth divided by the bytes of weights. Change the model and the format.</p>
+    <figure class="plate" data-scene="memory-ladder">
+      <div class="stage">
+        <canvas aria-label="Horizontal bars of the maximum tokens per second for a chosen model and format on an H100, an RTX 4090, two Apple machines, a DDR5 desktop, a phone, and streaming over PCIe or from an SSD; devices without enough memory are marked as not fitting."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="model" role="group" aria-label="Model size"><button type="button" data-v="8">8B</button><button type="button" data-v="70">70B</button><button type="button" data-v="405">405B</button></div>
+            <div class="seg" data-opt="bits" role="group" aria-label="Bits per weight"><button type="button" data-v="16">16 bits</button><button type="button" data-v="8.5">8.5</button><button type="button" data-v="4.5">4.5</button><button type="button" data-v="2.625">2.6</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-formats" class="slide">
+    <h2>Formats built around bytes</h2>
+    <p class="say">llama.cpp's GGUF files store weights in blocks. Its Q4_K format groups 256 weights into a super-block of eight blocks of 32: 4-bit codes, a 6-bit scale and 6-bit minimum per block, and a 16-bit scale and minimum for the super-block.</p>
+    <p class="q" data-step>How many bits per weight is that?</p>
+    <p class="say" data-step>$(256\cdot4 + 8\cdot12 + 32)/256 = 4.5$. The scales are themselves quantised, which is how Q2_K gets to 2.625 bits. Mixed files such as Q4_K_M keep sensitive tensors at higher precision.</p>
+  </section>
+
+  <section id="tour-offload" class="slide">
+    <h2>Half on the GPU, half on the CPU</h2>
+    <p class="say">A 24 GB card holds about half of the 4.5-bit 70B model. Put those layers on the card (1,008 GB/s) and the rest in desktop DDR5 memory (90 GB/s).</p>
+    <p class="q" data-step>The GPU is 11 times faster. How much faster is the half-and-half split than the CPU alone?</p>
+    <p class="say" data-step>Under twice: 4.1 tokens/s against 2.3. Times add, so the slow half dominates: $t = gS/B_{\text{GPU}} + (1-g)S/B_{\text{CPU}}$. The speed-up can never exceed $1/(1-g)$.</p>
+  </section>
+
+  <section id="tour-stream" class="slide">
+    <h2>Streaming for a crowd</h2>
+    <p class="say">Another option keeps everything in CPU memory and copies each layer to the GPU when it is needed, over PCIe at about 32 GB/s. For one user that is worse than the CPU alone: 0.8 tokens/s.</p>
+    <p class="q" data-step>What changes with a batch of 256 sequences?</p>
+    <p class="say" data-step>Every copied layer now serves 256 tokens, so throughput rises 256-fold, to about 200 tokens/s, while each user still waits over a second per token. FlexGen (2023) scheduled this carefully, offloading the KV cache too, and generated 1 token/s with OPT-175B on one 16 GB GPU.</p>
+  </section>
+
+  <section id="tour-flash" class="slide">
+    <h2>Running from flash</h2>
+    <p class="say">A phone has 8 to 16 GB of DRAM and far more flash storage, which is about 15 times slower. Apple's "LLM in a flash" (2023) ran models twice the size of DRAM by reading from flash only the MLP neurons predicted to be active.</p>
+    <p class="q" data-step>What else cuts the reads?</p>
+    <p class="say" data-step>Keeping the neurons used by the last few tokens in DRAM (windowing), since neighbouring tokens use similar neurons, and storing each neuron's row and column together so one read fetches both (bundling). Reads become fewer and larger, which flash handles much better.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What limits tokens per second at batch 1?</summary><p>Bandwidth of wherever the weights live, divided by the bytes of weights, since each token reads all of them.</p></details>
+    <details><summary>Why does partial offload help less than you might hope?</summary><p>Per-token time is a sum over where each byte lives; the slow part dominates, so the speed-up is at most $1/(1-g)$.</p></details>
+    <details><summary>When does streaming weights over PCIe pay off?</summary><p>With large batches, where each transfer serves many sequences: high throughput, high latency.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/arch/mixture-of-experts/">mixture of experts</a>: models that read only a fraction of their weights per token.</p>
+  </section>
+
+</article>

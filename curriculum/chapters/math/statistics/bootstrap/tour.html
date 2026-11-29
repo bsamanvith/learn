@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Error bars from the data alone</div>
+  <h1>The bootstrap</h1>
+  <p class="lede">An estimate is only useful with an error bar, and an error bar needs to know how the estimate would vary across datasets you don't have. The bootstrap fakes those datasets by resampling the one you do have, with replacement, and recomputing. It works for medians, correlations, model accuracies and almost anything else you can compute, with no formula. It also fails in ways worth knowing.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Pick a population and a statistic and watch resamples accumulate.</span><span><b>Builds on:</b> <a href="/math/statistics/confidence-and-testing/">confidence intervals and tests</a> · <b>Feeds:</b> <a href="/ml/trees/random-forests/">bagging and random forests</a>, <a href="/ml/trust/uncertainty-quantification/">uncertainty quantification</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-law" class="slide">
+    <h2>An error bar for a correlation</h2>
+    <p class="say">In Efron's classic example, 15 American law schools have an average entrance score (LSAT) and an average undergraduate grade (GPA). Their correlation is $r = 0.776$.</p>
+    <p class="q" data-step>How precise is 0.776? What is its standard error?</p>
+    <p class="say" data-step>For a mean there is a formula, $s/\sqrt n$. For a correlation there is only an approximation, and it assumes the data are bivariate normal. The bootstrap answers without assumptions: draw 15 schools from the 15 <i>with replacement</i>, recompute $r$, and repeat 20,000 times. The standard deviation of those values is 0.132. That is the bootstrap standard error.</p>
+  </section>
+
+  <section id="plug-in" class="slide">
+    <h2>The plug-in principle</h2>
+    <p class="say">The quantity you want depends on the unknown population $F$: for example the standard deviation of $\hat\theta$ across samples of size $n$ drawn from $F$, written $\operatorname{se}_F(\hat\theta)$.</p>
+    <div class="result">
+      <div class="label">Bootstrap estimate</div>
+      <div class="eq">$$\widehat{\operatorname{se}} = \operatorname{se}_{\hat F_n}(\hat\theta), \qquad \hat F_n = \frac1n\sum_{i=1}^n\delta_{x_i} .$$</div>
+    </div>
+    <p class="say" data-step>Replace $F$ by the empirical distribution $\hat F_n$, which puts mass $1/n$ on each data point, and compute the same quantity. A sample of size $n$ from $\hat F_n$ is $n$ draws from your data with replacement. Except for simple cases, $\operatorname{se}_{\hat F_n}$ has no closed form, so you approximate it by Monte Carlo with $B$ resamples.</p>
+  </section>
+
+  <section id="resample" class="slide">
+    <h2>Watch it work</h2>
+    <p class="say">Left: 20 data points, with the latest resample stacked above them. Right: the bootstrap distribution of the statistic, filled, against its true sampling distribution, outlined, which you could only see by drawing thousands of fresh datasets from the population.</p>
+    <figure class="plate" data-scene="bsresample">
+      <div class="stage">
+        <canvas aria-label="Left: twenty data points on a line with the multiplicity of each in the current bootstrap resample stacked above. Right: a histogram of the bootstrap statistic against an outline of the true sampling distribution"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Population" data-opt="pop"><button type="button" data-v="normal">normal</button><button type="button" data-v="skewed">skewed</button><button type="button" data-v="heavy">heavy tail</button><button type="button" data-v="uniform">uniform</button></div>
+            <div class="seg" role="group" aria-label="Statistic" data-opt="stat"><button type="button" data-v="mean">mean</button><button type="button" data-v="median">median</button><button type="button" data-v="max">max</button></div>
+            <button type="button" data-act="play">Pause / play</button> <button type="button" data-act="data">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The bootstrap histogram sits around $\hat\theta$, not around the truth, but its <i>width</i> matches the true width. Press "New data" a few times: the centre jumps, the width stays about right. Then try the maximum of a uniform sample, or the mean of the heavy-tailed population.</p>
+  </section>
+
+  <section id="how-many" class="slide">
+    <h2>Two numbers to know</h2>
+    <p class="say"><b>63.2%.</b> A given point is left out of a resample with probability $(1 - 1/n)^n \to 1/e = 0.368$. So each resample contains about 63.2% of the distinct points, some of them several times. The 36.8% left out are the "out-of-bag" points that random forests use as a free validation set.</p>
+    <p class="say" data-step><b>B of 1,000 or more.</b> The bootstrap has two sources of error: the statistical one, from having only $n$ points, and the Monte Carlo one, from using $B$ resamples. For the law-school standard error, $B = 25$ leaves a Monte Carlo error of 0.023, $B = 200$ gives 0.008, and $B = 2{,}000$ gives 0.0025. A few hundred resamples suffice for a standard error. Interval endpoints, which live in the tails, need thousands.</p>
+  </section>
+
+  <section id="intervals" class="slide">
+    <h2>Intervals without formulas</h2>
+    <p class="say">With bootstrap replicates $\hat\theta^*_1, \dots, \hat\theta^*_B$ and their quantiles $q_{\alpha}$:</p>
+    <ul class="say">
+      <li><b>Percentile:</b> $[q_{0.025}, q_{0.975}]$. For the law-school correlation, $[0.46, 0.96]$.</li>
+      <li><b>Basic:</b> $[2\hat\theta - q_{0.975}, 2\hat\theta - q_{0.025}]$, which uses $\hat\theta^* - \hat\theta$ to mimic $\hat\theta - \theta$.</li>
+      <li><b>Bootstrap-$t$:</b> bootstrap the studentised statistic $(\hat\theta^* - \hat\theta)/\widehat{\operatorname{se}}^*$. It is second-order accurate when a standard error is available.</li>
+    </ul>
+    <p class="say" data-step>They differ when the sampling distribution is skewed. For the mean of 10 exponential observations, nominal 95% intervals actually cover 91% (the usual $t$ interval), 87% (percentile), 84% (basic) and 94% (bootstrap-$t$). With 40 observations all are within about 2.5 points of 95%. The bootstrap is an approximation that improves with $n$, not magic for small samples.</p>
+  </section>
+
+  <section id="fails" class="slide">
+    <h2>When it fails</h2>
+    <p class="say">The bootstrap works when $\hat F_n$ is a good stand-in for $F$ <i>as far as the statistic can tell</i>. It breaks when the statistic depends on the parts of $F$ the data barely see:</p>
+    <ul class="say">
+      <li data-step><b>The maximum.</b> A resample contains the sample maximum with probability $1 - (1 - 1/n)^n \approx 0.632$, so the bootstrap distribution of the maximum has an atom of 63% at $\hat\theta$. The true sampling distribution is continuous.</li>
+      <li data-step><b>Heavy tails.</b> For a Pareto population with infinite variance, nominal 95% percentile intervals for the mean cover only 73% at $n = 100$.</li>
+      <li data-step><b>Dependence.</b> Resampling points independently destroys correlation in time series. For an AR(1) series with $\phi = 0.7$, the naive bootstrap standard error of the mean is 0.10 against a true 0.24. Resampling blocks of 20 consecutive points gives 0.22.</li>
+    </ul>
+  </section>
+
+  <section id="bagging" class="slide">
+    <h2>Bagging: the bootstrap as a learning algorithm</h2>
+    <p class="say">Breiman (1996) turned the bootstrap from an error bar into a method: fit a model to each of $B$ bootstrap samples and average their predictions. This is <b>b</b>ootstrap <b>agg</b>regat<b>ing</b>.</p>
+    <p class="say" data-step>It reduces variance without much change in bias, so it helps most for unstable, low-bias models like deep decision trees. Random forests add a random choice of features at each split to decorrelate the trees further. Each tree's out-of-bag points, the 36.8% it never saw, give an honest estimate of test error for free.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What does a bootstrap sample of size $n$ consist of?</summary><div><p>$n$ draws with replacement from the $n$ data points, that is, an i.i.d. sample of size $n$ from the empirical distribution $\hat F_n$.</p></div></details>
+    <details><summary>2. Does the bootstrap distribution of $\hat\theta^*$ estimate where $\theta$ is?</summary><div><p>No. It is centred near $\hat\theta$. It estimates the <i>shape and spread</i> of $\hat\theta$ around $\theta$, through the spread of $\hat\theta^*$ around $\hat\theta$.</p></div></details>
+    <details><summary>3. Roughly what fraction of the original points appear in a bootstrap sample?</summary><div><p>$1 - (1 - 1/n)^n \approx 1 - 1/e = 63.2\%$.</p></div></details>
+    <details><summary>4. Name two settings where the plain bootstrap fails.</summary><div><p>Extremes such as the sample maximum; heavy-tailed data with infinite variance; dependent data such as time series. Also very small samples and statistics on the boundary of the parameter space.</p></div></details>
+    <p class="say">The Text tab has the theory: why the bootstrap works for smooth statistics, the exact bootstrap variance of a mean, the jackknife, the parametric bootstrap, BCa intervals, and the failure cases in detail.</p>
+  </section>
+</article>

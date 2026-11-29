@@ -1,0 +1,160 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Pruning and sparsity: SparseGPT, Wanda, 2:4 and activation sparsity</h1>
+  <p class="lede">A trained network has many weights it could do without. This chapter asks which ones, using the same layer-wise quadratic as weight quantisation: it derives the pruning saliencies of Optimal Brain Damage and Optimal Brain Surgeon, shows that Wanda is the diagonal case and SparseGPT the GPTQ-style fast version, and then turns to the question that decides whether pruning pays: what shape the zeros have. It ends with lottery tickets and with activation sparsity, which differs for every token.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref> (the layer-wise objective, OBS and GPTQ), <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In 2023, SparseGPT removed half the weights of OPT-175B in a few GPU hours, without any retraining, and perplexity barely moved. Wanda, a few months later, did nearly as well with a rule that fits on one line. Yet almost nobody serves 50%-sparse language models. The best-known small models of 2024 and 2025 were instead made by cutting out whole layers, heads and neurons and then retraining. And the sparsity that has sped up real deployments on laptops and phones is not in the weights at all, but in the activations.</p>
+    <p>Each of these facts follows from two questions this chapter answers in turn: which weights can be removed, and which patterns of removal hardware can turn into speed.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: editing a manuscript</h2>
+    <p>Cutting a long manuscript by half, an editor can strike out scattered words, which leaves the page count unchanged until it is retypeset; strike two words in every four in a fixed rhythm, which a typesetter can compress mechanically; or cut whole paragraphs and chapters, which shortens the book at once but needs the surrounding text rewritten to flow. Which words matter depends not on their length but on how much meaning passes through them, and a good editor rephrases what remains to cover the cut. Those are, respectively, unstructured, semi-structured and structured sparsity, saliency, and compensation.</p>
+  </section>
+
+  <section id="saliency">
+    <h2>Saliency: which weights to remove</h2>
+    <p>Prune one linear layer at a time, as in <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>. With weights $W\in\mathbb R^{m\times d}$, calibration inputs $X\in\mathbb R^{d\times n}$ and $H = XX^\top$, the output error of a change $\Delta = W' - W$ is $\sum_i\boldsymbol\delta_i^\top H\boldsymbol\delta_i$: the rows decouple and share $H$. Pruning weight $q$ of a row is the constraint $\delta_q = -w_q$.</p>
+    <p>If no other weight moves, the cost is $w_q^2H_{qq}$. If the others may move, the Optimal Brain Surgeon theorem of that chapter gives the best compensation and its cost:</p>
+    <div class="eq">$$\boldsymbol\delta^* = -\frac{w_q}{[H^{-1}]_{qq}}H^{-1}\mathbf e_q,$$</div>
+    <p>at a cost, the <b>saliency</b> of $w_q$, of</p>
+    <div class="eq">$$\rho_q = \frac{w_q^2}{[H^{-1}]_{qq}} \le w_q^2H_{qq}.$$</div>
+    <p>Three pruning rules follow, from crude to careful:</p>
+    <ul>
+      <li><b>Magnitude:</b> remove the smallest $|w_q|$. This is the saliency when $H$ is a multiple of the identity, i.e. all inputs equally loud and uncorrelated.</li>
+      <li><b>Diagonal (Optimal Brain Damage, 1990):</b> remove the smallest $w_q^2H_{qq}$, with no compensation.</li>
+      <li><b>Full (Optimal Brain Surgeon, 1993):</b> remove the smallest $\rho_q$ and update the rest by $\boldsymbol\delta^*$.</li>
+    </ul>
+    <div class="result"><span class="label">Proposition 1 (Wanda is the diagonal saliency)</span>
+      <p>Wanda scores weight $(i, j)$ by $S_{ij} = |w_{ij}|\,\lVert X_j\rVert_2$, where $X_j$ is row $j$ of $X$ (input channel $j$ over the calibration tokens), and removes the lowest scores within each output row. Then $S_{ij}^2 = w_{ij}^2H_{jj}$, the uncompensated cost of removing $w_{ij}$; and if $H$ is diagonal it also equals the OBS saliency $\rho_{ij}$.</p>
+    </div>
+    <p><b>Proof.</b> $H_{jj} = \sum_t x_{jt}^2 = \lVert X_j\rVert_2^2$, so $S_{ij}^2 = w_{ij}^2H_{jj}$. If $H$ is diagonal, $[H^{-1}]_{jj} = 1/H_{jj}$, so $\rho_{ij} = w_{ij}^2H_{jj}$. $\blacksquare$</p>
+    <p>Why compare within rows? Each row's error is a separate sum, and pruning the same fraction of every row stops a few rows from being gutted; Sun et al. found per-output comparison clearly better for LLMs. And why does such a simple score work? Because LLM activations have a few <a href="/ml/llm/inference/activation-and-kv-quantisation/">outlier channels</a> with $H_{jj}$ hundreds of times larger than the rest. Magnitude pruning treats their weights like any other and removes half of them; Wanda keeps almost all.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: one row, two inputs</h2>
+    <p>Take $\mathbf w = (0.3, -0.5)$ and $H = \begin{pmatrix}4 & 1.8\\ 1.8 & 1\end{pmatrix}$: input 1 is twice as loud as input 2, and they are strongly correlated. Prune one weight.</p>
+    <ol>
+      <li><b>Magnitude</b> removes $w_1 = 0.3$. Cost $w_1^2H_{11} = 0.36$.</li>
+      <li><b>Wanda</b> scores $0.3\cdot2 = 0.6$ and $0.5\cdot1 = 0.5$, so it removes $w_2$. Cost $w_2^2H_{22} = 0.25$.</li>
+      <li><b>OBS.</b> $\det H = 0.76$, so $[H^{-1}]_{11} = 1/0.76 = 1.316$ and $[H^{-1}]_{22} = 4/0.76 = 5.263$. Saliencies: $\rho_1 = 0.09/1.316 = 0.068$, $\rho_2 = 0.25/5.263 = 0.0475$. Remove $w_2$ and update by $\boldsymbol\delta^*$ $= 0.5\,(-1.8, 4)/(0.76\cdot5.263)$ $= (-0.225, 0.5)$, so $w_1$ becomes $0.075$.</li>
+    </ol>
+    <p>Check: $\boldsymbol\delta^{*\top}H\boldsymbol\delta^*$ $= 4(0.0506) - 2(1.8)(0.1125) + 0.25$ $= 0.0475$. Compensation cut the cost of the same removal from 0.25 to 0.0475, because the correlated input 1 can carry most of what input 2 carried.</p>
+  </section>
+
+  <section id="sparsegpt-and-wanda">
+    <h2>SparseGPT and Wanda</h2>
+    <p>Greedy OBS, one weight at a time with $H^{-1}$ updated after each removal, costs $O(d^3)$ per weight. SparseGPT (Frantar and Alistarh, 2023) makes it fast with exactly the trick of GPTQ: process the columns in a fixed order, all rows at once, with the updates read off the Cholesky factor $U$ of $H^{-1}$.</p>
+    <div class="result"><span class="label">Proposition 2 (SparseGPT's step)</span>
+      <p>Let $H^{-1} = U^\top U$, $U$ upper triangular, and suppose columns $1, \dots, j-1$ are fixed. If weight $j$ of a row is pruned, the optimal update of the free weights $F = \{j+1, \dots, d\}$ is $\boldsymbol\delta_F = -(w_j/U_{jj})\,U_{j,F}$, and its cost is $\rho_j = w_j^2/U_{jj}^2$.</p>
+    </div>
+    <p><b>Proof.</b> This is the GPTQ update theorem from weight quantisation with rounding error $e = w_j$ (the pruned weight's new value is 0). Its proof showed $[(H_{\{j,\dots,d\}})^{-1}]_{jj} = U_{jj}^2$, so OBS with $c = -w_j$ gives the cost $w_j^2/U_{jj}^2$. $\blacksquare$</p>
+    <p>Unlike quantisation, pruning has a choice to make: which weights. SparseGPT chooses the mask adaptively. On reaching each block of $B = 128$ columns, it computes $\rho_j$ for the block's weights, using the weights as already updated by earlier blocks, and prunes the lowest fraction $p$ of each row's scores within the block; then it runs the column-by-column updates. Choosing the mask a block at a time lets earlier compensation change later choices, at little cost.</p>
+    <p>Wanda is SparseGPT with both refinements removed: the diagonal saliency and no update. It needs only the norms $\lVert X_j\rVert$, one pass of calibration data, and no matrix inverse.</p>
+    <p>In the code, a 512-input layer with correlated inputs and five channels 20 times louder than the rest, pruned row by row:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>relative output error</th><th>magnitude</th><th>Wanda</th><th>SparseGPT</th></tr></thead>
+      <tbody>
+        <tr><td>50%, any weights</td><td>0.0705</td><td>0.0125</td><td>0.0039</td></tr>
+        <tr><td>50%, 2:4 pattern</td><td>0.1280</td><td>0.0231</td><td>0.0075</td></tr>
+        <tr><td>70%, any weights</td><td>0.219</td><td>0.038</td><td>0.014</td></tr>
+        <tr><td>80%, any weights</td><td>0.347</td><td>0.061</td><td>0.026</td></tr>
+      </tbody>
+    </table></div>
+    <p>Magnitude pruning removes 49% of the weights on the loud channels; Wanda removes 2.7%. On real LLMs the gap between Wanda and SparseGPT is smaller than here, and both degrade steeply beyond about 60% unstructured sparsity, and sooner at small model sizes.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>When does magnitude pruning equal the OBS choice?</summary><p>When $H$ is a multiple of the identity: all inputs equally loud and uncorrelated. Then $\rho_q \propto w_q^2$.</p></details>
+    <details><summary>Why is the OBS saliency never larger than $w_q^2H_{qq}$?</summary><p>Because $[H^{-1}]_{qq} \ge 1/H_{qq}$: letting the other weights compensate cannot do worse than not moving them.</p></details>
+    <details><summary>What two things does Wanda drop from SparseGPT?</summary><p>The off-diagonal part of $H$ in the score, and the compensating update of the remaining weights.</p></details>
+  </section>
+
+  <section id="structured-sparsity">
+    <h2>Structured and semi-structured sparsity</h2>
+    <p>A sparse matrix saves memory and time only if the cost of describing where its nonzeros are, and of skipping the zeros, is less than the zeros themselves. Three regimes:</p>
+    <ul>
+      <li><b>Unstructured.</b> Any weight may be zero. A compressed format stores each nonzero with an index, e.g. 16 bits of value and 16 of column index, so at 50% sparsity it saves nothing. GPU matrix multiplies run on dense tiles and cannot skip scattered zeros. It pays only at high sparsity, or on CPUs in memory-bound decoding with specialised kernels.</li>
+      <li><b>Semi-structured $N{:}M$.</b> At most $N$ nonzeros in every $M$ consecutive weights of a row. NVIDIA tensor cores (A100 onwards) support 2:4: they store two values and two 2-bit positions per group, and the hardware selects the matching activations, doubling peak throughput. A 2:4 matrix of 16-bit values takes $(2\cdot16 + 2\cdot2)/4 = 9$ bits per weight, 1.78 times smaller than dense.</li>
+      <li><b>Structured.</b> Remove whole rows or columns: attention heads, MLP neurons, embedding channels, or entire layers. The result is a smaller dense model, fast on any hardware.</li>
+    </ul>
+    <div class="result"><span class="label">Proposition 3 (the cost of the pattern)</span>
+      <p>For any saliency, the best 2:4 mask has cost at least that of the best mask removing the same number of weights from each row with no pattern.</p>
+    </div>
+    <p><b>Proof.</b> Every 2:4 mask removes half of each row, so it is one of the masks the unconstrained problem minimises over. $\blacksquare$</p>
+    <p>A trivial statement, but it sets expectations: in the code, the constraint roughly doubles the error of every method, and on LLMs 2:4 pruning loses noticeably more quality than 50% unstructured. With only half the arithmetic saved and other costs unchanged, end-to-end speed-ups are well under 2×, so 2:4 has mostly been used together with fine-tuning or quantisation.</p>
+    <p><b>Structured pruning plus distillation</b> is where pruning has mattered most for LLMs. Removing a neuron or head costs far more accuracy than removing scattered weights, so the pruned model is retrained, usually by distilling from the original. Sheared LLaMA (2024) learned which heads, neurons and layers to remove; NVIDIA's Minitron (2024) ranked them by activation-based importance, pruned Nemotron-4 15B to 8B and 4B, and recovered with distillation using up to 40 times fewer training tokens than training each model from scratch. Meta's Llama 3.2 1B and 3B were pruned from Llama 3.1 8B and distilled the same way. Even whole layers can go: ShortGPT (2024) removed the layers whose output was closest to their input, a quarter of the layers of some models, with modest loss. See <Ref to="ml/llm/distillation">distillation</Ref> for the recovery step.</p>
+  </section>
+
+  <section id="lottery-tickets">
+    <h2>Lottery tickets</h2>
+    <p>If half the weights of a trained network are unnecessary, could a sparse network have been trained from the start? Frankle and Carbin (2019) proposed the <b>lottery ticket hypothesis</b>: a dense, randomly initialised network contains a sparse subnetwork that, trained in isolation from the <i>same</i> initial values, matches the full network. Their procedure, iterative magnitude pruning, trains, prunes the smallest $p$ of the surviving weights, rewinds the rest to their initial values, and repeats. On small vision networks the resulting "winning tickets" at 10–20% density trained as well as the dense network, while the same masks with new random weights did worse.</p>
+    <p>Two qualifications followed. For larger networks and learning rates, rewinding to initialisation fails; Frankle et al. (2020) found that rewinding to an early point in training works, and linked it to the point where training becomes stable to the noise of SGD. And Liu et al. (2019) found that in many settings the pruned architecture, trained from a fresh initialisation, does just as well: the mask, not the initial values, carries most of the value.</p>
+    <p>The code's small teacher-student MLP agrees with the second finding. After four rounds keeping 60% each (13% of the weights left), the ticket reaches test error 0.231, the same mask with fresh random weights 0.223 (three seeds), and random masks of the same density 0.353. The mask found by training matters a great deal; the initial values do not, at this scale. The dense network reaches 0.038.</p>
+  </section>
+
+  <section id="activation-sparsity">
+    <h2>Contextual activation sparsity</h2>
+    <p>Weight sparsity is fixed; activation sparsity changes with every token. In an MLP $\mathbf y = W_{\text{down}}\,\sigma(W_{\text{up}}\mathbf x)$, a neuron $j$ with $\sigma(\cdot) = 0$ contributes nothing, so row $j$ of $W_{\text{up}}$ and column $j$ of $W_{\text{down}}$ need not be read. In decoding, which is limited by reading weights, that is a direct saving of time.</p>
+    <div class="result"><span class="label">Proposition 4 (how many ReLU neurons fire)</span>
+      <p>If neuron $j$'s pre-activation is $\mathcal N(\mu_j, s_j^2)$ over tokens, it is active on a fraction $\Phi(\mu_j/s_j)$ of them. In particular, with bias $\mu_j = -s_j$, it fires on 15.9% of tokens.</p>
+    </div>
+    <p><b>Proof.</b> $P(\mu_j + s_jZ \gt 0) = P(Z \gt -\mu_j/s_j) = \Phi(\mu_j/s_j)$, and $\Phi(-1) = 0.159$. $\blacksquare$</p>
+    <p>Trained ReLU networks are sparser than this suggests, because the active neurons differ from token to token: Deja Vu (Liu et al., 2023) found most of OPT's MLP neurons, and many attention heads, idle for any given token. It trains a small low-rank MLP to predict, from the layer's input, which neurons will fire, and computes only those. Recall matters less than it seems: the neurons a predictor misses are mostly those just above zero, which contribute little.</p>
+    <p>In the code's synthetic MLP (512 inputs, 2,048 neurons, 15.9% active), a predictor built from the top 64 singular directions of $W_{\text{up}}$ that computes 25% of the neurons catches 97% of those that fire, with relative output error 0.14%. With rank 32 it catches 77%, error 8%. The predictor's cost is not free: here rank 64 costs 8% of the MLP.</p>
+    <p>Three developments made this practical for modern models:</p>
+    <ul>
+      <li><b>Hot and cold neurons.</b> Activation frequency is highly skewed. PowerInfer (2023) keeps the frequently active "hot" neurons on the GPU and computes the "cold" ones on the CPU, running large models on a consumer GPU.</li>
+      <li><b>ReLU-fication.</b> SwiGLU and GELU are rarely exactly zero. Mirzadeh et al. (2023) showed that switching to ReLU and briefly fine-tuning recovers quality and restores sparsity.</li>
+      <li><b>Thresholding.</b> TEAL (2024) simply zeroes each hidden state's smallest-magnitude entries before every matrix multiply, with no training, reaching 40–50% sparsity across Llama models with small loss and decoding speed-ups up to about 1.8×.</li>
+    </ul>
+    <p>Activation sparsity helps decoding at small batch, where each token reads the weights alone. In a large batch, different tokens need different neurons, their union covers most of the layer, and the saving disappears.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Sparsity is not speed.</b> Report wall-clock time on the target hardware. Unstructured 50% is usually no faster, and 2:4 rarely reaches 2×.</li>
+      <li><b>Perplexity hides damage.</b> Pruned models can keep perplexity while losing knowledge-intensive or long-context abilities; evaluate on tasks.</li>
+      <li><b>Small models are fragile.</b> The fraction of prunable weights grows with model size; a 1B model tolerates far less one-shot pruning than a 70B one.</li>
+      <li><b>Batch kills activation sparsity.</b> Its savings are for single-stream decoding.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/pruning-and-sparsity.py</code> prunes a synthetic layer with magnitude, Wanda and SparseGPT, unstructured and 2:4; compares OBS and magnitude saliencies; computes 2:4 storage; runs iterative magnitude pruning on a teacher-student MLP with rewinding, re-initialisation and random masks; and measures a low-rank neuron predictor on a sparse ReLU MLP.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/pruning-and-sparsity/scenes/neuron-skip-lab.html">Neuron skipping lab: predict which neurons fire</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/weight-quantisation">Weight quantisation</Ref>: the layer-wise objective, OBS and the GPTQ update that SparseGPT reuses.</li>
+      <li>← <Ref to="ml/nn/training-deep-networks">Training deep networks</Ref>: iterative pruning and rewinding live inside the training loop.</li>
+      <li>→ <Ref to="ml/llm/distillation">Distillation</Ref>: how structurally pruned models recover their quality.</li>
+      <li>↔ <a href="/ml/llm/inference/activation-and-kv-quantisation/">Activation and KV-cache quantisation</a>: the outlier channels that make Wanda's input norms matter.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>LeCun, Denker and Solla, <i>Optimal Brain Damage</i> (1990); Hassibi and Stork, <i>Optimal Brain Surgeon</i> (1993).</li>
+      <li>Frantar and Alistarh, <i>SparseGPT</i> (2023); Sun et al., <i>A Simple and Effective Pruning Approach for Large Language Models</i> (Wanda, 2024).</li>
+      <li>Mishra et al., <i>Accelerating Sparse Deep Neural Networks</i> (2021), on 2:4 sparsity.</li>
+      <li>Xia et al., <i>Sheared LLaMA</i> (2024); Muralidharan et al., <i>Compact Language Models via Pruning and Knowledge Distillation</i> (Minitron, 2024); Men et al., <i>ShortGPT</i> (2024).</li>
+      <li>Frankle and Carbin, <i>The Lottery Ticket Hypothesis</i> (2019); Frankle et al., <i>Linear Mode Connectivity and the Lottery Ticket Hypothesis</i> (2020); Liu et al., <i>Rethinking the Value of Network Pruning</i> (2019).</li>
+      <li>Liu et al., <i>Deja Vu</i> (2023); Song et al., <i>PowerInfer</i> (2023); Mirzadeh et al., <i>ReLU Strikes Back</i> (2023); Liu et al., <i>Training-Free Activation Sparsity in Large Language Models</i> (TEAL, 2024).</li>
+    </ul>
+  </section>
+
+</article>

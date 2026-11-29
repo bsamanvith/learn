@@ -147,7 +147,7 @@ def self_play_game(net, sims, rng, temp_moves=3):
             data.append((np.concatenate([x[:9][s], x[9:][s]]), pi[s], z))
     return data
 
-# ---- Test sets: every reachable non-terminal position, and the 300 positions of lesson 40.
+# ---- Test sets: every reachable non-terminal position, and the 300 positions of the model-based RL and Monte Carlo tree search chapter.
 positions, every = [], []
 def collect(b, player, seen):
     if (b, player) in seen or winner(b) != 0 or not legal(b):

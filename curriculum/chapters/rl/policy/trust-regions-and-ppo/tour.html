@@ -1,0 +1,90 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Trust regions and PPO in eight slides</h1>
+  <p class="lede">A policy-gradient step is only trustworthy near the policy that computed it. This tour derives an exact identity for how much a new policy gains, builds from it a surrogate that old data can evaluate, and asks how far the surrogate can be trusted. Measuring that distance by KL gives the natural gradient and TRPO; clipping a probability ratio gives PPO, the workhorse of deep RL and of RLHF.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/policy/policy-gradients">policy gradients</Ref>, <Ref to="math/information/entropy-and-kl">KL divergence</Ref>, <Ref to="math/optimisation/convexity-and-constraints">constrained optimisation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Why step size matters more in RL</h2>
+    <p class="say">A gradient is computed at the current policy. Step too far and the new policy visits states where the old advantages say nothing.</p>
+    <p class="q" data-step>What makes a bad step worse than in supervised learning?</p>
+    <p class="say" data-step>The next batch is collected by the damaged policy. A collapsed policy collects useless data and may never climb back. We want steps as large as possible, but safe: a <b>trust region</b>.</p>
+  </section>
+
+  <section id="pdl" class="slide">
+    <h2>The performance difference lemma</h2>
+    <div class="eq">$$J(\pi') - J(\pi) = \mathbb E_{\tau\sim\pi'}\Big[\sum_t\gamma^tA^\pi(S_t, A_t)\Big].$$</div>
+    <p class="say" data-step>Proof: $A^\pi(S_t, A_t) = \mathbb E[R_{t+1} + \gamma V^\pi(S_{t+1}) - V^\pi(S_t)]$, and the $V^\pi$ terms telescope.</p>
+    <p class="say" data-step>The catch: the sum runs along the <i>new</i> policy's trajectories, which we have not collected yet.</p>
+  </section>
+
+  <section id="surrogate" class="slide">
+    <h2>The surrogate, and how far to trust it</h2>
+    <div class="eq">$$L_\pi(\pi') = J(\pi) + \mathbb E_{s, a\sim\pi}\Big[\tfrac{\pi'(a\mid s)}{\pi(a\mid s)}A^\pi(s, a)\Big].$$</div>
+    <p class="say" data-step>Same value and same gradient as $J$ at $\pi' = \pi$, so the error is second order: $J(\pi')\ge L_\pi(\pi') - \frac{4\epsilon\gamma}{(1-\gamma)^2}\alpha^2$, with $\alpha$ the largest total-variation change.</p>
+    <p class="say" data-step>In the chapter's code the error really scales with $\alpha^2$, but the bound is hopelessly loose: for a step that gained 1.9, it allowed a loss of 61.</p>
+  </section>
+
+  <section id="natural" class="slide">
+    <h2>The natural gradient</h2>
+    <p class="say">Maximise $\mathbf g^\top\Delta$ subject to $\bar D_\text{KL}\approx\frac12\Delta^\top F\Delta\le\delta$, with $F = \mathbb E[\nabla\log\pi\,\nabla\log\pi^\top]$ the Fisher matrix:</p>
+    <div class="eq">$$\Delta = \sqrt{\frac{2\delta}{\mathbf g^\top F^{-1}\mathbf g}}\;F^{-1}\mathbf g.$$</div>
+    <figure class="plate" data-scene="npg-simplex" data-step>
+      <div class="stage">
+        <canvas aria-label="Plain and natural policy gradient paths on the probability simplex of a three-armed bandit, and their expected reward against the iteration"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>starting bias b <input type="range" data-k="b" min="1" max="9" step="0.5"><output data-out="b"></output></label>
+            <label>step size β <input type="range" data-k="beta" min="0.1" max="3" step="0.1"><output data-out="beta"></output></label>
+            <button type="button" data-act="replay">Replay</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>The plain step on a logit is scaled by that action's probability, so a good action the policy never takes is never raised. The natural step is not.</p>
+  </section>
+
+  <section id="trpo" class="slide">
+    <h2>TRPO</h2>
+    <p class="say">$F$ is too big to form. Conjugate gradients need only Fisher–vector products, each two backward passes.</p>
+    <p class="say" data-step>Scale the step to KL radius $\delta\approx0.01$, then backtrack until the sampled surrogate improves and the sampled KL is inside $\delta$. Reliable, but complicated, and only one step per batch.</p>
+  </section>
+
+  <section id="ppo" class="slide">
+    <h2>PPO: clip the ratio</h2>
+    <div class="eq">$$L^\text{CLIP} = \hat{\mathbb E}_t\big[\min\big(r_t\hat A_t,\ \mathrm{clip}(r_t, 1-\varepsilon, 1+\varepsilon)\hat A_t\big)\big],\quad r_t = \tfrac{\pi_\theta(A_t\mid S_t)}{\pi_{\text{old}}(A_t\mid S_t)}.$$</div>
+    <figure class="plate" data-scene="ppoclip" data-step>
+      <div class="stage">
+        <canvas aria-label="The PPO clipped surrogate objective against the probability ratio, for positive and negative advantage"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>clip ε <input type="range" data-k="eps" min="0.05" max="0.5" step="0.01"><output data-out="eps"></output></label>
+            <label>ratio r <input type="range" data-k="r" min="0" max="2" step="0.01"><output data-out="r"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Once a ratio leaves $[1-\varepsilon, 1+\varepsilon]$ in the helpful direction its gradient vanishes, so 10 epochs on one batch are safe. The min keeps the full penalty for moves in the wrong direction.</p>
+  </section>
+
+  <section id="cartpole" class="slide">
+    <h2>PPO on CartPole</h2>
+    <div class="result">
+      <div class="label">In the chapter's code (3 seeds, batches of 2,048 steps)</div>
+      <p>PPO: all seeds reach 500, median KL per update 0.0033. No clip, 10 epochs: KL 0.38, fast at first, one seed falls back to 209. No clip, 1 epoch: safe but needs 38 to 48 batches.</p>
+    </div>
+    <p class="say" data-step>The same objective, with a KL penalty to the supervised model, trained InstructGPT; GRPO drops the critic and compares a response with its siblings.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why is the natural gradient invariant to how the policy is parametrised?</summary><p>It is the steepest direction when distance is the KL between policies, which does not depend on the parameters. Formally, with $\theta = M\phi$, $F_\phi = M^\top F_\theta M$ and $\nabla_\phi J = M^\top\nabla_\theta J$, so the step in $\phi$ maps to the same $\Delta\theta = F_\theta^{-1}\nabla_\theta J$.</p></details>
+    <details data-step><summary>A sample has $\hat A &lt; 0$ and ratio $r = 1.3$, with $\varepsilon = 0.2$. Is its gradient on?</summary><p>Yes. $\min(1.3\hat A, 1.2\hat A) = 1.3\hat A$ is the unclipped term, so the gradient pushes the bad action's probability back down.</p></details>
+  </section>
+
+</article>

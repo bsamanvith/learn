@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Calculus · For machine learning</div>
+  <h1>Matrix calculus</h1>
+  <p class="lede">Every gradient in machine learning is the derivative of one number, the loss, with respect to a vector or a matrix of weights. Doing those entry by entry is slow and error-prone. One technique, writing the differential as a trace, turns them into a few lines of algebra, and a second, the vector–Jacobian product, is how a computer does the same thing without ever writing a Jacobian down.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide the finite-difference step and watch the error.</span><span><b>Builds on:</b> <a href="/math/calculus/multivariable-chain-rule/">the chain rule</a>, <a href="/math/calculus/gradients/">gradients</a> · <b>Feeds:</b> <a href="/ml/nn/backpropagation/">backpropagation</a>, <a href="/ml/arch/attention/">attention</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="convention" class="slide">
+    <h2>A gradient has the shape of its variable</h2>
+    <p class="say">For a scalar $f$ of a matrix $X \in \mathbb R^{m\times n}$, collect the $mn$ partial derivatives in a matrix of the same shape:</p>
+    <div class="eq">$$\nabla_Xf = \Big[\frac{\partial f}{\partial X_{ij}}\Big] \in \mathbb R^{m\times n}, \qquad X \leftarrow X - \eta\,\nabla_Xf .$$</div>
+    <p class="q">For a $256\times784$ weight matrix, what shape must $\nabla_Wf$ have? What about a $784\times256$ answer?</p>
+    <p class="say" data-step>$256\times784$, so a $784\times256$ answer is wrong, however it was derived. Writing down the shape of every factor catches most mistakes in matrix calculus.</p>
+  </section>
+
+  <section id="differential" class="slide">
+    <h2>The trace trick</h2>
+    <p class="say">Nudge $X$ by a small $dX$. The first-order change $df$ is linear in $dX$, and every linear function of a matrix is a trace:</p>
+    <div class="eq">$$df = \sum_{ij}\frac{\partial f}{\partial X_{ij}}\,dX_{ij} = \operatorname{tr}\big(G^\top dX\big) \quad\Longleftrightarrow\quad \nabla_Xf = G .$$</div>
+    <div class="result" data-step>
+      <div class="label">Rules for differentials</div>
+      <div class="eq">$$d(XY) = dX\,Y + X\,dY, \qquad d(X^{-1}) = -X^{-1}\,dX\,X^{-1}, \qquad d\log\det X = \operatorname{tr}(X^{-1}dX) .$$</div>
+      <p>Compute $df$ with these, then use $\operatorname{tr}(ABC) = \operatorname{tr}(CAB)$ and $\operatorname{tr}(A^\top) = \operatorname{tr}(A)$ to move $dX$ to the right, and read off $G$. The order of factors matters, so keep it.</p>
+    </div>
+    <p class="say" data-step>Least squares: $f = \lVert X\mathbf w - \mathbf y\rVert^2 = \mathbf r^\top\mathbf r$, so $df = 2\mathbf r^\top X\,d\mathbf w$ and $\nabla_\mathbf wf = 2X^\top(X\mathbf w - \mathbf y)$. Shape: $(d\times n)(n\times1)$. ✓</p>
+  </section>
+
+  <section id="examples" class="slide">
+    <h2>Three gradients every network needs</h2>
+    <p class="say"><b>A linear layer</b> $Z = XW^\top$, with the loss's gradient $G = \nabla_ZL$ arriving from above: $dL = \operatorname{tr}(G^\top X\,dW^\top) = \operatorname{tr}\big((G^\top X)^\top dW\big)$, so</p>
+    <div class="eq">$$\nabla_WL = G^\top X, \qquad \nabla_XL = GW .$$</div>
+    <p class="say" data-step><b>Softmax with cross-entropy.</b> $L = -\log p_y$ with $\mathbf p = \operatorname{softmax}(\mathbf z)$: $L = \log\sum_je^{z_j} - z_y$, so $dL = (\mathbf p - \mathbf e_y)^\top d\mathbf z$. For logits $(2, 1, 0.1)$ and class 1: $\mathbf p = (0.659, 0.242, 0.099)$, gradient $(-0.341, 0.242, 0.099)$. The correct class is pushed up by what it is missing.</p>
+    <p class="say" data-step><b>Attention scores</b> $S = QK^\top/\sqrt d$: $\nabla_QL = GK/\sqrt d$ and $\nabla_KL = G^\top Q/\sqrt d$, the linear-layer rule twice.</p>
+  </section>
+
+  <section id="chain" class="slide">
+    <h2>Backprop never builds a Jacobian</h2>
+    <p class="say">The Jacobian of $W \mapsto XW^\top$ has $(nK)\times(Kd)$ entries, mostly zero. Backpropagation only ever needs the <b>vector–Jacobian product</b> $\bar{\mathbf x}^\top = \bar{\mathbf y}^\top J$, which for each operation is a formula like the ones above, costing about as much as the operation itself:</p>
+    <figure class="plate" data-scene="fwdrev">
+      <div class="stage">
+        <canvas aria-label="The chain of Jacobian matrices drawn as rectangles, and a bar chart of the multiplications needed to multiply them right to left, left to right, and in the best order"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <button type="button" data-preset="loss">a loss: 10⁶ in, 1 out</button>
+            <button type="button" data-preset="square">square</button>
+            <button type="button" data-preset="wide">1 in, 10⁴ out</button>
+          </div>
+          <div class="sliders">
+            <label for="mc-n">log₁₀ inputs <input id="mc-n" type="range" data-k="ln" min="0" max="6" step="0.1"><output data-out="ln"></output></label>
+            <label for="mc-w">log₁₀ width <input id="mc-w" type="range" data-k="lw" min="0" max="4" step="0.1"><output data-out="lw"></output></label>
+            <label for="mc-m">log₁₀ outputs <input id="mc-m" type="range" data-k="lm" min="0" max="6" step="0.1"><output data-out="lm"></output></label>
+            <label for="mc-d">layers <input id="mc-d" type="range" data-k="depth" min="2" max="8" step="1"><output data-out="depth"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Each layer registers two formulas, its forward pass and its VJP. The framework calls the VJPs in reverse order. That is all autograd is.</p>
+  </section>
+
+  <section id="checking" class="slide">
+    <h2>Always check a gradient numerically</h2>
+    <p class="say">Compare a derived gradient with finite differences on a small case. But the step $h$ has to be chosen with care:</p>
+    <figure class="plate" data-scene="gradcheck">
+      <div class="stage">
+        <canvas aria-label="Relative error of three finite-difference derivative estimates against the step size h on log-log axes: one-sided and central differences make V shapes, the complex step keeps falling to machine precision"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="fn">
+            <button type="button" data-v="sin">sin x</button>
+            <button type="button" data-v="exp">eˣ</button>
+            <button type="button" data-v="recip">1/x near 0</button>
+          </div>
+          <div class="sliders">
+            <label for="gc-h">log₁₀ h <input id="gc-h" type="range" data-k="lh" min="-16" max="0" step="0.1"><output data-out="lh"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">Error of the central difference</div>
+      <div class="eq">$$\Big|\frac{f(x + h) - f(x - h)}{2h} - f'(x)\Big| \lesssim \frac{h^2}{6}|f'''| + \frac{\varepsilon|f|}{h}, \qquad \text{smallest at } h \approx \Big(\frac{3\varepsilon|f|}{|f'''|}\Big)^{1/3} \approx 10^{-5} .$$</div>
+      <p>Truncation on the right of the V, rounding on the left. At the bottom a correct gradient agrees to about $10^{-11}$; a wrong one is usually off by $10^{-3}$ or more.</p>
+    </div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. $\nabla_\mathbf w$ of $\tfrac12\mathbf w^\top A\mathbf w - \mathbf b^\top\mathbf w$ for symmetric $A$?</summary><div><p>$A\mathbf w - \mathbf b$. Setting it to zero: $\mathbf w^* = A^{-1}\mathbf b$, a minimum when $A \succ 0$.</p></div></details>
+    <details><summary>2. $\nabla_X\operatorname{tr}(AX)$?</summary><div><p>$d\operatorname{tr}(AX) = \operatorname{tr}(A\,dX)$, so $G^\top = A$ and $\nabla_X = A^\top$.</p></div></details>
+    <details><summary>3. $\nabla_X\log\det X$ for invertible $X$?</summary><div><p>$X^{-\top}$, which is $X^{-1}$ for symmetric $X$.</p></div></details>
+    <details><summary>4. Why not check a gradient with $h = 10^{-12}$?</summary><div><p>Rounding: $f(x + h) - f(x - h)$ cancels almost all of $f$'s 16 digits, leaving an error near $\varepsilon|f|/h \approx 10^{-4}$.</p></div></details>
+    <p class="say">Next: <a href="/math/calculus/jacobians-and-hessians/">Jacobians and Hessians</a>, then <a href="/ml/nn/backpropagation/">backpropagation</a>. Deeper: Minka, "Old and new matrix algebra useful for statistics"; Magnus and Neudecker, <i>Matrix Differential Calculus</i>.</p>
+  </section>
+</article>

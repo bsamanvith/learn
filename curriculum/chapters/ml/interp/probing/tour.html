@@ -1,0 +1,79 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Interpretability</div>
+  <h1>Probing in seven slides</h1>
+  <p class="lede">Train a small classifier to read a property off a network's activations, and you learn whether the information is there. This tour shows how far that gets you (parts of speech, game boards, truth), why accuracy alone can mislead, how concepts turn out to be directions you can add and subtract, and how interventions separate what a network contains from what it uses.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, <Ref to="ml/arch/transformer">the transformer</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="linear-probes" class="slide">
+    <h2>Read a property off the activations</h2>
+    <p class="say">Freeze a network. At one layer of a <Ref to="ml/arch/transformer">transformer</Ref>, take the residual-stream vector $\mathbf h(x)$. Train <Ref to="ml/classical/logistic-regression">logistic regression</Ref> to predict a label $z$ from it: $P(z\mid\mathbf h) = \operatorname{softmax}(W\mathbf h + \mathbf b)$. That is a linear probe.</p>
+    <p class="q" data-step>A GPT trained only on lists of legal Othello moves never sees a board. Can a probe read the board from it?</p>
+    <p class="say" data-step>Yes. Nonlinear probes recovered each square's state, and editing the activations changed the moves it predicted. Linear probes work too once the squares are labelled "mine" and "theirs" instead of black and white: the model, playing both sides, represents the board from the player's point of view.</p>
+  </section>
+
+  <section id="ease" class="slide">
+    <h2>Probes measure ease, not information</h2>
+    <p class="say">For any layer, $I(\mathbf h(x); z)\le I(x; z)$: processing can't create information about $z$.</p>
+    <p class="q" data-step>So what does a probe with 95% accuracy tell you?</p>
+    <p class="say" data-step>That $z$ is easy to read at that layer: linearly, from few examples. A powerful enough probe could reconstruct $z$ from almost any layer, or from the input itself. That is why the default probe is linear, and why it needs controls.</p>
+  </section>
+
+  <section id="controls" class="slide">
+    <h2>Control tasks</h2>
+    <p class="say">Give every word type a random label, the same each time it occurs, and train the same probe on it. Nothing linguistic predicts it; only memorising words does. Selectivity = real accuracy − control accuracy.</p>
+    <div class="result" data-step>
+      <div class="label">In the chapter's code</div>
+      <p>Linear probe: 97% on part of speech, 40% on the control (selectivity 0.57). MLP probe: 99% and <b>95%</b> (selectivity 0.04). The MLP probe learned the task, not the representation.</p>
+    </div>
+    <p class="say" data-step>And probe an untrained network too. In the code, a model's hidden layer and an untrained copy's are equally decodable for both variables in the input.</p>
+  </section>
+
+  <section id="linear-representation" class="slide">
+    <h2>Concepts as directions</h2>
+    <p class="say">The linear representation hypothesis: many concepts are directions, and features add. Two directions are on offer for a binary feature.</p>
+    <ul>
+      <li data-step>The difference of means $\boldsymbol\mu_1 - \boldsymbol\mu_0$: where activations <i>move</i> when the feature turns on. Use it to <b>write</b>.</li>
+      <li data-step>The classifier's $\Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0)$: also steers clear of correlated noise. Use it to <b>read</b>.</li>
+    </ul>
+    <p class="say" data-step>Add a direction during the forward pass and behaviour shifts: sentiment, topic, honesty. In chat models, refusal is largely one direction: project it out and the model complies with harmful requests; add it and it refuses harmless ones.</p>
+  </section>
+
+  <section id="causal" class="slide">
+    <h2>Present is not used</h2>
+    <p class="say">A toy model's hidden layer. It outputs $a$; $b$ is just as decodable.</p>
+    <figure class="plate" data-scene="probe-intervene">
+      <div class="stage">
+        <canvas aria-label="Hidden activations in two dimensions with the model's decision boundary, under ablation or steering"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="mode" role="group" aria-label="Intervention"><button type="button" data-v="none">none</button><button type="button" data-v="ablate-a">ablate a</button><button type="button" data-v="ablate-b">ablate b</button><button type="button" data-v="steer">steer a</button></div>
+            <label class="sliders">α <input type="range" data-k="alpha" min="-1.5" max="1.5" step="0.05"><output data-out="alpha"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Which ablation hurts the model?</p>
+    <p class="say" data-step>Only $a$'s. The model's readout is orthogonal to $b$, so collapsing $b$ changes nothing, although a probe found it.</p>
+  </section>
+
+  <section id="interventions" class="slide">
+    <h2>Three interventions</h2>
+    <ul>
+      <li><b>Ablate</b>: set the coordinate along $\hat{\mathbf u}$ to its mean. In the code: ablating $a$ drops the model to chance (0.47); ablating $b$ leaves it at 0.98.</li>
+      <li data-step><b>Steer</b>: add $\alpha(\boldsymbol\mu_1 - \boldsymbol\mu_0)$. $\alpha = 1$ flips 98% of outputs.</li>
+      <li data-step><b>Patch</b>: copy the coordinate from a source input with the opposite value. The output follows the source in 95% of pairs. Patching whole components localises where a behaviour is computed: the method of the <Ref to="ml/interp/circuits">circuits chapter</Ref>.</li>
+    </ul>
+    <p class="muted" data-step>Removing a feature completely takes more than one projection, since it can survive along correlated directions. LEACE edits activations minimally so that no linear probe beats chance.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>A probe reads "sentence is a question" from layer 20 at 99%. Name two experiments before claiming the model uses it there.</summary><p>Controls and baselines: a control task and the same probe on an untrained model or on the input embeddings, to see whether 99% reflects the representation or the probe. Then an intervention: ablate or patch the direction and check the model's behaviour changes in the way the feature predicts (for example, it stops answering as if asked a question).</p></details>
+    <details data-step><summary>Not every feature is a line. Give an example.</summary><p>Days of the week and months are represented on circles in two-dimensional subspaces, which suits arithmetic like "three days after Saturday" (Engels et al., 2024).</p></details>
+  </section>
+
+</article>

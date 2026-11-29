@@ -1,0 +1,79 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Dynamic programming in eight slides</h1>
+  <p class="lede">With the model in hand, the Bellman equations can be solved exactly. Both Bellman operators shrink distances by a factor $\gamma$, so iterating them converges from anywhere; that gives policy evaluation and value iteration. Alternating exact evaluation with greedy improvement gives policy iteration, which is Newton's method and finishes in a handful of rounds. Everything later in reinforcement learning approximates one of these.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/foundations/mdps-and-bellman">MDPs and Bellman equations</Ref>, <Ref to="math/linalg/eigen-svd-pca">linear algebra</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Find a fixed point by iterating</h2>
+    <p class="say"><Ref to="rl/foundations/mdps-and-bellman">The previous chapter</Ref> wrote $V^\pi = \mathcal T^\pi V^\pi$ and $V^* = \mathcal TV^*$. The simplest way to find a fixed point: start anywhere and apply the map again and again.</p>
+    <p class="q" data-step>What must be true of the map for that to work?</p>
+    <p class="say" data-step>It must pull points together. The Bellman operators do, by $\gamma$ per application. The price is the full model, $P$ and $R$, and a sweep over every state.</p>
+  </section>
+
+  <section id="contraction" class="slide">
+    <h2>Contractions</h2>
+    <div class="eq">$$\|\mathcal TV - \mathcal TW\|_\infty\le\gamma\|V - W\|_\infty .$$</div>
+    <p class="say" data-step>For $\mathcal T^\pi$ the rewards cancel and each entry of $P_\pi(V - W)$ is an average; for $\mathcal T$, use $|\max f - \max g|\le\max|f - g|$. Banach's theorem then gives one fixed point and $\|V_k - V^*\|\le\gamma^k\|V_0 - V^*\|$.</p>
+    <p class="say" data-step>The useful form: $\|V_{k+1} - V^*\|\le\frac{\gamma}{1 - \gamma}\|V_{k+1} - V_k\|$. The size of the last update certifies how close you are.</p>
+  </section>
+
+  <section id="evaluation" class="slide">
+    <h2>Iterative policy evaluation</h2>
+    <p class="say">$V_{k+1} = r_\pi + \gamma P_\pi V_k$. From $V_0 = 0$, iterate $k$ is the expected reward of the first $k$ steps: each sweep looks one step further.</p>
+    <p class="say" data-step>A sweep is a matrix–vector product, cheap when each state has few successors. Updating in place (Gauss–Seidel), or in any order as long as every state keeps being visited, still converges. That freedom is what sampling-based methods exploit.</p>
+  </section>
+
+  <section id="value-iteration" class="slide">
+    <h2>Value iteration</h2>
+    <p class="say">Iterate the optimality operator, then act greedily. Press <i>One sweep</i>: values spread out from the exits one square per sweep.</p>
+    <figure class="plate" data-scene="valueiter" data-step>
+      <div class="stage">
+        <canvas aria-label="A gridworld with walls, a +1 and a −1 exit, showing the value of each square and the greedy action after each sweep of value iteration"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>discount γ <input type="range" data-k="gamma" min="0.5" max="0.99" step="0.01"><output data-out="gamma"></output></label>
+            <label>slip probability <input type="range" data-k="slip" min="0" max="0.6" step="0.01"><output data-out="slip"></output></label>
+            <button type="button" data-act="sweep">One sweep</button>
+            <button type="button" data-act="run">Run</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>If $\|V - V^*\|\le\epsilon$, its greedy policy loses at most $2\gamma\epsilon/(1 - \gamma)$. In practice the arrows settle long before the numbers: in the car-rental problem, optimal after 32 of 197 sweeps.</p>
+  </section>
+
+  <section id="policy-iteration" class="slide">
+    <h2>Policy iteration</h2>
+    <p class="say">Evaluate $\pi_k$ exactly, then improve: $\pi_{k+1}(s) = \arg\max_aQ^{\pi_k}(s, a)$.</p>
+    <p class="q" data-step>Why can a greedy switch, judged as if you would return to $\pi_k$ afterwards, never hurt?</p>
+    <p class="say" data-step>$\mathcal T^{\pi_{k+1}}V^{\pi_k}\ge V^{\pi_k}$; apply $\mathcal T^{\pi_{k+1}}$ again and again, using monotonicity, and the left side climbs to $V^{\pi_{k+1}}$. Values never decrease, policies never repeat, so it stops at the optimum. It is Newton's method on $\mathcal TV - V = 0$, hence so few rounds.</p>
+  </section>
+
+  <section id="jack" class="slide">
+    <h2>Jack's car rental</h2>
+    <p class="say">Two lots of up to 20 cars, Poisson rentals and returns, up to 5 cars moved overnight at \$2 each: 441 states, 11 actions.</p>
+    <div class="result" data-step>
+      <div class="label">In the chapter's code</div>
+      <p>Policy iteration: 5 evaluations, with 318, 272, 79, 8 and 0 states changing action. Value iteration: 197 sweeps, its error falling by exactly 0.900 per sweep, the contraction rate. Gauss–Seidel: 108.</p>
+    </div>
+  </section>
+
+  <section id="lp" class="slide">
+    <h2>A linear program, and its limits</h2>
+    <p class="say">$V^*$ is the smallest $V$ with $V(s)\ge R(s, a) + \gamma\sum_{s'}P(s'\mid s, a)V(s')$ for all $s, a$. The dual's variables are discounted occupancy measures, and its tight constraints are the optimal actions.</p>
+    <p class="say" data-step>Every sweep touches every state: backgammon has about $10^{20}$ positions. So the rest of RL samples the expectation, approximates the table, skips the values, or plans only where it matters.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Run policy iteration on: in A, "stay" pays 1, "go" pays 0 and moves to B; B pays 2 forever; $\gamma = 0.75$, starting from "stay".</summary><p>$V(A) = 4$, $V(B) = 8$; "go" is worth $0.75\times8 = 6 &gt; 4$, so switch. Then $V(A) = 6$, and "stay" is worth $1 + 4.5 = 5.5 &lt; 6$: done after one change.</p></details>
+    <details data-step><summary>Value iteration's error in the gridworld falls by about 0.45 per sweep even with $\gamma = 0.99$. Why faster than $\gamma$?</summary><p>The exits drain probability out of the grid, so the relevant factor is $\gamma$ times the spectral radius of the optimal policy's transitions among non-terminal cells, about 0.44, not $\gamma$ itself.</p></details>
+  </section>
+
+</article>

@@ -1,0 +1,82 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computing for ML</div>
+  <h1>Programs are graphs</h1>
+  <p class="lede">Any program that turns numbers into a number is a graph of small operations, and each operation knows its own derivative. That is enough to differentiate the whole program, including its branches and loops. This tour builds the graph for one function, sweeps it forwards and backwards with a live figure, and proves that differentiating through a converging loop gives the derivative of its limit.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/calculus/multivariable-chain-rule">the multivariable chain rule</Ref> · <b>Next:</b> <a href="/computing/autodiff/forward-and-reverse-mode/">forward and reverse mode</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-program" class="slide">
+    <h2>One line of code, six nodes</h2>
+    <p class="say">Take $f(x, y) = (xy + \sin x)\,y$. A computer doesn't see a formula. It runs a list of primitives, each naming a new intermediate value:</p>
+    <div class="eq" data-step>$$v_1 = x,\quad v_2 = y,\quad v_3 = v_1 v_2,\quad v_4 = \sin v_1,\quad v_5 = v_3 + v_4,\quad v_6 = v_5 v_2 = f .$$</div>
+    <p class="say" data-step>Draw an arrow from each value to every primitive that uses it, and you have a <b>directed acyclic graph</b>. Inputs are sources, the output is the sink, and the order the program ran in is one topological order of the graph.</p>
+    <p class="q" data-step>$x$ is used twice, by $v_3$ and by $v_4$. How many paths lead from $x$ to $f$?</p>
+    <p class="say" data-step>Two: $x \to v_3 \to v_5 \to f$ and $x \to v_4 \to v_5 \to f$. Both carry some of $x$'s influence on $f$.</p>
+  </section>
+
+  <section id="tour-local" class="slide">
+    <h2>Each edge knows its own derivative</h2>
+    <p class="say">Label every edge $u \to w$ with the <b>local derivative</b> $\partial w/\partial u$, holding the other inputs of $w$ fixed. For a product $v_3 = v_1v_2$ the labels are $v_2$ and $v_1$; for $v_4 = \sin v_1$ it is $\cos v_1$; for a sum both labels are 1.</p>
+    <div class="result"><span class="label">Chain rule on a graph</span><p>$\dfrac{\partial f}{\partial x} = \displaystyle\sum_{\text{paths } x \to f}\ \prod_{\text{edges on the path}} (\text{local derivative}).$</p></div>
+    <p class="say" data-step>This is the <Ref to="math/calculus/multivariable-chain-rule">multivariable chain rule</Ref> written for a graph. Here: $\partial f/\partial x = v_2\cdot1\cdot v_2 + \cos v_1\cdot 1\cdot v_2 = (y + \cos x)\,y$.</p>
+    <p class="say" data-step>At $(x, y) = (2, 3)$ that is $(3 + \cos 2)\cdot 3 = 7.7516$. And $\partial f/\partial y = v_1 v_2 + v_5 = 2xy + \sin x = 12.9093$, from the path through $v_3$ and the direct edge into $v_6$.</p>
+  </section>
+
+  <section id="tour-sweep" class="slide">
+    <h2>Two ways to sum over paths</h2>
+    <p class="say">The number of paths can grow exponentially with depth, so nobody enumerates them. Instead, factor the sum. Switch between the three sweeps and move $x$ and $y$.</p>
+    <figure class="plate" data-scene="graph-sweep">
+      <div class="stage">
+        <canvas aria-label="The computational graph of f = (xy + sin x) y with six nodes. Edge labels are local derivatives. Depending on the mode, each node shows its value, its tangent from a forward sweep, or its adjoint from a reverse sweep."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="gs-x">x <input id="gs-x" type="range" data-k="x" min="-3" max="3" step="0.05"><output data-out="x"></output></label>
+            <label for="gs-y">y <input id="gs-y" type="range" data-k="y" min="-3" max="3" step="0.05"><output data-out="y"></output></label>
+            <div class="seg" data-opt="mode" role="group" aria-label="Sweep"><button type="button" data-v="values">values</button><button type="button" data-v="tangents">forward: tangents</button><button type="button" data-v="adjoints">reverse: adjoints</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>The forward sweep gave $\partial f/\partial x$. How many forward sweeps do you need for both partial derivatives, and how many reverse sweeps?</p>
+    <p class="say" data-step>Two forward sweeps (seed $\dot x = 1$, then $\dot y = 1$) but only <b>one</b> reverse sweep, which delivers $\bar x$ and $\bar y$ together. With a million inputs and one loss, that difference is the whole reason deep learning is affordable.</p>
+  </section>
+
+  <section id="tour-recursions" class="slide">
+    <h2>The two recursions</h2>
+    <p class="say">Forward mode pushes a <b>tangent</b> $\dot v_i = \partial v_i/\partial x$ from the inputs, visiting nodes in program order:</p>
+    <div class="eq" data-step>$$\dot v_i = \sum_{p \,\in\, \text{parents}(i)} \frac{\partial v_i}{\partial v_p}\,\dot v_p .$$</div>
+    <p class="say" data-step>Reverse mode pulls an <b>adjoint</b> $\bar v_i = \partial f/\partial v_i$ back from the output, visiting nodes in reverse order:</p>
+    <div class="eq" data-step>$$\bar v_i = \sum_{c \,\in\, \text{children}(i)} \bar v_c\,\frac{\partial v_c}{\partial v_i}, \qquad \bar v_{\text{out}} = 1 .$$</div>
+    <p class="say" data-step>Each edge is used once in each sweep, so both cost a small multiple of running the program. Grouping the path sum at the start (forward) or the end (reverse) is the only difference, and running the reverse recursion on a network is exactly <Ref to="ml/nn/backpropagation">backpropagation</Ref>.</p>
+  </section>
+
+  <section id="tour-control" class="slide">
+    <h2>Branches and loops: differentiate what actually ran</h2>
+    <p class="say">An <code>if</code> picks one branch, and the recorded graph contains only that branch. So the derivative is the derivative of the branch taken. For $\operatorname{relu}(x)$ that is 1 or 0, and the framework simply picks one at $x = 0$.</p>
+    <p class="say" data-step>A loop that runs $K$ times records $K$ copies of its body. Newton's method for $\sqrt a$ is the loop $x \leftarrow g(x, a) = \tfrac12(x + a/x)$.</p>
+    <p class="q" data-step>Autodiff differentiates the unrolled loop, $dx_K/da$. Is that the derivative we want, $d\sqrt a/da = 1/(2\sqrt a)$?</p>
+    <p class="say" data-step>Only in the limit. The chapter's code runs it for $a = 2$ and gets $dx_K/da = 0.353553390593 = 1/(2\sqrt2)$ after five iterations. The next slide says why it converges, and the chapter's playground lets you watch it.</p>
+  </section>
+
+  <section id="tour-fixed" class="slide">
+    <h2>Rigour: differentiating a fixed point</h2>
+    <div class="result"><span class="label">Claim</span><p>Let $x^* = g(x^*, a)$ with $g$ smooth and $|\partial_x g(x^*, a)| &lt; 1$. Then $\dfrac{dx^*}{da} = \dfrac{\partial_a g}{1 - \partial_x g}$, and the derivatives $s_K = dx_K/da$ of the unrolled iteration converge to it.</p></div>
+    <p class="say" data-step><b>The formula.</b> Differentiate $x^*(a) = g(x^*(a), a)$: $\;x^{*\prime} = \partial_x g\, x^{*\prime} + \partial_a g$, and solve. This is the implicit function theorem, and it needs only the final point, not the loop.</p>
+    <p class="say" data-step><b>Convergence.</b> The chain rule through one iteration gives $s_{K+1} = \partial_x g(x_K)\,s_K + \partial_a g(x_K)$. Near $x^*$ this is a contraction with factor $\rho = |\partial_x g(x^*)| &lt; 1$ whose fixed point is the formula above, so $s_K$ converges to it.</p>
+    <p class="say" data-step>For Newton, $\partial_x g = \tfrac12(1 - a/x^2) = 0$ at $x^* = \sqrt a$, so the derivatives converge as fast as the iterates. And $\partial_a g/(1 - 0) = 1/(2x^*) = 1/(2\sqrt a)$. $\blacksquare$</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>A program is a DAG of primitives; each edge carries a local derivative.</li>
+      <li data-step>A derivative is a sum over paths of products, computed by a forward recursion on tangents or a reverse recursion on adjoints.</li>
+      <li data-step>One reverse sweep gives the gradient with respect to every input.</li>
+      <li data-step>Autodiff differentiates the path that ran. Through a converging loop, that tends to the implicit-function derivative. Next: <a href="/computing/autodiff/forward-and-reverse-mode/">forward and reverse mode</a>.</li>
+    </ul>
+  </section>
+
+</article>

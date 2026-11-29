@@ -1,0 +1,224 @@
+<header class="lesson-head">
+  <div class="eyebrow">Interpretability · Deeper</div>
+  <h1>Probing: what's in a representation</h1>
+  <p class="lede">A trained network turns its input into a long vector at every layer. What information is in that vector, and does the network use it? The simplest tool is a <b>probe</b>: a small classifier trained to read a property off the activations. Probes found parts of speech, syntax, the state of a game board and the truth of a statement inside language models, often along a single direction. This chapter shows how to probe, why a high accuracy alone means little, what the linear representation hypothesis claims, and how interventions (ablating, steering, patching) test whether a feature is used rather than merely present. The code builds each of these on models small enough that every claim can be checked.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/classical/logistic-regression/">logistic regression</a>, <a href="/ml/arch/transformer/">the transformer</a></span><span><b>Math pulled in:</b> logistic regression and LDA, the data processing inequality, projections, interventions as a do-operator</span></div>
+</header>
+
+<article class="lesson">
+  <section id="linear-probes">
+    <h2>Linear probes</h2>
+    <p>Fix a trained network and a layer. For an input $x$, let $\mathbf h(x)\in\mathbb R^d$ be the activations at that layer: in a <a href="/ml/arch/transformer/">transformer</a>, usually the residual stream at one token position. Take a dataset of inputs labelled with some property $z$ (the part of speech of a word, whether a statement is true, whose piece is on square C4). A <b>probe</b> is a classifier $g_\phi$ trained to predict $z$ from $\mathbf h(x)$, with the network frozen. A <b>linear probe</b> is <a href="/ml/classical/logistic-regression/">logistic regression</a>:</p>
+    <div class="eq">$$P(z = k\mid\mathbf h) = \operatorname{softmax}(W\mathbf h + \mathbf b)_k ,$$</div>
+    <p>trained by cross-entropy. If it reaches high accuracy on held-out data, the property is <b>linearly decodable</b> at that layer (Alain and Bengio, 2017).</p>
+    <p>Probes turned up a lot. Tenney et al. (2019) probed BERT layer by layer and found an order like a classical NLP pipeline: parts of speech peaked early, syntactic structure in the middle, and coreference and semantic roles later. Li et al. (2023) trained a GPT on legal moves of the board game Othello, with no picture of the board, and found that the board state could be read from its activations with a nonlinear probe, and that editing the activations to change the decoded board changed the moves the model predicted. Nanda et al. (2023) then found that a <i>linear</i> probe works too, once the board is described as "my pieces" and "their pieces" rather than black and white, which is how the model, playing both sides, represents it. Marks and Tegmark (2023) found a direction in large language models that separates true from false statements across datasets.</p>
+    <p><b>What does accuracy measure?</b> Information can't be created by processing: by the data processing inequality, for any layer $\mathbf h = f(x)$,</p>
+    <div class="eq">$$I\big(\mathbf h(x);\,z\big)\le I(x;\,z).$$</div>
+    <p>Every property of the input is "in" the input, and an injective network loses none of it at later layers. Pimentel et al. (2020) draw the consequence: with an unlimited probe, probing measures only what the input already contained. What a probe really measures is how <i>easily</i> the property can be read: with a linear map, from few examples, with few bits of description (Voita and Titov, 2020). That is why linear probes are the default, and why their results need the controls of the next section.</p>
+  </section>
+
+  <section id="controls">
+    <h2>Controls and selectivity</h2>
+    <p>A powerful enough probe can learn the task itself rather than read it. Hewitt and Liang (2019) made this measurable with <b>control tasks</b>: give each word type a random label, the same for every occurrence of that word, and train the same probe to predict it. The control labels are pure memorisation of word identity; they are not in any linguistic sense present in the representation. The <b>selectivity</b> of a probe is</p>
+    <div class="eq">$$\text{selectivity} = \text{accuracy on the real task} - \text{accuracy on the control task}.$$</div>
+    <p>A good probe is accurate on the real task and bad at the control. In the code, word representations carry a direction for part of speech plus word-specific detail. A linear probe gets 97% on part of speech and 40% on the control task, a selectivity of 0.57. An MLP probe gets 99% on part of speech, but also 95% on the control: it has memorised the 300 word types. Its selectivity is 0.04. Its high accuracy says almost nothing about the representation.</p>
+    <p><b>Baselines</b> matter as much. Probe the same layer of an <b>untrained</b> network, and probe the input itself. If they score as well, the property was in the input and the network has merely not destroyed it. In the code's second experiment, a model trained to output a variable $a$ is probed for $a$ and for an unrelated variable $b$ in its inputs. Both are decodable from its hidden layer (98% and 94%), and both are equally decodable from an untrained copy of the network (97% and 94%). Probing alone can't tell what training put there.</p>
+  </section>
+
+  <section id="linear-representation">
+    <h2>The linear representation hypothesis</h2>
+    <p>Word embeddings gave the first hint: vector("king") − vector("man") + vector("woman") lands near vector("queen"), as if gender were a direction. The <b>linear representation hypothesis</b> says that networks represent many concepts as directions in activation space: a feature's strength is a coordinate along its direction, and features combine by adding (Elhage et al., 2022; Park et al., 2023). If it holds, interpretation becomes linear algebra, and the next chapter's <a href="/ml/interp/superposition-and-saes/">superposition</a> explains how more features than dimensions can fit.</p>
+    <p><b>Which direction?</b> There are two natural candidates for a binary feature, and they differ. Let $\boldsymbol\mu_1, \boldsymbol\mu_0$ be the mean activations of the two classes and $\Sigma$ their shared covariance. The difference of means $\boldsymbol\mu_1 - \boldsymbol\mu_0$ is the direction the representation <i>moves</i> when the feature switches on. The best linear classifier for Gaussian classes (linear discriminant analysis, and what logistic regression approaches) uses</p>
+    <div class="eq">$$\mathbf w = \Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0),$$</div>
+    <p>which also <i>avoids</i> directions with a lot of unrelated variance (exercise 2). The probe's weight is the right direction to read with; the difference of means is the right one to write with. Marks and Tegmark found that steering with difference-of-means directions moved the model's behaviour more reliably than steering with logistic-regression weights.</p>
+    <p><b>Steering</b> uses directions as controls. Add a multiple of a direction to the residual stream during the forward pass, and the model behaves as if the feature were stronger: activation addition (Turner et al., 2023) and representation engineering (Zou et al., 2023) steer sentiment, topic and honesty this way. Arditi et al. (2024) found that refusal in chat models is mediated by one direction: projecting it out of every layer makes models comply with harmful requests, and adding it makes them refuse harmless ones.</p>
+    <p>Not every feature is a single direction. Engels et al. (2024) found days of the week and months of the year represented on <i>circles</i> in two-dimensional subspaces, used for modular arithmetic like "two days after Friday". The hypothesis is a strong tendency, not a law.</p>
+    <figure class="plate wide" data-scene="probe-intervene">
+      <div class="stage">
+        <canvas aria-label="Hidden activations of a toy model in two dimensions, coloured by two binary variables, with the model's decision boundary and the effect of ablating or steering along a direction"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="mode" role="group" aria-label="Intervention"><button type="button" data-v="none">none</button><button type="button" data-v="ablate-a">ablate a</button><button type="button" data-v="ablate-b">ablate b</button><button type="button" data-v="steer">steer a</button></div>
+            <label class="sliders">steering α <input type="range" data-k="alpha" min="-1.5" max="1.5" step="0.05"><output data-out="alpha"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> A toy model's hidden layer, in two dimensions. Points are coloured by $a$ (fill) and $b$ (ring); the model outputs $a$, with the dashed line as its decision boundary. Both variables are linearly decodable. Ablating the $a$ direction (collapsing every point onto its mean along it) destroys the model's accuracy; ablating $b$ changes nothing, because the model doesn't use it. Steering adds $\alpha(\boldsymbol\mu_{a=1} - \boldsymbol\mu_{a=0})$ to the points with $a = 0$.</p>
+  </section>
+
+  <section id="causal">
+    <h2>From correlation to causation</h2>
+    <p>A probe establishes correlation: the property can be read off. Whether the network <i>uses</i> it is a causal question, answered by intervening on the activations and watching the output. Write an intervention as replacing $\mathbf h$ by $\tilde{\mathbf h}$ in the forward pass, a do-operation on one node of the network's computational graph.</p>
+    <ul>
+      <li><b>Ablation</b> removes a direction $\hat{\mathbf u}$: $\tilde{\mathbf h} = \mathbf h - (\hat{\mathbf u}^\top\mathbf h - c)\hat{\mathbf u}$, setting its coordinate to a constant $c$. Zero ablation uses $c = 0$, mean ablation uses the average coordinate (which keeps the activation in its usual range), and resample ablation the coordinate from another input. Removing a feature linearly but completely is subtler than one projection, since information can survive in other directions. Iterative nullspace projection (Ravfogel et al., 2020) repeats the projection until no linear probe succeeds, and LEACE (Belrose et al., 2023) gives in closed form the least-squares-smallest edit after which no linear classifier does better than chance. Amnesic probing (Elazar et al., 2021) uses such erasure to ask whether a model's predictions change when a property is removed.</li>
+      <li><b>Steering</b> adds a direction: $\tilde{\mathbf h} = \mathbf h + \alpha\mathbf u$.</li>
+      <li><b>Activation patching</b> (or interchange intervention) copies activations from a <i>source</i> input into a run on a <i>base</i> input. Patch the coordinate along $\hat{\mathbf u}$ only, $\tilde{\mathbf h} = \mathbf h + \big(\hat{\mathbf u}^\top(\mathbf h_\text{src} - \mathbf h)\big)\hat{\mathbf u}$, and if the output now follows the source's value of the feature, that coordinate carries it. Patching whole components (a layer, a head, a token position) localises where information flows; Meng et al. (2022) used it to find where GPT stores facts like "the Eiffel Tower is in Paris". The <a href="/ml/interp/circuits/">circuits chapter</a> builds on it.</li>
+    </ul>
+    <p>In the code's model, which outputs $a$ and ignores $b$, mean-ablating the $a$ direction drops the model's accuracy from 98% to 47% (chance), while ablating the $b$ direction leaves it at 98%, although $b$ was just as decodable. Adding the full difference of means flips 98% of the model's $a = 0$ outputs, and half of it flips 52%. Patching only the $a$ coordinate from an input with the opposite $a$ makes the output follow the source 95% of the time. The decodable-but-unused $b$ is the typical case in large models, and why probe accuracy alone is not evidence of mechanism.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Two experiments with numpy only. First, a control task: 300 word types with 48-dimensional representations, five parts of speech each with its own direction, and noise on every occurrence; linear and MLP probes are trained on part of speech and on random per-word labels. Second, presence against use: inputs carrying two binary variables $a$ and $b$, a small MLP trained to output $a$, probes for both on its hidden layer and on an untrained copy, and three interventions along difference-of-means directions.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+def softmax(z):
+    z = z - z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=1, keepdims=True)
+
+def adam_fit(params, grad_fn, steps, lr=0.01):
+    m = [np.zeros_like(p) for p in params]; v = [np.zeros_like(p) for p in params]
+    for t in range(1, steps + 1):
+        gs = grad_fn(params)
+        for p, g, mi, vi in zip(params, gs, m, v):
+            mi *= 0.9; mi += 0.1 * g
+            vi *= 0.999; vi += 0.001 * g * g
+            p -= lr * (mi / (1 - 0.9 ** t)) / (np.sqrt(vi / (1 - 0.999 ** t)) + 1e-8)
+    return params
+
+def linear_probe(X, y, k, l2=1e-3, steps=600):
+    W = np.zeros((X.shape[1], k)); b = np.zeros(k); Y = np.eye(k)[y]
+    def grad(ps):
+        W, b = ps; G = (softmax(X @ W + b) - Y) / len(X)
+        return [X.T @ G + l2 * W, G.sum(0)]
+    W, b = adam_fit([W, b], grad, steps, lr=0.05)
+    return lambda Z: (Z @ W + b).argmax(1), W
+
+def mlp_probe(X, y, k, hidden=256, steps=1500):
+    W1 = rng.normal(0, 1 / np.sqrt(X.shape[1]), (X.shape[1], hidden)); b1 = np.zeros(hidden)
+    W2 = rng.normal(0, 1 / np.sqrt(hidden), (hidden, k)); b2 = np.zeros(k); Y = np.eye(k)[y]
+    def grad(ps):
+        W1, b1, W2, b2 = ps
+        H = np.maximum(X @ W1 + b1, 0); G = (softmax(H @ W2 + b2) - Y) / len(X)
+        GH = (G @ W2.T) * (H &gt; 0)
+        return [X.T @ GH, GH.sum(0), H.T @ G, G.sum(0)]
+    W1, b1, W2, b2 = adam_fit([W1, b1, W2, b2], grad, steps, lr=0.01)
+    return lambda Z: (np.maximum(Z @ W1 + b1, 0) @ W2 + b2).argmax(1)
+
+# ---- 1. Control tasks (Hewitt and Liang, 2019) ----
+# 300 word types, each with a 48-dimensional representation: a direction for its part of speech
+# (5 classes) plus a type-specific random part, plus noise on every occurrence (its context).
+V, d, K = 300, 48, 5
+pos = rng.integers(0, K, V)
+control = rng.integers(0, K, V)              # a random but consistent label per word type
+class_dir = rng.normal(0, 1, (K, d))
+type_vec = class_dir[pos] * 0.6 + rng.normal(0, 1, (V, d))
+words = rng.integers(0, V, 6000)
+X = type_vec[words] + rng.normal(0, 0.7, (len(words), d))
+tr, te = slice(0, 4000), slice(4000, None)
+
+print("probe     task        train   test")
+res = {}
+for name, fit in [("linear", linear_probe), ("MLP", mlp_probe)]:
+    for task, lab in [("part of speech", pos[words]), ("control", control[words])]:
+        f = fit(X[tr], lab[tr], K)
+        f = f[0] if isinstance(f, tuple) else f
+        a_tr, a_te = (f(X[tr]) == lab[tr]).mean(), (f(X[te]) == lab[te]).mean()
+        res[name, task] = a_te
+        print(f"{name:7s}  {task:15s} {a_tr:.3f}  {a_te:.3f}")
+for name in ["linear", "MLP"]:
+    print(f"selectivity of the {name} probe: {res[name, 'part of speech'] - res[name, 'control']:.3f}")
+
+# ---- 2. Present is not the same as used ----
+# Inputs carry two binary variables a and b (plus noise). A small MLP model is trained to output a.
+# Its hidden layer is then probed for both, and compared with an untrained copy.
+n, din, dh = 4000, 20, 32
+a = rng.choice([-1, 1], n); b = rng.choice([-1, 1], n)
+ua, ub = rng.normal(0, 1, din), rng.normal(0, 1, din)
+Xin = np.outer(a, ua) * 0.5 + np.outer(b, ub) * 0.5 + rng.normal(0, 1, (n, din))
+ya = (a &gt; 0).astype(int); yb = (b &gt; 0).astype(int)
+
+W1 = rng.normal(0, 1 / np.sqrt(din), (din, dh)); b1 = np.zeros(dh)
+w2 = rng.normal(0, 1 / np.sqrt(dh), dh); b2 = np.zeros(1)
+untrained = (W1.copy(), b1.copy())
+def model_grad(ps):
+    W1, b1, w2, b2 = ps
+    H = np.maximum(Xin[:3000] @ W1 + b1, 0); p = 1 / (1 + np.exp(-(H @ w2 + b2)))
+    g = (p - ya[:3000]) / 3000; GH = np.outer(g, w2) * (H &gt; 0)
+    return [Xin[:3000].T @ GH, GH.sum(0), H.T @ g, np.array([g.sum()])]
+W1, b1, w2, b2 = adam_fit([W1, b1, w2, b2], model_grad, 800, lr=0.01)
+hidden = lambda X, W=W1, c=b1: np.maximum(X @ W + c, 0)
+readout = lambda H: (H @ w2 + b2 &gt; 0).astype(int)
+H = hidden(Xin); Ht = H[3000:]
+print(f"\nmodel accuracy on a: {(readout(Ht) == ya[3000:]).mean():.3f}")
+
+for label, Hx in [("trained model", H), ("untrained model", hidden(Xin, *untrained))]:
+    accs = []
+    for y in (ya, yb):
+        f, _ = linear_probe(Hx[:3000], y[:3000], 2)
+        accs.append((f(Hx[3000:]) == y[3000:]).mean())
+    print(f"linear probes on the {label}'s hidden layer: a {accs[0]:.3f}, b {accs[1]:.3f}")
+
+# Interventions on the hidden layer, along the difference-of-means direction of each variable.
+def direction(y):
+    return H[:3000][y[:3000] == 1].mean(0) - H[:3000][y[:3000] == 0].mean(0)
+
+for name, y in [("a", ya), ("b", yb)]:
+    u = direction(y); uh = u / np.linalg.norm(u)
+    proj = Ht @ uh
+    ablated = Ht - np.outer(proj - proj.mean(), uh)          # mean-ablate the direction
+    print(f"ablate the {name} direction: model accuracy on a {(readout(ablated) == ya[3000:]).mean():.3f}")
+
+u = direction(ya)
+neg = Ht[ya[3000:] == 0]
+for alpha in [0.0, 0.5, 1.0, 1.5]:
+    flipped = readout(neg + alpha * u).mean()
+    print(f"steer: add {alpha:.1f} x (mean(a=+1) - mean(a=-1)) to a = -1 inputs: outputs flipped to +1 {flipped:.3f}")
+
+# Activation patching: from a source input with the opposite a, copy only the a-direction coordinate.
+uh = u / np.linalg.norm(u)
+src = Ht[::-1]; diff = ya[3000:] != ya[3000:][::-1]
+patched = Ht + np.outer((src - Ht) @ uh, uh)
+print(f"patch the a-coordinate from an input with the opposite a: output follows the source on "
+      f"{(readout(patched)[diff] == ya[3000:][::-1][diff]).mean():.3f} of pairs")
+
+# Output:
+# probe     task        train   test
+# linear   part of speech  0.984  0.970
+# linear   control         0.422  0.398
+# MLP      part of speech  1.000  0.990
+# MLP      control         1.000  0.951
+# selectivity of the linear probe: 0.572
+# selectivity of the MLP probe: 0.039
+# 
+# model accuracy on a: 0.978
+# linear probes on the trained model's hidden layer: a 0.977, b 0.943
+# linear probes on the untrained model's hidden layer: a 0.973, b 0.943
+# ablate the a direction: model accuracy on a 0.467
+# ablate the b direction: model accuracy on a 0.977
+# steer: add 0.0 x (mean(a=+1) - mean(a=-1)) to a = -1 inputs: outputs flipped to +1 0.027
+# steer: add 0.5 x (mean(a=+1) - mean(a=-1)) to a = -1 inputs: outputs flipped to +1 0.522
+# steer: add 1.0 x (mean(a=+1) - mean(a=-1)) to a = -1 inputs: outputs flipped to +1 0.979
+# steer: add 1.5 x (mean(a=+1) - mean(a=-1)) to a = -1 inputs: outputs flipped to +1 1.000
+# patch the a-coordinate from an input with the opposite a: output follows the source on 0.950 of pairs</code></pre>
+    <p><b>Reading the output.</b> Both probes are accurate on part of speech, but only the linear one is selective: the MLP probe fits random word labels almost as well (95% on held-out occurrences), so its 99% on the real task mostly reflects its capacity. In the second experiment, probes find $a$ and $b$ in the trained model and in the untrained one alike, so probing can't distinguish them. The interventions can. Ablating $a$ sends the model to chance (0.467), ablating $b$ does nothing (0.977, the same as without intervention), steering flips outputs smoothly as $\alpha$ grows from 0 to 1, and patching the single $a$ coordinate transfers $a$ from source to base in 95% of pairs.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> A probe reaches 92% on a property at layer 6 and 85% at layer 12. Give two reasons this does not show that layer 12 "knows less" about the property.</p>
+        <details><summary>Solution</summary><div><p>First, by the data processing inequality layer 12 can't contain more information than the input, and probe accuracy measures ease of linear extraction, not information: layer 12 may hold the same information in a form a linear probe reads less easily. Second, the network may have used the property by layer 12 and moved on, writing its consequences rather than the property itself; or the information may have been moved to other token positions. Only interventions say what is used where.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Two classes are Gaussian, $\mathcal N(\boldsymbol\mu_1, \Sigma)$ and $\mathcal N(\boldsymbol\mu_0, \Sigma)$, with equal priors. Show that the log-odds is linear in $\mathbf h$ with weight $\Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0)$. Then take $\boldsymbol\mu_1 - \boldsymbol\mu_0 = (1, 0)$ and $\Sigma = \begin{pmatrix}1 &amp; 0.9\\0.9 &amp; 1\end{pmatrix}$ and compare the directions.</p>
+        <details><summary>Solution</summary><div><p>$\log\frac{p(\mathbf h\mid1)}{p(\mathbf h\mid0)} = -\tfrac12(\mathbf h - \boldsymbol\mu_1)^\top\Sigma^{-1}(\mathbf h - \boldsymbol\mu_1) + \tfrac12(\mathbf h - \boldsymbol\mu_0)^\top\Sigma^{-1}(\mathbf h - \boldsymbol\mu_0)$. The quadratic terms cancel, leaving $(\boldsymbol\mu_1 - \boldsymbol\mu_0)^\top\Sigma^{-1}\mathbf h$ plus a constant. Here $\Sigma^{-1} = \frac{1}{0.19}\begin{pmatrix}1 &amp; -0.9\\-0.9 &amp; 1\end{pmatrix}$, so $\mathbf w\propto(1, -0.9)$, at 42° to the difference of means $(1, 0)$. The classifier subtracts the second coordinate to cancel the correlated noise. Steering along $\mathbf w$ would push the second coordinate, which the feature doesn't move, so the difference of means is the right direction to add.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that mean-ablating a unit direction $\hat{\mathbf u}$, $\tilde{\mathbf h} = \mathbf h - (\hat{\mathbf u}^\top\mathbf h - \bar c)\hat{\mathbf u}$ with $\bar c$ the mean coordinate, makes the coordinate along $\hat{\mathbf u}$ constant and leaves every orthogonal coordinate unchanged. Why might a linear probe for the same feature still succeed after this ablation?</p>
+        <details><summary>Solution</summary><div><p>$\hat{\mathbf u}^\top\tilde{\mathbf h} = \hat{\mathbf u}^\top\mathbf h - (\hat{\mathbf u}^\top\mathbf h - \bar c) = \bar c$, and for $\mathbf v\perp\hat{\mathbf u}$, $\mathbf v^\top\tilde{\mathbf h} = \mathbf v^\top\mathbf h$. A new probe can still succeed if the feature is also correlated with other directions: the class means differ along $\boldsymbol\mu_1 - \boldsymbol\mu_0$, which need not equal $\hat{\mathbf u}$ (for example if $\hat{\mathbf u}$ was the probe's weight $\Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0)$). Removing all linearly available information needs the class means to coincide after the edit, which is what LEACE guarantees: it makes the class-conditional means equal, so no linear classifier beats a constant.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Hewitt and Liang's control task assigns each of $V$ word types a uniformly random label among $K$. What accuracy does a probe that memorises word identity reach on held-out occurrences, and what does one that ignores word identity reach? What makes a high selectivity possible?</p>
+        <details><summary>Solution</summary><div><p>A probe that identifies the word type and recalls its label reaches 100% on held-out occurrences of seen words, since the label is a function of the type. One that ignores identity can do no better than predicting the most common label, about $1/K$ (slightly more by chance). High selectivity needs a probe that can read the real property, which is shared across word types and lies along a few directions, but lacks the capacity to memorise $V$ arbitrary assignments. Linear probes in moderate dimension fit this; MLP probes with many hidden units do not.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Burns et al. (2022) found truth directions without labels, by contrast-consistent search: for each statement $q$, form "$q$? Yes" and "$q$? No", take activations $\mathbf h^+, \mathbf h^-$, and find a probe $p = \sigma(\mathbf w^\top\mathbf h + b)$ minimising $\big(p(\mathbf h^+) - (1 - p(\mathbf h^-))\big)^2 + \min\big(p(\mathbf h^+), p(\mathbf h^-)\big)^2$. Explain each term, and give a direction other than truth that would also minimise it.</p>
+        <details><summary>Solution</summary><div><p>The first term asks for consistency: the probabilities of a statement and its negation being true should sum to 1. The second asks for confidence, ruling out the trivial $p = \tfrac12$ everywhere. Any feature that flips between the two completions and is otherwise consistent satisfies both: for example "the completion is Yes", or "the model predicts the speaker believes it", or another salient binary property that differs between the pair. The objective identifies a consistent, confident binary feature, not necessarily truth; later work found such probes often latch onto other features, which is why labelled validation is still needed.</p></div></details></li>
+      <li><p><span class="tag code">code</span> In the code, shrink the MLP probe to 8 hidden units and add L2 regularisation. How do its accuracy on part of speech, its accuracy on the control task and its selectivity change? Plot selectivity against hidden size.</p>
+        <details><summary>Solution</summary><div><p>A smaller, regularised MLP loses most of its ability to memorise 300 arbitrary labels, so control accuracy falls towards that of the linear probe while part-of-speech accuracy stays high, since that property is linear. Selectivity rises as capacity falls, and the curve against hidden size goes down as hidden size grows: the controls tell you which probes are too powerful for their accuracy to mean much.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Make the model use both variables: train it to output $a$ AND $b$. Rerun the probes and the ablations. What changes, and what does that say about using probes to find what a model uses?</p>
+        <details><summary>Solution</summary><div><p>The probes look the same as before, since $a$ and $b$ were already decodable. The ablations change: ablating either direction now hurts the model, because both are needed for the conjunction (accuracy drops to about the rate of guessing the conjunction from one variable, 75%). The probes could not tell the two models apart; the interventions could.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

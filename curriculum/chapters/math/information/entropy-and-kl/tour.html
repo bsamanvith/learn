@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Information theory · The core quantities</div>
+  <h1>Entropy, cross-entropy and KL divergence</h1>
+  <p class="lede">Every language model is trained to minimise a cross-entropy, every VAE and RLHF run pays a KL penalty, and "perplexity" is on every leaderboard. All three come from one question: how many yes/no questions does it take to pin down a random outcome? By the end you can compute entropy as a number of bits, explain why the loss of a perfect model isn't zero, and say which way round KL should go.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. Drag the bars.</span><span><b>Builds on:</b> <a href="/math/probability/probability-for-ml/">expectation</a>, logarithms · <b>Feeds:</b> <a href="/ml/classical/softmax-regression/">softmax regression</a>, <a href="/ml/llm/language-modelling/">language modelling</a>, <a href="/ml/generative/vaes/">VAEs</a>, <a href="/math/information/mutual-information/">mutual information</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-questions" class="slide">
+    <h2>Twenty questions, weighted</h2>
+    <p class="say">I've drawn one of six letters A–F, but not uniformly: A half the time, B 20%, C and D 10% each, E and F 5% each. You find out which by asking yes/no questions.</p>
+    <p class="q" data-step>With a clever strategy, how many questions do you need on average? More or fewer than for a fair six-sided die?</p>
+    <p class="say" data-step>Ask "is it A?" first: half the time you're done in one. A good strategy averages <b>2.1</b> questions, against 2.67 for a fair die. No strategy can average fewer than <b>2.061</b>. That floor is the <b>entropy</b> of the distribution, and it's the number every language model is trying to push down.</p>
+  </section>
+
+  <section id="surprise-slide" class="slide">
+    <h2>Surprise is $-\log p$</h2>
+    <p class="say">An outcome of probability $p$ carries $-\log_2 p$ bits of surprise: a fair coin flip 1 bit, a fair die roll 2.585 bits, a one-in-a-million event 19.9 bits. The logarithm isn't a choice: it's the only decreasing function that <i>adds</i> for independent events, $s(pq) = s(p) + s(q)$.</p>
+    <div class="result" data-step>
+      <div class="label">Entropy: the average surprise</div>
+      <div class="eq">$$H(p) = \mathbb E_{x\sim p}\big[-\log p(x)\big] = -\sum_x p(x)\log p(x).$$</div>
+    </div>
+    <p class="say" data-step>It's an expectation of a function of a random outcome, the thing <Ref to="math/probability/probability-for-ml">expectation</Ref> was built for. $H = 0$ for a certain outcome, and $H \le \log_2 K$ for $K$ outcomes, with equality only for the uniform law. For our six letters, $H = 2.061$ bits; a fair die has $\log_2 6 = 2.585$.</p>
+  </section>
+
+  <section id="code-slide" class="slide">
+    <h2>Entropy is the length of the best code</h2>
+    <p class="say">A question strategy is a binary code: each answer is a bit. Drag the bars to change the source; the codewords below the bars are the optimal (Huffman) code, rebuilt live.</p>
+    <figure class="plate" data-scene="codebits">
+      <div class="stage">
+        <canvas aria-label="Left: six probability bars you can drag, with a dashed outline for a model distribution and each symbol's Huffman codeword. Right: bars comparing the entropy, the Huffman code's average length and the cross-entropy under the model, with the KL excess marked"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Sources"><button type="button" data-preset="skewed">letters</button><button type="button" data-preset="uniform">fair die</button><button type="button" data-preset="dyadic">powers of ½</button><button type="button" data-preset="certain">almost certain</button></div>
+            <div class="seg" role="group" aria-label="Model the code is built for" data-opt="model"><button type="button" data-v="uniform">model: uniform</button><button type="button" data-v="reversed">model: backwards</button><button type="button" data-v="truth">model: the truth</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Shannon's source coding theorem: every uniquely decodable code averages at least $H(p)$ bits, and the best one averages less than $H(p) + 1$. Press "powers of ½": when every probability is $2^{-k}$, the codeword lengths are exactly $-\log_2 p$ and the bound is met.</p>
+  </section>
+
+  <section id="cross-entropy-slide" class="slide">
+    <h2>A wrong model costs bits</h2>
+    <p class="say">If you design the code for a model $q$ (lengths $-\log q(x)$) but the data come from $p$, the average length is the <b>cross-entropy</b>, and the excess over the best possible is the <b>KL divergence</b>:</p>
+    <div class="eq">$$H(p, q) = -\sum_x p(x)\log q(x) = H(p) + \underbrace{\sum_x p(x)\log\frac{p(x)}{q(x)}}_{\mathrm{KL}(p\,\Vert\,q)\ \ge\ 0}.$$</div>
+    <p class="say" data-step>In the figure, "model: uniform" codes the letters with $\log_2 6 = 2.585$ bits each, wasting $\mathrm{KL} = 0.524$ bits per letter. "Model: the truth" wastes nothing. $\mathrm{KL}(p\Vert q) \ge 0$ with equality only at $q = p$ (Gibbs' inequality, one line of Jensen in the Text tab).</p>
+  </section>
+
+  <section id="training-slide" class="slide">
+    <h2>Why your loss never reaches zero</h2>
+    <p class="say">Training a model $q_\theta$ by minimising $-\frac1N\sum_i\log q_\theta(x_i)$ on data from $p$ is estimating $H(p, q_\theta) = H(p) + \mathrm{KL}(p\Vert q_\theta)$.</p>
+    <ul class="say">
+      <li data-step>Only the KL depends on $\theta$, so <b>minimising cross-entropy = maximum likelihood = minimising KL to the data</b>.</li>
+      <li data-step>The floor is $H(p)$, the data's own entropy. Next-token prediction on text can't reach zero loss because text isn't deterministic: many continuations are genuinely plausible.</li>
+      <li data-step>A language model with loss $\ell$ nats per token is a compressor using $\ell/\ln 2$ bits per token. Better models compress better, literally.</li>
+    </ul>
+  </section>
+
+  <section id="perplexity-slide" class="slide">
+    <h2>Perplexity: entropy as a count</h2>
+    <p class="say">Perplexity is $e^{\text{cross-entropy in nats}}$ (or $2^{\text{bits}}$). A model that's uniform over $K$ choices has perplexity exactly $K$, so perplexity reads as "how many equally likely options the model is torn between".</p>
+    <p class="q" data-step>A model's loss drops from 3.0 to 2.9 nats per token. What happens to perplexity?</p>
+    <p class="say" data-step>From $e^{3.0} = 20.1$ to $e^{2.9} = 18.2$. Small loss changes are big perplexity changes, which is why scaling-law plots use loss, not perplexity.</p>
+  </section>
+
+  <section id="direction-slide" class="slide">
+    <h2>KL is not symmetric, and the direction matters</h2>
+    <p class="say">$\mathrm{KL}(p\Vert q)$ averages over $p$; $\mathrm{KL}(q\Vert p)$ averages over $q$. For two coins, $\mathrm{KL}(\text{fair}\,\Vert\,0.9) = 0.737$ bits but $\mathrm{KL}(0.9\,\Vert\,\text{fair}) = 0.531$.</p>
+    <ul class="say">
+      <li data-step><b>Forward, $\mathrm{KL}(p\Vert q)$</b> (maximum likelihood): $q$ is punished wherever $p$ has mass and $q$ doesn't, so $q$ <i>covers</i> everything, even if that means putting mass in gaps.</li>
+      <li data-step><b>Reverse, $\mathrm{KL}(q\Vert p)$</b> (variational inference, RLHF's penalty): $q$ is punished for mass where $p$ has none, so $q$ <i>picks one mode</i> and fits it tightly.</li>
+    </ul>
+    <p class="say" data-step>The Text tab has a live figure fitting one Gaussian to two bumps both ways. It's why VAEs blur and why RLHF'd models collapse onto a few favourite answers.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What's the entropy of $(\tfrac12, \tfrac14, \tfrac18, \tfrac18)$, and a code achieving it?</summary><div><p>$\tfrac12 + \tfrac24 + \tfrac38 + \tfrac38 = 1.75$ bits; the code $0, 10, 110, 111$.</p></div></details>
+    <details><summary>2. A 10-class classifier on a balanced test set has cross-entropy $\ln 10 = 2.30$ nats. What does that tell you?</summary><div><p>That's the loss of predicting uniform: the model has learned nothing (perplexity 10).</p></div></details>
+    <details><summary>3. Why is $H(p, q) \ge H(p)$?</summary><div><p>$H(p, q) - H(p) = \mathrm{KL}(p\Vert q) \ge 0$ by Gibbs' inequality.</p></div></details>
+    <details><summary>4. Which direction of KL does maximum likelihood minimise?</summary><div><p>Forward, $\mathrm{KL}(p_{\text{data}}\Vert q_\theta)$: mass-covering.</p></div></details>
+    <p class="say">Next: <a href="/math/information/mutual-information/">mutual information</a>, the KL between a joint law and the product of its marginals. The Text tab proves Gibbs, Kraft–McMillan, Pinsker and maximum entropy.</p>
+  </section>
+</article>

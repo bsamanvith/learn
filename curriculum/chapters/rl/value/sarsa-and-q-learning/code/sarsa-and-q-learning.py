@@ -101,7 +101,7 @@ for double in [False, True]:
     else:
         frac_q = frac
 
-# ---- Part 3: Q-learning is off-policy. Learn Q* of lesson 33's gridworld while behaving
+# ---- Part 3: Q-learning is off-policy. Learn Q* of the MDP chapter's gridworld while behaving
 # uniformly at random, and compare with Q* from value iteration.
 rows, cols, wall = 3, 4, (1, 1)
 cells = [(i, j) for i in range(rows) for j in range(cols) if (i, j) != wall]

@@ -45,11 +45,21 @@ export function start() {
 
   function paintMap() {
     const d = done();
+    // Every bar: read, then written-but-unread, then outline (the track). Same mark for 4 chapters or 400.
+    for (const bar of root.querySelectorAll<HTMLElement>("[data-bar]")) {
+      const ids = bar.dataset.chapters?.split(" ") ?? area.get(bar.closest<HTMLElement>("[data-area]")!.dataset.area!)!.chapters;
+      const n = ids.length, w = +bar.dataset.written!;
+      const k = ids.filter((c) => d.has(c)).length;
+      (bar.children[0] as HTMLElement).style.width = `${(100 * k) / n}%`;
+      (bar.children[1] as HTMLElement).style.width = `${Math.max(0, (100 * (w - k)) / n)}%`;
+    }
     for (const card of root.querySelectorAll<HTMLElement>("[data-area]")) {
       const a = area.get(card.dataset.area!)!;
       const k = a.chapters.filter((c) => d.has(c)).length;
-      for (const i of card.querySelectorAll<HTMLElement>("[data-dot]")) i.dataset.state = read[i.dataset.dot!] ?? "new";
-      card.title = `${a.t}: ${k} of ${a.n} read`;
+      card.querySelector<HTMLElement>("[data-area-meta]")!.textContent = k
+        ? `${k} of ${a.n} read${a.written ? ` · ${a.written} written` : ""}`
+        : `${a.n} ${a.n === 1 ? "chapter" : "chapters"}${a.written ? ` · ${a.written} written` : ""}`;
+      card.title = `${a.t}: ${a.n} chapters, ${a.written} written, ${k} read`;
     }
   }
 
@@ -99,6 +109,13 @@ export function start() {
       b.hidden = !here.length;
       b.textContent = here.length ? `▸ next: ${here.map((x) => x.c.t).join("; ")}` : "";
     }
+    // Each lane's header names where its next chapters are, so a folded lane still says what's next.
+    for (const lane of root.querySelectorAll<HTMLElement>("[data-lane]")) {
+      const b = lane.querySelector<HTMLElement>("[data-lane-next]")!;
+      const here = [...new Set(next.filter((x) => x.c.s === lane.dataset.lane).map((x) => area.get(x.c.a)?.t ?? x.c.a))];
+      b.hidden = !here.length;
+      b.textContent = here.length ? `▸ next up in ${here.join(", ")}` : "";
+    }
   }
 
   // ---------- Map: links between areas, on hover ----------
@@ -118,7 +135,8 @@ export function start() {
     for (const c of map.querySelectorAll<HTMLElement>("[data-area]")) c.classList.remove("on", "from", "to");
     if (matchMedia("(max-width: 720px)").matches) return;
     const box = map.getBoundingClientRect();
-    const rect = (a: string) => map.querySelector<HTMLElement>(`[data-area="${CSS.escape(a)}"]`)?.getBoundingClientRect();
+    // Cards in a folded lane have no box; their links are left out.
+    const rect = (a: string) => { const r = map.querySelector<HTMLElement>(`[data-area="${CSS.escape(a)}"]`)?.getBoundingClientRect(); return r && r.width ? r : undefined; };
     // Fan each card's links out along its edge so they don't merge into one trunk.
     const slots = new Map<string, number>();
     const slot = (card: string, side: string, total: number) => {
@@ -131,6 +149,7 @@ export function start() {
     const draw = (from: string, to: string, n: number, kind: "from" | "to" | "base") => { plan.push([from, to, n, kind]); };
     const flush = () => {
       for (const [f, t] of plan) {
+        if (!rect(f) || !rect(t)) continue;
         const right = (rect(t)!.left + rect(t)!.right) / 2 >= (rect(f)!.left + rect(f)!.right) / 2;
         count.set(`${f}|${right ? "r" : "l"}`, (count.get(`${f}|${right ? "r" : "l"}`) ?? 0) + 1);
         count.set(`${t}|${right ? "l" : "r"}`, (count.get(`${t}|${right ? "l" : "r"}`) ?? 0) + 1);
@@ -168,6 +187,7 @@ export function start() {
     map.querySelector(`[data-area="${CSS.escape(id)}"]`)?.classList.add("on");
   }
   linkSvg.setAttribute("width", "100%");
+  for (const lane of root.querySelectorAll<HTMLDetailsElement>("details[data-lane]")) lane.addEventListener("toggle", () => showLinks());
   requestAnimationFrame(() => showLinks());
   document.fonts?.ready.then(() => showLinks());
   for (const c of map.querySelectorAll<HTMLElement>("[data-area]")) {
@@ -217,6 +237,7 @@ export function start() {
     goTo({ area: g.dataset.goArea!, focus: g.dataset.goFocus });
   });
   let current: Sheet | undefined;
+  const legendHtml = $("[data-legend]").innerHTML;
   function tile(id: string, inView: Set<string>, step: Map<string, number>, sh: Sheet) {
     const c = ch.get(id)!, st = read[id] ?? "new", goalId = sh.goal;
     const needs = (preds.get(id) ?? []).filter((x) => inView.has(x)).map((x) => ch.get(x)!.t);
@@ -233,10 +254,12 @@ export function start() {
     const inView = new Set(sh.ids);
     stepOf = layout(sh.ids).step;
     const { rows, step } = layout(sh.ids);
-    const sorted = sh.kind === "all" ? rows.map((r) => {
-      const so = new Map(D.subjects.map((x, i) => [x.id, i]));
-      return [...r].sort((a, b) => so.get(a.split("/")[0])! - so.get(b.split("/")[0])!);
-    }) : rows;
+    sheetEl.classList.toggle("is-index", sh.kind === "all");
+    $("[data-legend]").innerHTML = sh.kind === "all"
+      ? `<span class="lgi"><span class="lg lg-read"></span> read</span> <span class="lgi"><span class="lg lg-started"></span> started</span> <span class="lgi"><span class="lg lg-new"></span> not yet</span> <span class="lgi"><span class="lg-stub">grey text:</span> outline only</span> <span class="lgi">Pick a chapter to light up what it needs (orange) and what it unlocks.</span>`
+      : legendHtml;
+    if (sh.kind === "all") { renderIndex(rows, sh); return; }
+    const sorted = rows;
     sheetEl.innerHTML = sorted.map((r, i) => {
       const mins = r.reduce((m, x) => m + ch.get(x)!.m, 0);
       const name = i === 0 ? (sh.kind === "path" ? "Start" : "Step 1") : `Step ${i + 1}`;
@@ -256,7 +279,12 @@ export function start() {
       const ins = [...new Set(sh.ids.flatMap((id) => preds.get(id) ?? []))].filter((x) => !inView.has(x));
       const outs = [...new Set(sh.ids.flatMap((id) => succs.get(id) ?? []))].filter((x) => !inView.has(x));
       const outAreas = new Set(outs.map(areaOf));
-      portsIn.innerHTML = `<h3 class="ports-title">Needs from other areas · ${ins.length}</h3><div class="ports-groups">${ins.length ? group(ins) : `<p class="muted">Nothing: this area is a starting point.</p>`}</div>`;
+      const inAreas = [...new Set(ins.map(areaOf))];
+      const inSummary = `Needs ${ins.length} chapter${ins.length === 1 ? "" : "s"} from ${inAreas.length} other area${inAreas.length === 1 ? "" : "s"}`;
+      // A short list stays open; a long one folds to one line so step 1 stays near the top.
+      portsIn.innerHTML = !ins.length
+        ? `<h3 class="ports-title">Needs from other areas</h3><p class="muted">Nothing: this area is a starting point.</p>`
+        : `<details${ins.length <= 8 ? " open" : ""}><summary class="ports-title">${inSummary}<span class="ports-names">: ${inAreas.slice(0, 4).map((a) => esc(area.get(a)?.t ?? a)).join(", ")}${inAreas.length > 4 ? ` +${inAreas.length - 4}` : ""}</span></summary><div class="ports-groups">${group(ins)}</div></details>`;
       portsOut.innerHTML = outs.length
         ? `<details><summary class="ports-title">Leads to ${outs.length} chapter${outs.length === 1 ? "" : "s"} in ${outAreas.size} other area${outAreas.size === 1 ? "" : "s"}</summary><div class="ports-groups">${group(outs)}</div></details>`
         : `<h3 class="ports-title">Leads to</h3><p class="muted">Nothing outside this area yet.</p>`;
@@ -264,12 +292,64 @@ export function start() {
     portsIn.hidden = portsOut.hidden = !sh.ports;
     requestAnimationFrame(() => { drawSheetLinks(); if (sh.select) select(sh.select, true); });
   }
+  // Every chapter as a compact index, one subject at a time: steps down the side, and inside each step the
+  // chapters grouped by area, flowing into as many columns as fit. A wall of tiles stops working past a few
+  // hundred chapters; this stays scannable at thousands because a cell is one area's chapters at one step.
+  let onlySubject: string | undefined;
+  function renderIndex(rows: string[][], sh: Sheet) {
+    const sid = onlySubject && subj.has(onlySubject) ? onlySubject : D.subjects[0].id;
+    const x = subj.get(sid)!;
+    const count = (s: string) => D.chapters.filter((c) => c.s === s).length;
+    const chips = `<div class="ix-filter" role="group" aria-label="Subject">${D.subjects.map((y) =>
+      `<button type="button" data-only="${y.id}" aria-pressed="${sid === y.id}" style="--c:${y.c}"><i></i>${esc(y.t)} <span class="mono">${count(y.id)}</span></button>`).join("")}</div>`;
+    const steps = rows.map((r, i) => ({ i, ids: r.filter((id) => ch.get(id)!.s === sid) })).filter((r) => r.ids.length);
+    const jump = `<nav class="ix-jump" aria-label="Jump to step"><span class="muted">Step</span>${steps.map((r) => `<a href="#ix-step-${r.i + 1}">${r.i + 1}</a>`).join("")}</nav>`;
+    // Phones fold each step to one line ("Step 3 · 22 chapters · Geometry, Linear algebra +6") and open only
+    // the first step that still has unread chapters, so a subject of hundreds of chapters is a short list.
+    const phone = matchMedia("(max-width: 720px)").matches;
+    const firstOpen = sh.select ? steps.find((r) => r.ids.includes(sh.select!))?.i : steps.find((r) => r.ids.some((id) => read[id] !== "read"))?.i;
+    let html = `<div class="index" style="--c:${x.c}">`;
+    for (const r of steps) {
+      const by = new Map<string, string[]>();
+      for (const id of r.ids) { const a = ch.get(id)!.a; (by.get(a) ?? by.set(a, []).get(a)!).push(id); }
+      const groups = [...by].sort((p, q) => (area.get(p[0])?.col ?? 0) - (area.get(q[0])?.col ?? 0) || p[0].localeCompare(q[0]));
+      const body = `<div class="ix-cell">${groups.map(([a, ids]) =>
+        `<div class="ix-group"><a class="ix-area" href="${base}/atlas/?area=${a}" data-go-area="${a}">${esc(area.get(a)?.t ?? a)}</a>${ids.map((id) => {
+          const c = ch.get(id)!;
+          return `<a class="tile ix-ch" href="${base}/${id}/" data-id="${id}" data-state="${read[id] ?? "new"}" data-status="${c.st}" style="--c:${x.c}" title="${c.m} min · ${statusLabel[c.st] ?? c.st}"><span class="tile-dot" aria-hidden="true"></span>${esc(c.t)}</a>`;
+        }).join("")}</div>`).join("")}</div>`;
+      if (phone) {
+        const names = groups.map(([a]) => esc(area.get(a)?.t ?? a));
+        html += `<details class="ix-fold" id="ix-step-${r.i + 1}"${r.i === firstOpen ? " open" : ""}><summary><b>Step ${r.i + 1}</b> <span class="mono muted">${r.ids.length} chapter${r.ids.length === 1 ? "" : "s"}${(() => { const k = r.ids.filter((id) => read[id] === "read").length; return k ? ` · ${k} read` : ""; })()}</span><span class="ix-fold-areas">${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}</span></summary>${body}</details>`;
+      } else html += `<section class="ix-row" id="ix-step-${r.i + 1}"><h3 class="ix-step"><b>${r.i + 1}</b><span class="mono muted">${r.ids.length}</span></h3>${body}</section>`;
+    }
+    sheetEl.innerHTML = chips + `<div class="ix-sub"><h3 class="ix-title" style="--c:${x.c}">${esc(x.t)} <span class="mono muted">${count(sid)} chapters in ${steps.length} steps</span></h3>${jump}</div>` + html + `</div>`;
+    sheetEl.querySelectorAll<HTMLButtonElement>("[data-only]").forEach((b) => b.addEventListener("click", () => {
+      onlySubject = b.dataset.only;
+      unselect();
+      renderIndex(rows, sh);
+    }));
+    // Jumping to a folded step opens it.
+    sheetEl.querySelectorAll<HTMLAnchorElement>(".ix-jump a").forEach((j) => j.addEventListener("click", () => {
+      const t = sheetEl.querySelector<HTMLDetailsElement>(j.getAttribute("href")!);
+      if (t instanceof HTMLDetailsElement) t.open = true;
+    }));
+    sheetEl.querySelectorAll<HTMLAnchorElement>("[data-go-area]").forEach((g) => g.addEventListener("click", (e) => {
+      if (e.metaKey || e.ctrlKey) return;
+      e.preventDefault();
+      goTo({ area: g.dataset.goArea! });
+    }));
+    portsIn.hidden = portsOut.hidden = true;
+    if (sh.select) requestAnimationFrame(() => select(sh.select!, true));
+  }
+
   let focusId: string | undefined;
   let stepOf = new Map<string, number>();
   function drawSheetLinks() {
     const svg = sheetEl.querySelector<SVGSVGElement>("[data-sheet-links]");
     if (!svg || !current) return;
     svg.replaceChildren();
+    if (current.kind === "all") return;
     if (matchMedia("(max-width: 720px)").matches) return;
     const tileOf = (id: string) => sheetEl.querySelector<HTMLElement>(`.tile[data-id="${CSS.escape(id)}"]`);
     const up = focusId ? closure(focusId, "up") : undefined, down = focusId ? closure(focusId, "down") : undefined;
@@ -453,10 +533,12 @@ export function start() {
     } else {
       $("[data-title]").textContent = "All chapters";
       const readyN = D.chapters.filter((c) => read[c.id] !== "read" && (preds.get(c.id) ?? []).every((x) => read[x] === "read")).length;
-      sub.textContent = `${readyN} chapters are ready to start now${done().size ? " (marked READY)" : ": everything in step 1"}. Every chapter, in steps: a chapter sits one step below the latest chapter it needs, so step 1 needs nothing and each step builds only on the ones above. Pick a chapter to see its links.`;
+      sub.textContent = `Every chapter, one subject at a time, by step: a chapter sits one step below the latest chapter it needs, so step 1 needs nothing. ${readyN} chapters are ready to start now. Pick one to light up what it needs and unlocks.`;
       crumb.textContent = "";
       nav("all");
       document.title = "All chapters · Atlas · learn";
+      if (r.focus && ch.has(r.focus)) onlySubject = ch.get(r.focus)!.s;
+      else onlySubject ??= upNext()[0]?.c.s ?? D.subjects[0].id;
       renderSheet({ kind: "all", ids: D.chapters.map((c) => c.id), ports: false, edges: "focus", select: r.focus });
     }
   }
@@ -489,6 +571,11 @@ export function start() {
   read = load().read;
   paintMap();
   paintNext();
+  // Phones: fold every lane except the ones holding what's next, so the Map opens as a short list of subjects.
+  if (matchMedia("(max-width: 720px)").matches) {
+    const first = upNext()[0]?.c.s ?? D.subjects[0].id;
+    for (const lane of root.querySelectorAll<HTMLDetailsElement>("details[data-lane]")) lane.open = lane.dataset.lane === first;
+  }
   show(routeOf());
   document.addEventListener("learn:progress", () => { read = load().read; paintMap(); paintNext(); });
 }

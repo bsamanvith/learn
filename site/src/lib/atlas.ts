@@ -9,7 +9,7 @@ import { chapterOf, transitiveReduction } from "@learn/graph";
 import { index, L, areas, liveSubjects, rank } from "./learn";
 
 export type AtlasChapter = { id: string; t: string; a: string; s: string; st: string; m: number; o: number };
-export type AtlasArea = { id: string; t: string; s: string; col: number; n: number; written: number; chapters: string[]; uses: string[] };
+export type AtlasArea = { id: string; t: string; s: string; col: number; n: number; written: number; chapters: string[]; uses: string[]; usesMore: number };
 export type AtlasSubject = { id: string; t: string; c: string };
 export type AtlasData = { subjects: AtlasSubject[]; areas: AtlasArea[]; chapters: AtlasChapter[]; edges: [string, string][]; depth: Record<string, number>; cols: number };
 
@@ -49,11 +49,12 @@ export function atlasData(): AtlasData {
       id: a.id, t: a.title, s: s.id, n: own.length, chapters: own,
       written: own.filter((id) => ["written", "reviewed"].includes(L.chapters.get(id)!.status)).length,
       col: at, // depth for now; turned into a column below
-      uses: (() => {
-        // The areas in other subjects this area leans on most (by count of prerequisite links), up to three.
+      ...(() => {
+        // The areas in other subjects this area leans on most (by count of prerequisite links): two named, the rest counted.
         const n = new Map<string, number>();
         for (const [f, t] of edges) if (own.includes(t) && f.split("/")[0] !== s.id) { const fa = L.chapters.get(f)!.area; n.set(fa, (n.get(fa) ?? 0) + 1); }
-        return [...n].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([fa]) => areas.get(fa)?.title ?? fa);
+        const all = [...n].sort((x, y) => y[1] - x[1]).map(([fa]) => areas.get(fa)?.title ?? fa);
+        return { uses: all.slice(0, 2), usesMore: Math.max(0, all.length - 2) };
       })(),
     });
   }

@@ -92,12 +92,12 @@ export function start() {
     paintBadges();
   }
   function paintBadges() {
-    const next = upNext().map((x) => x.c.a);
+    const next = upNext();
     for (const card of root.querySelectorAll<HTMLElement>("[data-area]")) {
       const b = card.querySelector<HTMLElement>("[data-area-next]")!;
-      const nums = next.map((a, i) => (a === card.dataset.area ? i + 1 : 0)).filter(Boolean);
-      b.hidden = !nums.length;
-      b.textContent = `▸ next up: ${nums.map((n) => `#${n}`).join(", ")}`;
+      const here = next.filter((x) => x.c.a === card.dataset.area);
+      b.hidden = !here.length;
+      b.textContent = here.length ? `▸ next: ${here.map((x) => x.c.t).join("; ")}` : "";
     }
   }
 
@@ -220,14 +220,13 @@ export function start() {
   function tile(id: string, inView: Set<string>, step: Map<string, number>, sh: Sheet) {
     const c = ch.get(id)!, st = read[id] ?? "new", goalId = sh.goal;
     const needs = (preds.get(id) ?? []).filter((x) => inView.has(x)).map((x) => ch.get(x)!.t);
-    const far = (preds.get(id) ?? []).filter((x) => inView.has(x) && step.get(id)! - step.get(x)! > 2);
-    const ready = sh.kind !== "all" && st !== "read" && (preds.get(id) ?? []).every((x) => read[x] === "read");
+    const ready = (sh.kind !== "all" || done().size > 0) && st !== "read" && (preds.get(id) ?? []).every((x) => read[x] === "read");
     return `<a class="tile${id === goalId ? " goal" : ""}" href="${base}/${id}/" data-id="${id}" data-state="${st}" data-status="${c.st}"${ready ? " data-ready" : ""} style="--c:${colour(id)}">
       <span class="tile-dot" aria-hidden="true"></span><b>${esc(c.t)}</b>
       ${id === goalId ? `<span class="tile-goal">★ Your goal</span>` : ""}
       <span class="tile-meta mono">${c.m} min · ${statusLabel[c.st] ?? c.st}${ready ? ` · <span class="tile-ready">ready</span>` : ""}</span>
       ${needs.length ? `<span class="tile-needs">after ${needs.map(esc).join(", ")}</span>` : ""}
-      ${far.length ? `<span class="tile-far">also needs ${far.map((x) => `${esc(ch.get(x)!.t)} (step ${step.get(x)! + 1})`).join(", ")}</span>` : ""}</a>`;
+</a>`;
   }
   function renderSheet(sh: Sheet) {
     current = sh;
@@ -272,29 +271,53 @@ export function start() {
     if (!svg || !current) return;
     svg.replaceChildren();
     if (matchMedia("(max-width: 720px)").matches) return;
-    const box = sheetEl.getBoundingClientRect();
-    svg.setAttribute("width", String(sheetEl.clientWidth));
-    svg.setAttribute("height", String(sheetEl.scrollHeight));
-    const at = (id: string) => sheetEl.querySelector<HTMLElement>(`.tile[data-id="${CSS.escape(id)}"]`)?.getBoundingClientRect();
+    const tileOf = (id: string) => sheetEl.querySelector<HTMLElement>(`.tile[data-id="${CSS.escape(id)}"]`);
     const up = focusId ? closure(focusId, "up") : undefined, down = focusId ? closure(focusId, "down") : undefined;
+    // Decide which links to draw: only short ones, between neighbouring rows or neighbouring tiles in a row.
+    // The rest are written on the tile ("also needs …") so no line ever crosses the page.
+    const draw: [string, string, string][] = [];
+    const notes = new Map<string, string[]>();
     for (const [f, t] of D.edges) {
-      const a = at(f), b = at(t);
-      if (!a || !b) continue;
+      const A = tileOf(f), B = tileOf(t);
+      if (!A || !B) continue;
       let kind = "";
       if (focusId) {
         if ((up!.has(f) || f === focusId) && (up!.has(t) || t === focusId)) kind = "before";
         else if ((down!.has(t) || t === focusId) && (down!.has(f) || f === focusId)) kind = "after";
       }
       if (current.edges === "focus" && !kind) continue;
-      // Links that skip more than two steps are written on the tile ("also needs …") instead of drawn.
-      if (!kind && (stepOf.get(t) ?? 0) - (stepOf.get(f) ?? 0) > 2) continue;
+      const a = A.getBoundingClientRect(), b = B.getBoundingClientRect();
+      const stepTop = B.closest(".step")!.getBoundingClientRect().top;
+      // Short means: the next row down and roughly above/below each other, or the neighbouring tile in a row.
+      const near = b.top >= a.bottom - 2
+        ? stepTop - a.bottom < 60 && Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) < a.width * 1.6
+        : b.left - a.right >= 0 && b.left - a.right < 80;
+      if (near || kind) draw.push([f, t, kind]);
+      else (notes.get(t) ?? notes.set(t, []).get(t)!).push(f);
+    }
+    for (const el of sheetEl.querySelectorAll<HTMLElement>(".tile-far")) el.remove();
+    const drawnInto = new Set(draw.map(([, t]) => t));
+    for (const [t, fs] of notes) {
+      const span = document.createElement("span");
+      span.className = "tile-far";
+      // One line at most: the first need by name, the rest as a count (all of them in the tooltip).
+      const named = (x: string) => `${ch.get(x)!.t} (step ${(stepOf.get(x) ?? 0) + 1})`;
+      span.textContent = `${drawnInto.has(t) ? "also needs" : "needs"} ${named(fs[0])}${fs.length > 1 ? ` + ${fs.length - 1} more` : ""}`;
+      span.title = fs.map(named).join("\n");
+      tileOf(t)!.append(span);
+    }
+    const box = sheetEl.getBoundingClientRect();
+    svg.setAttribute("width", String(sheetEl.clientWidth));
+    svg.setAttribute("height", String(sheetEl.scrollHeight));
+    for (const [f, t, kind] of draw) {
+      const a = tileOf(f)!.getBoundingClientRect(), b = tileOf(t)!.getBoundingClientRect();
       const p = document.createElementNS(svgNS, "path");
       if (b.top >= a.bottom - 2) {
         const x1 = a.left + a.width / 2 - box.left, y1 = a.bottom - box.top, x2 = b.left + b.width / 2 - box.left, y2 = b.top - box.top;
         const dy = Math.max(18, (y2 - y1) / 2);
         p.setAttribute("d", `M${x1} ${y1} C${x1} ${y1 + dy} ${x2} ${y2 - dy} ${x2} ${y2}`);
       } else {
-        // Steps side by side: join right edge to left edge.
+        // Neighbouring tiles in a row: right edge to left edge.
         const x1 = a.right - box.left, y1 = a.top + a.height / 2 - box.top, x2 = b.left - box.left, y2 = b.top + b.height / 2 - box.top;
         const dx = Math.max(14, (x2 - x1) / 2);
         p.setAttribute("d", `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}`);
@@ -395,6 +418,7 @@ export function start() {
     $("[data-view=map]").hidden = !isMap;
     $("[data-view=sheet]").hidden = isMap;
     $("[data-next]").classList.toggle("off", !isMap);
+    root.classList.toggle("view-all", r.view === "all" && !r.area && !r.goal);
     const nav = (k: string) => root.querySelectorAll<HTMLAnchorElement>("[data-nav]").forEach((a) => a.toggleAttribute("aria-current", a.dataset.nav === k));
     const pathNav = $<HTMLAnchorElement>("[data-nav=path]");
     pathNav.hidden = !r.goal;
@@ -428,7 +452,8 @@ export function start() {
       renderSheet({ kind: "path", ids, ports: false, edges: "all", select: r.focus, goal: r.goal });
     } else {
       $("[data-title]").textContent = "All chapters";
-      sub.textContent = `Every chapter, in steps: a chapter sits one step below the latest chapter it needs, so step 1 needs nothing and each step builds only on the ones above. Pick a chapter to see its links.`;
+      const readyN = D.chapters.filter((c) => read[c.id] !== "read" && (preds.get(c.id) ?? []).every((x) => read[x] === "read")).length;
+      sub.textContent = `${readyN} chapters are ready to start now${done().size ? " (marked READY)" : ": everything in step 1"}. Every chapter, in steps: a chapter sits one step below the latest chapter it needs, so step 1 needs nothing and each step builds only on the ones above. Pick a chapter to see its links.`;
       crumb.textContent = "";
       nav("all");
       document.title = "All chapters · Atlas · learn";

@@ -1,0 +1,230 @@
+// Scenes for the discrete-mathematics chapters (math/discrete/*): generating functions, graphs.
+(() => {
+  const L = window.Learn; if (!L) return;
+  const { fmt, C, alpha, panes, boxIn, axes, path, label, dot, knobs, wire, rng, gauss } = L;
+
+  // log10 of a positive BigInt, accurate to ~15 digits.
+  const blog = b => { const s = b.toString(); return s.length - 1 + Math.log10(Number(s.slice(0, 16)) / 10 ** Math.min(15, s.length - 1)); };
+  const bfmt = b => {
+    const s = b.toString();
+    if (s.length <= 12) return s.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    return `${s[0]}.${s.slice(1, 4)} × 10<sup>${s.length - 1}</sup>`;
+  };
+  const sup = v => { const ex = Math.floor(v), m = 10 ** (v - ex); return ex < 6 ? (10 ** v).toFixed(ex < 2 ? 2 : 0).replace(/\B(?=(\d{3})+(?!\d))/g, ",") : `${fmt(m, 3)} × 10<sup>${ex}</sup>`; };
+  const lfact = n => { let s = 0; for (let j = 2; j <= n; j++) s += Math.log10(j); return s; };
+  const ways = (N, coins) => {
+    const a = Array.from({ length: N + 1 }, (_, i) => (i === 0 ? 1n : 0n));
+    for (const c of coins) for (let k = c; k <= N; k++) a[k] += a[k - c];
+    return a;
+  };
+
+  // ---------- coefficients against the singularity that controls them ----------
+  const NMAX = 120;
+  const SEQ = {
+    fib: {
+      note: "growth (1/ρ)ⁿ = φⁿ",
+      name: "Fibonacci", gf: "x / (1 − x − x²)", asyName: "φⁿ/√5",
+      make() { const a = [0n, 1n]; for (let n = 2; n <= NMAX; n++) a.push(a[n - 1] + a[n - 2]); return a; },
+      asy: n => n * Math.log10((1 + Math.sqrt(5)) / 2) - Math.log10(Math.sqrt(5)),
+      sing: [[(Math.sqrt(5) - 1) / 2, 0], [-(Math.sqrt(5) + 1) / 2, 0]], rho: (Math.sqrt(5) - 1) / 2, kind: "simple pole",
+    },
+    catalan: {
+      note: "growth 4ⁿ, and the square root gives n⁻³ᐟ²",
+      name: "Catalan", gf: "(1 − √(1 − 4x)) / 2x", asyName: "4ⁿ / (n³ᐟ²√π)",
+      make() { const a = [1n]; for (let n = 0; n < NMAX; n++) a.push((a[n] * BigInt(2 * (2 * n + 1))) / BigInt(n + 2)); return a; },
+      asy: n => n * Math.log10(4) - 1.5 * Math.log10(n) - 0.5 * Math.log10(Math.PI),
+      sing: [[0.25, 0]], rho: 0.25, kind: "square-root branch point",
+    },
+    coins: {
+      note: "ρ = 1: polynomial growth, degree 2 from the triple pole",
+      name: "change with 1, 2, 5", gf: "1 / ((1 − x)(1 − x²)(1 − x⁵))", asyName: "n²/20 + 2n/5",
+      make: () => ways(NMAX, [1, 2, 5]),
+      asy: n => Math.log10(n * n / 20 + 2 * n / 5),
+      sing: [[1, 0], [-1, 0], ...[1, 2, 3, 4].map(j => [Math.cos(2 * Math.PI * j / 5), Math.sin(2 * Math.PI * j / 5)])], rho: 1, kind: "triple pole",
+    },
+    derange: {
+      note: "aₙ/n! → residue 1/e",
+      name: "derangements", gf: "EGF e⁻ˣ / (1 − x)", asyName: "n!/e",
+      make() { const a = [1n, 0n]; for (let n = 2; n <= NMAX; n++) a.push(BigInt(n - 1) * (a[n - 1] + a[n - 2])); return a; },
+      asy: n => lfact(n) - Math.log10(Math.E),
+      sing: [[1, 0]], rho: 1, kind: "simple pole of the EGF",
+    },
+    partitions: {
+      note: "ρ = 1 but growth is faster than any polynomial",
+      name: "partitions", gf: "∏ 1 / (1 − xᵏ)", asyName: "exp(π√(2n/3)) / (4n√3)",
+      make: () => ways(NMAX, Array.from({ length: NMAX }, (_, i) => i + 1)),
+      asy: n => (Math.PI * Math.sqrt(2 * n / 3)) / Math.LN10 - Math.log10(4 * n * Math.sqrt(3)),
+      sing: (() => { const s = []; for (let q = 1; q <= 12; q++) for (let p = 0; p < q; p++) { if (q > 1 && gcd(p, q) !== 1) continue; s.push([Math.cos(2 * Math.PI * p / q), Math.sin(2 * Math.PI * p / q)]); } return s; })(),
+      rho: 1, kind: "every root of unity (a natural boundary)",
+    },
+  };
+  function gcd(a, b) { while (b) [a, b] = [b, a % b]; return a; }
+  const cache = {};
+
+  L.register("gf-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { seq: "fib", n: 40 };
+    const show = knobs(root, S, 0);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const Q = SEQ[S.seq]; const a = cache[S.seq] || (cache[S.seq] = Q.make());
+      const n = Math.round(S.n);
+      const { k, a: pa, b: pb } = panes(cv, { frac: 0.58, wide: 0.44, narrow: 1.5 });
+      // Left: log10 a_n (dots) and the asymptotic formula (line).
+      let ymax = 1;
+      for (let j = 1; j <= n; j++) if (a[j] > 0n) ymax = Math.max(ymax, blog(a[j]));
+      ymax = Math.max(1, Math.ceil(ymax * 1.05));
+      const A = boxIn(pa, 0, n, 0, ymax, 44, 26, 10, 34);
+      const ystep = ymax <= 6 ? 1 : ymax <= 12 ? 2 : ymax <= 30 ? 5 : ymax <= 80 ? 10 : 50;
+      const ys = []; for (let v = 0; v <= ymax; v += ystep) ys.push(v);
+      const xstep = n <= 20 ? 5 : n <= 60 ? 10 : 20, xs = []; for (let v = 0; v <= n; v += xstep) xs.push(v);
+      axes(k, A, { xs, ys, fy: v => (v === 0 ? "1" : `1e${v}`), xl: "n", yl: "", grid: true });
+      label(k, `aₙ (dots) and ${Q.asyName} (line)`, A.left, A.top - 10, { size: 11 });
+      const line = []; for (let t = 1; t <= n; t += n / 200) line.push([t, Math.max(0, Q.asy(t))]);
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      path(k, A, line, C.accent, 2);
+      k.restore();
+      const r = n <= 40 ? 3 : 2;
+      for (let j = 1; j <= n; j++) if (a[j] > 0n) dot(k, A.X(j), A.Y(blog(a[j])), r, C.data);
+      // Right: the complex plane of x, with the singularities and the circle of convergence.
+      const B = boxIn(pb, -2, 2, -2, 2, 14, 26, 10, 20);
+      const side = Math.min(B.width, B.height);
+      const cx = B.left + B.width / 2, cy = B.top + B.height / 2, sc = side / 4;
+      const X = x => cx + x * sc, Y = y => cy - y * sc;
+      k.strokeStyle = alpha(C.ink, 0.35); k.lineWidth = 1;
+      k.beginPath(); k.moveTo(X(-2), Y(0)); k.lineTo(X(2), Y(0)); k.moveTo(X(0), Y(-2)); k.lineTo(X(0), Y(2)); k.stroke();
+      k.setLineDash([2, 3]); k.beginPath(); k.arc(cx, cy, sc, 0, 2 * Math.PI); k.stroke(); k.setLineDash([]);
+      k.fillStyle = alpha(C.accent, 0.1); k.strokeStyle = C.accent; k.lineWidth = 2;
+      k.beginPath(); k.arc(cx, cy, Q.rho * sc, 0, 2 * Math.PI); k.fill(); k.stroke();
+      for (const [x, y] of Q.sing) {
+        const near = Math.abs(Math.hypot(x, y) - Q.rho) < 1e-9;
+        const rr = Q.sing.length > 10 ? 2.6 : near ? 5 : 3.5;
+        dot(k, X(x), Y(y), rr, near ? C.accent : C.panel, near ? C.ink : C.muted, Q.sing.length > 10 ? 1 : 1.5);
+      }
+      label(k, "x-plane: singularities of the GF", X(-2), B.top - 10, { size: 11 });
+      label(k, "1", X(1) + 4, Y(0) + 14, { size: 10, color: C.muted });
+      label(k, "−1", X(-1) - 16, Y(0) + 14, { size: 10, color: C.muted });
+      label(k, `ρ = ${fmt(Q.rho, 4)}`, X(0) + 6, Y(Math.max(Q.rho, 0.25)) - 8, { size: 11, color: C.accent });
+      const ratio = 10 ** (blog(a[n]) - Q.asy(n));
+      out.innerHTML = `${Q.name}, GF ${Q.gf} · a<sub>${n}</sub> = <b>${bfmt(a[n])}</b> · ${Q.asyName} = ${sup(Q.asy(n))} · ratio <b>${fmt(ratio, 4)}</b> · nearest singularity: ${Q.kind} at |x| = ${fmt(Q.rho, 4)}; ${Q.note}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- eigenvectors of the normalised Laplacian, drawn on the graph ----------
+  // Cyclic Jacobi for a symmetric matrix (array of Float64Array rows); returns ascending eigenvalues and column eigenvectors.
+  function jacobi(M) {
+    const n = M.length, A = M.map(r => Float64Array.from(r)), V = Array.from({ length: n }, (_, i) => { const r = new Float64Array(n); r[i] = 1; return r; });
+    for (let sweep = 0; sweep < 60; sweep++) {
+      let off = 0;
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += A[p][q] * A[p][q];
+      if (off < 1e-20) break;
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+        const apq = A[p][q]; if (Math.abs(apq) < 1e-14) continue;
+        const th = (A[q][q] - A[p][p]) / (2 * apq), t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th * th + 1));
+        const c = 1 / Math.sqrt(t * t + 1), sn = t * c;
+        for (let k = 0; k < n; k++) { const akp = A[k][p], akq = A[k][q]; A[k][p] = c * akp - sn * akq; A[k][q] = sn * akp + c * akq; }
+        for (let k = 0; k < n; k++) { const apk = A[p][k], aqk = A[q][k]; A[p][k] = c * apk - sn * aqk; A[q][k] = sn * apk + c * aqk; }
+        for (let k = 0; k < n; k++) { const vkp = V[k][p], vkq = V[k][q]; V[k][p] = c * vkp - sn * vkq; V[k][q] = sn * vkp + c * vkq; }
+      }
+    }
+    const idx = [...Array(n).keys()].sort((i, j) => A[i][i] - A[j][j]);
+    return { w: idx.map(i => A[i][i]), vec: idx.map(i => V.map(r => r[i])) };
+  }
+  function buildGraph(kind, pout) {
+    const E = [], P = [];
+    const add = (a, b) => { if (a !== b && !E.some(([x, y]) => (x === a && y === b) || (x === b && y === a))) E.push([a, b]); };
+    if (kind === "grid") {
+      const m = 8;
+      for (let i = 0; i < m; i++) for (let j = 0; j < m; j++) { P.push([-0.85 + 1.7 * j / (m - 1), -0.85 + 1.7 * i / (m - 1)]); if (j + 1 < m) add(i * m + j, i * m + j + 1); if (i + 1 < m) add(i * m + j, (i + 1) * m + j); }
+    } else if (kind === "ring") {
+      const n = 48;
+      for (let i = 0; i < n; i++) { P.push([0.85 * Math.cos(2 * Math.PI * i / n), 0.85 * Math.sin(2 * Math.PI * i / n)]); add(i, (i + 1) % n); }
+    } else {
+      const r = rng(7), sz = 18, K = 3, lab = [];
+      for (let c = 0; c < K; c++) {
+        const a = Math.PI / 2 + 2 * Math.PI * c / K, cx = 0.5 * Math.cos(a), cy = 0.5 * Math.sin(a);
+        for (let i = 0; i < sz; i++) { P.push([cx + 0.17 * gauss(r), cy + 0.17 * gauss(r)]); lab.push(c); }
+      }
+      const r2 = rng(11), n = sz * K;
+      for (let c = 0; c < K; c++) for (let i = 0; i < sz; i++) add(c * sz + i, c * sz + (i + 1) % sz);   // a ring inside each block keeps it connected
+      for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) { const u = r2(); if (u < (lab[a] === lab[b] ? 0.35 : pout)) add(a, b); }
+      return { E, P, lab };
+    }
+    return { E, P, lab: null };
+  }
+  const gcache = {};
+  function analyse(kind, pout) {
+    const key = kind + (kind === "clusters" ? pout.toFixed(3) : "");
+    if (gcache[key]) return gcache[key];
+    const G = buildGraph(kind, pout), n = G.P.length, deg = new Float64Array(n);
+    for (const [a, b] of G.E) { deg[a]++; deg[b]++; }
+    const M = Array.from({ length: n }, (_, i) => { const r = new Float64Array(n); r[i] = 1; return r; });
+    for (const [a, b] of G.E) { const v = -1 / Math.sqrt(deg[a] * deg[b]); M[a][b] = v; M[b][a] = v; }
+    const { w, vec } = jacobi(M);
+    const rw = vec.map(u => u.map((x, i) => x / Math.sqrt(deg[i])));       // random-walk eigenvectors D^{-1/2} u
+    // sweep cut on the Fiedler vector
+    const order = [...Array(n).keys()].sort((i, j) => rw[1][i] - rw[1][j]), inS = new Uint8Array(n), vol = deg.reduce((s, d) => s + d, 0);
+    let best = Infinity, bestK = 1, volS = 0, cut = 0;
+    const nbr = Array.from({ length: n }, () => []); for (const [a, b] of G.E) { nbr[a].push(b); nbr[b].push(a); }
+    for (let t = 0; t < n - 1; t++) {
+      const v = order[t]; inS[v] = 1; volS += deg[v];
+      for (const u of nbr[v]) cut += inS[u] ? -1 : 1;
+      const phi = cut / Math.min(volS, vol - volS); if (phi < best) { best = phi; bestK = t + 1; }
+    }
+    const side = new Uint8Array(n); for (let t = 0; t < bestK; t++) side[order[t]] = 1;
+    return (gcache[key] = { ...G, n, deg, w, rw, phi: best, side });
+  }
+
+  L.register("spectral-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { graph: "clusters", layout: "drawn", k: 2, pout: 0.01 };
+    const show0 = knobs(root, S, 0), po = root.querySelector('[data-out="pout"]');
+    const show = () => { show0(); if (po) po.textContent = fmt(S.pout, 3); };
+    show();
+    wire(root, S, {}, () => show());
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => show()));
+    function draw() {
+      const G = analyse(S.graph, S.pout), k = Math.min(Math.round(S.k), G.n) - 1, v = G.rw[k];
+      const { k: ctx, a: pa, b: pb } = panes(cv, { frac: 0.52, wide: 0.44, narrow: 1.5 });
+      // Left: the graph, nodes coloured by eigenvector k.
+      const side = Math.min(pa.w, pa.h - 20) - 16, cx = pa.x + pa.w / 2, cy = pa.y + 20 + (pa.h - 20) / 2;
+      let pos = G.P;
+      if (S.layout === "spectral") {
+        const a = G.rw[1], b = G.rw[2], sa = Math.max(...a.map(Math.abs)) || 1, sb = Math.max(...b.map(Math.abs)) || 1;
+        pos = a.map((x, i) => [0.9 * x / sa, 0.9 * b[i] / sb]);
+      }
+      const X = p => cx + p[0] * side / 2, Y = p => cy - p[1] * side / 2;
+      ctx.strokeStyle = alpha(C.ink, 0.16); ctx.lineWidth = 1; ctx.beginPath();
+      for (const [a, b] of G.E) { ctx.moveTo(X(pos[a]), Y(pos[a])); ctx.lineTo(X(pos[b]), Y(pos[b])); }
+      ctx.stroke();
+      const vm = Math.max(...v.map(Math.abs)) || 1;
+      for (let i = 0; i < G.n; i++) {
+        const t = v[i] / vm, col = t >= 0 ? C.accent : C.data;
+        dot(ctx, X(pos[i]), Y(pos[i]), 4.5, alpha(col, 0.15 + 0.85 * Math.abs(t)), alpha(C.ink, 0.5), 0.8);
+      }
+      label(ctx, S.layout === "spectral" ? `vertices placed at (v₂, v₃), coloured by v${k + 1}` : `colour = eigenvector v${k + 1} (orange +, blue −)`, pa.x + 6, pa.y + 12, { size: 11 });
+      // Right: the spectrum of the normalised Laplacian.
+      const n = G.n, B = boxIn(pb, 0, n + 1, 0, 2, 40, 26, 10, 34);
+      axes(ctx, B, { xs: [1, Math.round(n / 2), n], ys: [0, 0.5, 1, 1.5, 2], xl: "index", yl: "", grid: true });
+      label(ctx, "eigenvalues of the normalised Laplacian", B.left, B.top - 10, { size: 11 });
+      const bw = Math.max(1, B.width / (n + 1) - 1);
+      for (let j = 0; j < n; j++) {
+        const x = B.X(j + 1), y = B.Y(Math.max(0, G.w[j]));
+        ctx.fillStyle = j === k ? C.accent : alpha(C.data, 0.55);
+        ctx.fillRect(x - bw / 2, y, bw, B.Y(0) - y);
+      }
+      const l2 = G.w[1];
+      ctx.strokeStyle = alpha(C.ink, 0.5); ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(B.left, B.Y(Math.min(2, Math.sqrt(2 * l2)))); ctx.lineTo(B.left + B.width, B.Y(Math.min(2, Math.sqrt(2 * l2)))); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = C.good || C.ink; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(B.left, B.Y(G.phi)); ctx.lineTo(B.left + B.width, B.Y(G.phi)); ctx.stroke();
+      let small = 0; for (let j = 0; j < n; j++) if (G.w[j] < 0.2) small++;
+      let acc = "";
+      if (G.lab) {   // how cleanly the sweep cut respects the clusters: each cluster counted on its majority side
+        const cin = [0, 0, 0], ctot = [0, 0, 0]; for (let i = 0; i < n; i++) { ctot[G.lab[i]]++; if (G.side[i]) cin[G.lab[i]]++; }
+        const ok = cin.reduce((s, c, j) => s + Math.max(c, ctot[j] - c), 0);
+        acc = ` · ${fmt(100 * ok / n, 0)}% of vertices are on their cluster's side of the sweep cut`;
+      }
+      out.innerHTML = `${n} vertices, ${G.E.length} edges · λ<sub>2</sub> = <b>${fmt(l2, 4)}</b>${k !== 1 ? `, λ<sub>${k + 1}</sub> = ${fmt(G.w[k], 4)}` : ""} · sweep-cut conductance φ = <b>${fmt(G.phi, 3)}</b>; Cheeger: ${fmt(l2 / 2, 3)} ≤ φ(G) ≤ φ ≤ ${fmt(Math.sqrt(2 * l2), 3)} · eigenvalues below 0.2: <b>${small}</b> · lazy walk relaxes in ≈ 2/λ<sub>2</sub> = ${fmt(2 / l2, 0)} steps${acc}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+})();

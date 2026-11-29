@@ -777,4 +777,137 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- topological data analysis · Vietoris–Rips complexes and persistent homology ----------
+  // Point clouds, a Rips filtration (vertices at 0, an edge at its length, a triangle at its longest edge),
+  // and the standard column reduction of the boundary matrix over Z/2, which pairs births with deaths.
+  const CLOUDS = {
+    circle: { name: "a noisy circle", make: r => Array.from({ length: 16 }, (_, i) => { const t = 2 * Math.PI * (i + 0.3 * r()) / 16, q = 1 + 0.08 * L.gauss(r); return [q * Math.cos(t), q * Math.sin(t)]; }) },
+    two: { name: "two circles", make: r => Array.from({ length: 20 }, (_, i) => { const c = i < 10 ? -0.78 : 0.78, rad = i < 10 ? 0.62 : 0.5, t = 2 * Math.PI * (i % 10 + 0.3 * r()) / 10; return [c + rad * Math.cos(t), rad * Math.sin(t) + (i < 10 ? 0.2 : -0.2)]; }) },
+    blobs: { name: "three clusters", make: r => Array.from({ length: 18 }, (_, i) => { const c = [[-0.8, -0.5], [0.85, -0.35], [0, 0.85]][i % 3]; return [c[0] + 0.16 * L.gauss(r), c[1] + 0.16 * L.gauss(r)]; }) },
+    uniform: { name: "uniform noise", make: r => Array.from({ length: 18 }, () => [2.6 * r() - 1.3, 2.6 * r() - 1.3]) },
+  };
+  // Persistence pairs of the Rips filtration of pts (up to triangles): {h0: [[b, d]], h1: [[b, d]]}, d = Infinity if never killed.
+  function rips(pts) {
+    const n = pts.length, d = (i, j) => Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+    const S = [], eid = new Map();
+    for (let i = 0; i < n; i++) S.push({ dim: 0, v: 0, f: [i] });
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) S.push({ dim: 1, v: d(i, j), f: [i, j] });
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let l = j + 1; l < n; l++) S.push({ dim: 2, v: Math.max(d(i, j), d(i, l), d(j, l)), f: [i, j, l] });
+    S.sort((a, b) => a.v - b.v || a.dim - b.dim);
+    S.forEach((s, o) => { if (s.dim === 1) eid.set(s.f[0] * n + s.f[1], o); s.o = o; });
+    const vid = []; S.forEach(s => { if (!s.dim) vid[s.f[0]] = s.o; });
+    const bd = s => (s.dim === 1 ? [vid[s.f[0]], vid[s.f[1]]] : s.dim === 2 ? [eid.get(s.f[0] * n + s.f[1]), eid.get(s.f[0] * n + s.f[2]), eid.get(s.f[1] * n + s.f[2])] : []).sort((a, b) => a - b);
+    const owner = new Map(), R = [], paired = new Set(), h0 = [], h1 = [];
+    for (const s of S) {
+      let col = bd(s);
+      while (col.length && owner.has(col[col.length - 1])) {
+        const other = R[owner.get(col[col.length - 1])], out = []; let a = 0, b = 0;
+        while (a < col.length || b < other.length) { // symmetric difference of sorted arrays
+          if (b >= other.length || (a < col.length && col[a] < other[b])) out.push(col[a++]);
+          else if (a >= col.length || other[b] < col[a]) out.push(other[b++]);
+          else { a++; b++; }
+        }
+        col = out;
+      }
+      R[s.o] = col;
+      if (col.length) { const lo = col[col.length - 1]; owner.set(lo, s.o); paired.add(lo); paired.add(s.o);
+        const born = S[lo]; if (s.v > born.v) (born.dim === 0 ? h0 : h1).push([born.v, s.v]); }
+    }
+    S.forEach(s => { if (!paired.has(s.o) && s.dim < 2) (s.dim ? h1 : h0).push([s.v, Infinity]); });
+    const cnt = e => { let V = n, E = 0, T = 0; S.forEach(s => { if (s.v <= e) { if (s.dim === 1) E++; else if (s.dim === 2) T++; } }); return [V, E, T]; };
+    return { h0: h0.sort((a, b) => b[1] - a[1]), h1: h1.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])), cnt, d };
+  }
+  const bettiAt = (bars, e) => bars.filter(([b, dd]) => b <= e && e < dd).length;
+
+  L.register("pm-rips", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { data: "circle", eps: 0.6, seed: 3 };
+    let P = CLOUDS[S.data].make(L.rng(S.seed)), key = "", PH = null;
+    const show = knobs(root, S, 2);
+    wire(root, S, { shuffle: () => { S.seed++; P = CLOUDS[S.data].make(L.rng(S.seed)); } }, () => { P = CLOUDS[S.data].make(L.rng(S.seed)); show(); });
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; let best = null, bd = 18; P.forEach((p, i) => { const dd = Math.hypot(B.X(p[0]) - x, B.Y(p[1]) - y); if (dd < bd) { bd = dd; best = i; } }); return best; },
+      move: (i, x, y) => { const [a, b] = B.inv(x, y); P[i] = [Math.max(-1.6, Math.min(1.6, a)), Math.max(-1.6, Math.min(1.6, b))]; },
+    });
+    function draw() {
+      const kk = P.map(p => p[0].toFixed(3) + "," + p[1].toFixed(3)).join(";"); if (kk !== key) { key = kk; PH = rips(P); }
+      const { k, a, b, narrow } = panes(cv, { frac: 0.58, wide: 0.5, narrow: 1.75 });
+      const half = 1.7, side = Math.min(a.w, a.h) - 16, s = side / (2 * half), cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+      B = { X: x => cx + x * s, Y: y => cy - y * s, inv: (px, py) => [(px - cx) / s, (cy - py) / s] };
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(cx - half * s, cy - half * s, side, side);
+      const e = S.eps, n = P.length;
+      k.save(); k.beginPath(); k.rect(cx - half * s, cy - half * s, side, side); k.clip();
+      P.forEach(p => { k.beginPath(); k.arc(B.X(p[0]), B.Y(p[1]), e / 2 * s, 0, 2 * Math.PI); k.fillStyle = alpha(C.data, 0.07); k.fill(); });
+      // one path for all triangles, filled once, so overlaps don't darken
+      k.fillStyle = alpha(C.accent, 0.25); k.beginPath();
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (PH.d(i, j) <= e) for (let l = j + 1; l < n; l++) if (PH.d(i, l) <= e && PH.d(j, l) <= e) {
+        const cw = (P[j][0] - P[i][0]) * (P[l][1] - P[i][1]) - (P[j][1] - P[i][1]) * (P[l][0] - P[i][0]) > 0, [u, v] = cw ? [j, l] : [l, j];
+        k.moveTo(B.X(P[i][0]), B.Y(P[i][1])); k.lineTo(B.X(P[u][0]), B.Y(P[u][1])); k.lineTo(B.X(P[v][0]), B.Y(P[v][1])); k.closePath(); }
+      k.fill("nonzero");
+      k.strokeStyle = alpha(C.ink, 0.65); k.lineWidth = 1.4; k.beginPath();
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (PH.d(i, j) <= e) { k.moveTo(B.X(P[i][0]), B.Y(P[i][1])); k.lineTo(B.X(P[j][0]), B.Y(P[j][1])); }
+      k.stroke(); k.restore();
+      P.forEach(p => dot(k, B.X(p[0]), B.Y(p[1]), 5, C.data, C.panel, 1.5));
+      const [V, E, T] = PH.cnt(e), b0 = bettiAt(PH.h0, e), b1 = bettiAt(PH.h1, e);
+      const rows = [["scale ε", fmt(e, 2)], ["vertices V", V], ["edges E (length ≤ ε)", E], ["triangles T", T], ["V − E + T", V - E + T], ["β₀ components", b0], ["β₁ holes", b1]];
+      const lx = b.x + 8, rx = b.x + Math.min(b.w - 8, 300); let ly = b.y + (narrow ? 16 : 30);
+      rows.forEach(([t, v], i) => { label(k, t, lx, ly, { size: 12, color: i >= 5 ? C.accent : C.muted }); label(k, String(v), rx, ly, { size: 14, color: C.ink, align: "right" }); ly += narrow ? 22 : 30; });
+      const big = PH.h1.filter(([bb, dd]) => dd - bb > 0.3);
+      out.innerHTML = `${CLOUDS[S.data].name}: join two points when they are within ε, and fill a triangle when all three of its edges are present. ` +
+        `At ε = ${fmt(e, 2)} the complex has ${b0} component${b0 === 1 ? "" : "s"} and ${b1} hole${b1 === 1 ? "" : "s"}. ` +
+        (big.length ? `The long-lived hole${big.length > 1 ? "s live" : " lives"} for ε in ${big.map(([bb, dd]) => `[${fmt(bb, 2)}, ${fmt(dd, 2)})`).join(" and ")}: too small an ε sees only dust, too large fills everything in. ` : `No hole lives long here: whatever loops appear are filled in almost immediately. `) +
+        `Drag the points, or slide ε.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  L.register("pm-persistence", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { data: "circle", noise: 0.08, eps: 0.6, view: "bars" };
+    const show = knobs(root, S, 2);
+    let base = null, PH0 = null, keyN = "", PH = null, dir = null;
+    const reset = () => { base = CLOUDS[S.data].make(L.rng(3)); PH0 = rips(base); const r = L.rng(11); dir = base.map(() => { const t = 2 * Math.PI * r(); return [Math.cos(t), Math.sin(t)]; }); keyN = ""; };
+    reset();
+    wire(root, S, {}, () => { reset(); show(); });
+    function diagram(k, p, bars0, bars, top, d) {
+      const x0 = p.x + 40, y1 = p.y + p.h - 30, sz = Math.min(p.w - 56, p.h - 46), X = v => x0 + Math.min(v, top) / top * sz, Y = v => y1 - Math.min(v, top) / top * sz;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y1 - sz, sz, sz);
+      k.strokeStyle = alpha(C.muted, 0.7); k.beginPath(); k.moveTo(X(0), Y(0)); k.lineTo(X(top), Y(top)); k.stroke();
+      label(k, "birth", x0 + sz / 2, y1 + 22, { size: 11, align: "center" });
+      label(k, "death", x0 - 8, y1 - sz - 6, { size: 11 });
+      [0, 1, 2].forEach(t => { if (t <= top) { label(k, String(t), X(t), y1 + 12, { size: 10, align: "center" }); label(k, String(t), x0 - 6, Y(t) + 3, { size: 10, align: "right" }); } });
+      // the stability boxes: every finite point of the noisy diagram lies within 2δ (in the max norm) of the clean one, or of the diagonal
+      const r = 2 * d;
+      k.save(); k.beginPath(); k.rect(x0, y1 - sz, sz, sz); k.clip();
+      [[bars0.h0, C.data], [bars0.h1, C.accent]].forEach(([bs, col]) => bs.forEach(([bb, dd]) => { if (dd === Infinity) return;
+        if (r > 0) { k.strokeStyle = alpha(col, col === C.data ? 0.25 : 0.5); k.lineWidth = 1; k.strokeRect(X(bb - r), Y(dd + r), X(bb + r) - X(bb - r), Y(dd - r) - Y(dd + r)); }
+        dot(k, X(bb), Y(dd), 4.5, C.panel, col, 1.6); }));
+      k.restore();
+      [[bars.h0, C.data], [bars.h1, C.accent]].forEach(([bs, col]) => bs.forEach(([bb, dd]) => dot(k, X(bb), Y(dd === Infinity ? top : dd), 3.6, col, null, 0)));
+      k.setLineDash([4, 4]); k.strokeStyle = alpha(C.ink, 0.5); k.beginPath(); k.moveTo(X(S.eps), Y(S.eps)); k.lineTo(X(S.eps), y1 - sz); k.moveTo(x0, Y(S.eps)); k.lineTo(X(S.eps), Y(S.eps)); k.stroke(); k.setLineDash([]);
+    }
+    function barcode(k, p, bars, top) {
+      const x0 = p.x + 44, x1 = p.x + p.w - 10, X = v => x0 + Math.min(v, top) / top * (x1 - x0);
+      const all = [...bars.h0.map(b => [b, C.data, 0]), ...bars.h1.map(b => [b, C.accent, 1])], rows = all.length;
+      const yTop = p.y + 22, h = Math.max(3, Math.min(9, (p.h - 50) / (rows + 1)));
+      label(k, "H₀", p.x + 6, yTop + 8, { size: 12, color: C.data }); label(k, "H₁", p.x + 6, yTop + bars.h0.length * h + 18, { size: 12, color: C.accent });
+      all.forEach(([[bb, dd], col, dim], i) => { const y = yTop + i * h + dim * 10; k.fillStyle = col; k.fillRect(X(bb), y, Math.max(2, X(dd) - X(bb)), h * 0.7); if (dd === Infinity) label(k, "→", X(top) + 2, y + h * 0.7, { size: 10, color: col }); });
+      const yb = p.y + p.h - 18; k.strokeStyle = alpha(C.line, 0.9); k.beginPath(); k.moveTo(x0, yb); k.lineTo(x1, yb); k.stroke();
+      [0, 0.5, 1, 1.5, 2].forEach(t => { if (t <= top) label(k, String(t), X(t), yb + 13, { size: 10, align: "center" }); });
+      k.setLineDash([4, 4]); k.strokeStyle = alpha(C.ink, 0.55); k.beginPath(); k.moveTo(X(S.eps), yTop - 6); k.lineTo(X(S.eps), yb); k.stroke(); k.setLineDash([]);
+      label(k, `ε = ${fmt(S.eps, 2)}`, Math.min(X(S.eps) + 4, x1 - 50), yTop - 8, { size: 11, color: C.ink });
+    }
+    function draw() {
+      const kN = `${S.data}:${S.noise}`; if (kN !== keyN) { keyN = kN; PH = rips(base.map((p, i) => [p[0] + S.noise * dir[i][0], p[1] + S.noise * dir[i][1]])); }
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.7 });
+      const top = 2.2;
+      barcode(k, a, PH, top); diagram(k, b, PH0, PH, top, S.noise);
+      const b0 = bettiAt(PH.h0, S.eps), b1 = bettiAt(PH.h1, S.eps), long = PH.h1.length ? PH.h1[0] : null;
+      out.innerHTML = `Every bar is a feature: it is born at the ε where it first appears and dies where it is filled in or merges. At ε = ${fmt(S.eps, 2)} the bars crossing the dashed line count β₀ = ${b0} and β₁ = ${b1}. ` +
+        (long ? `The longest H₁ bar, [${fmt(long[0], 2)}, ${fmt(long[1], 2)}), is the ${S.data === "two" ? "pair of circles' loops" : S.data === "circle" ? "circle" : "biggest loop the noise makes"}; short bars near the diagonal are noise. ` : "") +
+        `Each point was moved by δ = ${fmt(S.noise, 2)}, so every distance moved by at most 2δ, and the stability theorem keeps each filled dot within 2δ (the boxes) of a hollow dot from the unmoved cloud, or of the diagonal.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

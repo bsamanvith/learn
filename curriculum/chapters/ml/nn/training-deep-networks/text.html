@@ -89,6 +89,24 @@
     </ol>
   </section>
 
+  <section id="scale-invariance">
+    <h2>Rigour: normalised weights and the effective learning rate</h2>
+    <p class="muted"><b>Depth D3.</b> For a layer followed by normalisation, the size of the weights doesn't change the function. This section proves what gradient descent and weight decay then do to that size, and finds the equilibrium.</p>
+    <p>Let the loss be <b>scale invariant</b> in a weight matrix $W$ (flattened to a vector): $L(aW) = L(W)$ for every $a &gt; 0$. This holds for any layer followed by batch norm or layer norm without a bias.</p>
+    <p><b>Lemma.</b> (i) $\langle\nabla L(W), W\rangle = 0$, and (ii) $\nabla L(aW) = \nabla L(W)/a$. <i>Proof:</i> differentiate $L(aW) = L(W)$ with respect to $a$ at $a = 1$ to get (i), and with respect to $W$ to get $a\,\nabla L(aW) = \nabla L(W)$, which is (ii) (exercise 3). $\blacksquare$</p>
+    <p>Write $W = r\mathbf u$ with $r = \|W\|$ and $\|\mathbf u\| = 1$, and let $G = \|\nabla L(\mathbf u)\|$, the gradient on the unit sphere. By (ii), $\|\nabla L(W)\| = G/r$.</p>
+    <p><b>Without weight decay the norm only grows.</b> Gradient descent $W_{t+1} = W_t - \eta\,\mathbf g_t$ moves orthogonally to $W_t$ by (i), so by Pythagoras</p>
+    <div class="eq">$$r_{t+1}^2 = r_t^2 + \eta^2\|\mathbf g_t\|^2 = r_t^2 + \frac{\eta^2G_t^2}{r_t^2} .$$</div>
+    <p>The direction turns by an angle $\theta_t$ with $\tan\theta_t = \eta\|\mathbf g_t\|/r_t = \eta G_t/r_t^2$. So the step size that matters for the function, the one on the sphere, is $\eta/r^2$, and it <b>decays on its own</b> as the norm grows. The network is quietly running a learning-rate schedule nobody chose.</p>
+    <p><b>With weight decay there is an equilibrium.</b> Now $W_{t+1} = (1 - \eta\lambda)W_t - \eta\,\mathbf g_t$, and Pythagoras gives $r_{t+1}^2 = (1 - \eta\lambda)^2r_t^2 + \eta^2G_t^2/r_t^2$. Decay shrinks the norm, the gradient grows it. If $G$ is roughly steady, the fixed point satisfies $r^2\bigl(1 - (1 - \eta\lambda)^2\bigr) = \eta^2G^2/r^2$, so for small $\eta\lambda$</p>
+    <div class="eq">$$r^4 \approx \frac{\eta\,G^2}{2\lambda}, \qquad \tan\theta \approx \frac{\eta G}{r^2} \approx \frac{\eta G}{G\sqrt{\eta/2\lambda}} = \sqrt{2\eta\lambda} .$$</div>
+    <div class="result">
+      <div class="label">Equilibrium angular update</div>
+      <p>For a scale-invariant layer trained by gradient descent with step $\eta$ and weight decay $\lambda$, the weight direction settles to turning by about $\sqrt{2\eta\lambda}$ radians per step, independently of the size of the gradient.</p>
+    </div>
+    <p>With $\eta = 0.1$ and $\lambda = 5\times10^{-4}$ (a standard ResNet recipe) that is $0.01$ radians per step. Two consequences are worth remembering. Weight decay on normalised layers is not regularisation in the usual sense, because the function doesn't depend on $r$; it is a knob on the <b>effective learning rate</b>, and only the product $\eta\lambda$ matters at equilibrium (van Laarhoven, 2017). And the equilibrium takes about $1/(\eta\lambda)$ steps to reach, which is why changing $\lambda$ mid-training acts like a slow learning-rate change.</p>
+  </section>
+
   <section id="code">
     <h2>Code from scratch</h2>
     <p>Part 1 pushes random data through 50 ReLU layers and measures the spread of the pre-activations. Part 2 trains a 20-layer network on lesson 12's spirals with four set-ups. The backward pass through layer normalisation follows from the chain rule applied to $\hat z = (z - \mu)/\sigma$, remembering that $\mu$ and $\sigma$ depend on every $z$ in the example (exercise 5).</p>
@@ -177,12 +195,13 @@ for name, scale, norm in [("N(0, 0.01²)", schemes["N(0, 0.01²)"], False), ("Xa
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>Show that if $z$ has a distribution symmetric about 0, then $\mathbb{E}[\operatorname{ReLU}(z)^2] = \tfrac12\mathbb{E}[z^2]$. Compute $\mathbb{E}[\operatorname{ReLU}(z)]$ for $z\sim\mathcal{N}(0, 1)$.</li>
-      <li>For a layer with fan-in 512 and fan-out 128, what are the He and the Glorot ($2/(n_{\text{in}} + n_{\text{out}})$) weight standard deviations? Which condition, forward or backward, does each satisfy exactly?</li>
-      <li>Let $L(\mathbf{w})$ be scale invariant: $L(a\mathbf{w}) = L(\mathbf{w})$ for all $a &gt; 0$. Show that $\nabla L(\mathbf{w})\perp\mathbf{w}$ and $\nabla L(a\mathbf{w}) = \nabla L(\mathbf{w})/a$. Deduce that plain gradient descent never decreases $\lVert\mathbf{w}\rVert$.</li>
-      <li>For a linear model with inputs $x_j$, dropout gives the prediction $\sum_jw_jx_jm_j/(1-p)$ with independent $m_j\sim\text{Bernoulli}(1-p)$. Show that the expected squared error over the masks is $(y - \mathbf{w}^\top\mathbf{x})^2 + \frac{p}{1-p}\sum_jw_j^2x_j^2$. What kind of penalty is this?</li>
-      <li>Layer normalisation without gain: $\hat z_i = (z_i - \mu)/s$ with $\mu = \frac1n\sum_jz_j$, $s = \sqrt{\frac1n\sum_j(z_j - \mu)^2 + \epsilon}$. Given $\bar{\hat z}$, show that $\bar z = \frac1s\big(\bar{\hat z} - \operatorname{mean}(\bar{\hat z}) - \hat z\cdot\operatorname{mean}(\bar{\hat z}\odot\hat z)\big)$, which is the line in the code.</li>
-      <li>With batch normalisation, why can't you evaluate a trained network on one test example at a time using the batch statistics of that "batch"? What does the network output for a batch of one?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that if $z$ has a distribution symmetric about 0, then $\mathbb{E}[\operatorname{ReLU}(z)^2] = \tfrac12\mathbb{E}[z^2]$. Compute $\mathbb{E}[\operatorname{ReLU}(z)]$ for $z\sim\mathcal{N}(0, 1)$.</li>
+      <li><span class="tag warm-up">warm-up</span> For a layer with fan-in 512 and fan-out 128, what are the He and the Glorot ($2/(n_{\text{in}} + n_{\text{out}})$) weight standard deviations? Which condition, forward or backward, does each satisfy exactly?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Let $L(\mathbf{w})$ be scale invariant: $L(a\mathbf{w}) = L(\mathbf{w})$ for all $a &gt; 0$. Show that $\nabla L(\mathbf{w})\perp\mathbf{w}$ and $\nabla L(a\mathbf{w}) = \nabla L(\mathbf{w})/a$. Deduce that plain gradient descent never decreases $\lVert\mathbf{w}\rVert$.</li>
+      <li><span class="tag core">core</span> For a linear model with inputs $x_j$, dropout gives the prediction $\sum_jw_jx_jm_j/(1-p)$ with independent $m_j\sim\text{Bernoulli}(1-p)$. Show that the expected squared error over the masks is $(y - \mathbf{w}^\top\mathbf{x})^2 + \frac{p}{1-p}\sum_jw_j^2x_j^2$. What kind of penalty is this?</li>
+      <li><span class="tag hard">hard</span> Layer normalisation without gain: $\hat z_i = (z_i - \mu)/s$ with $\mu = \frac1n\sum_jz_j$, $s = \sqrt{\frac1n\sum_j(z_j - \mu)^2 + \epsilon}$. Given $\bar{\hat z}$, show that $\bar z = \frac1s\big(\bar{\hat z} - \operatorname{mean}(\bar{\hat z}) - \hat z\cdot\operatorname{mean}(\bar{\hat z}\odot\hat z)\big)$, which is the line in the code.</li>
+      <li><span class="tag core">core</span> With batch normalisation, why can't you evaluate a trained network on one test example at a time using the batch statistics of that "batch"? What does the network output for a batch of one?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> A normalised layer is trained with $\eta = 0.1$ and weight decay $\lambda = 5\times10^{-4}$. Using the equilibrium result, how far does its weight direction turn per step? If you raise $\lambda$ to $2\times10^{-3}$, what step size gives the same equilibrium, and why might the two runs still differ early in training?</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -193,6 +212,7 @@ for name, scale, norm in [("N(0, 0.01²)", schemes["N(0, 0.01²)"], False), ("Xa
         <p><b>4.</b> Let $u_j = w_jx_jm_j/(1-p)$: $\mathbb{E}u_j = w_jx_j$ and $\operatorname{Var}u_j = w_j^2x_j^2\cdot\frac{p(1-p)}{(1-p)^2} = \frac{p}{1-p}w_j^2x_j^2$. Then $\mathbb{E}(y - \sum_ju_j)^2 = (y - \mathbf{w}^\top\mathbf{x})^2 + \sum_j\operatorname{Var}u_j$. Summed over the data, the penalty is $\frac{p}{1-p}\sum_jw_j^2\sum_ix_{ij}^2$: ridge, with each weight penalised in proportion to its feature's scale.</p>
         <p><b>5.</b> $\partial\hat z_i/\partial z_j = \frac1s\big(\delta_{ij} - \frac1n - \frac1n\hat z_i\hat z_j\big)$, using $\partial\mu/\partial z_j = \frac1n$ and $\partial s/\partial z_j = \hat z_j/n$ (the $\epsilon$ is absorbed into $s$). Then $\bar z_j = \sum_i\bar{\hat z}_i\,\partial\hat z_i/\partial z_j = \frac1s\big(\bar{\hat z}_j - \frac1n\sum_i\bar{\hat z}_i - \hat z_j\frac1n\sum_i\bar{\hat z}_i\hat z_i\big)$.</p>
         <p><b>6.</b> With one example, $z_i = \mu_B$ for every unit, so every standardised value is 0 and the output is just $\beta$, whatever the input. Predictions would also depend on which other examples share the batch. So at test time batch norm uses fixed running averages of the training statistics, which makes it a fixed affine map.</p>
+        <p><b>7.</b> $\sqrt{2\cdot0.1\cdot5\times10^{-4}} = \sqrt{10^{-4}} = 0.01$ radians per step. Only $\eta\lambda$ enters, so $\eta = 0.1/4 = 0.025$ keeps it. Early on the norm has not reached equilibrium: the equilibrium takes about $1/(\eta\lambda)$ steps to reach (2,000 steps for the first run, 20,000 for the second), and until then the effective rate $\eta/r^2$ depends on the initial norm.</p>
       </div>
     </details>
   </section>

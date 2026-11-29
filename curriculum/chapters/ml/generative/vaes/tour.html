@@ -1,0 +1,125 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Generative models</div>
+  <h1>Variational autoencoders in ten slides</h1>
+  <p class="lede">How do you train a network to <i>invent</i> data, when the probability it should maximise is an integral nobody can compute? Replace it with a lower bound you can, and make the bound tight. This tour builds the evidence lower bound (ELBO) from one line of algebra, lets you watch the gap close in a model where every number is exact, and shows why the reparameterisation trick makes training possible.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/probability/probability-for-ml">probability for ML</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>, <Ref to="ml/nn/backpropagation">backpropagation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>An autoencoder can copy. Can it invent?</h2>
+    <p class="say">Squeeze an image through a narrow middle layer and train the network to reproduce it: an <b>autoencoder</b>. The few numbers in the middle, the <b>code</b> $\mathbf z$, must capture what matters about the image.</p>
+    <p class="q" data-step>Pick a random code and decode it. Do you get a new, plausible image?</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Usually not.</b><p>Nothing in training said which codes are valid. The codes of real images sit in an irregular cloud with holes, and the decoder has never seen the holes. A random code decodes to mush.</p></div>
+      <div class="why"><b>The fix.</b><p>Make the distribution of codes <i>part of the model</i>: decide in advance that codes look like $\mathcal N(\mathbf 0, I)$, and train the encoder and decoder so that this is true. Then sampling a code is easy, and every code means something.</p></div>
+    </div>
+  </section>
+
+  <section id="pca" class="slide">
+    <h2>A linear autoencoder is PCA in disguise</h2>
+    <p class="say">With linear maps $\mathbf z = E\mathbf x$ and $\hat{\mathbf x} = D\mathbf z$ on centred data, the reconstruction $DE\mathbf x$ is a rank-$k$ map. The best rank-$k$ approximation in squared error is the projection onto the top $k$ principal components (Eckart–Young).</p>
+    <p class="say" data-step>So minimising $\sum_i \lVert \mathbf x_i - DE\mathbf x_i\rVert^2$ rediscovers PCA, up to an invertible change of basis: $E' = AE$ and $D' = DA^{-1}$ reconstruct identically. A nonlinear autoencoder finds a <b>curved</b> low-dimensional surface instead of a flat one.</p>
+    <p class="say" data-step>But PCA is not a generative model either, until you add noise and a prior: $\mathbf z \sim \mathcal N(\mathbf 0, I)$, $\mathbf x = W\mathbf z + \mathbf b + s\boldsymbol\eta$. That is <b>probabilistic PCA</b>, and the VAE is its nonlinear descendant.</p>
+  </section>
+
+  <section id="latent" class="slide">
+    <h2>The model, and the integral in the way</h2>
+    <p class="say">Generate a data point in two steps: draw a code from the prior, then draw the data from a distribution the <b>decoder</b> network computes from the code.</p>
+    <div class="eq">$$\mathbf z\sim p(\mathbf z) = \mathcal N(\mathbf 0, I), \qquad \mathbf x\sim p_\theta(\mathbf x\mid\mathbf z), \qquad p_\theta(\mathbf x) = \int p_\theta(\mathbf x\mid\mathbf z)\,p(\mathbf z)\,d\mathbf z .$$</div>
+    <p class="q" data-step>Why not estimate $p_\theta(\mathbf x)$ by averaging $p_\theta(\mathbf x\mid\mathbf z)$ over random draws of $\mathbf z$ from the prior?</p>
+    <p class="say" data-step>Because for any particular image, almost every random code decodes to something else. The integrand is astronomically small except on a tiny region of codes, which random draws essentially never hit. What we want are the codes that <i>could have made</i> $\mathbf x$, the <b>posterior</b> $p_\theta(\mathbf z\mid\mathbf x) = p_\theta(\mathbf x\mid\mathbf z)p(\mathbf z)/p_\theta(\mathbf x)$. It contains the same integral.</p>
+  </section>
+
+  <section id="elbo" class="slide">
+    <h2>One line of algebra: the ELBO</h2>
+    <p class="say">Bring in a second network, the <b>encoder</b> $q_\phi(\mathbf z\mid\mathbf x) = \mathcal N(\boldsymbol\mu_\phi(\mathbf x), \operatorname{diag}\boldsymbol\sigma^2_\phi(\mathbf x))$, a guess at the posterior. Since $\log p_\theta(\mathbf x)$ does not depend on $\mathbf z$, it equals its own average under $q$:</p>
+    <div class="eq">$$\log p_\theta(\mathbf x) = \mathbb E_q\Big[\log\frac{p_\theta(\mathbf x,\mathbf z)}{p_\theta(\mathbf z\mid\mathbf x)}\Big] = \underbrace{\mathbb E_q\Big[\log\frac{p_\theta(\mathbf x,\mathbf z)}{q_\phi(\mathbf z\mid\mathbf x)}\Big]}_{\text{ELBO } \mathcal L(\theta,\phi;\mathbf x)} + \underbrace{\operatorname{KL}\big(q_\phi(\mathbf z\mid\mathbf x)\,\|\,p_\theta(\mathbf z\mid\mathbf x)\big)}_{\ge 0} .$$</div>
+    <div class="result" data-step>
+      <div class="label">What the identity says</div>
+      <p>The ELBO is a lower bound on the log-likelihood, and the gap is <i>exactly</i> how far the encoder is from the true posterior. Raising the ELBO over $\phi$ closes the gap (variational inference); raising it over $\theta$ pushes the likelihood up.</p>
+    </div>
+  </section>
+
+  <section id="gap" class="slide">
+    <h2>Watch the gap close</h2>
+    <p class="say">A model small enough to solve: $z\sim\mathcal N(0,1)$, $x\mid z\sim\mathcal N(z,1)$. Then $p(x) = \mathcal N(0,2)$ and the true posterior is $\mathcal N(x/2,\,1/2)$. The encoder is $q = \mathcal N(m, v)$.</p>
+    <p class="q" data-step>Which $(m, v)$ makes the ELBO equal to $\log p(x)$? What happens to the bound if the encoder is too confident (tiny $v$)?</p>
+    <figure class="plate" data-scene="elbo-gap" data-step>
+      <div class="stage">
+        <canvas aria-label="Prior, true posterior and encoder densities over z, with bars for log p(x), the ELBO and the gap between them"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>observed x <input type="range" data-k="x" min="-3" max="3" step="0.05"><output data-out="x"></output></label>
+            <label>encoder mean m <input type="range" data-k="m" min="-3" max="3" step="0.02"><output data-out="m"></output></label>
+            <label>encoder variance v <input type="range" data-k="v" min="0.03" max="2.5" step="0.01"><output data-out="v"></output></label>
+            <button type="button" data-act="fit">Fit q to the posterior</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>The gap (red) is $\operatorname{KL}(q\,\|\,p(z\mid x))$; it vanishes at $m = x/2$, $v = 1/2$. Shrink $v$ and the reconstruction term improves a little while the KL to the prior, $\tfrac12(m^2 + v - 1 - \log v)$, explodes: the $-\log v$ term is what stops the encoder collapsing each code to a point.</p>
+  </section>
+
+  <section id="two-terms" class="slide">
+    <h2>Read the ELBO as reconstruction minus a penalty</h2>
+    <p class="say">Split $p_\theta(\mathbf x,\mathbf z) = p_\theta(\mathbf x\mid\mathbf z)\,p(\mathbf z)$ inside the ELBO:</p>
+    <div class="eq">$$\mathcal L = \underbrace{\mathbb E_{q_\phi(\mathbf z\mid\mathbf x)}\big[\log p_\theta(\mathbf x\mid\mathbf z)\big]}_{\text{encode, sample, decode, score}} \;-\; \underbrace{\operatorname{KL}\big(q_\phi(\mathbf z\mid\mathbf x)\,\|\,p(\mathbf z)\big)}_{\text{stay close to the prior}} .$$</div>
+    <p class="say" data-step>For a diagonal Gaussian encoder the penalty is in closed form, one term per latent dimension:</p>
+    <div class="eq" data-step>$$\operatorname{KL}\big(\mathcal N(\mu,\sigma^2)\,\|\,\mathcal N(0,1)\big) = \tfrac12\big(\mu^2 + \sigma^2 - 1 - \log\sigma^2\big).$$</div>
+    <p class="say" data-step>With a Gaussian decoder of noise $s$, the first term is $-\lVert\mathbf x - \mathbf g_\theta(\mathbf z)\rVert^2/2s^2$: so "MSE $+\ \beta\cdot$KL" is the ELBO in disguise, and $s$ sets the exchange rate. Turning $\beta$ above 1 is the $\beta$-VAE.</p>
+  </section>
+
+  <section id="reparam" class="slide">
+    <h2>Backpropagating through a coin toss</h2>
+    <p class="say">The reconstruction term is an average over $\mathbf z\sim q_\phi$, and we need its gradient with respect to $\phi$, the parameters of the distribution we sample from. Two unbiased estimators:</p>
+    <div class="twocol">
+      <div class="why"><b>Score function (REINFORCE)</b><p>$\nabla_\phi\mathbb E_q[f] = \mathbb E_q[f(\mathbf z)\,\nabla_\phi\log q_\phi(\mathbf z)]$. Works for any $f$, but uses only the <i>values</i> of $f$.</p></div>
+      <div class="why"><b>Reparameterisation</b><p>Write $\mathbf z = \boldsymbol\mu_\phi + \boldsymbol\sigma_\phi\odot\boldsymbol\epsilon$, $\boldsymbol\epsilon\sim\mathcal N(\mathbf 0, I)$. Then $\nabla_\phi\mathbb E[f] = \mathbb E_{\boldsymbol\epsilon}[\nabla_\phi f(\boldsymbol\mu_\phi + \boldsymbol\sigma_\phi\odot\boldsymbol\epsilon)]$: ordinary backprop.</p></div>
+    </div>
+    <p class="q" data-step>For $f(z) = z^2$ and $z\sim\mathcal N(\mu, 1)$, both estimate $2\mu$. Which is noisier, and by how much?</p>
+    <figure class="plate" data-scene="reparam" data-step>
+      <div class="stage">
+        <canvas aria-label="Histograms of two gradient estimators of the same quantity"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>μ <input type="range" data-k="mu" min="0" max="3" step="0.05"><output data-out="mu"></output></label>
+            <button type="button" data-act="more">Draw again</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="learned" class="slide">
+    <h2>What a two-number code discovers</h2>
+    <p class="say">The text trains a VAE on $16\times16$ images of a bar with a random angle and length, with a 2-dimensional latent space. Nobody tells it about angles.</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Direction = angle, twice.</b><p>The angle of the code $\boldsymbol\mu(\mathbf x)$ is twice the bar's angle (circular correlation 0.987). Twice, because a bar at 180° is the bar at 0°: the angle lives on a circle, and the encoder wraps it once around the origin.</p></div>
+      <div class="why"><b>Distance = length.</b><p>The distance from the origin tracks the bar's length (correlation 0.90). Near the centre, codes the prior likes but no image maps to decode to a blurred average of all angles.</p></div>
+    </div>
+    <p class="say" data-step>And the bound is tight here: importance-weighted estimates of $\log p(\mathbf x)$ level off at −43.57 nats, only 0.2 above the ELBO of −43.78.</p>
+  </section>
+
+  <section id="limits" class="slide">
+    <h2>Blur, collapse, and a second career</h2>
+    <div class="twocol">
+      <div class="why"><b>Blur.</b><p>The decoder outputs the <i>mean</i> of $p_\theta(\mathbf x\mid\mathbf z)$. If one code fits several sharp images (an edge a pixel left or right), the mean is their average: a blur.</p></div>
+      <div class="why"><b>Posterior collapse.</b><p>With a decoder strong enough to model $\mathbf x$ alone, setting $q_\phi(\mathbf z\mid\mathbf x) = p(\mathbf z)$ makes the KL zero and costs nothing. The code is ignored.</p></div>
+    </div>
+    <p class="say" data-step>The VAE's biggest job today is as a compressor. Stable Diffusion's "latent" is the code of a VAE-style autoencoder that turns a $512\times512\times3$ image into a $64\times64\times4$ array; diffusion runs on that, 48 times smaller.</p>
+    <div class="note" data-step><p><b>Fun fact.</b> Kingma and Welling's paper, posted in December 2013, won the first ever ICLR Test of Time award in 2024, with Rezende, Mohamed and Wierstra's simultaneous discovery of the same trick credited alongside it.</p></div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why is $\mathcal L\le\log p_\theta(\mathbf x)$, and when is it equal?</summary><div><p>$\log p_\theta(\mathbf x) = \mathcal L + \operatorname{KL}(q\,\|\,p_\theta(\mathbf z\mid\mathbf x))$ and KL divergences are non-negative. Equality exactly when $q$ is the true posterior.</p></div></details>
+    <details><summary>2. An encoder outputs $\mu = 1$, $\sigma = 0.5$ for one latent dimension. What is its KL to the prior?</summary><div><p>$\tfrac12(1 + 0.25 - 1 - \log 0.25) = \tfrac12(0.25 + 1.386) = 0.818$ nats.</p></div></details>
+    <details><summary>3. Why does maximising the ELBO over $\phi$ improve the posterior approximation even though $\log p_\theta(\mathbf x)$ doesn't change?</summary><div><p>$\log p_\theta(\mathbf x)$ is constant in $\phi$, so every increase in $\mathcal L$ is a decrease in the KL gap.</p></div></details>
+    <details><summary>4. What does the reparameterisation trick need that the score-function estimator doesn't?</summary><div><p>A differentiable $f$ and a sample that can be written as a differentiable function of the parameters and parameter-free noise. Discrete latents don't qualify, which is why they use score-function estimators or relaxations.</p></div></details>
+    <p class="say">Next: the full <a href="#text" data-go="text">text</a> has both derivations of the ELBO, the gradient-variance calculation and the VAE trained from scratch. Then <a href="/ml/generative/diffusion/">diffusion models</a>, where the encoder is fixed and only the decoder is learned.</p>
+  </section>
+</article>

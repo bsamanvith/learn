@@ -1,29 +1,53 @@
-# Migrated on 2026-11-29 from subjects/machine-learning/lessons/24-diffusion-models.html (lesson 24). Field guide: curriculum/README.md.
+# Migrated on 2026-11-29 from subjects/machine-learning/lessons/24-diffusion-models.html (lesson 24).
+# Brought to "written" on 2026-11-29: tour, live figures, checks, tagged exercises, references. Field guide: curriculum/README.md.
 id: ml/generative/diffusion
 title: Diffusion models
-idea: "The forward noising process and its closed-form marginals, the posterior of one reverse step, the ELBO that becomes 'predict the noise', and a DDPM trained from scratch that samples a spiral out of noise."
+idea: "Fix the encoder to a process that slowly adds Gaussian noise, and learn only the way back: a network that predicts the noise, trained by plain regression, which turns out to be an ELBO."
 level: core
-depths: [D2]
+depths: [D1, D2]
 minutes: 105
-status: draft
+status: written
 topics:
   - anchor: idea
     title: The idea
-    statement: "A VAE (lesson 22) learns two maps at once, an encoder from data to latent codes and a decoder back, and the two must agree."
+    statement: "A diffusion model is a VAE whose encoder is a fixed noising chain; only the decoder, a chain of small denoising steps sharing one network, is learned."
   - anchor: forward
     title: The forward process
-    statement: Choose a noise schedule $0 < \beta_1 < \dots < \beta_T < 1$ and let $\alpha_t = 1 - \beta_t$.
+    statement: "With $\\mathbf x_t = \\sqrt{\\alpha_t}\\mathbf x_{t-1} + \\sqrt{\\beta_t}\\boldsymbol\\epsilon_t$, every step's marginal is closed-form: $\\mathbf x_t = \\sqrt{\\bar\\alpha_t}\\mathbf x_0 + \\sqrt{1 - \\bar\\alpha_t}\\boldsymbol\\epsilon$."
   - anchor: reverse
     title: One reverse step
-    statement: "The reverse conditional $q(\\mathbf{x}_{t-1}\\mid\\mathbf{x}_t)$ depends on the whole data distribution and is unknown."
+    statement: "Conditioned on $\\mathbf x_0$ the reverse step is Gaussian, with mean $\\frac{1}{\\sqrt{\\alpha_t}}(\\mathbf x_t - \\frac{\\beta_t}{\\sqrt{1 - \\bar\\alpha_t}}\\boldsymbol\\epsilon)$, so knowing the added noise is enough to step back."
   - anchor: loss
     title: "The loss: a bound that becomes \"predict the noise\""
-    statement: "The model $p_\\theta(\\mathbf{x}_{0:T}) = p(\\mathbf{x}_T)\\prod_tp_\\theta(\\mathbf{x}_{t-1}\\mid\\mathbf{x}_t)$ is a latent-variable model with latents $\\mathbf{x}_{1:T}$, and $q(\\mathbf{x}_{1:T}\\mid\\mathbf{x}_0)$ plays the encoder."
+    statement: "The ELBO of the chain telescopes into one Gaussian KL per step, each a weighted squared error on the noise; dropping the weights gives $\\mathcal L_\\text{simple} = \\mathbb E\\lVert\\boldsymbol\\epsilon - \\boldsymbol\\epsilon_\\theta(\\mathbf x_t, t)\\rVert^2$."
   - anchor: denoiser
     title: What the network learns
-    statement: "A squared-error regression learns a conditional mean (M3): the minimiser of $\\mathbb{E}\\lVert\\boldsymbol{\\epsilon} - f(\\mathbf{x}_t, t)\\rVert^2$ over all functions $f$ is $f^*(\\mathbf{x}_t, t) = \\mathbb{E}[\\boldsymbol{\\epsilon}\\mid\\mathbf{x}_t]$."
+    statement: "The optimal noise predictor is $\\mathbb E[\\boldsymbol\\epsilon\\mid\\mathbf x_t]$, equivalently the posterior mean $\\mathbb E[\\mathbf x_0\\mid\\mathbf x_t]$, so the loss has a floor and sampling is repeated guess-and-renoise."
+  - anchor: code
+    title: A DDPM from scratch
+    statement: "An MLP noise predictor with a sinusoidal time embedding, trained on a 2-D spiral, samples points that lie on the spiral and cover all of it."
 requires:
   - to: math/probability/probability-for-ml
     why: "The forward process is a chain of Gaussians, and the reverse step uses Gaussian conditioning."
   - to: ml/generative/vaes
     why: "The DDPM loss is an ELBO, derived exactly as for a VAE with a fixed encoder."
+helps:
+  - to: ml/arch/transformer
+    why: "The network is told the step through the transformer's sinusoidal embedding, and large models (DiT) are transformers on image patches."
+references:
+  - {cite: ho2020-ddpm, where: "§2–3", why: "The derivation, the noise parameterisation and the simplified loss, in four pages.", depth: D2}
+  - {cite: sohl-dickstein2015-diffusion, why: "The original diffusion model, motivated by non-equilibrium thermodynamics.", depth: D3}
+  - {cite: luo2022-understanding-diffusion, where: "§2 (ELBO, VAEs, hierarchical VAEs, VDMs)", why: "Every algebra step of the ELBO written out; read alongside the text.", depth: D2}
+  - {cite: weng2021-diffusion, why: "All the derivations on one page, with the variants since.", depth: D2}
+  - {cite: nichol2021-improved-ddpm, where: "§3.2", why: "The cosine schedule in the tour's live figure, and learned variances.", depth: D2}
+  - {cite: prince2023-udl, where: "ch. 18", why: "The gentlest full treatment, with figures for every step; free PDF.", depth: D1}
+  - {cite: bishop2024-deep-learning, where: "ch. 20", why: "A careful textbook derivation, including the score view.", depth: D2}
+  - {cite: peebles2023-dit, why: "Replacing the U-Net with a transformer on patches: the architecture of modern image and video models.", depth: D2}
+videos:
+  - {url: "https://www.youtube.com/watch?v=iv-5mZ_9CPY", title: "But how do AI images and videos actually work? (Welch Labs for 3Blue1Brown)", topic: idea}
+fun_facts:
+  - text: "Ho, Jain and Abbeel's DDPM reached an FID of 3.17 on CIFAR-10 in 2020, then a state-of-the-art score, five years after diffusion models were first proposed and largely ignored."
+    source: https://arxiv.org/abs/2006.11239
+  - text: "The first diffusion model borrowed its idea from non-equilibrium statistical physics: slowly destroy structure with a diffusion process, then learn its time reversal. The paper's title is 'Deep Unsupervised Learning using Nonequilibrium Thermodynamics'."
+    source: https://arxiv.org/abs/1503.03585
+courses: [road-to-diffusion]

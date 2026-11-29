@@ -1,0 +1,132 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Large language models</div>
+  <h1>Pretraining and scaling laws</h1>
+  <p class="lede">Pretraining is next-token prediction, applied by a transformer to trillions of tokens, and nothing cleverer. What makes it a science is that its outcome is predictable: test loss falls as a smooth power law in parameters, data and compute, so a lab can fit small runs and know what a run a thousand times larger will reach. This tour counts the cost of training ($C\approx6ND$), derives how to split a budget between model and data, and asks whether "emergent abilities" are real.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/llm/language-modelling">the next-token loss</Ref>, <Ref to="ml/arch/transformer">the transformer</Ref>, <Ref to="ml/nn/stochastic-optimisation">AdamW and schedules</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Make it big, and do nothing cleverer</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>model</th><th>year</th><th>parameters $N$</th><th>training tokens $D$</th><th>tokens per parameter</th></tr></thead>
+      <tbody>
+        <tr><td>GPT-3</td><td>2020</td><td>175 B</td><td>300 B</td><td>1.7</td></tr>
+        <tr><td>Chinchilla</td><td>2022</td><td>70 B</td><td>1.4 T</td><td>20</td></tr>
+        <tr><td>Llama 3 8B</td><td>2024</td><td>8 B</td><td>15 T</td><td>~1,900</td></tr>
+      </tbody>
+    </table></div>
+    <p class="say" data-step>Along the way models learned to translate, summarise and write code without being trained for any of it separately. They are all ways of predicting the next token well. And the last column moved a thousandfold in four years. This chapter is about why.</p>
+  </section>
+
+  <section id="data" class="slide">
+    <h2>Most of the work is throwing data away</h2>
+    <div class="twocol">
+      <div class="why"><b>Extract.</b><p>Common Crawl's billions of pages: strip HTML, menus, boilerplate.</p></div>
+      <div class="why"><b>Filter.</b><p>Keep the wanted languages; drop spam and junk. Often a small classifier scores "looks like a textbook".</p></div>
+      <div class="why"><b>Deduplicate.</b><p>Exact copies by hashing, near-copies by MinHash on word n-grams. Duplicates waste compute and encourage memorisation.</p></div>
+      <div class="why"><b>Mix.</b><p>Add books, Wikipedia, papers and code, each weighted up or down. Scrub the benchmarks' test sets out.</p></div>
+    </div>
+    <p class="say" data-step>FineWeb's ablations show the payoff: the same model on better-filtered data of the same size reaches a lower loss and better benchmark scores.</p>
+  </section>
+
+  <section id="compute" class="slide">
+    <h2>Counting compute: $C\approx6ND$</h2>
+    <p class="say">Multiplying a vector by a $d_\text{in}\times d_\text{out}$ matrix is $d_\text{in}d_\text{out}$ multiply–adds: <b>2 FLOPs per weight</b>. Every weight is used once per token, so the forward pass costs $2N$ FLOPs per token.</p>
+    <p class="q" data-step>The backward pass for $\mathbf y = W\mathbf x$ computes which two products, and how big is each?</p>
+    <p class="say" data-step>$W^\top\mathbf g$ (gradient for the input) and $\mathbf g\mathbf x^\top$ (gradient for the weights), each the size of the forward product: $4N$ more. Total:</p>
+    <div class="result" data-step><div class="label">Training compute</div><p>$$C\approx6ND\ \text{FLOPs}$$ (attention's token-to-token comparisons add $\approx 2n_\text{layer}n_\text{ctx}d_\text{model}$ per token, small for big models at moderate context).</p></div>
+    <figure class="plate" data-scene="flops" data-step>
+      <div class="stage">
+        <canvas aria-label="Parameters against training tokens on log axes, with lines of equal compute, the 20-tokens-per-parameter line, and famous models"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>log₁₀ N <input type="range" data-k="n" min="8" max="12.7" step="0.01"><output data-out="n"></output></label>
+            <label>log₁₀ D <input type="range" data-k="d" min="9.6" max="13.5" step="0.01"><output data-out="d"></output></label>
+            <label>log₁₀ GPUs <input type="range" data-k="g" min="0" max="5" step="0.05"><output data-out="g"></output></label>
+            <label>utilisation <input type="range" data-k="mfu" min="0.2" max="0.6" step="0.01"><output data-out="mfu"></output></label>
+            <div class="seg" data-opt="chip" role="group" aria-label="GPU"><button type="button" data-v="a100">A100</button><button type="button" data-v="h100">H100</button></div>
+          </div>
+          <div class="group"><button type="button" data-act="m0">GPT-3</button><button type="button" data-act="m1">Gopher</button><button type="button" data-act="m2">Chinchilla</button><button type="button" data-act="m3">Llama 2 70B</button><button type="button" data-act="m4">Llama 3 8B</button><button type="button" data-act="m5">Llama 3 405B</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>GPT-3 and Gopher sit far above the dashed line: big models, little data. Chinchilla, on about Gopher's compute, is a quarter the size on almost five times the data, and beat it on nearly every benchmark.</p>
+  </section>
+
+  <section id="laws" class="slide">
+    <h2>Loss is a power law</h2>
+    <p class="say">Kaplan et al. (2020) trained hundreds of transformers and found that when one resource is the bottleneck, test loss is a straight line on log–log axes:</p>
+    <div class="eq">$$L(N) = (N_c/N)^{\alpha_N},\quad L(D) = (D_c/D)^{\alpha_D},\quad L(C) = (C_c/C)^{\alpha_C},\qquad \alpha_N\approx0.076,\ \alpha_D\approx0.095,\ \alpha_C\approx0.050 .$$</div>
+    <p class="q" data-step>With $\alpha_N = 0.076$, how much bigger must a model be to halve its loss?</p>
+    <p class="say" data-step>$2^{1/0.076}\approx9{,}000$ times. Progress is expensive, but <b>predictable</b>, and the model's shape (depth against width, heads) mattered far less than its size.</p>
+  </section>
+
+  <section id="optimal" class="slide">
+    <h2>Splitting a budget: the Chinchilla result</h2>
+    <p class="say">Hoffmann et al. (2022) fitted a law with a floor (the entropy of text) and both resources: $L(N, D) = E + A/N^\alpha + B/D^\beta$. Fix $C = 6ND$, substitute $D = C/6N$, and set $\partial L/\partial N = 0$:</p>
+    <div class="eq" data-step>$$N_\text{opt} = G\Big(\frac C6\Big)^{\frac{\beta}{\alpha+\beta}},\qquad D_\text{opt} = G^{-1}\Big(\frac C6\Big)^{\frac{\alpha}{\alpha+\beta}},\qquad G = \Big(\frac{\alpha A}{\beta B}\Big)^{\frac1{\alpha+\beta}} .$$</div>
+    <p class="say" data-step>The exponents add to 1; with $\alpha\approx\beta$ both grow as $\sqrt C$: double the compute, $\sqrt2$ more parameters and $\sqrt2$ more data, about <b>20 tokens per parameter</b>. Drag the budget below and compare the published constants with a 2024 refit.</p>
+    <figure class="plate" data-scene="scaling" data-step>
+      <div class="stage">
+        <canvas aria-label="Predicted loss against model size for fixed training compute, with the compute-optimal point"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>log₁₀ compute (FLOPs) <input type="range" data-k="c" min="18" max="26" step="0.1"><output data-out="c"></output></label>
+            <div class="seg" data-opt="fit" role="group"><button type="button" data-v="hoffmann">published fit</button><button type="button" data-v="besiroglu">Besiroglu refit</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>With the published constants the optimal ratio drifts from 30 to 150 tokens per parameter. Besiroglu et al. (2024) refitted Chinchilla's own data and found those constants don't fit it; the refit stays near 16–25, agreeing with the paper's other two methods. A five-parameter fit can go wrong invisibly.</p>
+  </section>
+
+  <section id="beyond" class="slide">
+    <h2>Why today's models are "over-trained"</h2>
+    <p class="say">"Compute-optimal" minimises <i>training</i> cost. A model then serves billions of queries at $2N$ FLOPs per generated token, forever.</p>
+    <p class="q" data-step>At the Chinchilla optimum, shrink $N$ slightly and grow $D$ to keep $6ND$ fixed. What happens to the loss, and to the serving cost?</p>
+    <p class="say" data-step>The loss rises only to second order (we were at a minimum), but serving gets cheaper to first order. So when inference dominates, train a smaller model for longer: Llama 3 8B saw about 1,900 tokens per parameter. The other limit is data itself: repeating data for up to about four epochs is nearly as good as fresh data, with fast-diminishing returns after.</p>
+  </section>
+
+  <section id="shakespeare" class="slide">
+    <h2>A scaling law you can measure on a laptop</h2>
+    <p class="say">The text trains six widths of Bengio's MLP language model, from 5,392 to 426,496 parameters, on Tiny Shakespeare, and fits the Chinchilla form to 36 checkpoints:</p>
+    <div class="eq">$$L = 1.609 + 134/N^{0.70} + 63/D^{0.41}\quad(\text{rms error } 0.019 \text{ nats})$$</div>
+    <div class="twocol" data-step>
+      <div class="why"><b>Qualitatively right.</b><p>As the budget grows thirtyfold, the best width grows from 32 to 128: bigger budgets want bigger models.</p></div>
+      <div class="why"><b>Quantitatively shaky.</b><p>The fitted $N_\text{opt}\propto C^{0.37}$ moves to $C^{0.28}$ just by including earlier checkpoints. Two decades of $N$ and one seed per width is not enough to pin an exponent.</p></div>
+    </div>
+  </section>
+
+  <section id="emergence" class="slide">
+    <h2>Smooth loss, sudden abilities?</h2>
+    <p class="say">Some benchmarks show small models near zero and then a jump past some size: "emergent abilities". Schaeffer, Miranda and Koyejo (2023) argued the jump is often in the <b>metric</b>.</p>
+    <p class="q" data-step>If per-token accuracy improves smoothly with size, what does exact-match accuracy on a 5-token answer look like?</p>
+    <figure class="plate" data-scene="emergence" data-step>
+      <div class="stage">
+        <canvas aria-label="Accuracy against model size: smooth per-token accuracy and its fifth power, or the smooth log-probability"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>answer length (tokens) <input type="range" data-k="len" min="1" max="12" step="1"><output data-out="len"></output></label>
+            <div class="seg" data-opt="metric" role="group" aria-label="Metric"><button type="button" data-v="exact">exact match</button><button type="button" data-v="logp">log-probability</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Exact match is roughly $p^k$: a smooth curve raised to a power looks like a cliff on a linear axis. Scored by log-probability, the same progress is smooth. The loss scales predictably; how a particular skill depends on it is harder to predict.</p>
+    <div class="note" data-step><p><b>Fun fact.</b> Chinchilla (70B) and Gopher (280B) were trained by the same lab with about the same compute; the smaller model trained on 4.7× more data won on nearly every benchmark, and made "20 tokens per parameter" a rule of thumb overnight.</p></div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. How many FLOPs did GPT-3 (175B parameters, 300B tokens) take to train?</summary><div><p>$6\times1.75\times10^{11}\times3\times10^{11} = 3.15\times10^{23}$.</p></div></details>
+    <details><summary>2. Where does the 6 in $6ND$ come from?</summary><div><p>2 FLOPs per weight per token forward (a multiply and an add), 4 backward (input gradient and weight gradient).</p></div></details>
+    <details><summary>3. At the compute-optimal point, what is the ratio of the two reducible loss terms?</summary><div><p>$\alpha A/N^\alpha = \beta B/D^\beta$, so $(A/N^\alpha):(B/D^\beta) = \beta:\alpha$.</p></div></details>
+    <details><summary>4. Why might a lab deliberately train a model past the Chinchilla optimum?</summary><div><p>Because inference cost scales with $N$; a smaller model trained longer is slightly worse per training FLOP but much cheaper to serve.</p></div></details>
+    <p class="say">The <a href="#text" data-go="text">full text</a> has the data pipeline, the training recipe, the derivation in full and the Shakespeare experiment's code.</p>
+  </section>
+</article>

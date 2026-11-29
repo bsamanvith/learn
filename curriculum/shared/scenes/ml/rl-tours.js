@@ -330,4 +330,316 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.04))); } } stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Soft actor–critic · the Boltzmann policy and soft value iteration ----------
+  // Left: one state with a continuous action a in [-2, 2] and a two-peaked Q(a); the maximum-entropy
+  // optimal policy is π(a) ∝ exp(Q(a)/α), and the soft value is V = α log ∫ exp(Q/α) da.
+  // Right: the chapter's 5 × 5 gridworld (goal +1 at the top right, −0.04 per step, γ = 0.95), solved
+  // by soft value iteration at the same α; arrows have length π(a|s).
+  L.register("soft-boltzmann", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { alpha: 0.03, tween: null };
+    const show = knobs(root, S, 3);
+    const Qa = a => Math.exp(-((a - 1) ** 2) / 0.08) + 0.8 * Math.exp(-((a + 0.8) ** 2) / 0.3);
+    const n = 5, MV = [[-1, 0], [0, 1], [1, 0], [0, -1]], GOAL = 4;   // goal cell index (row 0, col 4)
+    let key = "", grid;
+    function solve(al) {
+      const V = new Array(n * n).fill(0), Q = [];
+      const step = (i, m) => { const r = Math.floor(i / n), c = i % n, r2 = r + MV[m][0], c2 = c + MV[m][1]; return (r2 < 0 || r2 >= n || c2 < 0 || c2 >= n) ? i : r2 * n + c2; };
+      for (let it = 0; it < 1500; it++) {
+        for (let i = 0; i < n * n; i++) {
+          if (i === GOAL) { V[i] = 0; continue; }
+          const q = MV.map((_, m) => { const j = step(i, m); return (j === GOAL ? 1 : -0.04) + (j === GOAL ? 0 : 0.95 * V[j]); });
+          const mx = Math.max(...q); V[i] = mx + al * Math.log(sum(q.map(v => Math.exp((v - mx) / al)))); Q[i] = q;
+        }
+      }
+      return { V, pi: Q.map(q => { if (!q) return null; const mx = Math.max(...q), e = q.map(v => Math.exp((v - mx) / al)), z = sum(e); return e.map(v => v / z); }) };
+    }
+    function draw() {
+      if (`${S.alpha}` !== key) { key = `${S.alpha}`; grid = solve(S.alpha); }
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.35 }), k = P.k, al = S.alpha;
+      const B = boxIn(P.a, -2, 2, 0, 1.25, 34, 26, 12, 34);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [0, 0.5, 1], fy: v => fmt(v, 1), xl: "action a →" });
+      label(k, P.narrow ? "one state: π(a) ∝ exp(Q(a)/α)" : "one state: Q(a) and the policy π ∝ exp(Q/α)", B.left, P.a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const M = 400, xs = Array.from({ length: M + 1 }, (_, i) => -2 + 4 * i / M), qm = Math.max(...xs.map(Qa));
+      const w = xs.map(a => Math.exp((Qa(a) - qm) / al)), Z = sum(w) * 4 / M, dens = w.map(v => v / Z);
+      const dmax = Math.max(...dens), sc = 1.15 / Math.max(dmax, 1.15);
+      k.fillStyle = alpha(C.accent, 0.25); k.beginPath(); k.moveTo(B.X(-2), B.Y(0)); xs.forEach((a, i) => k.lineTo(B.X(a), B.Y(dens[i] * sc))); k.lineTo(B.X(2), B.Y(0)); k.fill();
+      path(k, B, xs.map((a, i) => [a, dens[i] * sc]), C.accent, 2);
+      L.curve(k, B, Qa, -2, 2, C.ink, 2);
+      label(k, "Q(a)", B.X(1) + 8, B.Y(1) - 4, { size: 11, color: C.ink });
+      label(k, "π(a)" + (sc < 1 ? " (scaled)" : ""), B.X(-0.8), B.Y(Math.min(1.15, dens[Math.round((1.2) / 4 * M)] * sc)) - 8, { align: "center", size: 11, color: C.accent });
+      const Vs = qm + al * Math.log(Z), H = -sum(dens.map(d => d > 0 ? d * Math.log(d) : 0)) * 4 / M, EQ = sum(dens.map((d, i) => d * Qa(xs[i]))) * 4 / M;
+      const pLeft = sum(dens.filter((_, i) => xs[i] < 0.1)) * 4 / M;
+      // right: grid
+      const b = P.b, cs = Math.min((b.w - 20) / n, (b.h - 46) / n), gx = b.x + (b.w - cs * n) / 2, gy = b.y + 28;
+      label(k, "5 × 5 grid, soft value iteration, same α", b.x + 4, b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      for (let i = 0; i < n * n; i++) {
+        const r = Math.floor(i / n), c = i % n, x = gx + c * cs, y = gy + r * cs;
+        k.strokeStyle = C.line || C.muted; k.lineWidth = 1; k.strokeRect(x, y, cs, cs);
+        if (i === GOAL) { k.fillStyle = alpha(C.good || C.accent, 0.35); k.fillRect(x + 1, y + 1, cs - 2, cs - 2); label(k, "+1", x + cs / 2, y + cs / 2, { align: "center", base: "middle", size: 12, color: C.ink }); continue; }
+        if (i === 20) { k.fillStyle = alpha(C.data, 0.15); k.fillRect(x + 1, y + 1, cs - 2, cs - 2); }
+        const cx = x + cs / 2, cy = y + cs / 2;
+        grid.pi[i].forEach((p, m) => { const L2 = p * cs * 0.42; if (L2 < 1.5) return; const ex = cx + MV[m][1] * L2, ey = cy + MV[m][0] * L2; k.strokeStyle = C.data; k.lineWidth = 2; k.beginPath(); k.moveTo(cx, cy); k.lineTo(ex, ey); k.stroke(); arrowHead(k, ex, ey, Math.atan2(MV[m][0], MV[m][1]), 6, C.data); });
+      }
+      label(k, "start", gx + 4, gy + n * cs + 14, { size: 11 });
+      out.innerHTML = `α = ${fmt(al, 3)} · one state: soft value V = <b>${fmt(Vs, 3)}</b> against max Q = ${fmt(qm, 3)}, differential entropy ${fmt(H, 2)} nats, E[Q] = ${fmt(EQ, 3)}, mass on the lower peak ${fmt(pLeft, 2)} · grid: the per-step entropy bonus is worth up to α log 4 = ${fmt(al * Math.log(4), 3)}${al * Math.log(4) > 0.04 ? ", more than the 0.04 step cost, so the policy stops hurrying to the goal" : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+  // ---------- Offline RL · extrapolation error ----------
+  // One state, a continuous action a in [-2, 2], true Q(a) = 1 − (a − 0.5)². The dataset holds n
+  // actions drawn uniformly from [−0.5, 1] with returns Q(a) + noise (sd 0.3). A polynomial of the
+  // chosen degree is fitted by least squares; greedy action selection over all actions picks wherever
+  // the fit happens to be highest, usually outside the data; restricted to the data's range it is safe.
+  L.register("extrapolation-fit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { deg: 3, n: 30, tween: null };
+    const show = knobs(root, S, 0);
+    const Qt = a => 1 - (a - 0.5) ** 2, lo = -0.5, hi = 1;
+    let seed = 1, key = "", pts, w;
+    function solve(A, b) {                       // Gaussian elimination with partial pivoting
+      const n = b.length, M = A.map((r, i) => r.concat([b[i]]));
+      for (let c = 0; c < n; c++) {
+        let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+        [M[c], M[p]] = [M[p], M[c]];
+        for (let r = c + 1; r < n; r++) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+      }
+      const x = new Array(n).fill(0);
+      for (let r = n - 1; r >= 0; r--) { let v = M[r][n]; for (let k = r + 1; k < n; k++) v -= M[r][k] * x[k]; x[r] = v / M[r][r]; }
+      return x;
+    }
+    function fit() {
+      const r = rng(seed * 131 + 7), d = Math.round(S.deg), n = Math.round(S.n);
+      pts = []; for (let i = 0; i < n; i++) { const a = lo + (hi - lo) * r(); pts.push([a, Qt(a) + 0.3 * L.gauss(r)]); }
+      const A = [], b = [];
+      for (let i = 0; i <= d; i++) { A.push([]); b.push(sum(pts.map(([a, y]) => y * a ** i))); for (let j = 0; j <= d; j++) A[i].push(sum(pts.map(([a]) => a ** (i + j))) + (i === j ? 1e-6 : 0)); }
+      w = solve(A, b);
+    }
+    wire(root, S, { resample: () => { seed++; key = ""; } });
+    const qh = a => sum(w.map((c, i) => c * a ** i));
+    function draw() {
+      const k2 = `${Math.round(S.deg)}|${Math.round(S.n)}|${seed}`; if (k2 !== key) { key = k2; fit(); }
+      const { k, W, H } = L.fit(cv, cv.clientWidth < 600 ? 0.85 : 0.42);
+      const xs = []; for (let i = 0; i <= 400; i++) xs.push(-2 + i / 100);
+      const all = xs.map(qh), top = Math.min(6, Math.max(2, ...all)), bot = Math.max(-6, Math.min(-3, ...all));
+      const B = L.box(-2, 2, bot, top, 44, 28, W - 60, H - 64);
+      k.fillStyle = alpha(C.accent, 0.1); k.fillRect(B.X(lo), B.top, B.X(hi) - B.X(lo), B.height);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [Math.ceil(bot), 0, 1, Math.floor(top)], fy: v => fmt(v, 0), xl: "action a →", grid: true });
+      label(k, "data range", (B.X(lo) + B.X(hi)) / 2, B.top + 12, { align: "center", size: 11, color: C.accent });
+      L.curve(k, B, Qt, -2, 2, C.ink, 2);
+      path(k, B, xs.map((a, i) => [a, Math.max(bot, Math.min(top, all[i]))]), C.data, 2.2, [6, 4]);
+      pts.forEach(([a, y]) => dot(k, B.X(a), B.Y(y), 3, alpha(C.ink, 0.6), null));
+      const iU = all.indexOf(Math.max(...all));
+      let iC = -1; xs.forEach((a, i) => { if (a >= lo && a <= hi && (iC < 0 || all[i] > all[iC])) iC = i; });
+      [[iU, C.bad || C.data, "greedy over all actions"], [iC, C.accent, "greedy within the data"]].forEach(([i, col, nm], j) => {
+        const a = xs[i]; k.strokeStyle = col; k.lineWidth = 2; k.beginPath(); k.moveTo(B.X(a), B.top + 20); k.lineTo(B.X(a), B.top + B.height); k.stroke();
+        const right = B.X(a) + 8 + 7 * nm.length > B.left + B.width; label(k, nm, B.X(a) + (right ? -6 : 6), B.top + 30 + 14 * j, { align: right ? "right" : "left", size: 11, color: col });
+      });
+      label(k, W < 500 ? "solid: true Q · dashed: fit · dots: data" : "solid: true Q · dashed: fitted Q · dots: the dataset", B.left, 12, { size: 11, base: "middle" });
+      out.innerHTML = `greedy over all actions picks a = <b>${fmt(xs[iU], 2)}</b>: fitted Q ${fmt(all[iU], 2)}, true Q <b>${fmt(Qt(xs[iU]), 2)}</b> · within the data it picks a = ${fmt(xs[iC], 2)}: fitted ${fmt(all[iC], 2)}, true <b>${fmt(Qt(xs[iC]), 2)}</b> · the best possible is 1 at a = 0.5`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+  // ---------- Imitation · compounding error, behaviour cloning against DAgger ----------
+  // The chapter's road: lanes −10..10, the expert steers to the centre, a learned policy errs with
+  // probability ε in lanes it has labels for and drifts outwards to the ditch in lanes it has none for.
+  // Behaviour cloning has labels only for the centre (the expert never leaves it); DAgger has labels for
+  // every lane its own runs reached. Exact distributions over lanes, propagated step by step.
+  L.register("compounding", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eps: 0.02, T: 200, tween: null };
+    const show0 = knobs(root, S, 3), tOut = root.querySelector('[data-out="T"]'), show = () => { show0(); if (tOut) tOut.textContent = String(Math.round(S.T)); };
+    root.querySelectorAll('input[data-k="T"]').forEach(el => el.addEventListener("input", () => { if (tOut) tOut.textContent = String(Math.round(S.T)); }));
+    show();
+    const K = 10, n = 2 * K + 1;
+    let key = "", runs;
+    function simulate(labelled, eps, T) {
+      let p = new Array(n).fill(0); p[K] = 1; const P = [p], cost = [0];
+      for (let t = 0; t < T; t++) {
+        const q = new Array(n).fill(0);
+        for (let i = 0; i < n; i++) {
+          if (!p[i]) continue;
+          const lane = i - K, good = -Math.sign(lane), mv = (a, pa) => { q[Math.min(n - 1, Math.max(0, i + a))] += p[i] * pa; };
+          if (labelled[i]) [-1, 0, 1].forEach(a => mv(a, a === good ? 1 - eps : eps / 2)); else mv(Math.sign(lane), 1);
+        }
+        cost.push(cost[t] + 1 - p[K]); p = q; P.push(p);
+      }
+      return { P, cost };
+    }
+    function draw() {
+      const eps = S.eps, T = Math.round(S.T), k2 = `${eps}|${T}`;
+      if (k2 !== key) { key = k2; const bcL = new Array(n).fill(false); bcL[K] = true; const all = new Array(n).fill(true); runs = [simulate(bcL, eps, T), simulate(all, eps, T)]; }
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2 }), k = P.k, a = P.a;
+      label(k, P.narrow ? "behaviour cloning: lane against time" : "behaviour cloning: where the car is (lane against time)", a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const gx = a.x + 46, gy = a.y + 24, gw = a.w - 56, gh = a.h - 58, cw = gw / T, ch = gh / n;
+      for (let t = 0; t <= T; t += Math.max(1, Math.floor(T / 200))) for (let i = 0; i < n; i++) {
+        const v = runs[0].P[t][i]; if (v < 1e-4) continue;
+        k.fillStyle = alpha(i === K ? C.accent : C.data, Math.min(1, 0.15 + 0.85 * Math.sqrt(v))); k.fillRect(gx + t * cw, gy + i * ch, Math.max(cw * Math.max(1, Math.floor(T / 200)), 1), ch);
+      }
+      k.strokeStyle = C.muted; k.lineWidth = 1; k.strokeRect(gx, gy, gw, gh);
+      label(k, "ditch", gx - 4, gy + ch / 2, { align: "right", base: "middle", size: 10 }); label(k, "centre", gx - 4, gy + (K + 0.5) * ch, { align: "right", base: "middle", size: 10 }); label(k, "ditch", gx - 4, gy + gh - ch / 2, { align: "right", base: "middle", size: 10 });
+      label(k, "time →", gx + gw, gy + gh + 16, { align: "right", size: 11 });
+      const ymax = Math.max(runs[0].cost[T], 1) * 1.05, B = boxIn(P.b, 0, T, 0, ymax, 44, 26, 14, 34);
+      axes(k, B, { xs: [0, Math.round(T / 2), T], ys: [0, +fmt(ymax / 2, 0), +fmt(ymax, 0)], fy: v => fmt(v, 0), xl: "steps T →", grid: true });
+      label(k, "expected steps off the centre lane", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      path(k, B, runs[0].cost.map((c, t) => [t, c]), C.data, 2.2);
+      path(k, B, runs[1].cost.map((c, t) => [t, c]), C.accent, 2.2);
+      path(k, B, runs[0].cost.map((_, t) => [t, Math.min(ymax, eps * t * t / 2)]), C.muted, 1.5, [5, 4]);
+      label(k, "behaviour cloning", B.X(T) - 4, B.Y(runs[0].cost[T]) + 14, { align: "right", size: 11, color: C.data });
+      label(k, "DAgger", B.X(T) - 4, B.Y(runs[1].cost[T]) - 8, { align: "right", size: 11, color: C.accent });
+      const xl = Math.min(T * 0.45, Math.sqrt(2 * ymax * 0.6 / eps)); label(k, "εT²/2", B.X(xl) - 6, B.Y(Math.min(ymax, eps * xl * xl / 2)) - 4, { size: 11, color: C.muted, align: "right" });
+      out.innerHTML = `T = ${T}, ε = ${fmt(eps, 3)} · behaviour cloning <b>${fmt(runs[0].cost[T], 1)}</b> steps off the centre (εT²/2 = ${fmt(eps * T * T / 2, 1)}) · DAgger <b>${fmt(runs[1].cost[T], 1)}</b> (εT = ${fmt(eps * T, 1)}) · one mistake sends the cloned policy into lanes it never saw, and it never comes back`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+  // ---------- Exploration · a combination lock, dithering against deep exploration ----------
+  // The chapter's lock: states 0..N-1, one hidden "right" action per state moves on (cost 0.01/N), the
+  // other ends the episode with reward 0; moving on from the last state opens the lock (reward 1).
+  // Tabular Q-learning (γ = 0.99, step size 0.5) with ε-greedy (ε = 0.1, Q = 0), optimism (Q starts at 1,
+  // plus a count bonus 0.1/√n) and an ensemble of 10 Q-tables with N(0, 1) random priors and bootstrap
+  // masks, one sampled per episode. All three run on the same lock for up to 1,000 episodes.
+  L.register("deep-lock", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { N: 12, agent: root.dataset.agent || "optimism", tween: null };
+    const show = knobs(root, S, 0);
+    const AG = ["eps", "optimism", "ensemble"], NAME = { eps: "ε-greedy", optimism: "optimism", ensemble: "random-prior ensemble" }, M = 1000;
+    let seed = 1, key = "", runs, t = 1, acc = 0;
+    function run(N, agent) {
+      const r = rng(seed * 7919 + 13), good = Array.from({ length: N }, () => r() < 0.5 ? 0 : 1);
+      const H = agent === "ensemble" ? 10 : 1, Q = [], P = [];
+      for (let h = 0; h < H; h++) { Q.push([]); P.push([]); for (let s = 0; s <= N; s++) { const q0 = agent === "optimism" && s < N ? 1 : 0; Q[h].push([q0, q0]); P[h].push(agent === "ensemble" && s < N ? [L.gauss(r), L.gauss(r)] : [0, 0]); } }
+      const n = Array.from({ length: N }, () => [0, 0]), depth = [0], visits = [new Array(N).fill(0)];
+      let opened = null;
+      for (let ep = 1; ep <= M; ep++) {
+        const h = Math.floor(r() * H); let s = 0, d = 0;
+        const vis = visits[ep - 1].slice();
+        while (true) {
+          vis[s]++;
+          const q = [Q[h][s][0] + P[h][s][0], Q[h][s][1] + P[h][s][1]];
+          let a = q[0] > q[1] ? 0 : q[1] > q[0] ? 1 : (r() < 0.5 ? 0 : 1);
+          if (agent === "eps" && r() < 0.1) a = r() < 0.5 ? 0 : 1;
+          n[s][a]++;
+          let s2, rew, done = false;
+          if (a === good[s]) { s2 = s + 1; d = s2; if (s2 === N) { opened = ep; break; } rew = -0.01 / N; }
+          else { s2 = N; rew = 0; done = true; }
+          const rb = rew + (agent === "optimism" ? 0.1 / Math.sqrt(n[s][a]) : 0);
+          for (let k = 0; k < H; k++) {
+            if (H > 1 && r() < 0.5) continue;
+            const nxt = done ? 0 : Math.max(Q[k][s2][0] + P[k][s2][0], Q[k][s2][1] + P[k][s2][1]);
+            Q[k][s][a] += 0.5 * (rb + 0.99 * nxt - P[k][s][a] - Q[k][s][a]);
+          }
+          if (done) break; s = s2;
+        }
+        depth.push(d); visits.push(vis);
+        if (opened) break;
+      }
+      return { depth, visits, opened };
+    }
+    wire(root, S, { reset: () => { seed++; key = ""; } }, () => {});
+    function draw() {
+      const N = Math.round(S.N), k2 = `${N}|${seed}`;
+      if (k2 !== key) { key = k2; runs = {}; AG.forEach(g => { runs[g] = run(N, g); }); t = 1; acc = 0; }
+      const R = runs[S.agent], last = R.depth.length - 1, te = Math.min(t, last);
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2 }), k = P.k, a = P.a, cols = { eps: C.muted, optimism: C.accent, ensemble: C.data };
+      label(k, `${NAME[S.agent]}: episode ${te}${R.opened && te === last ? " · the lock opens" : ""}`, a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const perRow = P.narrow ? Math.min(N + 1, 10) : Math.min(N + 1, 13), rows = Math.ceil((N + 1) / perRow);
+      const bw = Math.min(40, (a.w - 16) / perRow), rh = Math.min(64, (a.h - 100) / rows), gy = a.y + Math.max(40, (a.h - rows * rh - 40) / 2);
+      const vis = R.visits[te], vmax = Math.max(1, ...R.visits[last]), dep = R.depth[te];
+      for (let s = 0; s <= N; s++) {
+        const x = a.x + 8 + (s % perRow) * bw, y = gy + Math.floor(s / perRow) * rh, sz = bw - 6;
+        if (s === N) {
+          const open = R.opened && te === last;
+          k.fillStyle = open ? alpha(C.good, 0.5) : alpha(C.line, 0.3); k.strokeStyle = open ? C.good : C.muted; k.lineWidth = 1.5;
+          k.beginPath(); k.rect(x, y, sz, sz); k.fill(); k.stroke();
+          label(k, "+1", x + sz / 2, y + sz / 2, { align: "center", base: "middle", size: 11, color: C.ink });
+          continue;
+        }
+        const v = vis[s], f = v ? Math.log(1 + v) / Math.log(1 + vmax) : 0;
+        k.fillStyle = v ? alpha(cols[S.agent] === C.muted ? C.data : cols[S.agent], 0.12 + 0.7 * f) : "transparent";
+        k.strokeStyle = s <= dep ? C.ink : alpha(C.muted, 0.6); k.lineWidth = s <= dep ? 2 : 1;
+        k.beginPath(); k.rect(x, y, sz, sz); k.fill(); k.stroke();
+        if (sz > 18) label(k, String(s), x + sz / 2, y + sz / 2, { align: "center", base: "middle", size: 10, color: C.ink });
+      }
+      const ly = gy + rows * rh + 6;
+      label(k, "shading: visits so far (log scale)", a.x + 4, ly, { size: 10.5 });
+      label(k, "dark outline: this episode's path", a.x + 4, ly + 15, { size: 10.5 });
+      label(k, `deepest state reached so far: ${Math.max(...R.depth.slice(0, te + 1))} of ${N}`, a.x + 4, ly + 33, { size: 11, color: C.ink });
+      const B = boxIn(P.b, 0, Math.log10(M), 0, N, 40, 26, 22, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0, Math.round(N / 2), N], fx: v => String(10 ** v), fy: v => fmt(v, 0), xl: "episodes (log scale) →", grid: true });
+      label(k, "deepest state reached so far", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const ends = [];
+      AG.forEach(g => {
+        const D = runs[g].depth, upto = Math.min(t, D.length - 1), pts = []; let best = 0;
+        for (let e = 1; e <= upto; e++) { best = Math.max(best, D[e]); if (runs[g].opened === e) best = N; pts.push([Math.log10(e), best]); pts.push([Math.log10(e + 1), best]); }
+        if (pts.length) { path(k, B, pts, cols[g], g === S.agent ? 2.8 : 1.6); ends.push([B.Y(best) - 7, g, B.X(pts[pts.length - 1][0])]); }
+      });
+      ends.sort((p, q) => p[0] - q[0]); for (let j = 1; j < ends.length; j++) ends[j][0] = Math.max(ends[j][0], ends[j - 1][0] + 13);
+      ends.forEach(([y, g, x]) => label(k, NAME[g].split(" ")[0], Math.min(x + 4, B.X(3) - 50), y, { size: 11, color: cols[g], base: "middle" }));
+      const res = AG.map(g => `${NAME[g]} ${runs[g].opened ? `opens it at episode <b>${runs[g].opened}</b>` : "<b>has not opened it</b> in 1,000 episodes"}`).join(" · ");
+      out.innerHTML = `N = ${N} · ${res}`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.03))); } } stepTween(S, dt, show); draw(); } };
+  });
+  // ---------- Multi-agent · learning dynamics in a zero-sum matrix game ----------
+  // The chapter's rock-paper-scissors with rock beating scissors for 2. Both players learn in self-play
+  // with Hedge (multiplicative weights, rate η), regret matching or fictitious play, from the code's
+  // starting strategies. Left: the row player's current strategy (trail) and running average on the
+  // simplex, with the equilibrium (1/4, 5/12, 1/3). Right: exploitability of the current and the average
+  // strategies against rounds, on log axes.
+  L.register("rps-dynamics", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eta: 0.1, rule: root.dataset.rule || "hedge", tween: null };
+    const show = knobs(root, S, 2);
+    const A = [[0, -1, 2], [1, 0, -1], [-1, 1, 0]], XS = [0.25, 5 / 12, 1 / 3], T = 5000, NAME = { hedge: "Hedge", rm: "regret matching", fp: "fictitious play" };
+    const mv = (M, y) => M.map(r => r[0] * y[0] + r[1] * y[1] + r[2] * y[2]);
+    const colT = x => [0, 1, 2].map(j => -(A[0][j] * x[0] + A[1][j] * x[1] + A[2][j] * x[2]));
+    const expl = (x, y) => Math.max(...mv(A, y)) + Math.max(...colT(x));
+    let key = "", H, t = 1, acc = 0;
+    function compute() {
+      let x = [0.5, 0.25, 0.25], y = [0.25, 0.5, 0.25];
+      const gx = [0, 0, 0], gy = [0, 0, 0], rx = [0, 0, 0], ry = [0, 0, 0], sx = [0, 0, 0], sy = [0, 0, 0], cx = x.slice(), cy = y.slice();
+      H = [];
+      const norm = v => { const m = Math.max(...v), e = v.map(u => Math.exp(S.eta * (u - m))), z = sum(e); return e.map(u => u / z); };
+      const rm = r => { const p = r.map(u => Math.max(u, 0)), z = sum(p); return z > 0 ? p.map(u => u / z) : [1 / 3, 1 / 3, 1 / 3]; };
+      const onehot = i => [0, 1, 2].map(j => j === i ? 1 : 0);
+      for (let i = 1; i <= T; i++) {
+        for (let j = 0; j < 3; j++) { sx[j] += x[j]; sy[j] += y[j]; }
+        const ax = sx.map(v => v / i), ay = sy.map(v => v / i);
+        H.push({ x, ax, e: expl(x, y), ea: expl(ax, ay) });
+        const ux = mv(A, y), uy = colT(x);
+        if (S.rule === "hedge") { for (let j = 0; j < 3; j++) { gx[j] += ux[j]; gy[j] += uy[j]; } x = norm(gx); y = norm(gy); }
+        else if (S.rule === "rm") { const vx = ux[0] * x[0] + ux[1] * x[1] + ux[2] * x[2], vy = uy[0] * y[0] + uy[1] * y[1] + uy[2] * y[2]; for (let j = 0; j < 3; j++) { rx[j] += ux[j] - vx; ry[j] += uy[j] - vy; } x = rm(rx); y = rm(ry); }
+        else { const zx = sum(cx), zy = sum(cy); x = onehot(argmax(mv(A, cy.map(v => v / zy)))); y = onehot(argmax(colT(cx.map(v => v / zx)))); for (let j = 0; j < 3; j++) { cx[j] += x[j]; cy[j] += y[j]; } }
+      }
+    }
+    wire(root, S, { replay: () => { t = 1; acc = 0; } }, () => { key = ""; });
+    function draw() {
+      const k2 = `${S.rule}|${S.eta}`; if (k2 !== key) { key = k2; compute(); t = 1; acc = 0; }
+      const P = panes(cv, { frac: 0.5, wide: 0.44, narrow: 1.5 }), k = P.k, a = P.a, h = H[t - 1];
+      label(k, P.narrow ? `${NAME[S.rule]}: row player, round ${t}` : `${NAME[S.rule]}: the row player's strategy, round ${t}`, a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const side = Math.min(a.w - 70, (a.h - (P.narrow ? 104 : 90)) / 0.866), cxm = a.x + a.w / 2, top = a.y + 44, base = top + side * 0.866;
+      const V = [[cxm, top], [cxm - side / 2, base], [cxm + side / 2, base]], NM = ["rock", "paper", "scissors"];
+      const pt = p => [p[0] * V[0][0] + p[1] * V[1][0] + p[2] * V[2][0], p[0] * V[0][1] + p[1] * V[1][1] + p[2] * V[2][1]];
+      k.strokeStyle = C.muted; k.lineWidth = 1; k.beginPath(); V.forEach(([px, py], i) => i ? k.lineTo(px, py) : k.moveTo(px, py)); k.closePath(); k.stroke();
+      label(k, NM[0], V[0][0], V[0][1] - 10, { align: "center", size: 11 }); label(k, NM[1], V[1][0], V[1][1] + 16, { align: "center", size: 11 }); label(k, NM[2], V[2][0], V[2][1] + 16, { align: "center", size: 11 });
+      const from = Math.max(0, t - 400);
+      for (let i = from + 1; i < t; i++) { const [x0, y0] = pt(H[i - 1].x), [x1, y1] = pt(H[i].x); k.strokeStyle = alpha(C.data, 0.15 + 0.75 * (i - from) / (t - from)); k.lineWidth = 1.5; k.beginPath(); k.moveTo(x0, y0); k.lineTo(x1, y1); k.stroke(); }
+      k.strokeStyle = C.accent; k.lineWidth = 2; k.beginPath(); for (let i = 0; i < t; i++) { const [px, py] = pt(H[i].ax); i ? k.lineTo(px, py) : k.moveTo(px, py); } k.stroke();
+      const [ex, ey] = pt(XS); k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(ex - 6, ey - 6); k.lineTo(ex + 6, ey + 6); k.moveTo(ex + 6, ey - 6); k.lineTo(ex - 6, ey + 6); k.stroke();
+      dot(k, ...pt(h.x), 5, C.data, null); dot(k, ...pt(h.ax), 5, C.accent, null);
+      if (P.narrow) { label(k, "blue: current strategy · orange: average", a.x + a.w / 2, a.y + a.h - 18, { align: "center", size: 10.5 }); label(k, "×: equilibrium", a.x + a.w / 2, a.y + a.h - 4, { align: "center", size: 10.5 }); }
+      else label(k, "blue: current strategy · orange: average · ×: equilibrium", a.x + a.w / 2, a.y + a.h - 4, { align: "center", size: 10.5 });
+      const B = boxIn(P.b, 0, Math.log10(T), -3, 0.6, 44, 26, 22, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [-3, -2, -1, 0], fx: v => String(10 ** v), fy: v => v === 0 ? "1" : `10${["⁻³", "⁻²", "⁻¹"][v + 3]}`, xl: "rounds (log scale) →", grid: true });
+      label(k, "exploitability (log scale)", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const lg = v => Math.max(-3, Math.min(0.6, Math.log10(Math.max(v, 1e-6))));
+      const step = Math.max(1, Math.floor(t / 600)), p1 = [], p2 = [];
+      for (let i = 1; i <= t; i += step) { p1.push([Math.log10(i), lg(H[i - 1].e)]); p2.push([Math.log10(i), lg(H[i - 1].ea)]); }
+      path(k, B, p1, C.data, 1.6); path(k, B, p2, C.accent, 2.4);
+      label(k, "current", B.X(Math.log10(t)) - 4, B.Y(lg(h.e)) + (lg(h.e) > -0.2 ? 18 : -9), { align: "right", size: 11, color: C.data });
+      label(k, "average", B.X(Math.log10(t)) - 4, B.Y(lg(h.ea)) + 15, { align: "right", size: 11, color: C.accent });
+      out.innerHTML = `${NAME[S.rule]}${S.rule === "hedge" ? `, η = ${fmt(S.eta, 2)}` : ""} · round ${t} · exploitability: current strategies <b>${fmt(h.e, 3)}</b>, average strategies <b>${fmt(h.ea, 4)}</b> · equilibrium (¼, 5⁄12, ⅓), value 1⁄12`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < T) { acc += dt; while (acc > 30 && t < T) { acc -= 30; t = Math.min(T, t + Math.max(1, Math.floor(t * 0.02))); } } stepTween(S, dt, show); draw(); } };
+  });
 })();

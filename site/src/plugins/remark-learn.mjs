@@ -1,9 +1,8 @@
 // Turns the repo's plain Markdown conventions into site structure, so the source files
 // stay readable on GitHub and in an editor and never need editing for the site:
 //
-//   > 🎛 **Play:** [name](../widgets/x.html) ...   -> an embedded, theme-synced widget
-//   ../text/*.md, ../exercises/*.md, ../sims/*.py,
-//   ../problems/*.md, ../lessons/*.html            -> site routes
+//   > 🎛 **Play:** [name](/curriculum/chapters/<id>/scenes/x.html) ...   -> an embedded, theme-synced widget
+//   links from the site root (/math/probability/axioms/)                -> the same, under the base path
 //   ## 1. Hook: Title                              -> <section class="sec sec-hook"> with an eyebrow
 //   ### 1.5.3 🟢 Title (exercise files)            -> problem card linked to its solution
 //   <details><summary>1.5.3</summary>               -> gets id="sol-1.5.3"
@@ -20,27 +19,11 @@ const KINDS = [
 
 const kindOf = (title) => (KINDS.find(([, re]) => re.test(title)) || ["other"])[0];
 
-// Map a link written relative to a chapter file onto a site URL.
-export function rewriteHref(href, fromFile, base = "") {
-  if (!href || /^(https?:|mailto:|#|\/)/.test(href)) return href;
-  const [rel, hash = ""] = href.split("#");
-  const abs = path.resolve(path.dirname(fromFile), rel);
-  const parts = abs.split(path.sep);
-  const i = parts.lastIndexOf("subjects");
-  if (i < 0 || !parts[i + 1]) return href;
-  const subject = parts[i + 1];
-  const root = base.replace(/\/$/, "");
-  const BASE = `${root}/${subject}`;
-  const [dir, file] = parts.slice(i + 2);
-  const frag = hash ? `#${hash}` : "";
-  if (dir === "widgets" && file) return `${root}/subjects/${subject}/widgets/${file}${frag}`;
-  if (dir === "text" && file) return `${BASE}/${file.replace(/\.md$/, "")}/${frag}`;
-  if (dir === "exercises" && file) return `${BASE}/${file.replace(/\.md$/, "")}/exercises/${frag}`;
-  if (dir === "sims" && file) return `${BASE}/sims/${file.replace(/\.py$/, "")}/`;
-  if (dir === "problems" && file) return `${BASE}/problems/${file.replace(/\.md$/, "")}/${frag}`;
-  if (dir === "lessons" && file) return `${BASE}/${file.replace(/\.html$/, "")}/${frag}`;
-  if (dir === "README.md" || dir === "PLAN.md" || !dir) return `${BASE}/`;
-  return href;
+// Links in chapter files are written from the site root ("/math/probability/axioms/"), so they read the
+// same everywhere; the site is served under a base path (/learn), which is added here.
+export function rewriteHref(href, _fromFile, base = "") {
+  if (!href || !href.startsWith("/") || href.startsWith("//")) return href;
+  return base.replace(/\/$/, "") + href;
 }
 
 const textOf = (node) =>
@@ -52,7 +35,7 @@ function widgetEmbed(quote, file, base) {
   if (!para || para.type !== "paragraph" || !textOf(para).trim().startsWith("🎛")) return false;
   let src = null, title = "";
   visit(para, "link", (link) => {
-    if (!src && /widgets\/[^/]+\.html$/.test(link.url)) {
+    if (!src && /(scenes|widgets)\/[^/]+\.html$/.test(link.url)) {
       src = rewriteHref(link.url, file, base);
       title = textOf(link);
     }
@@ -92,7 +75,7 @@ function splitHeading(heading) {
 export default function remarkLearn({ base = "" } = {}) {
   return (tree, vfile) => {
     const file = vfile.path || (vfile.history && vfile.history[0]) || "";
-    const isExercises = file.includes(`${path.sep}exercises${path.sep}`);
+    const isExercises = file.endsWith(`${path.sep}problems${path.sep}exercises.md`);
 
     // Widget links are rewritten inside widgetEmbed, so embed first, then fix every other link.
     visit(tree, "blockquote", (quote) => { widgetEmbed(quote, file, base); });

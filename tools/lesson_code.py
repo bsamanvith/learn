@@ -1,6 +1,7 @@
-"""Extract each lesson's "Code from scratch" block to code/<lesson>.py and check its printed output.
+"""Extract each chapter's "Code from scratch" block to <chapter>/code/<slug>.py and check its printed output.
 
-    python3 tools/lesson_code.py machine-learning [lesson-file ...]
+    python3 tools/lesson_code.py ml                      every chapter under curriculum/chapters/ml/
+    python3 tools/lesson_code.py ml/arch attention       only chapters whose slug is listed
 
 The block's trailing comment lines (after the last blank line) are the recorded output. The
 script is run and its stdout is compared with them line by line, so the numbers quoted in a
@@ -9,13 +10,13 @@ which are ignored, and "..." matches anything after it."""
 import html, re, subprocess, sys
 from pathlib import Path
 
-subj = sys.argv[1]
-root = Path("subjects") / subj
+prefix = sys.argv[1]
+root = Path("curriculum/chapters") / prefix
 only = set(sys.argv[2:])
-(root / "code").mkdir(exist_ok=True)
 bad = 0
-for f in sorted((root / "lessons").glob("*.html")):
-    if only and f.stem not in only:
+for f in sorted(root.glob("**/text.html")):
+    slug = f.parent.name
+    if only and slug not in only:
         continue
     m = re.search(r'<section id="code">.*?<pre><code>(.*?)</code></pre>', f.read_text(), re.S)
     if not m:
@@ -26,10 +27,11 @@ for f in sorted((root / "lessons").glob("*.html")):
     while i > 0 and lines[i - 1].startswith("#"):
         i -= 1
     expected = [l[2:] if l.startswith("# ") else l[1:] for l in lines[i:]]
-    out_py = root / "code" / f"{f.stem}.py"
+    out_py = f.parent / "code" / f"{slug}.py"
+    out_py.parent.mkdir(exist_ok=True)
     out_py.write_text(src.rstrip("\n") + "\n")
     if not expected:
-        print(f"{f.stem}: no recorded output"); continue
+        print(f"{slug}: no recorded output"); continue
     r = subprocess.run([sys.executable, out_py.name], cwd=out_py.parent, capture_output=True, text=True, timeout=600)
     got = [l.rstrip() for l in r.stdout.rstrip("\n").split("\n")]
     ok = len(got) == len(expected)
@@ -42,9 +44,9 @@ for f in sorted((root / "lessons").glob("*.html")):
         if "..." in e:
             e, g2 = e.split("...")[0].rstrip(), g[: len(e.split("...")[0].rstrip())]
         if " ".join(g2.split()) != " ".join(e.split()):
-            ok = False; print(f"  {f.stem}\n    got:      {g}\n    recorded: {e}")
+            ok = False; print(f"  {slug}\n    got:      {g}\n    recorded: {e}")
     if r.returncode:
         ok = False; print(r.stderr[-800:])
     bad += not ok
-    print(f"{f.stem}: {'ok' if ok else 'MISMATCH'} ({len(got)} lines)")
+    print(f"{slug}: {'ok' if ok else 'MISMATCH'} ({len(got)} lines)")
 sys.exit(1 if bad else 0)

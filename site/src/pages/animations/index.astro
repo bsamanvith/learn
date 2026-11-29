@@ -1,18 +1,21 @@
 ---
+// The Playground: every standalone interactive in the library, full size, with a verdict and notes
+// for review. Each one lives in its chapter (curriculum/chapters/<id>/scenes/) and is listed in that
+// chapter's scenes/index.yaml.
 import Base from "../../layouts/Base.astro";
-import { liveSubjects, widgetsOf, pagesOf, meta, entries, chapterUrl, u } from "../../subjects";
+import { liveSubjects, chaptersUnder, widgetsOf, chapterUrl, legacyIds, L, u } from "../../lib/learn";
 
-const text = await entries();
-const groups = (await liveSubjects()).map((s) => ({
-  slug: s.slug,
-  title: meta(s.slug)?.title ?? s.title,
-  widgets: widgetsOf(s.slug).map((w) => {
-    const c = text.find((x) => x.subject === s.slug && x.chapter === w.chapter);
-    return { ...w, key: `${s.slug}/${w.file}`, name: `${s.slug}-${w.file.replace(/\.html$/, "")}`, chapterTitle: c?.title, chapterId: c?.id };
-  }),
-  pages: pagesOf(s.slug),
+const oldSubject = Object.fromEntries(Object.entries(legacyIds).map(([old, now]) => [now, old.split("/")[0]]));
+const pages = [{ subject: "ml", file: "watch-it-learn", title: "Watch it learn", idea: "Three short animations of gradient descent on real data." }];
+const groups = liveSubjects().map((s) => ({
+  slug: s.id,
+  title: s.title,
+  widgets: chaptersUnder(s.id).flatMap((id) => widgetsOf(id).map((w) => ({
+    ...w, key: `${id}/${w.file}`, legacy: oldSubject[id] ? `${oldSubject[id]}/${w.file}` : "", name: `${id.replace(/\//g, "-")}-${w.file.replace(/\.html$/, "")}`,
+    chapterTitle: L.chapters.get(id)!.title, chapterId: id,
+  }))),
+  pages: pages.filter((p) => p.subject === s.id),
 })).filter((g) => g.widgets.length + g.pages.length > 0);
-const registries = Object.fromEntries(groups.map((g) => [g.slug, widgetsOf(g.slug)]));
 ---
 <Base title="Playground" description="Every interactive animation in the book, in one place, ready to play with and curate.">
   <main class="gallery">
@@ -35,24 +38,24 @@ const registries = Object.fromEntries(groups.map((g) => [g.slug, widgetsOf(g.slu
 
     {groups.map((g) => (
       <section class="gallery-group" id={g.slug}>
-        <h2 class="gallery-subject">{g.title} <small>{g.widgets.length + g.pages.length} animations · <button class="linklike" data-download={g.slug}>download index.json</button></small></h2>
+        <h2 class="gallery-subject">{g.title} <small>{g.widgets.length + g.pages.length} animations</small></h2>
         {g.pages.length > 0 && (
           <div class="play-grid gallery-pages">
-            {g.pages.map((p) => <a class="play-card" href={u(`/${g.slug}/${p.file}/`)}><span class="subj">Full page</span><b>{p.title}</b><span>{p.idea}</span></a>)}
+            {g.pages.map((p) => <a class="play-card" href={u(`/pages/${p.file}/`)}><span class="subj">Full page</span><b>{p.title}</b><span>{p.idea}</span></a>)}
           </div>
         )}
       {g.widgets.map((w) => (
-      <section class="exhibit" id={w.name} data-file={w.key} data-subject={g.slug} data-default-status={w.status} data-default-notes={w.notes}>
+      <section class="exhibit" id={w.name} data-file={w.key} data-legacy={w.legacy} data-subject={g.slug} data-default-status={w.status} data-default-notes={w.notes}>
         <figure class="widget" data-widget={w.name}>
-          <a class="widget-open" href={u(`/subjects/${g.slug}/widgets/${w.file}`)} target="_blank" rel="noopener">Open full size ↗</a>
-          <div class="widget-frame"><iframe data-src={u(`/subjects/${g.slug}/widgets/${w.file}`)} title={w.title} loading="lazy"></iframe></div>
+          <a class="widget-open" href={w.src} target="_blank" rel="noopener">Open full size ↗</a>
+          <div class="widget-frame"><iframe data-src={w.src} title={w.title} loading="lazy"></iframe></div>
         </figure>
         <aside class="curate">
-          <span class="num">{g.title} · Chapter {w.chapter}</span>
+          <span class="num">{g.title} · {w.chapterTitle}</span>
           <h2>{w.title}</h2>
           <p>{w.idea}</p>
           <div class="links">
-            {w.chapterId && <a href={chapterUrl(w.chapterId)}>Read {w.chapter} {w.chapterTitle}</a>}
+            {w.chapterId && <a href={chapterUrl(w.chapterId)}>Read the chapter</a>}
             <a href={`#${w.name}`}>Link here</a>
           </div>
           <label>Verdict</label>
@@ -69,14 +72,10 @@ const registries = Object.fromEntries(groups.map((g) => [g.slug, widgetsOf(g.slu
     ))}
       </section>
     ))}
-    <script type="application/json" id="registries" set:html={JSON.stringify(registries)} />
-    <script type="application/json" id="base" set:html={JSON.stringify(u("/"))} />
     <div class="toast" role="status"></div>
   </main>
 
   <script>
-    const registries: Record<string, { file: string; chapter: string; title: string }[]> =
-      JSON.parse(document.getElementById("registries")!.textContent || "{}");
     const KEY = "learn-curation";
     type Entry = { status: string; notes: string };
     let store: Record<string, Entry> = {};
@@ -84,6 +83,11 @@ const registries = Object.fromEntries(groups.map((g) => [g.slug, widgetsOf(g.slu
     const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch {} };
 
     const exhibits = [...document.querySelectorAll<HTMLElement>(".exhibit")];
+    // Verdicts from the old site were keyed "<subject>/<file>"; move them to "<chapter id>/<file>".
+    for (const ex of exhibits) {
+      const old = ex.dataset.legacy;
+      if (old && store[old] && !store[ex.dataset.file!]) { store[ex.dataset.file!] = store[old]; delete store[old]; save(); }
+    }
     const get = (ex: HTMLElement): Entry => store[ex.dataset.file!] ?? { status: ex.dataset.defaultStatus || "new", notes: ex.dataset.defaultNotes || "" };
     let filter = "all";
 
@@ -128,30 +132,15 @@ const registries = Object.fromEntries(groups.map((g) => [g.slug, widgetsOf(g.slu
 
     document.getElementById("copy-md")!.addEventListener("click", async () => {
       const lines = [`## Animation review (${new Date().toISOString().slice(0, 10)})`, ""];
-      for (const [subject, widgets] of Object.entries(registries)) for (const w of widgets) {
-        const ex = exhibits.find((e) => e.dataset.file === `${subject}/${w.file}`)!;
+      for (const ex of exhibits) {
         const { status, notes } = get(ex);
         if (status === "new" && !notes.trim()) continue;
-        lines.push(`- **${subject}/widgets/${w.file}** (${w.chapter}, ${w.title}): **${status}**${notes.trim() ? ` — ${notes.trim().replace(/\n+/g, " ")}` : ""}`);
+        lines.push(`- **curriculum/chapters/${ex.dataset.file!.replace(/\/([^/]+)$/, "/scenes/$1")}** (${ex.querySelector("h2")!.textContent}): **${status}**${notes.trim() ? ` — ${notes.trim().replace(/\n+/g, " ")}` : ""}`);
       }
       if (lines.length === 2) lines.push("_No verdicts or notes yet._");
       try { await navigator.clipboard.writeText(lines.join("\n")); toast("Review copied — paste it to Claude"); }
       catch { prompt("Copy your review:", lines.join("\n")); }
     });
-
-    document.querySelectorAll<HTMLButtonElement>("[data-download]").forEach((b) => b.addEventListener("click", async () => {
-      const subject = b.dataset.download!;
-      const base: string = JSON.parse(document.getElementById("base")!.textContent || "\"/\"");
-      const original = await (await fetch(`${base}subjects/${subject}/widgets/index.json`)).json();
-      const out = { ...original, widgets: original.widgets.map((w: { file: string }) => {
-        const ex = exhibits.find((e) => e.dataset.file === `${subject}/${w.file}`)!;
-        return { ...w, ...get(ex) };
-      }) };
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 2) + "\n"], { type: "application/json" }));
-      a.download = "index.json"; a.click();
-      toast(`Save it over subjects/${subject}/widgets/index.json`);
-    }));
 
     refresh();
   </script>

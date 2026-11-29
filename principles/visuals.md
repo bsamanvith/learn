@@ -46,4 +46,4 @@ lets the reader ask their own question.
 ## Images from elsewhere
 
 Only use images we've created or that are clearly licensed for reuse (credit them in
-the caption). Store under `subjects/<subject>/assets/`.
+the caption). Store under `curriculum/shared/figures/<family>/` (or the chapter's own folder).

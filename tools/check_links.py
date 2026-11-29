@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 dist, base = Path(sys.argv[1]), sys.argv[2].rstrip("/")
 bad = 0
 for page in dist.rglob("*.html"):
-    if page.relative_to(dist).parts[0] == "subjects":   # raw source copies, not pages
+    if page.relative_to(dist).parts[0] in ("subjects", "curriculum"):   # raw source copies, not pages
         continue
     for href in re.findall(r'href="([^"#?]+)', page.read_text()):
         if href.startswith(("http:", "https:", "mailto:", "data:")):

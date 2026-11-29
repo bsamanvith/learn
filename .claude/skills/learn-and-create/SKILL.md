@@ -17,14 +17,15 @@ editor reviewing finished text. They are the first student. Every part goes roun
 ## 1. Write (Claude)
 
 - Follow `principles/`: page anatomy, exercise tiers, style guide, visuals. Plan from
-  `subjects/<subject>/PLAN.md`.
+  `curriculum/plans/`, and read `curriculum/README.md` (the field guide to chapters and edges).
 - Write for someone meeting the idea for the first time: hook first, intuition before
   formalism, worked → faded examples, no "clearly". Depth comes after, not instead.
-- Each chapter: `text/<ch>-topic.md`, `exercises/<ch>-topic.md`, a widget where a picture
-  beats prose, and a sim in `sims/`.
-- Embed a widget with a blockquote that starts with 🎛 and links to `../widgets/x.html`;
-  the site turns it into an inline, theme-synced embed. Register every new widget in
-  `widgets/index.json` with `"status": "new"`.
+- Each chapter is one folder, `curriculum/chapters/<id>/` (start it with `pnpm new chapter <id>`):
+  `chapter.yaml`, `tour.html`, `text.html` or `text.md`, `checks.yaml`, `problems/exercises.md`,
+  a widget in `scenes/` where a picture beats prose, and a sim in `sims/`. Run `pnpm validate`.
+- Embed a widget with a blockquote that starts with 🎛 and links to
+  `/curriculum/chapters/<id>/scenes/x.html`; the site turns it into an inline, theme-synced embed.
+  Register every new widget in that folder's `scenes/index.yaml` with `status: new`.
 - Widgets take colours only from `tools/widgets/tokens.css` (via `Learn.palette()`), and
   redraw in `Learn.onThemeChange`, so they work in light, paper and dark.
 
@@ -70,20 +71,23 @@ They may also paste reading notes ("1.4 hockey stick didn't click"), or replace
 
 | What | Where |
 |---|---|
-| Run the site | `pnpm -C site dev` → http://localhost:4321/learn/ |
+| Run the site | `pnpm dev` → http://localhost:4321/learn/ |
+| Check the curriculum | `pnpm validate` |
 | Chapter → site rules | `site/src/plugins/remark-learn.mjs` |
 | Themes (one source) | `tools/widgets/tokens.css` |
-| Site styles | `site/src/styles/global.css` |
-| Subject list (home page) | `subjects/index.json` |
-| Book title, intro, parts | `subjects/<subject>/meta.json` |
-| Widget registry | `subjects/<subject>/widgets/index.json` |
-| Problem book (hard problems, assignments, key books) | `subjects/<subject>/problems/index.json`, written ones in `problems/<id>.md`; rules in `principles/problem-books.md`; site `/<subject>/problems/` |
-| Plan + progress | `subjects/<subject>/PLAN.md` |
-| Site routes | `/<subject>/`, `/<subject>/<id>/`, `/subjects/<subject>/widgets/x.html` |
+| Site styles | `site/src/styles/global.css`, `site/src/styles/learn.css` |
+| Subjects and shelves | `curriculum/subjects.yaml` |
+| A chapter | `curriculum/chapters/<id>/chapter.yaml` (topics, edges, references) |
+| Widget registry | `curriculum/chapters/<id>/scenes/index.yaml` |
+| Problem book (sets, hard problems, assignments, key books) | `curriculum/problems/<book>/book.yaml`, sets in `sets/`, written entries in `entries/<id>.md`; rules in `principles/problem-books.md`; site `/problems/<book>/` |
+| Courses | `curriculum/courses/<id>.yaml` |
+| Plans | `curriculum/plans/` |
+| Site routes | `/<chapter id>/` (seven tabs: `#tour`, `#text`, `#practice`…), `/<area id>/`, `/atlas/`, `/courses/<id>/`, `/plan/`, `/problems/<book>/` |
 
 ## Starting a new subject
 
-1. Add or update its entry in `subjects/index.json` (slug, title, mode, tagline).
-2. Write `subjects/<slug>/PLAN.md`, then `meta.json` with the parts from the plan.
-3. Write the first chapter in `text/`. The subject goes live on the home page as soon as
-   it has one, and its widgets show up on `/animations/` once `widgets/index.json` exists.
+1. Add the subject and its areas to `curriculum/subjects.yaml` (id, title, tagline, colour).
+2. Write a plan in `curriculum/plans/`.
+3. Add the first chapter with `pnpm new chapter <subject>/<area>/<slug>`. The subject goes live on
+   the home page as soon as it has one, and its widgets show up on `/animations/` once a chapter's
+   `scenes/index.yaml` lists them.

@@ -1,0 +1,135 @@
+---
+// One page of a problem book: a problem set (sets/<id>.html) or a written entry (entries/<id>.md),
+// a named hard problem or a one-evening assignment.
+import { getCollection, render } from "astro:content";
+import Base from "../../../layouts/Base.astro";
+import { books, book as bookOf, setBody, setUrl, scriptsFor, targetOf, chapterUrl, L, u } from "../../../lib/learn";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("entries");
+  return [
+    ...books.flatMap((b) => b.sets.map((s) => ({ params: { book: b.id, id: s.id }, props: { kind: "set" as const } }))),
+    ...entries.map((e) => ({ params: { book: e.id.split("/")[0], id: e.id.split("/")[1] }, props: { kind: "entry" as const } })),
+  ];
+}
+const { book: bid, id } = Astro.params;
+const { kind } = Astro.props;
+const book = bookOf(bid)!;
+const set = kind === "set" ? book.sets.find((s) => s.id === id)! : undefined;
+const html = set ? setBody(set) : "";
+const i = set ? book.sets.indexOf(set) : -1;
+const prev = set ? book.sets[i - 1] : undefined, next = set ? book.sets[i + 1] : undefined;
+
+const entry = kind === "entry" ? (await getCollection("entries")).find((e) => e.id === `${bid}/${id}`)! : undefined;
+const Content = entry ? (await render(entry)).Content : undefined;
+const d = entry?.data;
+const unlock = d && (d.unlocks ?? d.after) ? targetOf(book, (d.unlocks ?? d.after)!) : undefined;
+const levelName = ["", "Warm", "Needs care", "Needs an idea", "Boss problem"];
+const written = (d?.kind === "hard" ? book.hard : book.assignments).filter((p) => book.entries.includes(p.id));
+const nextEntry = d ? written[written.findIndex((p) => p.id === id) + 1] : undefined;
+const clearKey = `${book.legacy ?? book.id}/${id}`;
+const title = set ? `${set.code} · ${set.title}` : d!.title;
+---
+<Base title={`${title} · ${book.title} problem book`} trail={[{ label: "Problems", href: "/problems/" }, { label: book.title, href: `/problems/${book.id}/` }, { label: set ? set.code : d!.title }]}>
+  <Fragment slot="head">
+    <link rel="stylesheet" href={u("/curriculum/shared/engine/ml.css")} />
+    {set && scriptsFor(html).map((s) => <script is:inline src={s} defer></script>)}
+  </Fragment>
+  {set ? (
+    <div class="reader reader-single">
+      <main class="ml ml-main" data-entry={set.legacyKey} data-book={u(`/problems/${book.id}/`)} data-tex>
+        {set.covers.length > 0 && (
+          <p class="set-covers">Practises {set.covers.map((c, k) => <>{k > 0 && ", "}<a href={chapterUrl(c)}>{L.chapters.get(c)?.title ?? c}</a></>)}</p>
+        )}
+        <Fragment set:html={html} />
+        <nav class="pager">
+          {next ? <a class="next" href={setUrl(next)}><small>Next</small>{next.code} {next.title} →</a> : <a class="next" href={u(`/problems/${book.id}/`)}><small>Back to</small>The problem book →</a>}
+          {prev && <a href={setUrl(prev)} style="grid-row:1;grid-column:1"><small>Previous</small>← {prev.code} {prev.title}</a>}
+        </nav>
+      </main>
+    </div>
+  ) : (
+    <div class="reader reader-single">
+      <main class="prose problem-entry">
+        <p class="kicker"><a href={u(`/problems/${book.id}/`)}>{book.title} problem book · {d!.kind === "hard" ? "hard problem" : "assignment"}</a></p>
+        <div class="chapter-meta">
+          {d!.stars && <span class="chip stars" title={levelName[d!.stars]}>{"★".repeat(d!.stars)}{"☆".repeat(4 - d!.stars)} {levelName[d!.stars]}</span>}
+          {d!.time && <span class="chip">⏱ {d!.time}</span>}
+          {unlock && (unlock.href ? <a class="chip" href={unlock.href}>after {unlock.label}</a> : <span class="chip">after {unlock.label}</span>)}
+          {d!.uses.length > 0 && <span>uses</span>}
+          {d!.uses.map((c) => { const t = targetOf(book, c); return t.href ? <a class="chip" href={t.href}>{t.label}</a> : <span class="chip">{t.label}</span>; })}
+        </div>
+        {Content && <Content />}
+        <p class="clear-row"><label class="cleared big"><input type="checkbox" data-clear={clearKey} /> {d!.kind === "hard" ? "I've cleared this one" : "Done it"}</label></p>
+        <nav class="pager">
+          <a href={u(`/problems/${book.id}/`)}><small>Back to</small>← The problem book</a>
+          {nextEntry && <a class="next" href={u(`/problems/${book.id}/${nextEntry.id}/`)}><small>Next {d!.kind === "hard" ? "hard problem" : "assignment"}</small>{nextEntry.title} →</a>}
+        </nav>
+      </main>
+    </div>
+  )}
+</Base>
+
+<script>
+  import renderMathInElement from "katex/contrib/auto-render";
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tex]")) renderMathInElement(el, {
+    delimiters: [{ left: "$$", right: "$$", display: true }, { left: "$", right: "$", display: false }],
+    ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"], throwOnError: false, strict: "ignore",
+    trust: (ctx: { command: string; class?: string }) => ctx.command === "\\htmlClass" && /^k-[a-z]+$/.test(ctx.class ?? ""),
+  });
+
+  // Solved / revisit under each problem, shared with the book's index ("learn-problems": { "<set key>#<n>": mark }).
+  (() => {
+    const main = document.querySelector<HTMLElement>("main[data-entry]");
+    const items = [...document.querySelectorAll<HTMLElement>(".problems li[data-problem]")];
+    if (!main || !items.length) return;
+    const set = main.dataset.entry!, KEY = "learn-problems";
+    let marks: Record<string, string> = {};
+    try { marks = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch {}
+    const meta = document.querySelector(".lesson-head .meta");
+    const tally = document.createElement("span");
+    if (meta) {
+      const s = document.createElement("span");
+      s.innerHTML = `<b>Problem book:</b> <a href="${main.dataset.book}">all sets and your progress</a>`;
+      meta.append(s, tally);
+    }
+    function paint() {
+      let solved = 0;
+      for (const li of items) {
+        const m = marks[`${set}#${li.dataset.problem}`];
+        if (m === "solved") solved++;
+        li.classList.toggle("is-solved", m === "solved");
+        for (const b of li.querySelectorAll(":scope > .pb-marks-inline button")) b.setAttribute("aria-pressed", String((b as HTMLElement).dataset.mark === m));
+      }
+      tally.innerHTML = solved ? `<b>Solved here:</b> ${solved} of ${items.length}` : "";
+    }
+    for (const li of items) {
+      const bar = document.createElement("div");
+      bar.className = "pb-marks-inline";
+      bar.innerHTML = `<button type="button" data-mark="solved" aria-pressed="false">✓ Solved</button><button type="button" data-mark="revisit" aria-pressed="false">⚑ Revisit later</button>`;
+      li.append(bar);
+      bar.addEventListener("click", (e) => {
+        const b = (e.target as HTMLElement).closest<HTMLElement>("button"); if (!b) return;
+        const k = `${set}#${li.dataset.problem}`;
+        if (marks[k] === b.dataset.mark) delete marks[k]; else marks[k] = b.dataset.mark!;
+        try { localStorage.setItem(KEY, JSON.stringify(marks)); } catch {}
+        paint();
+      });
+    }
+    paint();
+  })();
+
+  // A written entry's "cleared" tick, shared with the book's shelves.
+  const CLEARED = "learn-cleared";
+  let cleared: Record<string, string> = {};
+  try { cleared = JSON.parse(localStorage.getItem(CLEARED) || "{}"); } catch {}
+  const box = document.querySelector<HTMLInputElement>("input[data-clear]");
+  if (box) {
+    box.checked = Boolean(cleared[box.dataset.clear!]);
+    box.addEventListener("change", () => {
+      if (box.checked) cleared[box.dataset.clear!] = new Date().toISOString().slice(0, 10);
+      else delete cleared[box.dataset.clear!];
+      try { localStorage.setItem(CLEARED, JSON.stringify(cleared)); } catch {}
+    });
+  }
+</script>

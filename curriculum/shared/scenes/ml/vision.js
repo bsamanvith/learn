@@ -1196,7 +1196,7 @@
       // velocity space
       const vx = nr ? W / 2 : W * 0.75, vy = nr ? H * 0.72 : H / 2, sc = nr ? H * 0.2 / 40 : Math.min(W * 0.4, H) * 0.014;
       k.strokeStyle = alpha(C.ink, 0.25); k.lineWidth = 1; k.beginPath(); k.moveTo(vx - 40 * sc, vy); k.lineTo(vx + 40 * sc, vy); k.moveTo(vx, vy - 40 * sc); k.lineTo(vx, vy + 40 * sc); k.stroke();
-      label(k, "velocity space: true (orange) and normal (teal)", nr ? 8 : Math.round(W * 0.55), nr ? Math.round(H * 0.52) - 6 : 16, { size: 11 });
+      label(k, nr ? "velocity space" : "velocity space: true (orange) and normal (teal)", nr ? 8 : Math.round(W * 0.55), nr ? Math.round(H * 0.52) - 6 : 16, { size: 11 });
       const vn = v[0] * nv[0] + v[1] * nv[1], tip = [vx + sc * vn * nv[0], vy + sc * vn * nv[1]];
       const arrow = (x1, y1, x2, y2, col, w = 2.2) => { k.strokeStyle = col; k.fillStyle = col; k.lineWidth = w; k.beginPath(); k.moveTo(x1, y1); k.lineTo(x2, y2); k.stroke(); const a = Math.atan2(y2 - y1, x2 - x1); k.beginPath(); k.moveTo(x2, y2); k.lineTo(x2 - 8 * Math.cos(a - 0.4), y2 - 8 * Math.sin(a - 0.4)); k.lineTo(x2 - 8 * Math.cos(a + 0.4), y2 - 8 * Math.sin(a + 0.4)); k.closePath(); k.fill(); };
       if (S.pattern === "edge") { k.strokeStyle = C.muted; k.setLineDash([5, 4]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(tip[0] - nv[1] * 45 * sc, tip[1] + nv[0] * 45 * sc); k.lineTo(tip[0] + nv[1] * 45 * sc, tip[1] - nv[0] * 45 * sc); k.stroke(); k.setLineDash([]); }
@@ -1326,5 +1326,243 @@
       out.innerHTML = `step ${step} · identity switches (a track jumping to a different object): <b>A ${swA}</b>, <b>B ${swB}</b> · circles: true objects; grey dots: this step's detections (unlabelled, noise ${fmt(S.noise, 2)}, ${Math.round(100 * S.miss)}% missed); coloured: the three tracks and their trails`;
     }
     return { el: root, tick(dt) { draw(dt); } };
+  });
+
+  // ======================================================================================
+  // Neural fields and 3D
+  // ======================================================================================
+  // A flatland scene in [-1, 1]^2 (y up): two discs and a bar, density 8 inside, each with its own grey level.
+  function nfTrue(x, y) {
+    const d1 = (x + 0.35) ** 2 + (y - 0.3) ** 2 < 0.0625, d2 = (x - 0.4) ** 2 + (y + 0.2) ** 2 < 0.09, bar = Math.abs(x - 0.1) < 0.5 && Math.abs(y - 0.55) < 0.08;
+    return [d1 || d2 || bar ? 8 : 0, d1 ? 0.9 : d2 ? 0.35 : 0.65];
+  }
+  const grey = v => { const g = Math.round(255 * clamp(v, 0, 1)); return `rgb(${g},${g},${g})`; };
+  // A flatland camera at angle a on the circle of radius 2.5, looking at the origin: NP unit ray directions.
+  function nfCam(a, NP, fov = 0.45) {
+    const o = [2.5 * Math.cos(a), 2.5 * Math.sin(a)], f = [-Math.cos(a), -Math.sin(a)], sd = [-f[1], f[0]];
+    const dirs = Array.from({ length: NP }, (_, p) => { const s = -fov + 2 * fov * p / (NP - 1), d = [f[0] + s * sd[0], f[1] + s * sd[1]], n = Math.hypot(d[0], d[1]); return [d[0] / n, d[1] / n]; });
+    return { o, dirs };
+  }
+  // NeRF's quadrature along one ray, NS samples on t in [1, 4]; field(x, y) -> [sigma, colour]. Background is black.
+  function nfRay(o, d, field, NS = 96) {
+    let T = 1, Cc = 0; const dt = 3 / NS;
+    for (let i = 0; i < NS; i++) { const t = 1 + (i + 0.5) * dt, f = field(o[0] + t * d[0], o[1] + t * d[1]), a = 1 - Math.exp(-f[0] * dt); Cc += T * a * f[1]; T *= 1 - a; }
+    return Cc;
+  }
+  // Draws the true scene into a pixel square (x0, y0, side) covering [-r, r]^2, as cells.
+  function nfDrawScene(k, x0, y0, side, r, field, n = 64) {
+    const cell = side / n;
+    k.fillStyle = "#0d0d0d"; k.fillRect(x0, y0, side, side);   // black, like the renderer's background
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const x = -r + (j + 0.5) * 2 * r / n, y = r - (i + 0.5) * 2 * r / n, f = field(x, y), op = 1 - Math.exp(-f[0] * 0.3);
+      if (op < 0.02) continue;
+      k.globalAlpha = op; k.fillStyle = grey(f[1]); k.fillRect(Math.floor(x0 + j * cell), Math.floor(y0 + i * cell), Math.ceil(cell) + 1, Math.ceil(cell) + 1);
+    }
+    k.globalAlpha = 1; k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y0, side, side);
+  }
+  function nfStrip(k, vals, x0, y0, w, h) {
+    const cw = w / vals.length;
+    vals.forEach((v, p) => { k.fillStyle = grey(v); k.fillRect(Math.floor(x0 + p * cw), y0, Math.ceil(cw) + 1, h); });
+    k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y0, w, h);
+  }
+
+  // Tour: a ring of flatland cameras around the scene. Each photo is a 1-D strip, one pixel per ray; the stack of
+  // all 24 strips is the whole training set of a radiance field.
+  L.register("nf-cameras", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { angle: 30 }; knobs(root, S, 0);
+    const NP = 48, NV = 24, strips = Array.from({ length: NV }, (_, v) => { const c = nfCam(2 * Math.PI * v / NV, NP); return c.dirs.map(d => nfRay(c.o, d, nfTrue)); });
+    function draw() {
+      const pn = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.75 }), k = pn.k, P = pn.a, Q = pn.b;
+      const side = Math.floor(Math.min(P.w - 8, P.h - 24)), x0 = Math.round(P.x + (P.w - side) / 2), y0 = P.y + 20, R = 2.8;
+      const B = box(-R, R, -R, R, x0, y0, side, side);
+      nfDrawScene(k, x0, y0, side, R, nfTrue, 96);
+      label(k, "the scene and one camera", P.x + 4, P.y + 12, { size: 11 });
+      const a = S.angle * Math.PI / 180, cam = nfCam(a, NP), vals = cam.dirs.map(d => nfRay(cam.o, d, nfTrue));
+      for (let v = 0; v < NV; v++) { const b = 2 * Math.PI * v / NV; dot(k, B.X(2.5 * Math.cos(b)), B.Y(2.5 * Math.sin(b)), 2, "#9a9a9a"); }
+      k.lineWidth = 1;
+      cam.dirs.forEach((d, p) => { if (p % 3) return; k.strokeStyle = alpha(C.accent, 0.35); k.beginPath(); k.moveTo(B.X(cam.o[0]), B.Y(cam.o[1])); k.lineTo(B.X(cam.o[0] + 4 * d[0]), B.Y(cam.o[1] + 4 * d[1])); k.stroke(); });
+      dot(k, B.X(cam.o[0]), B.Y(cam.o[1]), 5, C.accent);
+      // right: this camera's photo, then the stack of all 24
+      const w = Math.floor(Math.min(Q.w - 70, 420)), sx = Math.round(Q.x + 60);
+      label(k, "this camera's photo (1-D)", sx, Q.y + 12, { size: 11 });
+      nfStrip(k, vals, sx, Q.y + 18, w, 22);
+      label(k, pn.narrow ? "all 24 photos, one per row" : "all 24 training photos, one per row", sx, Q.y + 64, { size: 11 });
+      const rh = Math.max(3, Math.floor((Q.h - 80) / NV));
+      strips.forEach((st, v) => { nfStrip(k, st, sx, Q.y + 70 + v * rh, w, rh); if (v % 6 === 0) label(k, `${v * 15}°`, sx - 6, Q.y + 70 + v * rh + rh - 1, { size: 10, align: "right" }); });
+      const near = Math.round((((S.angle % 360) + 360) % 360) / 15) % NV;
+      k.strokeStyle = C.accent; k.lineWidth = 2; k.strokeRect(sx - 1, Q.y + 70 + near * rh - 1, w + 2, rh + 2);
+      out.innerHTML = `camera at ${Math.round(S.angle)}° · each pixel is the colour accumulated along one ray (orange) · a radiance field is fitted so that rendering it reproduces every row of the stack, then rendered from angles in between`;
+    }
+    wire(root, S, {}, () => {});
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: regression with random Fourier features gamma(x) = (sin 2 pi b x, cos 2 pi b x), b ~ N(0, s^2), fitted to
+  // 64 samples. Small s blurs; large s fits the samples and puts noise between them.
+  L.register("fourier-features", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { s: 4, m: 64 }; knobs(root, S, 1); wire(root, S, {}, () => {});
+    const f = x => Math.sin(2 * Math.PI * x) + 0.5 * Math.sin(12 * Math.PI * x + 1);
+    const xs = Array.from({ length: 64 }, (_, i) => -1 + (i + 0.5) / 32), ys = xs.map(f);
+    let key = "", model = null;
+    function solve() {
+      const r = rng(7), m = S.m, b = Array.from({ length: m }, () => S.s * gauss(r));
+      const feat = x => { const v = []; b.forEach(bb => { v.push(Math.sin(2 * Math.PI * bb * x), Math.cos(2 * Math.PI * bb * x)); }); return v; };
+      const Phi = xs.map(feat), n = xs.length, K = Phi.map(p => Phi.map(q => p.reduce((s2, v, i) => s2 + v * q[i], 0)));
+      for (let i = 0; i < n; i++) K[i][i] += 1e-3;
+      // solve K alpha = y by Gaussian elimination with partial pivoting
+      const A = K.map((row, i) => [...row, ys[i]]);
+      for (let c = 0; c < n; c++) {
+        let piv = c; for (let i = c + 1; i < n; i++) if (Math.abs(A[i][c]) > Math.abs(A[piv][c])) piv = i;
+        [A[c], A[piv]] = [A[piv], A[c]];
+        for (let i = c + 1; i < n; i++) { const t = A[i][c] / A[c][c]; for (let j = c; j <= n; j++) A[i][j] -= t * A[c][j]; }
+      }
+      const al = new Array(n).fill(0);
+      for (let i = n - 1; i >= 0; i--) { let s2 = A[i][n]; for (let j = i + 1; j < n; j++) s2 -= A[i][j] * al[j]; al[i] = s2 / A[i][i]; }
+      const w = new Array(2 * m).fill(0); Phi.forEach((p, i) => p.forEach((v, j) => { w[j] += al[i] * v; }));
+      const g = x => feat(x).reduce((s2, v, j) => s2 + v * w[j], 0);
+      let tr = 0, te = 0; xs.forEach((x, i) => { tr += (g(x) - ys[i]) ** 2; });
+      const N = 600; for (let i = 0; i < N; i++) { const x = -1 + 2 * i / (N - 1); te += (g(x) - f(x)) ** 2; }
+      model = { g, tr: tr / n, te: te / N };
+    }
+    function draw() {
+      const kk = `${S.s}|${S.m}`; if (kk !== key) { key = kk; solve(); }
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.8 : 0.42), B = box(-1, 1, -2, 2, 40, 18, W - 54, H - 54);
+      axes(k, B, { xs: [-1, -0.5, 0, 0.5, 1], ys: [-1.5, 0, 1.5], fx: v => fmt(v, 1), fy: v => fmt(v, 1), xl: "x", grid: true });
+      curve(k, B, f, -1, 1, alpha(C.ink, 0.35), 1.5, { n: 600 });
+      curve(k, B, model.g, -1, 1, C.accent, 2, { n: 800 });
+      xs.forEach((x, i) => dot(k, B.X(x), B.Y(ys[i]), 2.6, C.data));
+      label(k, `${S.m} random frequencies, scale s = ${fmt(S.s, 1)}`, B.left + 6, 14, { size: 11 });
+      const verdict = model.te > 5 * model.tr + 0.02 ? (model.tr < 0.01 ? "fits the samples but not the gaps: frequencies above the sampling rate" : "underfits") : model.te > 0.05 ? "too smooth: the fine wiggle is missing" : "good fit everywhere";
+      out.innerHTML = `grey: true signal · teal: the 64 samples · orange: fit · MSE on the samples ${fmt(model.tr, 4)}, between them ${fmt(model.te, 4)} · ${verdict}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text (rigour): density, transmittance and weights along one ray, with the quadrature's sample count.
+  L.register("ray-weights", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { angle: 200, pix: 4, n: 24 }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    function draw() {
+      const pn = panes(cv, { frac: 0.36, wide: 0.42, narrow: 1.6 }), k = pn.k, P = pn.a, Q = pn.b;
+      const a = S.angle * Math.PI / 180, o = [2.5 * Math.cos(a), 2.5 * Math.sin(a)], fw = [-Math.cos(a), -Math.sin(a)], sd = [-fw[1], fw[0]];
+      const ps = S.pix * 0.45 / 24; let d = [fw[0] + ps * sd[0], fw[1] + ps * sd[1]]; const nn = Math.hypot(d[0], d[1]); d = [d[0] / nn, d[1] / nn];
+      const N = Math.round(S.n), dt = 3 / N, samp = [];
+      let T = 1, Cc = 0;
+      for (let i = 0; i < N; i++) { const t = 1 + (i + 0.5) * dt, f = nfTrue(o[0] + t * d[0], o[1] + t * d[1]), al = 1 - Math.exp(-f[0] * dt), w = T * al; samp.push({ t, T, w, s: f[0] }); Cc += w * f[1]; T *= 1 - al; }
+      const exact = nfRay(o, d, nfTrue, 6000);
+      const side = Math.floor(Math.min(P.w - 8, P.h - 24)), x0 = Math.round(P.x + (P.w - side) / 2), y0 = P.y + 20, R = 2.7, B = box(-R, R, -R, R, x0, y0, side, side);
+      nfDrawScene(k, x0, y0, side, R, nfTrue, 80);
+      label(k, "one ray through the scene", P.x + 4, P.y + 12, { size: 11 });
+      k.strokeStyle = alpha(C.accent, 0.6); k.lineWidth = 1.5; k.beginPath(); k.moveTo(B.X(o[0]), B.Y(o[1])); k.lineTo(B.X(o[0] + 4 * d[0]), B.Y(o[1] + 4 * d[1])); k.stroke();
+      dot(k, B.X(o[0]), B.Y(o[1]), 4.5, C.accent);
+      const wmax = Math.max(1e-9, ...samp.map(q => q.w));
+      samp.forEach(q => dot(k, B.X(o[0] + q.t * d[0]), B.Y(o[1] + q.t * d[1]), 1.5 + 3.5 * q.w / wmax, q.w > 0.01 ? C.data : alpha(C.muted, 0.7)));
+      const Bp = boxIn(Q, 1, 4, 0, 1.05, 40, 22, 14, 40);
+      axes(k, Bp, { xs: [1, 2, 3, 4], ys: [0, 0.5, 1], fx: v => fmt(v, 0), fy: v => fmt(v, 1), xl: "distance t along the ray", grid: true });
+      // density (scaled), transmittance (step), weights (bars)
+      k.fillStyle = alpha(C.ink, 0.12);
+      for (let i = 0; i < 400; i++) { const t = 1 + 3 * i / 400, f = nfTrue(o[0] + t * d[0], o[1] + t * d[1]); if (f[0] > 0) k.fillRect(Bp.X(t), Bp.Y(1), Bp.width / 400 + 0.6, Bp.Y(0) - Bp.Y(1)); }
+      const bw = Math.max(1, Bp.width / N * 0.7);
+      samp.forEach(q => { k.fillStyle = C.data; const h = Bp.Y(0) - Bp.Y(q.w); k.fillRect(Bp.X(q.t) - bw / 2, Bp.Y(q.w), bw, h); });
+      const Tp = []; samp.forEach(q => { Tp.push([q.t - dt / 2, q.T], [q.t + dt / 2, q.T]); });
+      path(k, Bp, Tp, C.accent, 2);
+      label(k, narrowOf(cv) ? "grey: object · orange: T · teal: w" : "grey: inside an object · orange: transmittance T · teal: weights w", Bp.left, Q.y + 12, { size: 11 });
+      const sumw = samp.reduce((s2, q) => s2 + q.w, 0);
+      out.innerHTML = `${N} samples · rendered colour ${fmt(Cc, 4)}, exact ${fmt(exact, 4)} (error ${fmt(Math.abs(Cc - exact), 4)}) · weights sum to ${fmt(sumw, 4)}, light reaching the background ${fmt(T, 4)}, total ${fmt(sumw + T, 6)} · the weights are a distribution over where the ray stops`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Playground: fit a flatland radiance field (a G x G grid of density and colour, bilinear) to V photos by gradient
+  // descent through the volume renderer, and watch new viewpoints.
+  L.register("radiance-field-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { views: 8, grid: 32, test: 100, playing: 1 }; knobs(root, S, 0);
+    const NP = 40, NS = 64, dt = 3 / NS;
+    let G, A, Bc, mA, vA, mB, vB, step, data, hist, tests;
+    const sp = z => z > 20 ? z : Math.log1p(Math.exp(z)), sg = z => 1 / (1 + Math.exp(-z));
+    function prep(angle) {   // bilinear indices and weights of every sample of every ray, and the true photo
+      const cam = nfCam(angle, NP), idx = new Int32Array(NP * NS * 4), wt = new Float64Array(NP * NS * 4), target = new Float64Array(NP);
+      cam.dirs.forEach((d, p) => {
+        target[p] = nfRay(cam.o, d, nfTrue);
+        for (let i = 0; i < NS; i++) {
+          const t = 1 + (i + 0.5) * dt, x = cam.o[0] + t * d[0], y = cam.o[1] + t * d[1];
+          const u = clamp((x + 1) / 2 * (G - 1), 0, G - 1 - 1e-9), v = clamp((1 - y) / 2 * (G - 1), 0, G - 1 - 1e-9), j0 = Math.floor(u), i0 = Math.floor(v), fu = u - j0, fv = v - i0, q = (p * NS + i) * 4;
+          const out2 = x < -1 || x > 1 || y < -1 || y > 1;
+          idx[q] = i0 * G + j0; idx[q + 1] = i0 * G + j0 + 1; idx[q + 2] = (i0 + 1) * G + j0; idx[q + 3] = (i0 + 1) * G + j0 + 1;
+          const m = out2 ? 0 : 1; wt[q] = m * (1 - fu) * (1 - fv); wt[q + 1] = m * fu * (1 - fv); wt[q + 2] = m * (1 - fu) * fv; wt[q + 3] = m * fu * fv;
+        }
+      });
+      return { idx, wt, target };
+    }
+    const reset = () => {
+      G = S.grid; A = new Float64Array(G * G).fill(-2); Bc = new Float64Array(G * G); mA = new Float64Array(G * G); vA = new Float64Array(G * G); mB = new Float64Array(G * G); vB = new Float64Array(G * G);
+      step = 0; hist = [];
+      data = Array.from({ length: S.views }, (_, v) => prep(2 * Math.PI * v / S.views));
+      tests = Array.from({ length: 8 }, (_, v) => prep(2 * Math.PI * (v + 0.37) / 8));
+    };
+    wire(root, S, { reset, play: () => { S.playing = S.playing ? 0 : 1; root.querySelector("[data-act=play]").textContent = S.playing ? "Pause" : "Train"; } }, reset);
+    root.querySelectorAll("input[data-k=views], input[data-k=grid]").forEach(el => el.addEventListener("change", reset));
+    reset();
+    // forward (and optionally backward) for one view; returns the rendered photo
+    const gA = () => new Float64Array(G * G);
+    function render(D, grads) {
+      const img = new Float64Array(NP), sig = new Float64Array(NS), col = new Float64Array(NS), Ts = new Float64Array(NS), al = new Float64Array(NS), za = new Float64Array(NS);
+      let loss = 0;
+      for (let p = 0; p < NP; p++) {
+        let T = 1, Cc = 0;
+        for (let i = 0; i < NS; i++) {
+          const q = (p * NS + i) * 4; let a = 0, b = 0;
+          for (let c = 0; c < 4; c++) { const w = D.wt[q + c]; if (w) { a += w * A[D.idx[q + c]]; b += w * Bc[D.idx[q + c]]; } }
+          const ws = D.wt[q] + D.wt[q + 1] + D.wt[q + 2] + D.wt[q + 3];
+          sig[i] = ws ? sp(a) : 0; col[i] = sg(b); za[i] = a; al[i] = 1 - Math.exp(-sig[i] * dt); Ts[i] = T; Cc += T * al[i] * col[i]; T *= 1 - al[i];
+        }
+        img[p] = Cc; const e = Cc - D.target[p]; loss += e * e;
+        if (!grads) continue;
+        const dC = 2 * e / (NP * data.length);
+        let after = 0;
+        for (let i = NS - 1; i >= 0; i--) {
+          const w = Ts[i] * al[i], dsig = dC * dt * (Ts[i] * (1 - al[i]) * col[i] - after), dcol = dC * w;
+          after += w * col[i];
+          const da = dsig * sg(za[i]), db = dcol * col[i] * (1 - col[i]), q = (p * NS + i) * 4;
+          for (let c = 0; c < 4; c++) { const ww = D.wt[q + c]; if (ww) { grads[0][D.idx[q + c]] += ww * da; grads[1][D.idx[q + c]] += ww * db; } }
+        }
+      }
+      return { img, mse: loss / NP };
+    }
+    function train() {
+      const g = [gA(), gA()]; data.forEach(D => render(D, g)); step++;
+      [[A, g[0], mA, vA], [Bc, g[1], mB, vB]].forEach(([P, gg, m, v]) => { for (let i = 0; i < P.length; i++) { m[i] = 0.9 * m[i] + 0.1 * gg[i]; v[i] = 0.999 * v[i] + 0.001 * gg[i] * gg[i]; P[i] -= 0.05 * m[i] / (1 - 0.9 ** step) / (Math.sqrt(v[i] / (1 - 0.999 ** step)) + 1e-8); } });
+      if (step % 10 === 1) {
+        const psnr = m => 10 * Math.log10(1 / Math.max(m, 1e-10));
+        const tr = data.reduce((s2, D) => s2 + render(D).mse, 0) / data.length, te = tests.reduce((s2, D) => s2 + render(D).mse, 0) / tests.length;
+        hist.push([step, psnr(tr), psnr(te)]);
+      }
+    }
+    function draw() {
+      if (S.playing && step < 1500) { const t0 = performance.now(); do train(); while (performance.now() - t0 < 12 && step < 1500); }
+      const nr = narrowOf(cv), cw = cv.clientWidth || 300, sideN = Math.floor((cw - 16) / 2);
+      const pn = nr ? (() => { const { k, W, H } = fit(cv, (sideN + 30 + 24 + 250) / cw); return { k, a: { x: 0, y: 0, w: W, h: sideN + 30 }, b: { x: 0, y: sideN + 54, w: W, h: 250 } }; })() : panes(cv, { frac: 0.52, wide: 0.5 }), k = pn.k, P = pn.a, Q = pn.b;
+      const side = Math.floor(Math.min((P.w - 16) / 2, P.h - 30)), y0 = P.y + 22, xa = Math.round(P.x), xb = Math.round(P.x + side + 16);
+      nfDrawScene(k, xa, y0, side, 1, nfTrue, 64);
+      label(k, nr ? `true · ${S.views} cameras` : `true scene · ${S.views} cameras`, xa, P.y + 12, { size: 11 });
+      for (let v = 0; v < S.views; v++) { const b = 2 * Math.PI * v / S.views; dot(k, xa + side / 2 + side * 0.48 * Math.cos(b), y0 + side / 2 - side * 0.48 * Math.sin(b), 2.5, C.accent); }
+      const learned = (x, y) => { const u = clamp((x + 1) / 2 * (G - 1), 0, G - 1 - 1e-9), v = clamp((1 - y) / 2 * (G - 1), 0, G - 1 - 1e-9), j = Math.round(u), i = Math.round(v); return [sp(A[i * G + j]), sg(Bc[i * G + j])]; };
+      nfDrawScene(k, xb, y0, side, 1, learned, G);
+      label(k, nr ? `learned · step ${step}` : `learned ${G}×${G} grid · step ${step}`, xb, P.y + 12, { size: 11 });
+      // right: a new viewpoint, true vs rendered, and the PSNR history
+      const ta = S.test * Math.PI / 180, D = prep(ta), r = render(D), w = Math.floor(Q.w - 70), sx = Math.round(Q.x + 62);
+      label(k, `new viewpoint at ${Math.round(S.test)}°`, sx, Q.y + 12, { size: 11 });
+      label(k, "true", sx - 6, Q.y + 34, { size: 10, align: "right" }); nfStrip(k, D.target, sx, Q.y + 20, w, 20);
+      label(k, "render", sx - 6, Q.y + 60, { size: 10, align: "right" }); nfStrip(k, r.img, sx, Q.y + 46, w, 20);
+      const Bh = box(0, 1500, 5, 50, sx, Q.y + 104, w, Q.h - 142);
+      axes(k, Bh, { xs: [0, 500, 1000, 1500], ys: [10, 20, 30, 40, 50], fx: v => fmt(v, 0), fy: v => fmt(v, 0), xl: "step", yl: "PSNR (dB)", grid: true });
+      if (hist.length > 1) { path(k, Bh, hist.map(h => [h[0], h[1]]), C.accent, 2); path(k, Bh, hist.map(h => [h[0], h[2]]), C.data, 2); }
+      const last = hist[hist.length - 1] || [0, 0, 0];
+      out.innerHTML = `PSNR on the <span style="color:${C.accent}">${S.views} training views ${fmt(last[1], 1)} dB</span>, on <span style="color:${C.data}">8 new viewpoints ${fmt(last[2], 1)} dB</span> · this view's MSE ${fmt(r.mse, 4)}` + (step >= 1500 ? " · finished: press Reset to train again" : "");
+    }
+    return { el: root, tick() { draw(); } };
   });
 })();

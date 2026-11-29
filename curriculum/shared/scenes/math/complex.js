@@ -608,4 +608,123 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Analytic continuation · carrying log z, √z and 1/(1 − z) along a path, disc by disc ----------
+  // The path is the trail of the dragged point. The continued value is the one that varies continuously along it,
+  // which is what re-expanding the power series in a chain of overlapping discs produces.
+  const CONT = {
+    log: { sing: [0, 0], start: [1, 0], name: "log z" },
+    sqrt: { sing: [0, 0], start: [1, 0], name: "√z" },
+    geo: { sing: [1, 0], start: [0, 0], name: "1/(1 − z)" },
+  };
+  L.register("pm-continuation", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "log", trail: [], wind: 0, queue: [] };
+    const reset = () => { const c = CONT[S.f]; S.trail = [c.start.slice()]; S.wind = 0; S.queue = []; };
+    reset();
+    const push = z => {
+      const c = CONT[S.f], last = S.trail[S.trail.length - 1];
+      let w = csub(z, c.sing); const r = cabs(w); if (r < 0.12) w = [w[0] / r * 0.12, w[1] / r * 0.12];
+      z = cadd(w, c.sing);
+      const d = carg(csub(z, c.sing)) - carg(csub(last, c.sing)); S.wind += Math.atan2(Math.sin(d), Math.cos(d));
+      S.trail.push(z); if (S.trail.length > 1500) S.trail.splice(1, S.trail.length - 1500);
+    };
+    wire(root, S, {
+      reset,
+      loop: () => { const c = CONT[S.f], last = S.trail[S.trail.length - 1], w = csub(last, c.sing), r = Math.max(0.4, cabs(w)), a0 = carg(w);
+        S.queue = []; for (let i = 1; i <= 90; i++) S.queue.push(cadd(c.sing, [r * Math.cos(a0 + 2 * Math.PI * i / 90), r * Math.sin(a0 + 2 * Math.PI * i / 90)])); if (L.reduced()) { S.queue.forEach(push); S.queue = []; } },
+    }, () => reset());
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; const z = S.trail[S.trail.length - 1]; return Math.hypot(B.X(z[0]) - x, B.Y(z[1]) - y) < 22 ? 1 : null; },
+      move: (_, x, y) => { S.queue = []; const target = B.inv(x, y), last = S.trail[S.trail.length - 1], dist = cabs(csub(target, last)), n = Math.ceil(dist / 0.05);
+        for (let i = 1; i <= n; i++) push(cadd(last, [(target[0] - last[0]) * i / n, (target[1] - last[1]) * i / n])); },
+    });
+    function draw() {
+      const c = CONT[S.f], { k, W, H } = shape(cv, 0.5, 1.17), narrow = W < 600;
+      const pane = narrow ? { x: 0, y: 0, w: W, h: Math.min(W, H - 10) } : { x: 0, y: 0, w: Math.min(H, W * 0.58), h: H };
+      B = sqIn(pane, 2.3); planeGrid(k, B, 1);
+      const z = S.trail[S.trail.length - 1];
+      // discs of convergence along the path, every ~0.45 units of arc length
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.size, B.size); k.clip();
+      let acc = 0; const centres = [S.trail[0]];
+      for (let i = 1; i < S.trail.length; i++) { acc += cabs(csub(S.trail[i], S.trail[i - 1])); if (acc > 0.45) { centres.push(S.trail[i]); acc = 0; } }
+      const shownC = centres.slice(-24);
+      shownC.forEach((p, i) => { const r = cabs(csub(p, c.sing)); k.strokeStyle = alpha(C.data, i === shownC.length - 1 ? 0.8 : 0.18 + 0.3 * i / shownC.length); k.lineWidth = i === shownC.length - 1 ? 1.8 : 1; k.beginPath(); k.arc(B.X(p[0]), B.Y(p[1]), r * B.s, 0, 2 * Math.PI); k.stroke(); dot(k, B.X(p[0]), B.Y(p[1]), 2, alpha(C.data, 0.7)); });
+      k.strokeStyle = C.accent; k.lineWidth = 2.2; k.beginPath(); S.trail.forEach((p, i) => i ? k.lineTo(B.X(p[0]), B.Y(p[1])) : k.moveTo(B.X(p[0]), B.Y(p[1]))); k.stroke();
+      k.restore();
+      const sx = B.X(c.sing[0]), sy = B.Y(c.sing[1]); k.strokeStyle = C.bad; k.lineWidth = 2.5; k.beginPath(); k.moveTo(sx - 6, sy - 6); k.lineTo(sx + 6, sy + 6); k.moveTo(sx + 6, sy - 6); k.lineTo(sx - 6, sy + 6); k.stroke();
+      dot(k, B.X(c.start[0]), B.Y(c.start[1]), 4, C.ink);
+      dot(k, B.X(z[0]), B.Y(z[1]), 9, C.accent, C.panel, 2);
+      // values
+      const w = csub(z, c.sing), r = cabs(w), th0 = carg(c.start[0] === c.sing[0] && c.start[1] === c.sing[1] ? [1, 0] : csub(c.start, c.sing)), th = th0 + S.wind;
+      const turns = Math.round((th - carg(w)) / (2 * Math.PI));
+      let cont, princ, diff;
+      if (S.f === "log") { cont = [Math.log(r), th]; princ = [Math.log(r), carg(w)]; diff = turns ? `${turns > 0 ? "+" : "−"} ${Math.abs(turns) === 1 ? "" : Math.abs(turns)}2πi` : "0"; }
+      else if (S.f === "sqrt") { cont = [Math.sqrt(r) * Math.cos(th / 2), Math.sqrt(r) * Math.sin(th / 2)]; princ = [Math.sqrt(r) * Math.cos(carg(w) / 2), Math.sqrt(r) * Math.sin(carg(w) / 2)]; diff = turns % 2 ? "sign flipped" : "same"; }
+      else { const d = csub([1, 0], z), m = d[0] * d[0] + d[1] * d[1]; cont = princ = [d[0] / m, -d[1] / m]; diff = "same"; }
+      const rows = [["z", cs(z)], ["winding round ×", `${fmt(S.wind / (2 * Math.PI), 2)} turns`], [`continued ${c.name}`, cs(cont)], ["principal value", cs(princ)], ["difference", diff]];
+      if (!narrow) rows.forEach(([t, v], i) => { label(k, t, pane.w + 24, 40 + i * 28, { size: 12 }); label(k, v, W - 12, 40 + i * 28, { size: 13, color: C.ink, align: "right" }); });
+      else { label(k, `continued ${c.name}: ${cs(cont)}`, 8, pane.h + 16, { size: 11, color: C.ink }); label(k, `principal value: ${cs(princ)}`, 8, pane.h + 32, { size: 11, color: C.ink }); }
+      const near = `the disc around each point of the path reaches to the singularity at ${c.sing[0] ? "1" : "0"}, so each disc overlaps the last and its power series continues the previous one`;
+      out.innerHTML = `Drag the orange point (or press <b>go round</b>). The value of ${c.name} is carried along the path: ${near}. Now z = ${cs(z)} and the continued value is <b>${cs(cont)}</b>; the principal value is ${cs(princ)}. ` +
+        (S.f === "log" ? `Each loop around 0 adds 2πi: the continuation depends on the path, and log is single-valued only on the Riemann surface that records the winding.` : S.f === "sqrt" ? `One loop around 0 flips the sign, two loops restore it: √z lives on a two-sheeted surface.` : `Here the singularity is a pole, and looping around it changes nothing: 1/(1 − z) is single-valued, though its first power series, Σ zⁿ, only converges for |z| < 1.`);
+    }
+    return { el: root, tick(dt) { if (S.queue.length && dt > 0) { const n = Math.max(1, Math.round(dt / 16)); S.queue.splice(0, n).forEach(push); } draw(); } };
+  });
+
+  // ---------- The Riemann zeta function on a vertical line, by Euler–Maclaurin summation ----------
+  const BERN = [1 / 6, -1 / 30, 1 / 42, -1 / 30, 5 / 66, -691 / 2730, 7 / 6, -3617 / 510, 43867 / 798, -174611 / 330, 854513 / 138, -236364091 / 2730];
+  const npow = (n, s) => { const l = Math.log(n), m = Math.exp(-s[0] * l); return [m * Math.cos(-s[1] * l), m * Math.sin(-s[1] * l)]; };  // n^{-s}
+  function zetaEM(s, N = 20) {
+    let tot = [0, 0]; for (let n = 1; n < N; n++) tot = cadd(tot, npow(n, s));
+    const sm1 = [s[0] - 1, s[1]], Nms = npow(N, s);
+    tot = cadd(tot, cdiv(cm([N, 0], Nms), sm1)); tot = cadd(tot, [Nms[0] / 2, Nms[1] / 2]);
+    let fac = s.slice(), pw = cdiv(Nms, [N, 0]), f = 1;
+    for (let k = 1; k <= BERN.length; k++) {
+      f *= (2 * k - 1) * (2 * k); const c = BERN[k - 1] / f;
+      const t = cm(fac, pw); tot = cadd(tot, [c * t[0], c * t[1]]);
+      fac = cm(fac, cm([s[0] + 2 * k - 1, s[1]], [s[0] + 2 * k, s[1]])); pw = cdiv(pw, [N * N, 0]);
+    }
+    return tot;
+  }
+  const ZEROS = [14.134725, 21.02204, 25.010858, 30.424876, 32.935062, 37.586178, 40.918719, 43.327073, 48.005151, 49.773832];
+  L.register("pm-zeta", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { sig: 0.5, T: 40 };
+    knobs(root, S, 2);
+    let cache = { key: "" , pts: [] };
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.48, wide: 0.48, narrow: 1.7 });
+      const key = `${S.sig}|${S.T}`;
+      if (cache.key !== key) { const pts = []; for (let t = 0; t <= S.T + 1e-9; t += 0.02) pts.push([t, zetaEM([S.sig, t])]); cache = { key, pts }; }
+      const pts = cache.pts, onLine = Math.abs(S.sig - 0.5) < 0.005;
+      const B = sqIn(a, 3.2, 10), off = 0.9, X = x => B.X(x - off), Y = y => B.Y(y);
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.size, B.size); k.clip();
+      k.strokeStyle = alpha(C.line, 0.7); k.lineWidth = 1; k.beginPath(); k.moveTo(B.left, Y(0)); k.lineTo(B.left + B.size, Y(0)); k.moveTo(X(0), B.top); k.lineTo(X(0), B.top + B.size); k.stroke();
+      k.strokeStyle = C.accent; k.lineWidth = 1.6; k.beginPath(); pts.forEach(([, z], i) => i ? k.lineTo(X(z[0]), Y(z[1])) : k.moveTo(X(z[0]), Y(z[1]))); k.stroke();
+      k.restore();
+      dot(k, X(0), Y(0), 5, null, C.ink, 2);
+      const zT = pts[pts.length - 1][1]; dot(k, X(zT[0]), Y(zT[1]), 5, C.data);
+      k.strokeStyle = alpha(C.line, 0.9); k.strokeRect(B.left, B.top, B.size, B.size);
+      label(k, `ζ(${fmt(S.sig, 2)} + it), 0 ≤ t ≤ ${Math.round(S.T)}`, a.x + 14, a.y + 24, { size: 12, color: C.ink });
+      label(k, "0", X(0) + 7, Y(0) - 7, { size: 11, color: C.ink });
+      // |zeta| against t
+      const top = 4, E = { left: b.x + 34, top: b.y + 30, width: b.w - 44, height: b.h - 62 };
+      const tx = t => E.left + t / S.T * E.width, ty = v => E.top + E.height - Math.min(v, top) / top * E.height;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(E.left, E.top, E.width, E.height);
+      [0, 1, 2, 3, 4].forEach(v => label(k, String(v), E.left - 6, ty(v) + 4, { size: 10, align: "right" }));
+      ZEROS.filter(t => t <= S.T).forEach(t => { k.strokeStyle = alpha(C.bad, 0.45); k.setLineDash([3, 3]); k.beginPath(); k.moveTo(tx(t), E.top); k.lineTo(tx(t), E.top + E.height); k.stroke(); k.setLineDash([]); });
+      k.strokeStyle = C.data; k.lineWidth = 1.6; k.beginPath(); pts.forEach(([t, z], i) => { const v = cabs(z); i ? k.lineTo(tx(t), ty(v)) : k.moveTo(tx(t), ty(v)); }); k.stroke();
+      for (let t = 0; t <= S.T; t += 10) label(k, String(t), tx(t), E.top + E.height + 14, { size: 10, align: "center" });
+      label(k, `|ζ(${fmt(S.sig, 2)} + it)| against t`, b.x + 4, b.y + 16, { size: 12, color: C.ink });
+      if (!narrow) label(k, "dashed: ordinates of the zeros on Re s = ½", E.left + E.width, E.top + E.height + 30, { size: 10, align: "right", color: C.bad });
+      let mn = 1e9, mt = 0; pts.forEach(([t, z]) => { const v = cabs(z); if (t > 5 && v < mn) { mn = v; mt = t; } });
+      const found = []; for (let i = 1; i < pts.length - 1; i++) { const v = cabs(pts[i][1]); if (pts[i][0] > 5 && v < 0.03 && v <= cabs(pts[i - 1][1]) && v <= cabs(pts[i + 1][1])) found.push(pts[i][0]); }
+      out.innerHTML = `On the line Re s = ${fmt(S.sig, 2)}, ζ traces the orange curve as t runs from 0 to ${Math.round(S.T)}. ` +
+        (onLine ? `On the critical line the curve passes through 0 at t ≈ <b>${found.map(t => fmt(t, 2)).join(", ") || "—"}</b>: these are the zeros ½ + it, and the Riemann hypothesis says all nontrivial zeros are like this.`
+          : `Off the critical line it misses 0: the smallest |ζ| for 5 < t ≤ ${Math.round(S.T)} is <b>${fmt(mn, 3)}</b> at t ≈ ${fmt(mt, 2)}. Move σ to 0.50 to see the curve hit the origin.`) +
+        ` The series Σ n⁻ˢ diverges for σ ≤ 1; these values come from the analytic continuation (Euler–Maclaurin summation).`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

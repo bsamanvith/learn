@@ -1,0 +1,20 @@
+# Retrieval questions, one or more per topic. Answer from memory, then reveal.
+checks:
+  - topic: why-attention-is-memory-bound
+    q: 'Where do the bytes of naive attention go, and how do they compare with the flops?'
+    a: 'Separate kernels write the $n\times n$ scores, read them for the softmax, write the probabilities and read them again: $4n^2$ values against $4nd$ for $Q$, $K$, $V$ and $O$. At $n = 4096$, $d = 128$ that is 138 MB, 41 µs on an H100, against 8.7 µs of arithmetic.'
+  - topic: io-recipe
+    q: 'Name the four techniques of IO-aware design and say what each removes.'
+    a: 'Fusion removes intermediate trips to HBM; tiling reuses each loaded block many times; streaming a reduction through an associative summary removes the need to hold a whole row; recomputation replaces a store and reload with cheaper arithmetic.'
+  - topic: online-softmax
+    q: 'Give the summary and merge rule that stream a log-sum-exp.'
+    a: 'Summary $(m, \ell) = (\max z, \sum e^{z - m})$; merge $m = \max(m_1, m_2)$, $\ell = \ell_1e^{m_1-m} + \ell_2e^{m_2-m}$; result $m + \log\ell$. Because the merge is associative, the row can be streamed or split across processors.'
+  - topic: tiling-and-recomputation
+    q: 'When should a value be recomputed instead of stored? Apply it to an attention score and an MLP output on an H100.'
+    a: 'When its $f$ flops cost less than writing and reading its $b$ bytes: $f < 2bI^*$, about 1,180 flops in bf16 on an H100. A score costs $2d = 256$: recompute. An MLP output with $d = 4096$ costs 8,192: store.'
+  - topic: beyond-attention
+    q: 'How does a fused cross-entropy avoid the logits, and what does it mainly save?'
+    a: 'Pass 1 streams vocabulary chunks, merging $(m, \ell)$ and picking the target logit, to get the loss and log-sum-exp; pass 2 recomputes each chunk, forms softmax minus one-hot and accumulates the gradients, then discards it. It saves the $4NV$ bytes of logits (4.2 GB for 8,192 tokens and a 128k vocabulary); the time saved is at most $4I^*/d$ of the matmul.'
+  - topic: io-optimality
+    q: 'What makes a reduction streamable, and why does that also allow splitting it across processors?'
+    a: 'It is $g(h(x_1)\oplus\cdots\oplus h(x_n))$ for an associative $\oplus$ on small summaries. Then one pass keeps a running summary, and by associativity any bracketing, such as per-block summaries merged later, gives the same result.'

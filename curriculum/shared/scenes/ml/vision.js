@@ -995,4 +995,174 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ======================================================================================
+  // Self-supervised vision
+  // ======================================================================================
+
+  // A procedural RGB picture (sky, sun, hills, a house) for masking demos; values in [0, 1].
+  function scenePicture(Wd, Ht) {
+    const img = [0, 1, 2].map(() => Array.from({ length: Ht }, () => new Float64Array(Wd)));
+    for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) {
+      const y = i / Ht, x = j / Wd;
+      let c = [0.45 + 0.3 * y, 0.65 + 0.2 * y, 0.95 - 0.1 * y];                                   // sky
+      if (Math.hypot(x - 0.8, y - 0.2) < 0.09) c = [1, 0.85, 0.3];                                 // sun
+      if (y > 0.62 + 0.08 * Math.sin(x * 7)) c = [0.3 + 0.2 * x, 0.6 - 0.1 * y, 0.25];             // hills
+      if (x > 0.22 && x < 0.42 && y > 0.45 && y < 0.75) c = [0.85, 0.75, 0.6];                       // house
+      if (y > 0.3 && y <= 0.45 && Math.abs(x - 0.32) < (y - 0.3) * 0.75) c = [0.7, 0.25, 0.2];      // roof
+      if (x > 0.3 && x < 0.35 && y > 0.6 && y < 0.75) c = [0.4, 0.25, 0.15];                         // door
+      c.forEach((v, q) => { img[q][i][j] = v; });
+    }
+    return img;
+  }
+  const rgbAt = (img, i, j) => `rgb(${img.map(c => Math.round(255 * clamp(c[i][j], 0, 1))).join(",")})`;
+
+  // Tour: mask most of the patches, then fill them in by normalised Gaussian interpolation from the visible ones.
+  L.register("mae-mask", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { ratio: 0.75, seed: 1 }; knobs(root, S, 2);
+    const Wd = 96, Ht = 64, P = 8, img = scenePicture(Wd, Ht), np_ = (Wd / P) * (Ht / P);
+    wire(root, S, { resample: () => { S.seed++; } });
+    function blur(A, sg) {   // separable Gaussian blur of a Ht×Wd array
+      const r = Math.ceil(3 * sg), w = Array.from({ length: 2 * r + 1 }, (_, q) => Math.exp(-((q - r) ** 2) / (2 * sg * sg)));
+      const T = A.map(row => Float64Array.from(row, (_, j) => { let s2 = 0; for (let q = -r; q <= r; q++) { const jj = j + q; if (jj >= 0 && jj < Wd) s2 += w[q + r] * row[jj]; } return s2; }));
+      return T.map((row, i) => Float64Array.from(row, (_, j) => { let s2 = 0; for (let q = -r; q <= r; q++) { const ii = i + q; if (ii >= 0 && ii < Ht) s2 += w[q + r] * T[ii][j]; } return s2; }));
+    }
+    let cache = null;
+    function compute() {
+      const key = `${S.ratio}|${S.seed}`; if (cache && cache.key === key) return cache;
+      const r = rng(S.seed * 97 + 3), ids = Array.from({ length: np_ }, (_, q) => q).sort(() => r() - 0.5), nm = Math.round(S.ratio * np_), masked = new Set(ids.slice(0, nm));
+      const M = Array.from({ length: Ht }, (_, i) => Float64Array.from({ length: Wd }, (_, j) => masked.has(Math.floor(i / P) * (Wd / P) + Math.floor(j / P)) ? 0 : 1));
+      // normalised convolution at three scales: use the finest whose weight of visible pixels is large enough
+      const sigs = [2.5, 6, 16], dens = sigs.map(sg => blur(M, sg)), nums = img.map(ch => sigs.map(sg => blur(ch.map((row, i) => row.map((v, j) => v * M[i][j])), sg)));
+      const rec = img.map((ch, q) => ch.map((row, i) => row.map((v, j) => { if (M[i][j]) return v; for (let a = 0; a < 3; a++) if (dens[a][i][j] > 0.08 || a === 2) return nums[q][a][i][j] / Math.max(dens[a][i][j], 1e-9); })));
+      let e = 0, e0 = 0, n = 0; const mean = img.map(ch => ch.reduce((a, row) => a + row.reduce((b, v) => b + v, 0), 0) / (Wd * Ht));
+      for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) if (!M[i][j]) { for (let q = 0; q < 3; q++) { e += (rec[q][i][j] - img[q][i][j]) ** 2; e0 += (mean[q] - img[q][i][j]) ** 2; } n++; }
+      cache = { key, M, rec, mse: n ? e / (3 * n) : 0, mse0: n ? e0 / (3 * n) : 0, nm };
+      return cache;
+    }
+    function draw() {
+      const R = compute(), nr = narrowOf(cv), Wc = cv.clientWidth || 300, cols = nr ? 1 : 3;
+      const cell = Math.min(4, ((Wc - (cols - 1) * 12) / cols) / Wd), { k, W } = fit(cv, nr ? (3 * (cell * Ht + 24) + 8) / Wc : (cell * Ht + 30) / Wc);
+      const pos = q => nr ? [Math.round((W - cell * Wd) / 2), 20 + q * (cell * Ht + 24)] : [Math.round(q * (W / 3) + (W / 3 - cell * Wd) / 2), 22];
+      const panels = [["original", (i, j) => rgbAt(img, i, j)], [`${Math.round(100 * S.ratio)}% of patches masked`, (i, j) => R.M[i][j] ? rgbAt(img, i, j) : null], ["filled in by interpolation", (i, j) => rgbAt(R.rec, i, j)]];
+      panels.forEach(([name, col], q) => {
+        const [x0, y0] = pos(q);
+        k.fillStyle = alpha(C.ink, 0.12); k.fillRect(x0, y0, Wd * cell, Ht * cell);
+        for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) { const f = col(i, j); if (!f) continue; k.fillStyle = f; k.fillRect(x0 + j * cell, y0 + i * cell, cell + 0.6, cell + 0.6); }
+        label(k, name, x0, y0 - 6, { size: 11 });
+      });
+      out.innerHTML = `${np_ - R.nm} of ${np_} patches visible · error on the masked pixels: <b>${fmt(R.mse, 4)}</b> by interpolation, ${fmt(R.mse0, 4)} by guessing the mean colour · no learning here: images are so redundant that blurring the visible quarter recovers the layout. MAE's network must learn more than that: the shapes interpolation smears`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: error of the best (conditional-mean) predictor of masked pixels from visible ones, against the masking
+  // ratio, for a 1-D Gaussian process whose correlation length l sets how redundant the signal is.
+  L.register("mask-ratio-mse", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { l: 2 }; knobs(root, S, 1);
+    const n = 32, ratios = Array.from({ length: 17 }, (_, q) => 0.05 + 0.05 * q);
+    function solve(A, B) {   // A X = B by Gaussian elimination with partial pivoting; B has several columns
+      const m = A.length, M = A.map((r, i) => [...r, ...B[i]]), c = B[0].length;
+      for (let i = 0; i < m; i++) {
+        let p = i; for (let r = i + 1; r < m; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+        [M[i], M[p]] = [M[p], M[i]];
+        for (let r = i + 1; r < m; r++) { const f = M[r][i] / M[i][i]; for (let q = i; q < m + c; q++) M[r][q] -= f * M[i][q]; }
+      }
+      const X = Array.from({ length: m }, () => new Array(c).fill(0));
+      for (let i = m - 1; i >= 0; i--) for (let q = 0; q < c; q++) { let v = M[i][m + q]; for (let r = i + 1; r < m; r++) v -= M[i][r] * X[r][q]; X[i][q] = v / M[i][i]; }
+      return X;
+    }
+    const memo = new Map();
+    function curve(l) {
+      const key = l.toFixed(1); if (memo.has(key)) return memo.get(key);
+      const Sig = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (_, j) => Math.exp(-((i - j) ** 2) / (2 * l * l)) + (i === j ? 1e-6 : 0)));
+      const r = rng(5), res = ratios.map(ratio => {
+        let tot = 0, cnt = 0;
+        for (let trial = 0; trial < 24; trial++) {
+          const m = [], v = []; for (let i = 0; i < n; i++) (r() < ratio ? m : v).push(i);
+          if (!m.length || !v.length) continue;
+          const Svv = v.map(a => v.map(b => Sig[a][b])), Svm = v.map(a => m.map(b => Sig[a][b])), X = solve(Svv, Svm);
+          let tr = 0; m.forEach((a, qa) => { let s2 = Sig[a][a]; v.forEach((b, qb) => { s2 -= Sig[a][b] * X[qb][qa]; }); tr += s2; });
+          tot += tr / m.length; cnt++;
+        }
+        return tot / Math.max(cnt, 1);
+      });
+      memo.set(key, res); return res;
+    }
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.85 : 0.4), B = box(0, 1, 0, 1, 44, 28, W - 60, H - 66);
+      axes(k, B, { xs: [0, 0.25, 0.5, 0.75, 1], ys: [0, 0.5, 1], xl: "fraction of pixels masked", grid: true });
+      label(k, "error of the best predictor of a masked pixel (1 = know nothing)", 6, 14, { size: 11 });
+      [0.3, 1, 3, 6].forEach(l => path(k, B, ratios.map((x, q) => [x, curve(l)[q]]), alpha(C.data, 0.3), 1.2));
+      const cur = curve(S.l); path(k, B, ratios.map((x, q) => [x, cur[q]]), C.accent, 2.4);
+      [0.15, 0.75].forEach(x => { k.strokeStyle = C.muted; k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.X(x), B.top); k.lineTo(B.X(x), B.top + B.height); k.stroke(); k.setLineDash([]); label(k, x === 0.15 ? "BERT 15%" : "MAE 75%", B.X(x) + 4, B.top + 12, { size: 10.5 }); });
+      const at = x => cur[Math.round((x - 0.05) / 0.05)];
+      out.innerHTML = `correlation length l = ${fmt(S.l, 1)} pixels (faint: l = 0.3, 1, 3, 6) · error at 15% masked: <b>${fmt(at(0.15), 3)}</b>, at 75%: <b>${fmt(at(0.75), 3)}</b> · ${S.l < 0.8 ? "nearly independent pixels: nothing to predict from, at any ratio" : S.l > 2.5 ? "a smooth signal: even 75% masking leaves the task easy for a predictor that only interpolates, so the ratio must be high to force understanding" : "in between"}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Playground: DINO on 2-D toy data. Student and teacher are linear maps to K prototype logits; the teacher is a
+  // moving average of the student, centred and sharpened.
+  L.register("dino-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { tt: 0.04, mom: 0.99, nc: 4, center: 1, playing: 1 }; knobs(root, S, 2);
+    const K = 8, ts = 0.1, lr = 0.05, N = 128;
+    let r, Ws, Wt, c, step, hist, centers;
+    const reset = () => {
+      r = rng(11); const nc = Math.round(S.nc); centers = Array.from({ length: nc }, (_, q) => [2 * Math.cos(2 * Math.PI * q / nc), 2 * Math.sin(2 * Math.PI * q / nc)]);
+      Ws = Array.from({ length: 3 }, () => Array.from({ length: K }, () => 0.1 * gauss(r))); Wt = Ws.map(row => row.slice()); c = new Array(K).fill(0); step = 0; hist = [];
+    };
+    wire(root, S, { reset, play: () => { S.playing = S.playing ? 0 : 1; root.querySelector("[data-act=play]").textContent = S.playing ? "Pause" : "Train"; } }, () => reset());
+    root.querySelectorAll("input[data-k=nc]").forEach(el => el.addEventListener("change", reset));
+    reset();
+    const point = () => { const q = centers[Math.floor(r() * centers.length)]; return [q[0] + 0.3 * gauss(r), q[1] + 0.3 * gauss(r)]; };
+    const logits = (W, x) => Array.from({ length: K }, (_, q) => W[0][q] * x[0] + W[1][q] * x[1] + W[2][q]);
+    const soft = (z, t, sub) => { const a = z.map((v, q) => (v - (sub ? sub[q] : 0)) / t), m = Math.max(...a), e = a.map(v => Math.exp(v - m)), s2 = e.reduce((u, v) => u + v, 0); return e.map(v => v / s2); };
+    const H = p => -p.reduce((s2, v) => s2 + (v > 1e-12 ? v * Math.log(v) : 0), 0);
+    function train(m) {
+      for (let it = 0; it < m; it++) {
+        const G = Ws.map(row => row.map(() => 0)), zm = new Array(K).fill(0);
+        for (let b = 0; b < N; b++) {
+          const x = point(), va = [x[0] + 0.2 * gauss(r), x[1] + 0.2 * gauss(r)], vb = [x[0] + 0.2 * gauss(r), x[1] + 0.2 * gauss(r)];
+          const zt = logits(Wt, va), pt = soft(zt, S.tt, S.center ? c : null), ps = soft(logits(Ws, vb), ts);
+          const f = [vb[0], vb[1], 1];
+          for (let q = 0; q < K; q++) { const g = (ps[q] - pt[q]) / (ts * N); for (let d = 0; d < 3; d++) G[d][q] += f[d] * g; zm[q] += zt[q] / N; }
+        }
+        for (let d = 0; d < 3; d++) for (let q = 0; q < K; q++) { Ws[d][q] -= lr * G[d][q]; Wt[d][q] = S.mom * Wt[d][q] + (1 - S.mom) * Ws[d][q]; }
+        if (S.center) for (let q = 0; q < K; q++) c[q] = 0.9 * c[q] + 0.1 * zm[q];
+        step++;
+      }
+    }
+    function stats() {
+      const rr = rng(3), pm = new Array(K).fill(0); let he = 0; const used = new Set(), M = 400;
+      for (let q = 0; q < M; q++) { const cc = centers[q % centers.length], x = [cc[0] + 0.3 * gauss(rr), cc[1] + 0.3 * gauss(rr)], p = soft(logits(Ws, x), ts); he += H(p) / M; p.forEach((v, d) => { pm[d] += v / M; }); used.add(p.indexOf(Math.max(...p))); }
+      return { he, hm: H(pm), used: used.size };
+    }
+    const PCOL = q => [C.accent, C.data, C.ink, C.muted][q % 4];
+    function draw() {
+      if (S.playing && step < 3000) { train(10); if (step % 50 === 0) hist.push(stats()); }
+      const ncOut = root.querySelector("[data-out=nc]"); if (ncOut) ncOut.textContent = Math.round(S.nc);
+      const st = stats(), pn = panes(cv, { frac: 0.45, wide: 0.42, narrow: 1.3 }), k = pn.k, nr = pn.narrow;
+      // left: the plane coloured by the student's top prototype
+      const g = 40, side = g * Math.floor(Math.min(pn.a.w - 10, pn.a.h - 28) / g), A = box(-3.2, 3.2, -3.2, 3.2, Math.round(pn.a.x + (pn.a.w - side) / 2), Math.round(pn.a.y + 22), side, side);
+      for (let i = 0; i < g; i++) for (let j = 0; j < g; j++) {
+        const x = [-3.2 + 6.4 * (j + 0.5) / g, 3.2 - 6.4 * (i + 0.5) / g], p = soft(logits(Ws, x), ts), q = p.indexOf(Math.max(...p));
+        k.fillStyle = alpha(PCOL(q), 0.12 + 0.35 * (q >= 4) + 0.25 * Math.max(...p)); k.fillRect(A.left + j * side / g, A.top + i * side / g, side / g, side / g);
+      }
+      const rr = rng(9); centers.forEach(cc => { for (let q = 0; q < 25; q++) dot(k, A.X(cc[0] + 0.3 * gauss(rr)), A.Y(cc[1] + 0.3 * gauss(rr)), 2.2, C.ink); });
+      label(k, nr ? "regions: student's top prototype" : "the plane, shaded by the student's top prototype", pn.a.x + 4, pn.a.y + 14, { size: 11 });
+      // right: the two entropies over training
+      const B = boxIn(pn.b, 0, 3000, 0, Math.log(K) * 1.05, 40, 26, 14, 36);
+      axes(k, B, { xs: [0, 1500, 3000], ys: [0, 1, 2], xl: "training step", grid: true });
+      label(k, nr ? "entropies (nats)" : "entropy per point (teal) and of the mean (orange)", pn.b.x + 4, pn.b.y + 14, { size: 11 });
+      [[Math.log(K), `log ${K}`], [Math.log(centers.length), `log ${centers.length}`]].forEach(([v, t]) => { path(k, B, [[0, v], [3000, v]], C.muted, 1, [4, 4]); label(k, t, B.X(3000) - 4, B.Y(v) - 4, { size: 10, align: "right" }); });
+      if (hist.length > 1) { path(k, B, hist.map((h, q) => [50 * (q + 1), h.he]), C.data, 2); path(k, B, hist.map((h, q) => [50 * (q + 1), h.hm]), C.accent, 2); }
+      const verdict = st.he > 0.7 * Math.log(K) ? "uniform collapse: every point gets a flat distribution" : st.hm < 0.25 ? "complete collapse: every point goes to one prototype" : st.used < centers.length ? `partial collapse: ${centers.length} clusters share ${st.used} prototypes` : "healthy: confident per point, and the clusters use different prototypes";
+      out.innerHTML = `step ${step} · entropy per point <b>${fmt(st.he, 2)}</b>, entropy of the mean <b>${fmt(st.hm, 2)}</b> (log ${centers.length} = ${fmt(Math.log(centers.length), 2)}) · prototypes in use ${st.used} · ${verdict}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

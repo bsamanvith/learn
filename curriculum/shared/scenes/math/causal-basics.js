@@ -34,16 +34,17 @@
         const z1 = p1 / (p1 + p0), z0 = (1 - p1) / ((1 - p1) + (1 - p0));
         const naive = TAU + BETA * (z1 - z0);
         // Left: the causal graph.
-        const cx = a.x + a.w / 2, top = a.y + 50, bot = a.y + a.h - 70;
+        const cx = a.x + a.w / 2, top = a.y + 64, bot = a.y + a.h - 70;
         const Zp = [cx, top], Xp = [a.x + a.w * 0.2, bot], Yp = [a.x + a.w * 0.8, bot];
         arrow(k, Zp[0] - 16, Zp[1] + 18, Xp[0] + 12, Xp[1] - 20, 1 + 6 * s, alpha(C.accent, 0.4 + 0.6 * s));
         arrow(k, Zp[0] + 16, Zp[1] + 18, Yp[0] - 12, Yp[1] - 20, 4, alpha(C.accent, 0.9));
         arrow(k, Xp[0] + 26, Xp[1], Yp[0] - 26, Yp[1], 4, C.data);
         node(k, ...Zp, "Z", ""); node(k, ...Xp, "X", "treatment"); node(k, ...Yp, "Y", "outcome");
-        label(k, "severity", Zp[0], Zp[1] - 32, { align: "center", size: 11, color: C.muted });
+        label(k, "severity", Zp[0] + 30, Zp[1], { base: "middle", size: 11, color: C.muted });
         label(k, "effect +2", (Xp[0] + Yp[0]) / 2, Xp[1] - 10, { align: "center", size: 11, color: C.data });
         label(k, "−3", (Zp[0] + Yp[0]) / 2 + 14, (Zp[1] + Yp[1]) / 2 - 6, { size: 11, color: C.accent });
-        label(k, `P(treated | severe) = ${fmt(p1, 2)}`, (Zp[0] + Xp[0]) / 2 - 8, (Zp[1] + Xp[1]) / 2 - 6, { align: "right", size: 11, color: C.accent });
+        label(k, `P(X=1 | severe) = ${fmt(p1, 2)}`, a.x + 4, a.y + 12, { size: 10, color: C.accent });
+        label(k, `P(X=1 | mild) = ${fmt(p0, 2)}`, a.x + 4, a.y + 26, { size: 10, color: C.accent });
         label(k, "backdoor path: X ← Z → Y", cx, a.y + a.h - 18, { align: "center", size: 11, color: C.muted });
         // Right: estimates.
         const B = boxIn(b, -0.6, 2.6, -1, 2.6, 34, 18, 12, 38), w = 0.6 * (B.X(1) - B.X(0));

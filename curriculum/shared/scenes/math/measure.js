@@ -80,7 +80,7 @@
         curve(k, B, x => -mu * x + mu * mu / 2, -4, 7, C.accent, 2.4);
         label(k, "dP/dQ(x) = exp(−μx + μ²/2), log scale", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const ess = Math.exp(-mu * mu), kl = mu * mu / 2;
-        out.innerHTML = `A density is a Radon–Nikodym derivative. Sampling from Q and weighting by w = dP/dQ gives E<sub>P</sub>[f] = E<sub>Q</sub>[w f]. Here KL(P‖Q) = μ²/2 = <b>${fmt(kl, 2)}</b>, the weights have variance e^{μ²} − 1 = <b>${fmt(Math.exp(mu * mu) - 1, mu > 2 ? 0 : 2)}</b>, and the effective sample size is about e^{−μ²} = <b>${fmt(100 * ess, ess < 0.01 ? 2 : 1)}%</b> of the draws. `
+        out.innerHTML = `A density is a Radon–Nikodym derivative. Sampling from Q and weighting by w = dP/dQ gives E<sub>P</sub>[f] = E<sub>Q</sub>[w f]. Here KL(P‖Q) = μ²/2 = <b>${fmt(kl, 2)}</b>, the weights have variance e^(μ²) − 1 = <b>${fmt(Math.exp(mu * mu) - 1, mu > 2 ? 0 : 2)}</b>, and the effective sample size is about e^(−μ²) = <b>${fmt(100 * ess, ess < 0.01 ? 2 : 1)}%</b> of the draws. `
           + `When Q puts little mass where P lives, a few huge weights dominate. If Q gave zero mass to a set P charges, no density would exist at all.`;
       }
     }

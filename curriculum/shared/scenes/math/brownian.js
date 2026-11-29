@@ -66,7 +66,7 @@
         // Right: the window [0, 1/z], stretched by z in time and √z in space.
         const sc = Math.sqrt(z);
         const span = Math.max(Math.abs(wl), Math.abs(wh)) * sc * 1.15 || 1;
-        const B2 = boxIn(b, 0, 1, -span, span, 30, 18, 12, 38);
+        const B2 = boxIn(b, 0, 1, -span, span, 30, 18, 24, 38);
         axes(k, B2, { xs: [0, 0.5, 1], ys: [], fx: v => fmt(v / z, z > 8 ? 3 : 2), xl: "time t" });
         const step = Math.max(1, Math.floor(len / 1500));
         const pts = []; for (let i = 0; i <= len; i += step) pts.push([i / len, W[i] * sc]);
@@ -74,7 +74,7 @@
         k.strokeStyle = alpha(C.ink, 0.35); k.setLineDash([3, 4]); k.beginPath(); k.moveTo(B2.left, B2.Y(0)); k.lineTo(B2.left + B2.width, B2.Y(0)); k.stroke(); k.setLineDash([]);
         label(k, `first 1/${z} of the path, height × √${z} = ${fmt(sc, 1)}`, B2.left + 4, B2.top - 4, { size: 11, color: C.muted });
         out.innerHTML = `Zoom ×<b>${z}</b> in time and ×<b>${fmt(sc, 1)}</b> in height: the piece looks like a whole new Brownian path, because √c·W(t/c) is again a Brownian motion. `
-          + `Under any zoom the path never straightens into a line, which is why it is nowhere differentiable. (The picture has ${N.toLocaleString()} points, so at ×256 it shows ${len} of them.)`;
+          + `Under any zoom the path never straightens into a line, which is why it is nowhere differentiable. (The picture has ${N.toLocaleString()} points, so at this zoom it shows ${len.toLocaleString()} of them.)`;
       } else {
         const kk = Math.round(2 + 12 * S.u), m = 1 << kk, st = N / m; if (ou) ou.textContent = `2^${kk} pieces`;
         let lo = Infinity, hi = -Infinity; for (let i = 0; i <= N; i += 16) { lo = Math.min(lo, W[i]); hi = Math.max(hi, W[i]); }
@@ -97,7 +97,7 @@
         label(k, "log₂ Σ|ΔW| (blue) · log₂ Σ(ΔW)² (orange)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
         const q = 2 ** qv[kk - 1][1], t = 2 ** tv[kk - 1][1];
         out.innerHTML = `With <b>${m}</b> pieces: Σ(ΔW)² = <b>${fmt(q, 3)}</b> and Σ|ΔW| = <b>${fmt(t, 1)}</b>. `
-          + `Each increment is about 1/√${m} in size, so the squares add to about ${m} × 1/${m} = 1 while the absolute values add to about √(2${m}/π) = ${fmt(Math.sqrt(2 * m / Math.PI), 1)} (dashed). `
+          + `Each increment is about 1/√${m} in size, so the squares add to about ${m} × 1/${m} = 1 while the absolute values add to about √(2·${m}/π) = ${fmt(Math.sqrt(2 * m / Math.PI), 1)} (dashed). `
           + `The path has infinite length but finite quadratic variation t: that is the rule (dW)² = dt behind Itô calculus.`;
       }
     }

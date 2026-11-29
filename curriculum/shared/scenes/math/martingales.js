@@ -99,7 +99,7 @@
         label(k, `lose ${loss}`, B.X(1), B.Y(0) + 15, { align: "center", size: 11, color: C.data });
         label(k, `P(lose) = 2^−${K} = ${fmt(1 - win, K > 9 ? 4 : 3)}`, B.X(1), B.Y(lh) - 8, { align: "center", size: 11, color: C.data });
         label(k, "probability of each outcome", B.left + 4, B.top - 4, { size: 11, color: C.muted });
-        out.innerHTML = `Bet 1 on a fair coin and double the stake after every loss, for at most <b>${K}</b> rounds. You win +1 with probability ${fmt(win, 4)}, but the rare run of ${K} losses costs <b>${loss.toLocaleString()}</b>, and the mean is exactly ${fmt(win, 4)} × 1 − ${fmt(1 - win, 4)} × ${loss.toLocaleString()} = <b>0</b>. `
+        out.innerHTML = `Bet 1 on a fair coin and double the stake after every loss, for at most <b>${K}</b> rounds. You win +1 with probability ${fmt(win, 4)}, but the rare run of ${K} losses costs <b>${loss.toLocaleString()}</b>, and the mean is exactly (1 − 2^−${K}) × 1 − 2^−${K} × (2^${K} − 1) = <b>0</b>. `
           + `Optional stopping holds for this bounded stopping time. Remove the cap and you "surely" win 1, but only because the theorem's conditions fail: the bankroll you need has infinite expectation.`;
       }
     }

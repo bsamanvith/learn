@@ -93,7 +93,7 @@ print("optimal number of cars to move (rows: cars at location 1 = 20, 15, 10, 5,
 for r in [20, 15, 10, 5, 0]:
     print("  ", " ".join(f"{actions[pi_star[r * n + c]]:+d}" for c in range(0, n, 5)))
 
-# ---- Part 2: the contraction, measured. The gridworld of lesson 33, gamma = 0.9 and 0.99 ----
+# ---- Part 2: the contraction, measured. The MDP chapter's gridworld, gamma = 0.9 and 0.99 ----
 rows, cols, wall = 3, 4, (1, 1)
 cells = [(i, j) for i in range(rows) for j in range(cols) if (i, j) != wall]
 G = len(cells) + 1; END = G - 1

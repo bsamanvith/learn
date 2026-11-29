@@ -1,0 +1,111 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>RL for language models in nine slides</h1>
+  <p class="lede">Post-training a language model is reinforcement learning: the model is a policy, a completion is an episode, and the reward arrives at the end. This tour goes from InstructGPT's PPO to GRPO, the critic-free method behind DeepSeek-R1, and then asks what RL with checkable rewards actually does to a model. It makes the model more reliable, and it can also make it less able to find rare solutions.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/policy/trust-regions-and-ppo">trust regions and PPO</Ref>, <Ref to="ml/llm/alignment">fine-tuning and alignment</Ref>, <Ref to="ml/llm/language-modelling">language modelling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="setup" class="slide">
+    <h2>The language model is a policy</h2>
+    <p class="say">A <Ref to="ml/llm/language-modelling">language model</Ref> $\pi_\theta(y_t\mid x, y_{&lt;t})$ picks the next token given the prompt and the tokens so far. Read the prompt as the start state, each token as an action, and the finished answer $y$ as an episode.</p>
+    <p class="q" data-step>Where does the reward come from, and when does it arrive?</p>
+    <p class="say" data-step>Once, at the end: a reward model's score for $(x, y)$, or a check that the final answer is right. Every token shares credit for one number, and the episode is a few thousand actions long, drawn from a vocabulary of 100,000.</p>
+    <div class="result" data-step>
+      <div class="label">The objective</div>
+      <p>$$\max_\theta\ \mathbb E_{x,\,y\sim\pi_\theta}\big[r(x, y)\big] - \beta\,\operatorname{KL}\big(\pi_\theta(\cdot\mid x)\,\|\,\pi_\text{ref}(\cdot\mid x)\big).$$ The KL term keeps the model close to the supervised starting point $\pi_\text{ref}$, where the reward can be trusted and the text stays fluent.</p>
+    </div>
+  </section>
+
+  <section id="rlhf-ppo" class="slide">
+    <h2>RLHF with PPO</h2>
+    <p class="say">InstructGPT fits a reward model to human comparisons, then runs <Ref to="rl/policy/trust-regions-and-ppo">PPO</Ref>. The KL is split across tokens: every token is rewarded $-\beta\log\frac{\pi_\theta(y_t\mid\cdot)}{\pi_\text{ref}(y_t\mid\cdot)}$, and the last one also gets the reward model's score.</p>
+    <p class="q" data-step>PPO needs advantages. How many networks of LLM size does that put on the GPUs?</p>
+    <p class="say" data-step>Four: the policy, the frozen reference, the reward model, and a value network (critic) that predicts the return from each token to give GAE advantages. The critic is as large as the policy and hard to train, because it must predict a single end-of-answer score from every prefix.</p>
+  </section>
+
+  <section id="dpo" class="slide">
+    <h2>DPO: skip the loop</h2>
+    <p class="say">The KL-regularised objective has an exact optimum, $\pi^*\propto\pi_\text{ref}\,e^{r/\beta}$ (derived in <Ref to="ml/llm/alignment">the alignment chapter</Ref>). Invert it: $r = \beta\log\frac{\pi^*}{\pi_\text{ref}} + \beta\log Z(x)$.</p>
+    <div class="eq" data-step>$$\mathcal L_\text{DPO} = -\mathbb E\log\sigma\Big(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_\text{ref}(y_w\mid x)} - \beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_\text{ref}(y_l\mid x)}\Big)$$</div>
+    <p class="say" data-step>$Z(x)$ cancels in the Bradley–Terry difference, so preferences are fitted straight into the policy with a supervised loss: no sampling, no reward model, no critic. The price is that DPO only learns from the fixed pairs. Online RL keeps generating new answers and scoring them, and for reasoning, where answers can be checked, that is what labs use.</p>
+  </section>
+
+  <section id="grpo" class="slide">
+    <h2>GRPO: the group is the baseline</h2>
+    <p class="say">For each prompt, sample a group of $G$ answers and score them. Use each answer's standing in its group as its advantage, for every one of its tokens:</p>
+    <div class="eq">$$\hat A_i = \frac{r_i - \operatorname{mean}(r_1,\dots,r_G)}{\operatorname{std}(r_1,\dots,r_G)} .$$</div>
+    <p class="q" data-step>The critic estimated the expected reward of a prompt. What replaces it?</p>
+    <p class="say" data-step>The group mean, a direct sample estimate of the same thing. The critic is gone, and with it a policy-sized network to store and train. Leaving each answer out of its own baseline (RLOO) makes it exactly unbiased, and changes the advantage only by the factor $(G - 1)/G$.</p>
+    <figure class="plate" data-scene="grpo-weight" data-step>
+      <div class="stage">
+        <canvas aria-label="Probability that a group carries any signal, and the gradient weight of a prompt, against its success rate; and the distribution of successes in a group"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>group size G <input type="range" data-k="G" min="2" max="64" step="1"><output data-out="G"></output></label>
+            <label>success rate p <input type="range" data-k="p" min="0.01" max="0.99" step="0.01"><output data-out="p"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="grpo-details" class="slide">
+    <h2>The small print of GRPO</h2>
+    <ul>
+      <li><b>Wasted groups.</b> If all $G$ rewards are equal, every advantage is 0. A prompt solved 90% of the time gives no signal in 43% of groups of 8. DAPO refills the batch with groups that have signal.</li>
+      <li data-step><b>The std division</b> turns a prompt's weight from $p(1 - p)$ into $\sqrt{p(1 - p)}$, up-weighting prompts that are nearly always or nearly never solved. Dr. GRPO argues this is a bias, and drops it.</li>
+      <li data-step><b>Dividing by answer length</b> makes each token of a long wrong answer less penalised than a token of a short one, so the objective quietly prefers long wrong answers. Dr. GRPO drops this too.</li>
+      <li data-step><b>The KL estimate</b> uses $\frac{\pi_\text{ref}}{\pi_\theta} - \log\frac{\pi_\text{ref}}{\pi_\theta} - 1$ for the sampled token, unbiased and never negative. In the chapter's code it is 25 times less noisy than $\log\frac{\pi_\theta}{\pi_\text{ref}}$.</li>
+    </ul>
+  </section>
+
+  <section id="verifiable-rewards" class="slide">
+    <h2>Rewards that can't be flattered</h2>
+    <p class="say">A maths answer can be compared with the reference; code can be run against tests. A rule-based reward has no learned blind spots, so RL can run far longer and further from $\pi_\text{ref}$ than with a reward model.</p>
+    <p class="q" data-step>DeepSeek-R1-Zero ran GRPO on a base model with two rewards only: answer correct, and reasoning inside thinking tags. No demonstrations of reasoning. What happened to the length of its answers?</p>
+    <p class="say" data-step>It grew steadily, from hundreds of tokens to thousands, as accuracy rose. Nobody rewarded length: longer reasoning, with re-checking and backtracking, simply solved more problems. Test-time thinking became something the model learned to spend.</p>
+  </section>
+
+  <section id="sharpen" class="slide">
+    <h2>Sharpening, not discovering?</h2>
+    <p class="say">Yue et al. (2025) compared models by pass@$k$, the chance that one of $k$ samples is right. RL raised pass@1 a lot. For large $k$ the <i>base</i> model solved more.</p>
+    <p class="q" data-step>How can RL make a model worse at large $k$?</p>
+    <figure class="plate" data-scene="rlvr-sharpen" data-step>
+      <div class="stage">
+        <canvas aria-label="pass at k against k for a base policy and an RL-sharpened policy, and the strategy probabilities of each"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>RL sharpening λ <input type="range" data-k="lam" min="0" max="12" step="0.1"><output data-out="lam"></output></label>
+            <label>problems needing C <input type="range" data-k="frac" min="0" max="0.5" step="0.01"><output data-out="frac"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>One policy, three strategies. RL concentrates probability on what works on average ($\pi\propto\pi_\text{base}e^{\lambda\bar s}$). Strategy C, the only one that solves some problems, is starved, and the curves cross.</p>
+  </section>
+
+  <section id="code" class="slide">
+    <h2>The same effect, trained</h2>
+    <p class="say">The chapter's code trains a toy reasoning model, 200 problems and 6 strategies, with REINFORCE, RLOO and GRPO on 0/1 rewards. pass@$k$ is exact.</p>
+    <div class="result" data-step>
+      <div class="label">GRPO, with and without a KL leash</div>
+      <p>Base: pass@1 0.151, pass@64 0.825. GRPO: pass@1 0.401, pass@64 <b>0.783</b>, entropy 1.60 → 0.25 nats. With $\beta = 0.2$: pass@1 0.306, pass@64 0.873. The KL penalty is a dial between reliability and coverage.</p>
+    </div>
+    <p class="say" data-step>RL did find a rare strategy: one the base model tried 3% of the time on one problem type went to 99%. It finds what the base model sometimes does, and makes it the habit.</p>
+  </section>
+
+  <section id="pitfalls" class="slide">
+    <h2>Every reward is a proxy</h2>
+    <ul>
+      <li><b>Learned rewards</b> over-optimise: the proxy score keeps rising while true quality peaks and falls. Length and sycophancy are the usual symptoms.</li>
+      <li data-step><b>Verifiable rewards</b> are hacked too: tests special-cased, lenient answer parsers, "list every number".</li>
+      <li data-step><b>Entropy collapse</b>: as the policy concentrates, exploration stops and progress stalls. Controls: the KL penalty, a higher upper clip, temperature, and keeping prompts of middling difficulty.</li>
+    </ul>
+    <details data-step><summary>Check: a batch has prompts with success rates 0, 0.5 and 1. Which ones can GRPO learn from?</summary><p>Only the one at 0.5. At 0 and 1 every group's rewards are equal, so every advantage is zero. That's why training sets are filtered to problems the model sometimes solves, and why a model must already be able to solve a problem occasionally for RL to teach it.</p></details>
+  </section>
+
+</article>

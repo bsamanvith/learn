@@ -1,0 +1,98 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Language models</div>
+  <h1>Reasoning models in eight slides</h1>
+  <p class="lede">A reasoning model is trained to think before it answers, and gets more accurate the longer it thinks. This tour covers why writing steps helps, three ways to spend compute at test time and the curve each one follows, how RL on checkable problems trains the habit, how to reward steps rather than answers, and why small models can borrow it all from big ones.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/llm/in-context-learning-and-reasoning">in-context learning and reasoning</Ref>, <Ref to="ml/llm/alignment">fine-tuning and alignment</Ref>, <Ref to="rl/frontier/rl-for-llms">RL for language models</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="cot" class="slide">
+    <h2>Why writing steps helps</h2>
+    <p class="say">A transformer with $L$ layers does $L$ layers of serial work per token, and no more. Composing $n$ permutations or evaluating deeply nested arithmetic needs depth that grows with $n$.</p>
+    <p class="q" data-step>The model can't add layers. What can it add?</p>
+    <p class="say" data-step>Tokens. Every token it writes is read by all later ones, so a chain of $T$ tokens gives about $L\cdot T$ serial steps. With polynomially many chain steps, transformers can solve exactly the problems in P (Merrill and Sabharwal, 2024). The <Ref to="ml/llm/in-context-learning-and-reasoning">chain of thought</Ref> is a scratchpad, and its length is the compute budget.</p>
+    <p class="muted" data-step>The chain is not a faithful transcript, though. Reasoning models given a hint that they used admitted it in their chain often less than 20% of the time.</p>
+  </section>
+
+  <section id="test-time-scaling" class="slide">
+    <h2>Three ways to spend samples</h2>
+    <p class="say">Sample $N$ answers to a problem the model solves with probability $p$. Then:</p>
+    <ul>
+      <li data-step><b>pass@$N$</b> $= 1 - (1 - p)^N$: someone checks all of them. Over problems with difficulty density $\propto p^{\alpha - 1}$ near 0, the unsolved fraction falls like $N^{-\alpha}$, a power law.</li>
+      <li data-step><b>Majority vote</b>: right in the limit iff the right answer is the single most likely one. A tempting wrong answer is never overcome, so the curve flattens.</li>
+      <li data-step><b>Best-of-$N$ with a verifier</b>: if a fraction $d$ of samples fools it, the top-rated sample is right with probability $(1 - d)^N - (1 - d - p)^N$.</li>
+    </ul>
+    <p class="q" data-step>What does that last curve do as $N\to\infty$?</p>
+  </section>
+
+  <section id="verifier-peak" class="slide">
+    <h2>A verifier has a best number of samples</h2>
+    <figure class="plate" data-scene="tts-curves">
+      <div class="stage">
+        <canvas aria-label="Coverage, best-of-N with an imperfect verifier, and the limit of majority voting, against N"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>hard-problem tail α <input type="range" data-k="al" min="0.2" max="2" step="0.05"><output data-out="al"></output></label>
+            <label>verifier fooled (×10⁻³) <input type="range" data-k="d" min="0" max="10" step="0.1"><output data-out="d"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>It peaks at $N^*\approx\ln(p/d)/p$ and then falls to zero: with enough samples a deceptive one is certain. Best-of-$N$ is an optimiser, and the verifier a proxy reward, so this is <Ref to="ml/llm/alignment">over-optimisation</Ref> again. In the chapter's code: peak 0.83 at $N = 54$, then 0.26 at $N = 1024$.</p>
+  </section>
+
+  <section id="rl-training" class="slide">
+    <h2>Training the habit with RL</h2>
+    <p class="say">DeepSeek-R1-Zero: <Ref to="rl/frontier/rl-for-llms">GRPO</Ref> on a base model, rewarded only for a correct answer and for using thinking tags. AIME 2024 pass@1 went from 15.6% to 71.0%.</p>
+    <p class="q" data-step>Nobody rewarded length. What happened to it?</p>
+    <p class="say" data-step>It grew from hundreds to thousands of tokens, with re-checking and backtracking, because longer reasoning solved more. R1 then added a cold-start SFT stage for readability, rejection-sampled 600,000 good chains to fine-tune on, and ran RL again.</p>
+    <p class="muted" data-step>It overshoots: trained models write hundreds of tokens for 2 + 3. Length penalties and thinking budgets rein it in.</p>
+  </section>
+
+  <section id="process-outcome" class="slide">
+    <h2>Reward the answer, or every step?</h2>
+    <p class="say">An outcome reward blames every step of a failed solution equally. A process reward model scores each step, ideally with its value: the chance that finishing from here succeeds.</p>
+    <figure class="plate" data-scene="prm-rollouts" data-step>
+      <div class="stage">
+        <canvas aria-label="Exact value of each prefix of an 8-step solution and Monte Carlo estimates from n rollouts"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>first wrong step <input type="range" data-k="first" min="1" max="9" step="1"><output data-out="first"></output></label>
+            <label>rollouts n <input type="range" data-k="n" min="1" max="64" step="1"><output data-out="n"></output></label>
+            <button type="button" data-act="reroll">New rollouts</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Values can be estimated without people by rolling out from each prefix. A wrong step shows as a drop. "Good if any rollout succeeds" labels go wrong both ways: right steps look bad with few rollouts, wrong steps look good with many.</p>
+  </section>
+
+  <section id="prm-practice" class="slide">
+    <h2>What worked</h2>
+    <ul>
+      <li>PRMs chose well among samples: trained on 800,000 human step labels, one picked the right answer for 78% of MATH problems from 1,860 samples, against 72% for an answer-only verifier.</li>
+      <li data-step>As an RL reward, they didn't hold up: steps are hard to define, labels are noisy, and a learned reward gets exploited. R1 lists them among its failed attempts.</li>
+      <li data-step>Outcome rewards with many samples per problem assign credit statistically, and they can't be flattered.</li>
+    </ul>
+  </section>
+
+  <section id="distillation" class="slide">
+    <h2>Borrowing a teacher's reasoning</h2>
+    <p class="say">Fine-tune a small model on a reasoning model's correct chains. That minimises $\operatorname{KL}(\pi_\text{teacher}\,\|\,\pi_\theta)$, so the student covers what the teacher does.</p>
+    <p class="q" data-step>A 32B model: RL it directly, or fine-tune it on 800,000 of R1's chains?</p>
+    <div class="result" data-step>
+      <div class="label">AIME 2024 pass@1</div>
+      <p>RL on the 32B base: 47.0%. Distilled from R1: 72.6%. And a strong base needs little data: s1 used 1,000 examples, LIMO 817. Reasoning is mostly latent in the pretrained model, and post-training teaches when and how long to use it.</p>
+    </div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>A problem is solved 30% of the time; a tempting wrong answer comes up 35% of the time. What do pass@100 and majority vote over 100 samples give?</summary><p>pass@100 is $1 - 0.7^{100}\approx1$: some sample is almost surely right. The majority vote converges to the tempting answer, since it is the most likely single answer, so with 100 samples it is almost surely wrong. Coverage needs a checker; voting needs the right answer to be the mode.</p></details>
+    <details data-step><summary>Why does hard-labelling a step "good if any of 64 rollouts succeeds" go wrong after an error?</summary><p>Because some rollout recovers by luck. With recovery probability 0.05 per rollout, $1 - 0.95^{64} = 0.96$: almost every wrong step is labelled good. Use the fraction of successes instead.</p></details>
+  </section>
+
+</article>

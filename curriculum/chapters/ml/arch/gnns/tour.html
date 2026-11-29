@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>Networks on graphs</h1>
+  <p class="lede">Molecules, social networks, road maps and meshes are graphs, and their nodes come with no natural order. A graph neural network updates each node from its neighbours, so it gives the same answer however the nodes are numbered. This tour builds the message-passing step, watches information spread one hop per layer, finds a pair of graphs no such network can tell apart, and shows why stacking many layers makes every node look the same.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slides 2 and 4 have live figures.</span><span><b>Builds on:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="math/discrete/spectral-graph-theory">spectral graph theory</Ref> · <b>Next:</b> <a href="/ml/arch/transformer/">the transformer</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-perm" class="slide">
+    <h2>The numbering is not part of the graph</h2>
+    <p class="say">Store a graph on $n$ nodes as an adjacency matrix $A \in \{0,1\}^{n\times n}$ and node features $X \in \mathbb R^{n\times d}$. Renumbering the nodes with a permutation matrix $P$ gives $(PAP^\top, PX)$: the same graph, written differently.</p>
+    <div class="eq" data-step>$$\text{a layer } f \text{ is permutation equivariant if}\quad f(PAP^\top, PX) = P\,f(A, X)\quad\text{for every } P .$$</div>
+    <p class="q" data-step>Why not flatten $A$ and $X$ into one long vector and feed it to an MLP?</p>
+    <p class="say" data-step>The MLP would have to learn the same function for all $n!$ numberings of every graph, and on $n = 20$ nodes that is $2.4\times10^{18}$ of them. Building the symmetry into the layer gets it for free. The chapter's code checks a GCN layer: relabelled input, relabelled output, error exactly 0.</p>
+  </section>
+
+  <section id="tour-mp" class="slide">
+    <h2>Message passing: one hop per layer</h2>
+    <p class="say">Each node collects messages from its neighbours, combines them with a <b>sum, mean or max</b> (all of which ignore order), and updates its state:</p>
+    <div class="eq" data-step>$$\mathbf h_v \leftarrow \phi\Bigl(\mathbf h_v,\ \bigoplus_{u \in N(v)} \psi(\mathbf h_u, \mathbf h_v)\Bigr).$$</div>
+    <p class="say" data-step>Here every node starts at 0 except the outlined one, which starts at 1. Add layers and move the source.</p>
+    <figure class="plate" data-scene="message-passing">
+      <div class="stage">
+        <canvas aria-label="A graph of fourteen nodes. One source node starts with feature 1. After the chosen number of GCN layers, each node shows its feature; nodes within that many hops of the source are ringed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mp-h">layers <input id="mp-h" type="range" data-k="hops" min="0" max="16" step="1"><output data-out="hops"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>After $k$ layers a node's state depends only on its $k$-hop neighbourhood. That is the receptive field of a GNN, as a CNN's is a $k$-pixel square.</p>
+  </section>
+
+  <section id="tour-gcn" class="slide">
+    <h2>The graph convolution</h2>
+    <p class="say">Kipf and Welling's GCN is the simplest choice: add self-loops, $\tilde A = A + I$, normalise by degree, then apply a shared linear map and a nonlinearity:</p>
+    <div class="eq" data-step>$$H \leftarrow \sigma\bigl(\hat A H W\bigr), \qquad \hat A = \tilde D^{-1/2}\tilde A\,\tilde D^{-1/2}.$$</div>
+    <p class="say" data-step>In <Ref to="math/discrete/spectral-graph-theory">spectral terms</Ref>, $\hat A = I - \tilde L$ with $\tilde L$ the normalised Laplacian of $\tilde A$. Its eigenvalues lie in $(-1, 1]$, and the smooth eigenvectors, those that vary slowly across edges, get the largest ones. So $\hat A$ is a <b>low-pass filter</b>: it keeps what neighbours agree on and damps what they disagree on.</p>
+    <p class="say" data-step>That is why it works for semi-supervised classification. On a graph of three communities with very noisy features, the chapter's code labels 15 of 180 nodes and gets 67% test accuracy from the features alone, and 94% after two applications of $\hat A$. The weights are learned with ordinary <Ref to="ml/nn/backpropagation">backpropagation</Ref>.</p>
+  </section>
+
+  <section id="tour-wl" class="slide">
+    <h2>What message passing cannot see</h2>
+    <p class="say">The <b>Weisfeiler–Lehman test</b> colours nodes by refinement: each round, a node's new colour is its old colour together with the multiset of its neighbours' colours. Step through the rounds for each pair.</p>
+    <figure class="plate" data-scene="wl-refine">
+      <div class="stage">
+        <canvas aria-label="Two graphs side by side, with nodes coloured by Weisfeiler–Lehman refinement after the chosen number of rounds, and each graph's colour counts underneath."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="pair" role="group" aria-label="Pair of graphs"><button type="button" data-v="tri">triangles vs hexagon</button><button type="button" data-v="path">path vs star</button><button type="button" data-v="deco">two squares</button></div>
+            <label for="wl-r">rounds <input id="wl-r" type="range" data-k="rounds" min="0" max="4" step="1"><output data-out="rounds"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step><b>Theorem</b> (Xu et al. 2019; Morris et al. 2019): if 1-WL gives two nodes the same colour after $k$ rounds, every $k$-layer message-passing network gives them the same state. So no GNN of this kind can tell two triangles from a hexagon, though one has two triangles and the other none. With sum aggregation and injective updates (GIN), a GNN matches 1-WL exactly.</p>
+  </section>
+
+  <section id="tour-oversmooth" class="slide">
+    <h2>Rigour: deep GCNs oversmooth</h2>
+    <div class="result"><span class="label">Theorem</span><p>For a connected graph, $\hat A^k X \to \mathbf u_1(\mathbf u_1^\top X)$ with $\mathbf u_1 \propto \tilde D^{1/2}\mathbf 1$, and the error shrinks like $\lambda^k$, where $\lambda = \max_{i\ge2}|\mu_i| &lt; 1$.</p></div>
+    <p class="say" data-step><b>Proof.</b> $\hat A$ is symmetric, so $\hat A^k = \sum_i \mu_i^k\mathbf u_i\mathbf u_i^\top$. Directly, $\hat A\tilde D^{1/2}\mathbf 1 = \tilde D^{-1/2}\tilde A\mathbf 1 = \tilde D^{1/2}\mathbf 1$, so $\mu_1 = 1$. $\hat A$ is similar to the random walk $\tilde D^{-1}\tilde A$, which is irreducible and, thanks to the self-loops, aperiodic. By Perron–Frobenius every other eigenvalue has $|\mu_i| &lt; 1$, and $\mu_i^k \to 0$. $\blacksquare$</p>
+    <p class="say" data-step>Every node's row tends to the same vector, scaled by $\sqrt{\tilde d_v}$, and the features that told the communities apart are gone. In the code, accuracy goes 67% → 94% (2 hops) → 92% (16) → 39% (64), near chance. That is why most GNNs use two to four layers, plus residual connections or normalisation to go deeper.</p>
+  </section>
+
+  <section id="tour-attention" class="slide">
+    <h2>A transformer is a GNN on the complete graph</h2>
+    <p class="say">Self-attention updates each token from every other token, with weights computed from the pair:</p>
+    <div class="eq" data-step>$$\mathbf h_v \leftarrow \sum_{u} \alpha_{vu}\,W_V\mathbf h_u, \qquad \alpha_{vu} = \operatorname{softmax}_u\!\bigl(\mathbf q_v^\top\mathbf k_u/\sqrt d\bigr).$$</div>
+    <p class="say" data-step>That is message passing with $N(v)$ = every node and a learned, input-dependent edge weight. Without positional encodings a <Ref to="ml/arch/transformer">transformer</Ref> is exactly permutation equivariant; positions are added because word order matters for text. Graph transformers go the other way and add the graph back, as attention masks or as structural encodings.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Graph layers must be permutation equivariant: $f(PAP^\top, PX) = Pf(A, X)$.</li>
+      <li data-step>Message passing combines neighbours with an order-free sum, mean or max; $k$ layers see $k$ hops. The GCN is a low-pass filter $\hat A$.</li>
+      <li data-step>Message passing is at most as powerful as 1-WL, which can't tell two triangles from a hexagon.</li>
+      <li data-step>$\hat A^k$ collapses every node onto one direction, so deep GCNs oversmooth. Attention is message passing on the complete graph. Next: <a href="/ml/arch/transformer/">the transformer</a>.</li>
+    </ul>
+  </section>
+
+</article>

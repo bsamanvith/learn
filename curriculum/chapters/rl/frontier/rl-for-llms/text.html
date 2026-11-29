@@ -1,0 +1,210 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Frontier</div>
+  <h1>RL for language models: RLHF, GRPO and verifiable rewards</h1>
+  <p class="lede">A language model is a policy: the prompt is the state, each token an action, and a finished answer an episode that ends with a reward. Seen that way, post-training is reinforcement learning, with some unusual features: a huge discrete action space, a single reward at the very end, a reference model to stay close to, and rewards that are either a learned guess at human taste or an exact check of correctness. This chapter derives the methods in use: PPO as InstructGPT ran it, DPO's shortcut, and GRPO, the critic-free method behind DeepSeek-R1. Then it looks at what RL with verifiable rewards does and does not do to a model. The code is a toy reasoning model that is small enough to compute pass@k exactly. It shows RL raising pass@1 while lowering pass@64, and a KL penalty trading one against the other.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/policy/trust-regions-and-ppo/">trust regions and PPO</a>, <a href="/ml/llm/alignment/">fine-tuning and alignment</a>, <a href="/ml/llm/language-modelling/">language modelling</a></span><span><b>Math pulled in:</b> the policy-gradient theorem, baselines and control variates, importance ratios and clipping, KL estimators, pass@k</span></div>
+</header>
+
+<article class="lesson">
+  <section id="setup">
+    <h2>The LLM as a policy</h2>
+    <p>Let $x$ be a prompt and $y = (y_1, \dots, y_T)$ a completion. The model $\pi_\theta$ is an autoregressive policy: at step $t$ the <b>state</b> is $s_t = (x, y_{&lt;t})$, the <b>action</b> is the next token $y_t\sim\pi_\theta(\cdot\mid s_t)$, and the transition is deterministic, $s_{t+1} = (x, y_{\le t})$. The episode ends at an end-of-sequence token, and a <b>reward</b> $r(x, y)$ arrives only then. With no discounting the return is just $r(x, y)$, and the policy-gradient theorem gives</p>
+    <div class="eq">$$\nabla_\theta\,\mathbb{E}_{y\sim\pi_\theta(\cdot\mid x)}\big[r(x, y)\big] = \mathbb{E}\Big[\sum_{t=1}^{T}\big(r(x, y) - b(x)\big)\,\nabla_\theta\log\pi_\theta(y_t\mid s_t)\Big],$$</div>
+    <p>since $\log\pi_\theta(y\mid x) = \sum_t\log\pi_\theta(y_t\mid s_t)$. Every token in a good answer gets pushed up by the same amount, and every token in a bad one gets pushed down. The baseline $b(x)$ can be any function of the prompt; it removes no signal in expectation and much variance in practice.</p>
+    <p>Three things make this unlike textbook RL. The action space is the whole vocabulary, around $10^5$ tokens, but the pretrained policy already puts almost all its mass on a few sensible ones, so exploration means sampling from a strong prior. The <b>credit assignment</b> problem is extreme: one scalar for a thousand-token answer. And the objective almost always includes a penalty for drifting from a <b>reference</b> policy $\pi_\text{ref}$, usually the SFT model:</p>
+    <div class="eq">$$J(\theta) = \mathbb{E}_{x,\ y\sim\pi_\theta}\big[r(x, y)\big] - \beta\,\mathbb{E}_x\operatorname{KL}\big(\pi_\theta(\cdot\mid x)\,\big\|\,\pi_\text{ref}(\cdot\mid x)\big).$$</div>
+    <p>The <a href="/ml/llm/alignment/">alignment chapter</a> showed that the optimum is $\pi^*\propto\pi_\text{ref}e^{r/\beta}$. The methods below differ in how they approach it: with a learned critic (PPO), without sampling at all (DPO), or with a group of samples as their own baseline (GRPO).</p>
+  </section>
+
+  <section id="rlhf-ppo">
+    <h2>RLHF with PPO</h2>
+    <p>InstructGPT (Ouyang et al., 2022), following Stiennon et al. (2020), ran PPO on a token-level MDP with a shaped reward. The KL penalty is spread over tokens as a per-token reward, and the reward model's score is added at the end:</p>
+    <div class="eq">$$r_t = -\beta\log\frac{\pi_\theta(y_t\mid s_t)}{\pi_\text{ref}(y_t\mid s_t)} + \mathbb{1}[t = T]\,r_\phi(x, y).$$</div>
+    <p>Summed over the episode, the penalties are $-\beta\log\frac{\pi_\theta(y\mid x)}{\pi_\text{ref}(y\mid x)}$, a one-sample estimate of the sequence-level KL. A <b>value head</b> $V_\psi(s_t)$, a second copy of the network with a scalar output, estimates the expected return from each prefix. Generalised advantage estimation then turns rewards and values into per-token advantages $\hat A_t$, which is how credit gets assigned within the answer. PPO's clipped surrogate (from <a href="/rl/policy/trust-regions-and-ppo/">trust regions and PPO</a>) lets each batch of samples be reused for a few gradient steps:</p>
+    <div class="eq">$$L^\text{CLIP}(\theta) = \mathbb{E}_t\Big[\min\big(\rho_t\hat A_t,\ \operatorname{clip}(\rho_t, 1 - \epsilon, 1 + \epsilon)\hat A_t\big)\Big],\qquad\rho_t = \frac{\pi_\theta(y_t\mid s_t)}{\pi_{\theta_\text{old}}(y_t\mid s_t)}.$$</div>
+    <p>The cost is four large networks in memory at once: the policy, the frozen reference, the reward model and the value model. Training the value model is itself hard, since it must predict a scalar that arrives only at the end of a long sequence from every prefix of it. That cost is what motivated both of the alternatives below.</p>
+  </section>
+
+  <section id="dpo">
+    <h2>DPO and friends</h2>
+    <p>Because the KL-regularised optimum is known in closed form, the reward can be written as $\beta\log\frac{\pi^*(y\mid x)}{\pi_\text{ref}(y\mid x)}$ plus a prompt-only term. Substituting it into the Bradley–Terry likelihood gives a supervised loss on preference pairs (Rafailov et al., 2023; derived in <a href="/ml/llm/alignment/">fine-tuning and alignment</a>). No sampling, no reward model, no critic. Variants change the loss on the implicit reward margin: IPO bounds it (Azar et al., 2023), KTO learns from unpaired good and bad examples (Ethayarajh et al., 2024), and others drop the reference model or add a length normalisation.</p>
+    <p>The price is that DPO is <b>offline</b>: it learns from a fixed set of responses, usually generated by another model, and never sees what the current policy actually produces. On-policy methods correct exactly the mistakes the policy is making now. Practical pipelines often run DPO on fresh samples from the current policy, in rounds (online or iterative DPO), which recovers some of that. And DPO needs preferences. It has nothing to say about a reward that is simply right or wrong, which is where the next method comes in.</p>
+  </section>
+
+  <section id="grpo">
+    <h2>GRPO</h2>
+    <p><b>Group relative policy optimisation</b> (Shao et al., 2024, introduced with DeepSeekMath) drops the value model. For each prompt it samples a <b>group</b> of $G$ completions $y_1, \dots, y_G$ from the current policy, scores them $r_1, \dots, r_G$, and gives every token of completion $i$ the same advantage</p>
+    <div class="result">
+      <div class="label">The GRPO advantage</div>
+      <p>$$\hat A_i = \frac{r_i - \operatorname{mean}(r_1, \dots, r_G)}{\operatorname{std}(r_1, \dots, r_G)} .$$</p>
+    </div>
+    <p>The objective is PPO's clipped surrogate with these advantages, averaged over the tokens of each completion and over the group, with the KL penalty added to the loss rather than to the reward:</p>
+    <div class="eq">$$J_\text{GRPO}(\theta) = \mathbb{E}\Big[\frac1G\sum_{i=1}^G\frac{1}{|y_i|}\sum_{t=1}^{|y_i|}\min\big(\rho_{i,t}\hat A_i,\ \operatorname{clip}(\rho_{i,t}, 1 - \epsilon, 1 + \epsilon)\hat A_i\big) - \beta\,\widehat{\operatorname{KL}}_{i,t}\Big].$$</div>
+    <p><b>Why a group mean is a good baseline.</b> The ideal baseline for a prompt is close to the expected reward under the policy for that prompt, which is what a critic tries to learn. The group's own mean is a direct, unbiased estimate of it, with no network to train. Strictly, a sample's own reward should not appear in its baseline, or the baseline depends on the action. The <b>leave-one-out</b> mean avoids this (RLOO; Ahmadian et al., 2024), and the two differ only by a constant factor:</p>
+    <div class="eq">$$r_i - \frac1G\sum_j r_j = \frac{G - 1}{G}\Big(r_i - \frac{1}{G - 1}\sum_{j\ne i}r_j\Big).$$</div>
+    <p>So the plain group-mean advantage is an unbiased gradient, scaled by $(G - 1)/G$ (exercise 1).</p>
+    <p><b>The KL estimator.</b> DeepSeekMath estimates the KL per token, from the sampled token alone, with</p>
+    <div class="eq">$$\widehat{\operatorname{KL}} = \frac{\pi_\text{ref}}{\pi_\theta} - \log\frac{\pi_\text{ref}}{\pi_\theta} - 1 ,$$</div>
+    <p>the "k3" estimator (Schulman, 2020). Its expectation under $\pi_\theta$ is the KL, because $\mathbb{E}_{\pi_\theta}[\pi_\text{ref}/\pi_\theta] = 1$. Unlike the naive $-\log(\pi_\text{ref}/\pi_\theta)$ it is never negative, since $u - \log u - 1\ge0$, and when the two policies are close its variance is far smaller. In the code, at a KL of 0.0003 nats, the naive estimator's standard deviation is 0.025 and it is negative on 57% of samples; k3's standard deviation is 0.001.</p>
+    <p><b>What the normalisations do.</b> Two details of the formula are choices, not consequences of the theory, and Liu et al. (2025, "Dr. GRPO") argue both introduce biases:</p>
+    <ul>
+      <li><b>Dividing by the standard deviation</b> rescales each prompt's gradient. With a 0/1 reward and success rate $p$, the mean-baseline gradient for a prompt has size proportional to $p(1 - p)$; dividing by $\sqrt{p(1 - p)}$ makes it $\sqrt{p(1 - p)}$, which gives relatively more weight to prompts that are almost always or almost never solved.</li>
+      <li><b>Dividing by the length $|y_i|$</b> makes each token of a long completion count for less. For a wrong answer, a negative advantage spread over more tokens is a smaller penalty per token. The objective therefore prefers long wrong answers to short ones, one proposed cause of the ever-growing responses seen in RL training.</li>
+    </ul>
+    <p><b>Groups with no signal.</b> If every completion in a group gets the same reward, all advantages are zero and the prompt contributes nothing. With success rate $p$ this happens with probability $p^G + (1 - p)^G$: for $p = 0.9$ and $G = 8$, 43% of the time. DAPO (Yu et al., 2025) resamples until each batch is filled with informative groups ("dynamic sampling"). It also raises the upper clipping bound ("clip-higher"), so that rare tokens can still grow and the policy's entropy doesn't collapse.</p>
+    <figure class="plate wide" data-scene="grpo-weight">
+      <div class="stage">
+        <canvas aria-label="Probability that a group carries signal, and the expected gradient weight of a prompt with and without standard-deviation normalisation, against the success rate"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>group size G <input type="range" data-k="G" min="2" max="64" step="1"><output data-out="G"></output></label>
+            <label>success rate p <input type="range" data-k="p" min="0.01" max="0.99" step="0.01"><output data-out="p"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> For a prompt the model solves with probability $p$: the chance that a group of $G$ has any signal at all, and how strongly the prompt pushes the policy. With mean-only advantages the weight is $p(1 - p)$; GRPO's standard-deviation division turns it into $\sqrt{p(1 - p)}$. Small groups waste most easy and hard prompts.</p>
+  </section>
+
+  <section id="verifiable-rewards">
+    <h2>Verifiable rewards</h2>
+    <p>When an answer can be checked, the reward needs no model. A maths answer can be compared with the reference after normalising its form, code can be run against unit tests, and output can be checked against a required format. This is <b>reinforcement learning with verifiable rewards</b> (RLVR; the name is from Tülu 3, Lambert et al., 2024). A rule-based reward has no learned blind spots to exploit, so RL can run for far longer and much further from the reference than with a reward model.</p>
+    <p>DeepSeek-R1-Zero (DeepSeek-AI, 2025) applied GRPO with only two rule-based rewards to a base model, with no SFT at all: one for a correct final answer, and one for putting the reasoning between thinking tags. Over training, the average response length grew from hundreds to thousands of tokens, and accuracy on competition maths rose steeply. The model began to re-check intermediate results and to change approach mid-solution, behaviours no one had shown it. DeepSeek-R1 then added a small SFT stage before the RL, for readability. OpenAI's o1, Kimi k1.5 and others report the same pattern: accuracy keeps rising with RL compute, and with the length the model is allowed to think at test time.</p>
+    <p><b>Does RL teach new reasoning, or sharpen what's there?</b> Yue et al. (2025) compared base and RL-trained models by pass@$k$. RL raised pass@1 substantially. But for large $k$ the <i>base</i> model solved more problems than the RL model, and the RL model's correct solutions were ones the base model already sampled, at lower probability. Their reading is that current RLVR mostly concentrates probability on reasoning paths the base model can already produce, trading coverage for reliability, rather than creating new ones. The toy in the code shows exactly this mechanism. Shao et al. (2025) found an even more striking effect: on some base models, RLVR with random or deliberately wrong rewards still raised maths accuracy, because the update amplified behaviours the model already had (in their case, writing code to reason). Both results argue for evaluating with pass@$k$ curves and on more than one base model, not just with pass@1.</p>
+    <figure class="plate wide" data-scene="rlvr-sharpen">
+      <div class="stage">
+        <canvas aria-label="pass at k against k for a base policy and an RL-sharpened policy, on problems where a rare strategy is needed for some of them"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>RL sharpening λ <input type="range" data-k="lam" min="0" max="12" step="0.1"><output data-out="lam"></output></label>
+            <label>problems needing the rare strategy <input type="range" data-k="frac" min="0" max="0.5" step="0.01"><output data-out="frac"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> One policy for all problems, three strategies. Strategy A solves most problems often, strategy C is the only one that can solve the rest, and the base model rarely tries C. RL tilts the policy towards what works on average, $\pi_\lambda\propto\pi_\text{base}e^{\lambda\bar s}$, where $\bar s$ is each strategy's average success rate. pass@1 rises, but pass@$k$ for large $k$ falls once C is almost never sampled. The curves cross.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Reward hacking and overoptimisation</h2>
+    <p>Every reward is a proxy, and a strong optimiser finds where it differs from what was meant. With a learned reward model the result is over-optimisation: the proxy score keeps rising while true quality peaks and falls (Gao et al., 2023; the <a href="/ml/llm/alignment/">alignment chapter</a> shows it exactly). Familiar symptoms are length (raters and reward models slightly prefer longer answers, and the policy learns to pad) and sycophancy (agreeing with the user scores well).</p>
+    <p>Verifiable rewards are harder to fool, but not impossible. Unit tests can be special-cased or, in agentic settings, edited. A lenient answer parser rewards answers in the wrong form. A reward for "contains the right number" rewards listing many numbers. Training can also collapse the policy's <b>entropy</b>: as it concentrates on what already works, exploration stops and improvement stalls. Cui et al. (2025) tie the rate of entropy loss to the covariance between a token's probability and its advantage, and propose limiting updates on the high-covariance tokens. The KL penalty, the clipping range, sampling temperature, and keeping only prompts of intermediate difficulty are the practical controls. In the code a KL penalty of $\beta = 0.2$ gives up some pass@1 (0.306 against 0.401) and keeps much more pass@64 (0.873 against 0.783).</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A model small enough that pass@$k$ is exact. There are 200 problems of 4 types. A "completion" is the choice of one of 6 solution strategies, with logits shared by all problems of a type, as an LLM shares weights across similar prompts. Each strategy solves each problem with a fixed probability, and fails outright on a random 30% of problems. The base model favours strategy 0 and rarely tries strategy 5, the only one that works on type-3 problems. Training samples 32 problems per step and a group of 8 strategies per problem, gets a 0/1 reward for each, and takes policy-gradient steps with three advantage estimators. It then repeats GRPO with an exact KL penalty to the base model.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# A toy "reasoning model". There are 200 problems. For each problem the policy picks one of
+# 6 solution strategies (think: a whole chain of thought, collapsed into one choice), and a
+# strategy solves a problem with a fixed probability. The reward is verifiable: 1 if solved.
+# The policy has one logit per (problem-feature, strategy); problems come in 4 types, and a
+# strategy's skill depends on the type. Strategy 0 is decent everywhere; strategy 5 is the
+# only one that can solve type-3 problems, and the base model rarely uses it. On top of that,
+# each strategy fails outright on a random 30% of problems, so some problems need a rare one.
+P, S, T = 200, 6, 4
+ptype = rng.integers(T, size=P)
+skill = np.array([[0.55, 0.50, 0.60, 0.00],      # rows: strategy, columns: problem type
+                  [0.70, 0.05, 0.05, 0.00],
+                  [0.05, 0.75, 0.05, 0.00],
+                  [0.05, 0.05, 0.80, 0.00],
+                  [0.20, 0.20, 0.20, 0.00],
+                  [0.10, 0.10, 0.10, 0.60]])
+succ = skill[:, ptype].T * rng.uniform(0.8, 1.0, (P, S))     # (P, S) success probability
+succ[rng.random((P, S)) &lt; 0.3] = 0.0                            # each strategy is hopeless on ~30% of problems
+theta_ref = np.tile(np.array([1.0, 0.0, 0.0, 0.0, 0.5, -1.5]), (T, 1))   # base model: one logit row per type
+
+def policy(theta):
+    z = theta[ptype]; z = z - z.max(1, keepdims=True); p = np.exp(z); return p / p.sum(1, keepdims=True)
+
+pref = policy(theta_ref)                                        # the base model's probabilities
+
+def evaluate(theta, ks=(1, 8, 64)):
+    q = (policy(theta) * succ).sum(1)                           # P(a single sample solves problem i)
+    return {k: np.mean(1 - (1 - q) ** k) for k in ks}
+
+print("base model:  " + ", ".join(f"pass@{k} {v:.3f}" for k, v in evaluate(theta_ref).items()))
+
+# Policy-gradient training: for each step, a batch of 32 problems, a group of G = 8 samples each.
+# Advantages: (a) raw reward (REINFORCE, no baseline), (b) leave-one-out mean (RLOO),
+# (c) GRPO: (r - mean) / (std + eps). Optional KL penalty to the base model, added to the loss
+# (as GRPO does) rather than to the reward; here its gradient can be computed exactly.
+def train(adv_kind, beta=0.0, steps=300, lr=0.5, G=8, seed=1):
+    r = np.random.default_rng(seed); theta = theta_ref.copy(); zero_groups = 0
+    for step in range(steps):
+        probs = policy(theta); batch = r.choice(P, 32, replace=False); grad = np.zeros_like(theta)
+        for i in batch:
+            a = r.choice(S, G, p=probs[i]); rew = (r.random(G) &lt; succ[i, a]).astype(float)
+            if adv_kind == "reinforce": adv = rew
+            elif adv_kind == "rloo": adv = rew - (rew.sum() - rew) / (G - 1)
+            else: adv = (rew - rew.mean()) / (rew.std() + 1e-6)
+            if rew.std() == 0: zero_groups += 1
+            g = np.zeros(S)
+            for aj, Aj in zip(a, adv): g += Aj * (np.eye(S)[aj] - probs[i])   # grad of log softmax
+            if beta:                                            # minus beta * grad KL(pi || pi_ref), in the logits
+                lp = np.log(probs[i] / pref[i]); g -= beta * probs[i] * (lp - probs[i] @ lp) * G
+            grad[ptype[i]] += g / G
+        theta += lr * grad / len(batch) * T
+    return theta, zero_groups / (steps * 32)
+
+for kind in ["reinforce", "rloo", "grpo"]:
+    th, zf = train(kind)
+    print(f"{kind:9s}: " + ", ".join(f"pass@{k} {v:.3f}" for k, v in evaluate(th).items())
+          + f"; groups with all-equal rewards (no signal for RLOO/GRPO) {zf:.2f}")
+for beta in [0.05, 0.2, 0.5]:
+    th, _ = train("grpo", beta=beta)
+    pk = policy(th); kl = np.mean(np.sum(pk * np.log(pk / policy(theta_ref)), 1))
+    print(f"grpo, KL beta = {beta}: " + ", ".join(f"pass@{k} {v:.3f}" for k, v in evaluate(th).items()) + f"; KL to base {kl:.2f} nats")
+p_base, p_grpo = policy(theta_ref), policy(train("grpo")[0])
+print("probability of strategy 5 on type-3 problems: base %.3f, after GRPO %.3f" % (p_base[ptype == 3, 5].mean(), p_grpo[ptype == 3, 5].mean()))
+H = lambda p: -(p * np.log(p + 1e-12)).sum(1).mean()
+print(f"policy entropy (nats): base {H(p_base):.3f}, after GRPO {H(p_grpo):.3f}")
+
+# The k3 KL estimator: unbiased for KL(pi || pi_ref) and never negative, unlike -log(pi_ref/pi).
+p, q = policy(train("grpo", steps=10)[0])[0], p_base[0]         # a policy 10 steps into training, one problem
+x = rng.choice(S, 100000, p=p); lr_ = np.log(q[x] / p[x]); k1, k3 = -lr_, np.exp(lr_) - lr_ - 1
+print(f"KL(pi || pi_ref) exact {np.sum(p * np.log(p / q)):.4f}; k1 mean {k1.mean():.4f}, sd {k1.std():.3f}, "
+      f"negative on {np.mean(k1 &lt; 0):.2f} of samples; k3 mean {k3.mean():.4f}, sd {k3.std():.3f}, never negative")
+
+# Output:
+# base model:  pass@1 0.151, pass@8 0.571, pass@64 0.825
+# reinforce: pass@1 0.387, pass@8 0.728, pass@64 0.832; groups with all-equal rewards (no signal for RLOO/GRPO) 0.31
+# rloo     : pass@1 0.385, pass@8 0.739, pass@64 0.831; groups with all-equal rewards (no signal for RLOO/GRPO) 0.31
+# grpo     : pass@1 0.401, pass@8 0.703, pass@64 0.783; groups with all-equal rewards (no signal for RLOO/GRPO) 0.29
+# grpo, KL beta = 0.05: pass@1 0.393, pass@8 0.748, pass@64 0.834; KL to base 1.88 nats
+# grpo, KL beta = 0.2: pass@1 0.306, pass@8 0.800, pass@64 0.873; KL to base 0.71 nats
+# grpo, KL beta = 0.5: pass@1 0.221, pass@8 0.694, pass@64 0.892; KL to base 0.15 nats
+# probability of strategy 5 on type-3 problems: base 0.029, after GRPO 0.989
+# policy entropy (nats): base 1.604, after GRPO 0.254
+# KL(pi || pi_ref) exact 0.0003; k1 mean 0.0003, sd 0.025, negative on 0.57 of samples; k3 mean 0.0003, sd 0.001, never negative</code></pre>
+    <p><b>Reading the output.</b> All three estimators more than double pass@1, from 0.151 to about 0.39–0.40. The rare strategy 5 is found, because the base model samples it 3% of the time and every success is reinforced: on type-3 problems its probability goes from 0.029 to 0.989. With mean baselines, 29–31% of groups carry no signal at all. REINFORCE without a baseline still learns here, since rewards are 0 or 1 and only successes move the policy, but it gives no negative signal. The interesting line is pass@64. GRPO, which raised pass@1 most, <i>lowers</i> pass@64 from 0.825 to 0.783. Each type's policy concentrates on the strategy that works most often, entropy falls from 1.60 to 0.25 nats, and problems that only a now-rare strategy could solve are no longer reached in 64 tries. This is the pattern Yue et al. measured on real models. The KL penalty is a dial between the two ends. $\beta = 0.05$ keeps pass@1 at 0.393 with pass@64 back to 0.834. $\beta = 0.2$ gives the best pass@8 (0.800) and pass@64 0.873. $\beta = 0.5$ stays within 0.15 nats of the base model and keeps the most coverage (0.892), but gains less pass@1. The last line compares KL estimators on a policy close to the base: both are unbiased, but the naive one is negative on most samples and 25 times noisier.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Show that $r_i - \bar r = \frac{G - 1}{G}(r_i - \bar r_{-i})$, where $\bar r$ is the group mean and $\bar r_{-i}$ the mean of the other $G - 1$ rewards. Explain why the leave-one-out baseline gives an unbiased policy gradient, and conclude that the group-mean baseline does too, up to a factor.</p>
+        <details><summary>Solution</summary><div><p>$\bar r = \frac{r_i + (G - 1)\bar r_{-i}}{G}$, so $r_i - \bar r = \frac{G - 1}{G}r_i - \frac{G - 1}{G}\bar r_{-i}$. The other samples are independent of $y_i$, so $\mathbb{E}[\bar r_{-i}\nabla\log\pi(y_i)] = \mathbb{E}[\bar r_{-i}]\,\mathbb{E}[\nabla\log\pi(y_i)] = 0$: subtracting $\bar r_{-i}$ leaves the expected gradient unchanged. The group-mean advantage is that unbiased one times $(G - 1)/G$, a constant absorbed by the learning rate. Dividing by the group standard deviation, which does depend on $y_i$, breaks exact unbiasedness, though only slightly for large $G$.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> A prompt is solved with probability $p$. What is the probability that a group of $G$ samples all get the same 0/1 reward? Evaluate it for $p = 0.9$ with $G = 4$, 8 and 16, and for $p = 0.5$, $G = 8$.</p>
+        <details><summary>Solution</summary><div><p>$p^G + (1 - p)^G$. For $p = 0.9$: 0.656, 0.430 and 0.185. For $p = 0.5$, $G = 8$: $2/256 = 0.0078$. Easy (and hard) prompts waste most of their samples unless groups are large or uninformative groups are filtered out, as DAPO's dynamic sampling does.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Show that the k3 estimator $u - \log u - 1$, with $u = \pi_\text{ref}(y)/\pi_\theta(y)$ and $y\sim\pi_\theta$, is unbiased for $\operatorname{KL}(\pi_\theta\,\|\,\pi_\text{ref})$ and never negative. Is the naive estimator $-\log u$ unbiased? Why is k3 preferred?</p>
+        <details><summary>Solution</summary><div><p>$\mathbb{E}_{\pi_\theta}[u] = \sum_y\pi_\theta(y)\frac{\pi_\text{ref}(y)}{\pi_\theta(y)} = 1$, so $\mathbb{E}[u - \log u - 1] = \mathbb{E}[-\log u] = \operatorname{KL}(\pi_\theta\|\pi_\text{ref})$. And $f(u) = u - \log u - 1$ has $f(1) = 0$, $f'(u) = 1 - 1/u$, a minimum at 1, so $f\ge0$. The naive estimator is also unbiased, but it takes both signs, and its per-sample values are of order $|\log u|$ even when the KL, of order $(\log u)^2$, is tiny. Adding $u - 1$, which has mean zero, is a control variate that cancels the first-order term: k3's values are second order. In the code that cuts the standard deviation 25-fold. When the policies are far apart, though, $u$ can be huge on rare samples and k3 becomes heavy-tailed.</p></div></details></li>
+      <li><p><span class="tag core">core</span> With 0/1 rewards and success rate $p$, show that the expected policy-gradient contribution of a prompt using the mean baseline is proportional to $p(1 - p)$ times the gradient of its log-success-probability, and that dividing advantages by $\sqrt{p(1 - p)}$ makes it $\sqrt{p(1 - p)}$. At which $p$ are the two weightings most different?</p>
+        <details><summary>Solution</summary><div><p>Let $q_\theta = P_{\pi_\theta}(\text{success})$. Then $\nabla\mathbb{E}[r] = \nabla q_\theta = q_\theta\nabla\log q_\theta$, and a baseline doesn't change the expectation. Using $\nabla\log q$ as the direction that raises success, the size is $q$, and the policy-gradient estimate with a mean baseline also includes the push-down of failures. In terms of the variance of the 0/1 reward, $p(1 - p)$, the expected update on the success direction scales as $p(1 - p)$ for the natural parameter of the success probability (logit), since $\frac{d p}{d\,\operatorname{logit}p} = p(1 - p)$. Dividing all advantages by $\sigma = \sqrt{p(1 - p)}$ divides the update by $\sigma$, giving $\sqrt{p(1 - p)}$. Their ratio, $1/\sqrt{p(1 - p)}$, is smallest (2) at $p = \tfrac12$ and grows without bound as $p\to0$ or 1. Standard-deviation normalisation relatively upweights prompts that are nearly always or nearly never solved.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Length normalisation. In GRPO's objective each completion's token terms are averaged over its length $|y_i|$. Consider a wrong completion with advantage $\hat A &lt; 0$. Show that the gradient pushing down each of its tokens has size proportional to $|\hat A|/|y_i|$, and argue that this objective, all else equal, prefers long wrong answers and short right ones. What does Dr. GRPO change?</p>
+        <details><summary>Solution</summary><div><p>At $\rho = 1$, the surrogate's gradient for completion $i$ is $\frac{\hat A_i}{|y_i|}\sum_t\nabla\log\pi(y_{i,t}\mid s_{i,t})$, so each token gets weight $\hat A_i/|y_i|$. A wrong answer's total penalty, summed over its tokens, is $\hat A_i$ whatever its length, so per token it is diluted by length: if lengthening a wrong answer costs nothing in reward, the policy is pushed down less on long wrong answers than on short ones. For a right answer, the reward is shared out over fewer tokens when it is short, so each of its tokens is pushed up more. Liu et al. (2025) remove the $1/|y_i|$ factor (normalising by a constant instead) and the standard-deviation division. They report that correct answers stop growing for no gain while accuracy is matched.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Rerun the code's GRPO with group sizes $G = 2, 4, 16, 32$, keeping the number of samples per step fixed (so fewer problems per batch for large $G$). How do the fraction of uninformative groups, pass@1 and pass@64 change?</p>
+        <details><summary>Solution</summary><div><p>Small groups are uninformative more often: with $G = 2$ every prompt whose two samples agree contributes nothing, and the estimate of each prompt's mean is noisy. Large groups waste fewer samples per prompt but see fewer prompts per step. In this toy, $G$ of 8–16 does well on pass@1. pass@64 falls in every case relative to the base, because the narrowing comes from the objective, not the estimator. Exact numbers depend on the seed; compare several.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Show that summing InstructGPT's per-token KL rewards over a completion gives $-\beta\log\frac{\pi_\theta(y\mid x)}{\pi_\text{ref}(y\mid x)}$, whose expectation is $-\beta\operatorname{KL}(\pi_\theta(\cdot\mid x)\|\pi_\text{ref}(\cdot\mid x))$. With PPO's value function and advantages, why does putting the KL in the reward (per token) assign credit differently from putting it in the loss (GRPO)?</p>
+        <details><summary>Solution</summary><div><p>The sum is $-\beta\sum_t[\log\pi_\theta(y_t\mid s_t) - \log\pi_\text{ref}(y_t\mid s_t)] = -\beta\log\frac{\pi_\theta(y\mid x)}{\pi_\text{ref}(y\mid x)}$ by the chain rule of probability, and its expectation under $\pi_\theta$ is minus $\beta$ times the sequence KL. In the reward, the penalty for token $t$ becomes part of the return of every earlier token, so through the value function and GAE an early token is blamed for KL incurred later in the answer it leads to. That is the correct credit for a sequence-level objective, but it adds variance. In the loss, each token's KL term is differentiated directly at that token, as a local regulariser, with no credit to earlier tokens. Both target the same KL-regularised optimum only approximately; the loss form is simpler and avoids learning the KL in the value function.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

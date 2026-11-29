@@ -1,0 +1,233 @@
+<header class="lesson-head">
+  <div class="eyebrow">Interpretability · Deeper</div>
+  <h1>Circuits: reverse-engineering a transformer</h1>
+  <p class="lede"><a href="/ml/interp/probing/">Probing</a> asks what a representation contains; <a href="/ml/interp/superposition-and-saes/">sparse autoencoders</a> find the features it is made of. Circuits ask how the network <i>computes</i>: which components read which features, and what they write. For transformers there is a clean mathematical framework for this. The residual stream is a sum, so the network decomposes into paths; each attention head splits into a "where to look" matrix and a "what to move" matrix; and heads in different layers compose. This chapter derives the framework, uses it to explain induction heads, the two-head circuit behind in-context copying, and then turns to the experimental side: activation patching, the circuits it found in GPT-2, and the automated methods now used on production models. The code writes an induction circuit into a transformer by hand and checks that each analysis tool finds it.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/arch/attention/">attention</a>, <a href="/ml/interp/probing/">probing</a>, <a href="/ml/llm/in-context-learning-and-reasoning/">in-context learning and reasoning</a></span><span><b>Math pulled in:</b> linearity and path expansion, bilinear forms and low-rank matrices, tensor products of attention and weights, eigenvalues, first-order Taylor approximation</span></div>
+</header>
+
+<article class="lesson">
+  <section id="residual-stream">
+    <h2>The residual stream</h2>
+    <p>A transformer layer doesn't replace its input; it adds to it. Write $\mathbf x_\ell$ for the residual stream at one position after layer $\ell$. Every attention head and MLP reads $\mathbf x_\ell$ (after a layer norm) and writes an output that is added back:</p>
+    <div class="eq">$$\mathbf x_{\ell+1} = \mathbf x_\ell + \sum_{h\in\text{layer }\ell}h(\mathbf x_\ell) + \operatorname{MLP}_\ell(\cdots),\qquad\text{logits} = W_U\,\mathbf x_\text{final}.$$</div>
+    <p>So the final stream is the embedding plus the sum of every component's output, and the logits are a linear readout of that sum. Elhage et al. (2021) took this seriously as a picture: the residual stream is a shared <b>communication channel</b>, a bus, with no computation of its own. Components communicate by writing into subspaces that later components read from. The stream has a few thousand dimensions and there are many components, so the subspaces overlap, the setting of <a href="/ml/interp/superposition-and-saes/">superposition</a>.</p>
+    <p>Because of the additive structure, a model can be expanded into <b>paths</b>. Take an attention-only transformer and freeze its attention patterns (the only nonlinearity besides layer norm). With one layer, the logits at a position are</p>
+    <div class="eq">$$\text{logits} = \underbrace{W_UW_E\,\mathbf t}_{\text{direct path}} + \sum_h\underbrace{W_UW_{OV}^hW_E\,\big(\textstyle\sum_jA^h_{ij}\mathbf t_j\big)}_{\text{through head }h},$$</div>
+    <p>where $\mathbf t_j$ is the one-hot token at position $j$. The direct path $W_UW_E$ is a $V\times V$ matrix of bigram statistics: the best a model can do from the current token alone. Each head adds a term that depends on which tokens it attends to. With two layers there are also paths through a head in layer 1 <i>and</i> a head in layer 2, whose weight products act like a "virtual head". Each term can be studied separately. This is what makes small transformers analysable in a way that sums of nonlinear features usually are not.</p>
+  </section>
+
+  <section id="qk-ov">
+    <h2>QK and OV circuits</h2>
+    <p>The standard description of an <a href="/ml/arch/attention/">attention head</a> uses queries, keys and values. Multiply the matrices out and a head turns out to compute two independent things. Its attention pattern depends on its query and key weights only through their product, and its output depends on its value and output weights only through theirs:</p>
+    <div class="eq">$$A_{ij} = \operatorname{softmax}_j\big(\mathbf x_i^\top W_{QK}\,\mathbf x_j\big),\quad W_{QK} = W_Q^\top W_K;\qquad h(\mathbf x)_i = \sum_jA_{ij}\,W_{OV}\,\mathbf x_j,\quad W_{OV} = W_OW_V .$$</div>
+    <p>$W_{QK}$ is a bilinear form, "how much does a query at $\mathbf x_i$ want a key at $\mathbf x_j$", and $W_{OV}$ is a linear map, "what gets written when a position is attended to". Both are $d\times d$ but have rank at most $d_\text{head}$, the head dimension (64 or 128, against a residual width in the thousands). In tensor notation, the head is $h(X) = (A\otimes W_{OV})X$: attention mixes across positions, $W_{OV}$ acts within each position, and the two commute.</p>
+    <p>For the first layer, both can be expanded into token space. $W_E^\top W_{QK}W_E$ is a $V\times V$ table of which query token attends to which key token, and $W_UW_{OV}W_E$ says which logits go up when a token is attended to. A head whose OV circuit is close to the identity is a <b>copying</b> head: attending to "Paris" raises the logit of "Paris". Elhage et al. measure this with the eigenvalues $\lambda$ of the OV circuit, $\sum\lambda/\sum\lvert\lambda\rvert$, which is 1 for pure copying.</p>
+    <p><b>Composition.</b> Heads in later layers read what earlier heads wrote, in three ways. The earlier head's output can feed the later head's <b>query</b> (Q-composition), its <b>key</b> (K-composition) or its <b>value</b> (V-composition). For K-composition, if head 1 in layer 1 writes $W_{OV}^1\mathbf x_j$ at position $j$, head 2 in layer 2 compares its query with</p>
+    <div class="eq">$$\mathbf x_i^\top W_{QK}^2\big(\mathbf x_j + W_{OV}^1\textstyle\sum_kA^1_{jk}\mathbf x_k\big),$$</div>
+    <p>so the effective key matrix includes $W_{QK}^2W_{OV}^1$. A key can then be chosen not for its own token but for what head 1 moved to it, such as the token before it. That is the trick in the next section.</p>
+  </section>
+
+  <section id="induction">
+    <h2>Induction heads</h2>
+    <p>Language is full of repeats: a name, a variable, a phrase used twice. If the context contains "… Mr <b>Dursley</b> was …" and the current token is "Mr", a good guess for the next token is "Dursley". The rule is: find an earlier occurrence of the current token $A$, look at what came after it, $B$, and predict $B$. In shorthand, $[A][B]\cdots[A]\to[B]$.</p>
+    <p>A one-layer transformer can't implement this, because a single head must find the position <i>after</i> an earlier $A$, and a key at that position contains $B$, not $A$. Two heads can:</p>
+    <ol>
+      <li>A <b>previous-token head</b> in layer 1 attends from each position to the one before it and copies that token into a subspace of the stream. Position $j$ now contains "the token before me was $A$". Its QK circuit uses positions; its OV circuit copies.</li>
+      <li>An <b>induction head</b> in layer 2 K-composes with it. Its query reads the current token $A$; its key reads the previous-token subspace; its $W_{QK}^2W_{OV}^1$ matches them. So it attends to the position after each earlier $A$, which holds $B$, and its copying OV circuit writes $B$ into the logits.</li>
+    </ol>
+    <p>Olsson et al. (2022) found induction heads in every transformer they studied, from two-layer attention-only models to large language models. They form abruptly, in a phase change early in training, visible as a bump in the loss curve. At the same moment, the model's <b>in-context learning score</b> (loss on token 500 of a context minus loss on token 50) drops sharply: the model starts getting much better at using earlier context. Several lines of evidence, including ablating the heads and changing the architecture so that they form earlier, support the claim that induction heads are a main mechanism of in-context learning. In large models the same heads do "fuzzy" copying, matching similar rather than identical tokens, and even translation: $[A][B]\cdots[A']\to[B']$ where $A'$ is $A$ in another language.</p>
+    <figure class="plate wide" data-scene="induction-attn">
+      <div class="stage">
+        <canvas aria-label="Attention patterns of a previous-token head and an induction head on a sequence with a repeated segment, and the predicted next token at each position"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="head" role="group" aria-label="Head"><button type="button" data-v="1">head 1: previous token</button><button type="button" data-v="2">head 2: induction</button></div>
+            <div class="seg" data-opt="ablate" role="group" aria-label="Ablate head 1"><button type="button" data-v="off">intact</button><button type="button" data-v="on">head 1 ablated</button></div>
+            <button type="button" data-act="shuffle">New sequence</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The chapter's hand-built model on a random sequence of letters with a repeated stretch. Row $i$ of the grid is where position $i$ attends. Head 1 attends one step back: a diagonal just below the main one. Head 2 attends from each token in the repeat to the token after its earlier copy: a diagonal offset by the length of the repeat, and to the first position (a "sink") when there is nothing to match. Below, green letters are predicted correctly. Ablate head 1 and the induction head loses its keys: every prediction in the repeat fails.</p>
+  </section>
+
+  <section id="patching">
+    <h2>Activation patching</h2>
+    <p>Reading weights works for small, attention-only models. For real models, circuits are found experimentally, by intervening on activations, as in <a href="/ml/interp/probing/#causal">probing</a>. <b>Activation patching</b> runs the model on two inputs that differ in one way: a <b>clean</b> input where it behaves correctly, and a <b>corrupted</b> one where it doesn't. Then it reruns the corrupted input, replacing one component's activation (a head's output at one position, say) with its value from the clean run, and measures how much of the clean behaviour returns. With a metric $m$, such as the logit difference between the right answer and a wrong one,</p>
+    <div class="eq">$$\text{restored fraction} = \frac{m(\text{corrupted, with the patch}) - m(\text{corrupted})}{m(\text{clean}) - m(\text{corrupted})} .$$</div>
+    <p>Patching clean activations into a corrupted run ("denoising") finds components that are sufficient to restore the behaviour; patching corrupted into clean ("noising") finds components that are necessary. In the code, the corrupted input changes the earlier copy of the current token, so the induction head has nothing to match. Of all 122 (head, position) pairs, exactly two restore the answer: head 1 at the position after the earlier copy (where it writes "previous token = $A$") and head 2 at the current position.</p>
+    <p><b>Indirect object identification.</b> Wang et al. (2022) used patching, and its refinement <b>path patching</b> (patching only the effect of one component on another), to find how GPT-2 small completes "When Mary and John went to the store, John gave a drink to" with "Mary". The circuit has 26 heads in seven classes. Duplicate-token and induction heads notice that "John" appears twice; S-inhibition heads pass this on; and <b>name-mover heads</b> at the last position attend to the names and copy the one that is <i>not</i> duplicated. There are also negative name movers, which lower the answer's logit, and <b>backup</b> name movers, which take over when the main ones are ablated. That self-repair, also seen across whole layers (McGrath et al., 2023), means a component's importance under ablation can understate its role.</p>
+    <p><b>Choices matter.</b> The corrupted input must change only the variable of interest: replacing "John" by another name keeps the sentence's structure, while adding Gaussian noise to embeddings pushes activations off their usual distribution. The metric matters too: probabilities saturate, logit differences don't. Zhang and Nanda (2023) and Heimersheim and Nanda (2024) found that these choices can change which components appear important, and give practical guidance.</p>
+  </section>
+
+  <section id="automated">
+    <h2>Automated circuit discovery</h2>
+    <p>Patching one component at a time costs one forward pass per component, and patching edges between components, many more. Three ideas scale it.</p>
+    <p><b>ACDC</b> (Conmy et al., 2023) treats the model as a graph of components and prunes it: going backwards from the output, it removes each edge whose patching changes the metric by less than a threshold. On IOI and other tasks it recovered most of the hand-found circuits.</p>
+    <p><b>Attribution patching</b> (Nanda, 2023; Syed et al., 2023) replaces each patch by its first-order Taylor approximation. For an activation $\mathbf a$ with clean and corrupted values,</p>
+    <div class="eq">$$m(\mathbf a_\text{clean}) - m(\mathbf a_\text{corr})\ \approx\ (\mathbf a_\text{clean} - \mathbf a_\text{corr})^\top\frac{\partial m}{\partial\mathbf a}\bigg|_{\mathbf a_\text{corr}},$$</div>
+    <p>which needs two forward passes and one backward pass for <i>all</i> components at once. It is accurate when the effect is small and roughly linear, and less so for large effects through attention patterns or saturated nonlinearities.</p>
+    <p><b>Attribution graphs</b> combine circuits with <a href="/ml/interp/superposition-and-saes/">sparse features</a>. MLP neurons are polysemantic, so a circuit through them is hard to read. A <b>transcoder</b> is trained to imitate an MLP layer's input–output map through a sparse, interpretable bottleneck (Dunefsky et al., 2024); a cross-layer transcoder replaces all the MLPs at once. With the attention patterns frozen, the replacement model is linear between features, so the effect of each feature on each later feature can be computed exactly and drawn as a graph for a single prompt (Ameisen et al., 2025). Applied to Claude 3.5 Haiku (Lindsey et al., 2025), the graphs showed two-hop reasoning done internally ("the capital of the state containing Dallas" goes through a "Texas" feature to "Austin"). In rhyming verse the model picks the rhyme word before writing the line: given "He saw a carrot and had to grab it,", features for "rabbit" and "habit" are active at the start of the next line, and suppressing "rabbit" makes it write a line ending in "habit". The graphs explain only part of each computation, with the rest left in error terms, and each covers one prompt, but they made circuit analysis possible on a production model.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A two-layer attention-only transformer with hand-written weights: one-hot subspaces of the residual stream for the current token, the position, the previous token and the output, plus a constant coordinate. Head 1's $W_{QK}$ scores the previous position and its $W_{OV}$ copies the token there into the previous-token subspace; head 2's $W_{QK}$ matches the current token against that subspace, and its $W_{OV}$ copies into the output subspace. A beginning-of-sequence token acts as an attention sink. The code measures in-context copying, reads the circuits off the weights, and localises them by patching every head at every position.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# A two-layer, attention-only transformer whose weights are written by hand, so that we know
+# the circuit and can check that the analysis tools find it. The residual stream has four
+# subspaces of one-hot coordinates: the current token (V), the position (T), the previous
+# token (V, written by head 1) and an output subspace read by the unembedding (V), plus one
+# coordinate that is always 1. Every sequence starts with a beginning-of-sequence token BOS.
+V, T, beta = 50, 64, 12.0
+TOK, POS, PREV, OUT, ONE = 0, V, V + T, 2 * V + T, 3 * V + T
+d = 3 * V + T + 1
+BOS = V
+E = np.zeros((V + 1, d)); E[:V, TOK:TOK + V] = np.eye(V)     # token embedding (rows); BOS has none
+E[:, ONE] = 1
+P = np.zeros((T, d)); P[:, POS:POS + T] = np.eye(T)          # positional embedding
+U = np.zeros((d, V)); U[OUT:OUT + V] = np.eye(V) * beta      # unembedding
+
+def block(rows, cols, M):
+    W = np.zeros((d, d)); W[rows:rows + M.shape[0], cols:cols + M.shape[1]] = M; return W
+
+# Head 1, a previous-token head. Query reads position i, key reads position j, and the bilinear
+# form W_QK = W_Q^T W_K scores j = i - 1. W_OV copies the token at j into the PREV subspace.
+shift = np.eye(T, k=1)                                       # shift[i, i + 1] = 1
+WQK1 = block(POS, POS, beta * shift.T)                       # score(i, j) = beta [j = i - 1]
+WOV1 = block(PREV, TOK, np.eye(V))                           # writes onehot(token_j) into PREV
+# Head 2, an induction head. Query reads the current token, key reads the PREV subspace: it
+# attends to positions whose previous token equals the current one. W_OV copies that position's
+# token into OUT.
+WQK2 = block(TOK, PREV, beta * np.eye(V))
+WQK2[ONE, POS] = beta / 2      # every query also scores the BOS position at beta / 2: a default,
+                               # an "attention sink" for when nothing matches (BOS writes nothing)
+WOV2 = block(OUT, TOK, np.eye(V))
+
+def attend(x, WQK, WOV):
+    scores = x @ WQK @ x.T                                   # scores[i, j] = x_i^T W_QK x_j
+    scores = np.where(np.tril(np.ones_like(scores)) &gt; 0, scores, -np.inf)
+    A = np.exp(scores - scores.max(1, keepdims=True)); A /= A.sum(1, keepdims=True)
+    return A, A @ x @ WOV.T                                  # head output at each position
+
+def run(seq, patch=None, ablate1=False):
+    """Forward pass. patch = {(head, position): output vector} overwrites a head's output."""
+    x0 = E[seq] + P[:len(seq)]
+    A1, h1 = attend(x0, WQK1, WOV1)
+    if ablate1: h1 = np.zeros_like(h1)
+    if patch:
+        for (hd, pos), vec in patch.items():
+            if hd == 1: h1[pos] = vec
+    x1 = x0 + h1
+    A2, h2 = attend(x1, WQK2, WOV2)
+    if patch:
+        for (hd, pos), vec in patch.items():
+            if hd == 2: h2[pos] = vec
+    x2 = x1 + h2
+    logits = x2 @ U
+    return dict(A1=A1, A2=A2, h1=h1, h2=h2, logits=logits)
+
+def loss_by_position(seq, **kw):
+    lg = run(seq, **kw)["logits"][:-1]
+    lg = lg - lg.max(1, keepdims=True)
+    lp = lg - np.log(np.exp(lg).sum(1, keepdims=True))
+    return -lp[np.arange(len(seq) - 1), seq[1:]]
+
+# ---- 1. In-context copying on repeated random sequences ----
+# 30 distinct random tokens, then the same 30 again: [BOS, s, s], positions 0..60.
+L = 30
+seqs = [np.concatenate([[BOS], s, s]) for s in (rng.choice(V, L, replace=False) for _ in range(200))]
+losses = np.array([loss_by_position(s) for s in seqs])    # entry i: predicting the token at i + 1
+abl = np.array([loss_by_position(s, ablate1=True) for s in seqs])
+print(f"loss per token, first half (no repeat yet): {losses[:, 1:L].mean():.3f}   (ln V = {np.log(V):.3f})")
+print(f"loss per token, second half (a repeat):     {losses[:, L + 1:].mean():.3f}")
+print(f"second half with head 1 zero-ablated:       {abl[:, L + 1:].mean():.3f}")
+s = seqs[0]; out = run(s)
+ind = np.mean([out["A2"][t, t - L + 1] for t in range(L + 1, 2 * L)])
+prv = np.mean([out["A1"][t, t - 1] for t in range(2, 2 * L + 1)])
+print(f"head 1 attention to the previous position: {prv:.3f}")
+print(f"head 2 attention to the token after the earlier copy (induction score): {ind:.3f}")
+
+# ---- 2. Reading the circuits off the weights ----
+# Expanded in token space: what query token attends to which key token (via head 1's output),
+# and what a head writes to the logits when it attends to a token.
+Et = E[:V]
+QK_K = Et @ WQK2 @ (Et @ WOV1.T).T    # K-composition: query token -&gt; previous token of the key
+OV2 = Et @ WOV2.T @ U                 # token attended to -&gt; logits
+off = ~np.eye(V, dtype=bool)
+print(f"\nK-composed QK circuit (V x V): diagonal {np.diag(QK_K).mean():.1f}, largest off-diagonal {QK_K[off].max():.1f}")
+lam = np.linalg.eigvals(OV2)
+print(f"OV circuit of head 2: copying score sum(eig) / sum|eig| = {lam.real.sum() / np.abs(lam).sum():.3f}")
+QK_direct = Et @ WQK2 @ Et.T            # without composition, head 2 sees nothing to match
+print(f"head 2's QK circuit on raw token embeddings: largest entry {np.abs(QK_direct - QK_direct.mean()).max():.1f} apart from a constant (no composition, no induction)")
+
+# ---- 3. Activation patching localises the circuit ----
+# Clean: a repeated sequence. Corrupted: the earlier copy of the token at target position t is
+# changed, so nothing matches. Patch one head's output at one position from clean into corrupted,
+# and measure how much of the clean logit for the right answer comes back.
+s = seqs[1].copy(); t = 46; r = t - L                         # r: the earlier copy of token s[t]
+answer = s[r + 1]
+corrupt = s.copy(); corrupt[r] = (s[r] + 1) % V
+clean = run(s); bad = run(corrupt)
+def ld(o):  # logit of the right answer minus the mean logit, at position t
+    return o["logits"][t, answer] - o["logits"][t].mean()
+base_c, base_b = ld(clean), ld(bad)
+print(f"\nlogit difference at position {t}: clean {base_c:.2f}, corrupted {base_b:.2f}")
+effects = {}
+for hd in (1, 2):
+    for pos in range(2 * L + 1):
+        o = run(corrupt, patch={(hd, pos): clean[f"h{hd}"][pos]})
+        effects[hd, pos] = (ld(o) - base_b) / (base_c - base_b)
+big = sorted(((v, k) for k, v in effects.items()), reverse=True)[:2]
+print("largest restorations: " + ", ".join(f"head {k[0]} at position {k[1]}: {v:.2f}" for v, k in big))
+rest = [abs(v) for k, v in effects.items() if k not in [b[1] for b in big]]
+print(f"the other {len(rest)} (head, position) pairs: largest |effect| {max(rest):.3f}")
+print(f"(head 1 at {r + 1} writes 'previous token = {s[r]}'; head 2 at {t} copies the answer {answer})")
+
+# Output:
+# loss per token, first half (no repeat yet): 3.921   (ln V = 3.912)
+# loss per token, second half (a repeat):     0.000
+# second half with head 1 zero-ablated:       3.909
+# head 1 attention to the previous position: 1.000
+# head 2 attention to the token after the earlier copy (induction score): 0.997
+# 
+# K-composed QK circuit (V x V): diagonal 12.0, largest off-diagonal 0.0
+# OV circuit of head 2: copying score sum(eig) / sum|eig| = 1.000
+# head 2's QK circuit on raw token embeddings: largest entry 0.0 apart from a constant (no composition, no induction)
+# 
+# logit difference at position 46: clean 11.73, corrupted 0.00
+# largest restorations: head 1 at position 17: 1.00, head 2 at position 46: 1.00
+# the other 120 (head, position) pairs: largest |effect| 0.000
+# (head 1 at 17 writes 'previous token = 16'; head 2 at 46 copies the answer 33)</code></pre>
+    <p><b>Reading the output.</b> On the first copy of a random sequence the model can't do better than chance, $\ln 50 = 3.91$ nats. On the repeat its loss is essentially zero, and with head 1 zero-ablated it falls back to chance: the induction head is useless without the previous-token head it composes with. The attention scores are as designed: head 1 puts weight 1.000 on the previous position, head 2 0.997 on the token after the earlier copy. In token space, the K-composed QK circuit is $12I$ (query token $A$ attends to keys whose previous token is $A$), head 2's OV circuit has copying score 1, and head 2's own QK circuit on raw embeddings is flat: without composition there is nothing to match. Patching every (head, position) pair finds exactly the two sites of the circuit, each restoring the full logit difference, and no effect anywhere else. Real models are not this clean: heads have several jobs, features are in superposition, and effects are spread over many components. But a toy where the answer is known is how to check that a method can find it.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> Show that an attention head's scores depend on $W_Q$ and $W_K$ only through $W_Q^\top W_K$, and its outputs on $W_V$ and $W_O$ only through $W_OW_V$. What is the largest possible rank of each, for residual width $d$ and head dimension $d_\text{head}$?</p>
+        <details><summary>Solution</summary><div><p>The score is $(W_Q\mathbf x_i)^\top(W_K\mathbf x_j) = \mathbf x_i^\top W_Q^\top W_K\mathbf x_j$ and the output is $W_O\sum_jA_{ij}W_V\mathbf x_j = \sum_jA_{ij}(W_OW_V)\mathbf x_j$. Any factorisation with the same products gives the same head: $W_Q\to MW_Q$, $W_K\to M^{-\top}W_K$ for invertible $M$ leaves $W_{QK}$ unchanged. Both products are $d\times d$ matrices that factor through $d_\text{head}$ dimensions, so their rank is at most $d_\text{head}$.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Expand the logits of a one-layer attention-only transformer (no layer norm) into a direct path and one term per head, with the attention patterns held fixed. What does the direct path $W_UW_E$ learn, and why can't this model implement $[A][B]\cdots[A]\to[B]$?</p>
+        <details><summary>Solution</summary><div><p>$\mathbf x_i = W_E\mathbf t_i$ (plus position), and $\text{logits}_i = W_U(\mathbf x_i + \sum_h\sum_jA^h_{ij}W_{OV}^h\mathbf x_j) = W_UW_E\mathbf t_i + \sum_h\sum_jA^h_{ij}W_UW_{OV}^hW_E\mathbf t_j$. The direct path maps the current token to logits, so it learns bigram statistics. For induction, a head at the second $A$ must attend to the position of $B$, but its score $\mathbf x_i^\top W_{QK}\mathbf x_j$ sees only the tokens and positions at $i$ and $j$: the token at $j$ is $B$, and nothing at $j$ records that $A$ came just before. Matching on "the previous token was $A$" needs that information moved into position $j$ first, by an earlier head.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> In the code's construction, compute the K-composed QK circuit $W_E^\top W_{QK}^2W_{OV}^1W_E$ by hand and show it is $\beta I$. What would Q-composition with a previous-token head implement instead?</p>
+        <details><summary>Solution</summary><div><p>$W_{OV}^1W_E\mathbf t$ places the one-hot of $\mathbf t$ in the PREV subspace; $W_{QK}^2$ pairs the TOK subspace of the query with the PREV subspace of the key with weight $\beta I$; and $W_E^\top$ reads the query's TOK subspace. So entry $(a, b)$ is $\beta[a = b]$: a query with token $a$ scores $\beta$ on keys whose previous token is $a$. With Q-composition, the query would carry "my previous token is $A$" and could look for keys whose own token is $A$: attention from the position after an $A$ back to earlier $A$s, which finds tokens that followed the same bigram rather than predicting the next one.</p></div></details></li>
+      <li><p><span class="tag core">core</span> The OV circuit $M = W_UW_{OV}W_E$ of a head is a $V\times V$ matrix. Explain why positive real eigenvalues indicate copying, and compute the copying score $\sum\lambda/\sum\lvert\lambda\rvert$ for $M = I$, $M = -I$ and a permutation matrix of a 3-cycle.</p>
+        <details><summary>Solution</summary><div><p>If attending to token $t$ raises the logit of $t$ itself, $M$ has large positive diagonal entries, and eigenvectors with positive eigenvalues are combinations of tokens whose logits go up together when attended to. For $M = I$: all $\lambda = 1$, score 1. For $M = -I$: score $-1$, an anti-copying (suppression) head, like negative name movers. For a 3-cycle: $\lambda = 1, e^{\pm2\pi i/3}$, $\sum\lambda = 0$, so the score is 0: attending to one token raises a different one.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that attribution patching is exact when the metric is linear in the patched activation, and give a case in a transformer where it is badly wrong.</p>
+        <details><summary>Solution</summary><div><p>If $m(\mathbf a) = \mathbf c^\top\mathbf a + c_0$ then $\partial m/\partial\mathbf a = \mathbf c$ everywhere and $(\mathbf a_\text{clean} - \mathbf a_\text{corr})^\top\mathbf c$ is the exact difference. It fails when the effect goes through a saturating nonlinearity. Example: a component whose output changes a later head's attention score from $-10$ to $+10$ relative to the alternatives. At the corrupted point the softmax is saturated, the gradient of the attention weight is about $e^{-10}$, and the linear estimate is near zero, while the actual patch moves the attention from 0 to 1. Patching the induction head's key input in the code is such a case.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Backup heads. In IOI, ablating the main name-mover heads reduces the logit difference less than their direct effect suggests, because backup name movers increase their contribution. Design a patching experiment that measures a head's <i>direct</i> effect on the logits, separately from its total effect, and explain why the two differ.</p>
+        <details><summary>Solution</summary><div><p>Total effect: patch (or ablate) the head's output and let everything downstream recompute. Direct effect: patch the head's output only along its path straight to the unembedding, freezing every later component's input at its original value (path patching from the head to the logits), or equivalently compute the change in its output projected onto $W_U$'s answer direction. They differ because later components read the head's output: backup heads attend to the names more when the main movers are removed, partly restoring the logit difference. A head can therefore have a large direct effect and a small total effect, and ablation-based importance understates it.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Add Gaussian noise with standard deviation $\sigma$ to every weight matrix of the code's model. Plot the second-half loss and the induction score against $\sigma$. At what point does the circuit stop working, and do the patching results still single out the two sites?</p>
+        <details><summary>Solution</summary><div><p>For small $\sigma$ the large score margin ($\beta = 12$) absorbs the noise and both the loss and the patching results barely change. As $\sigma$ grows, random entries in $W_{QK}$ of size $\sigma\sqrt{d}$ compete with $\beta$ and the attention patterns blur; the loss rises towards and then above $\ln V$. Patching degrades gracefully: the two sites keep most of the effect, and many small effects appear elsewhere, which is what patching results on real models look like.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Change head 2 to Q-compose instead (query reads the previous-token subspace, key reads the token subspace) and rerun. What does the model now predict on the repeated half, and why?</p>
+        <details><summary>Solution</summary><div><p>At position $i$ the query carries the token before $i$; it matches keys whose own token equals that, i.e. the earlier occurrence of the previous token, and copies it. So the model predicts the token at $i - 1$'s earlier copy, which is the current token's predecessor in the sequence, not the next token: the loss on the repeat is far above zero. Only K-composition with a previous-token head gives the shift that makes induction predictive.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

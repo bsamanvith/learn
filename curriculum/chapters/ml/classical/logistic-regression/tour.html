@@ -1,0 +1,90 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs, stop 3</div>
+  <h1>Logistic regression in ten slides</h1>
+  <p class="lede">Turn a linear score into a probability, write down the likelihood of coin flips, and out falls <b>log-loss</b>, the loss that trains every classifier and every language model. Its gradient is the delta rule again, it is convex, and on perfectly separable data it has no minimum at all.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 8 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/linear-regression">linear regression</Ref>, <Ref to="ml/classical/gradient-descent">gradient descent</Ref> · <b>Next:</b> <a href="/ml/classical/softmax-regression/">softmax regression</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-problem" class="slide">
+    <h2>From numbers to yes or no</h2>
+    <p class="say">Is this email spam? Will this patient be readmitted? The target is $y \in \{0, 1\}$ and we want $p(y = 1 \mid \mathbf x)$, a probability we can act on.</p>
+    <p class="q" data-step>Why not fit <Ref to="ml/classical/linear-regression">linear regression</Ref> to the 0s and 1s and read $\hat y$ as a probability?</p>
+    <p class="say" data-step>Two reasons. $\mathbf w^\top\mathbf x + b$ runs over all of $\mathbb R$, so it predicts "probabilities" of $-0.3$ and $1.7$. And squared error punishes a point for being <i>too</i> correct: a confident 1 at $\hat y = 3$ costs 4, so easy points far from the boundary drag the line towards them.</p>
+  </section>
+
+  <section id="tour-sigmoid" class="slide">
+    <h2>Squash the score: the sigmoid</h2>
+    <p class="say">Keep the linear score $z = \mathbf w^\top\mathbf x + b$ and pass it through a function from $\mathbb R$ onto $(0, 1)$:</p>
+    <div class="eq">$$p = \sigma(z) = \frac{1}{1 + e^{-z}}, \qquad \sigma(-z) = 1 - \sigma(z), \qquad \sigma'(z) = \sigma(z)\bigl(1 - \sigma(z)\bigr).$$</div>
+    <p class="say" data-step>Invert it and the model says something simple: the <b>log-odds</b> are linear.</p>
+    <div class="eq" data-step>$$\log\frac{p}{1 - p} = \mathbf w^\top\mathbf x + b .$$</div>
+    <p class="say" data-step>So raising $x_j$ by one unit multiplies the odds by $e^{w_j}$, whatever the other inputs are. The boundary $p = \tfrac12$ is the hyperplane $z = 0$; $\lVert\mathbf w\rVert$ decides how sharply $p$ rises across it.</p>
+  </section>
+
+  <section id="tour-likelihood" class="slide">
+    <h2>The likelihood of coin flips gives log-loss</h2>
+    <p class="say">Model each label as a biased coin: $p(y \mid \mathbf x) = p^{\,y}(1 - p)^{1 - y}$. Take $-\log$ of the product over independent examples, exactly as for linear regression:</p>
+    <div class="result" data-step><span class="label">Log-loss (binary cross-entropy)</span>$$J(\mathbf w) = -\frac1n\sum_{i=1}^n \Bigl[y_i\log p_i + (1 - y_i)\log(1 - p_i)\Bigr], \qquad p_i = \sigma(\mathbf w^\top\mathbf x_i + b).$$</div>
+    <p class="say" data-step>One example costs $-\log p$ if the truth is 1: nothing when $p \to 1$, and without bound as $p \to 0$. A confident mistake is punished hard. In terms of the score it is $\ell(z, y) = \log(1 + e^{z}) - yz$, which is how you should compute it to avoid overflow.</p>
+  </section>
+
+  <section id="tour-gradient" class="slide">
+    <h2>The gradient: the delta rule, again</h2>
+    <p class="say">Differentiate one example's loss with respect to its score, using $\frac{d}{dz}\log(1 + e^z) = \sigma(z)$:</p>
+    <div class="eq">$$\frac{\partial\ell}{\partial z} = \sigma(z) - y = p - y .$$</div>
+    <p class="say" data-step>The chain rule through $z = \mathbf w^\top\mathbf x + b$ multiplies by $\mathbf x$:</p>
+    <div class="result" data-step><span class="label">Gradient of log-loss</span>$$\nabla_{\mathbf w}J = \frac1n\sum_i (p_i - y_i)\,\mathbf x_i = \frac1n X^\top(\mathbf p - \mathbf y).$$</div>
+    <p class="say" data-step>Prediction minus truth, times input: the same shape as for squared error on a line. The sigmoid's derivative cancelled against the log. That cancellation is no accident; it happens for every "canonical link", and it is why softmax with cross-entropy has the same gradient.</p>
+  </section>
+
+  <section id="tour-convex" class="slide">
+    <h2>Convex, and why not squared error</h2>
+    <p class="say">Differentiate once more: $\nabla^2 J = \frac1n X^\top S X$ with $S = \operatorname{diag}\bigl(p_i(1 - p_i)\bigr)$. All $p_i(1-p_i) > 0$, so $\mathbf v^\top\nabla^2 J\,\mathbf v = \frac1n\sum_i p_i(1-p_i)(\mathbf x_i^\top\mathbf v)^2 \ge 0$: log-loss is <b>convex</b>. No false bottoms.</p>
+    <p class="q" data-step>Now use squared error on the probability, $(\sigma(z) - y)^2$. What is its slope for a point that is confidently wrong, $y = 1$ and $z = -10$?</p>
+    <p class="say" data-step>$\frac{d}{dz}(\sigma - y)^2 = 2(\sigma - y)\,\sigma(1 - \sigma) \approx 2\cdot(-1)\cdot 4.5\times10^{-5}$: almost <b>zero</b>. The worst mistakes get the weakest correction, and the loss is not convex. Log-loss's gradient there is $p - y \approx -1$: full strength.</p>
+  </section>
+
+  <section id="tour-entropy" class="slide">
+    <h2>The information view: cross-entropy</h2>
+    <p class="say">Let $q$ be the true label distribution of one example and $p$ the model's. The log-loss of that example is the <b>cross-entropy</b> $H(q, p) = -\sum_y q(y)\log p(y)$, and</p>
+    <div class="eq">$$H(q, p) = H(q) + \mathrm{KL}(q\,\Vert\,p), \qquad \mathrm{KL}(q\Vert p) = \sum_y q(y)\log\frac{q(y)}{p(y)} \ge 0 .$$</div>
+    <p class="say" data-step>$H(q)$ does not depend on the model, so minimising log-loss is minimising the <Ref to="math/information/entropy-and-kl#kl">KL divergence</Ref> from the truth to the model. In bits: log-loss is the average number of extra bits you'd waste coding the labels with the model's probabilities.</p>
+  </section>
+
+  <section id="tour-separable" class="slide">
+    <h2>Separable data: no minimum at all</h2>
+    <p class="say">Suppose some $\mathbf w$ classifies every point correctly with room to spare. Scale it by $c > 1$: every correct score gets more confident, every term $\log(1 + e^{-c\,|z_i|})$ shrinks, so $J(c\mathbf w)$ <b>decreases</b> towards 0 as $c \to \infty$. The infimum 0 is never reached: there is no finite minimiser.</p>
+    <figure class="plate" data-scene="logit-sep" data-step>
+      <div class="stage">
+        <canvas aria-label="Left: one-dimensional points of two classes and the fitted sigmoid sharpening. Right: the size of the weight against the iteration count on a log scale."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="lam" role="group" aria-label="Penalty"><button type="button" data-v="0">λ = 0</button><button type="button" data-v="0.01">λ = 0.01</button><button type="button" data-v="0.1">λ = 0.1</button></div>
+            <button type="button" data-act="overlap" aria-pressed="false">Move one point across</button>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Gradient descent keeps running: $\lVert\mathbf w\rVert$ grows like $\log t$ and the sigmoid becomes a step. Remarkably its <i>direction</i> converges to the <b>maximum-margin</b> separator (Soudry et al., 2018), an "implicit bias" that reappears in deep learning.</p>
+  </section>
+
+  <section id="tour-regularise" class="slide">
+    <h2>The fix, and a faster solver</h2>
+    <p class="say">Add $\frac\lambda2\lVert\mathbf w\rVert^2$. The Hessian becomes $\frac1n X^\top SX + \lambda I \succeq \lambda I$, so the loss is <b>strongly convex</b>: exactly one finite minimiser, and gradient descent converges linearly to it.</p>
+    <p class="say" data-step>Because the Hessian is cheap here, <b>Newton's method</b> $\mathbf w \leftarrow \mathbf w - (\nabla^2 J)^{-1}\nabla J$ is practical. Written out, each Newton step solves a <i>weighted least-squares</i> problem with weights $p_i(1 - p_i)$, so statisticians call it iteratively reweighted least squares. Near the optimum it doubles the number of correct digits per step.</p>
+  </section>
+
+  <section id="tour-next" class="slide">
+    <h2>One logit per class</h2>
+    <p class="say">A logistic unit is a neuron: a weighted sum and a squashing function. Two directions lead on from here.</p>
+    <ul class="say">
+      <li data-step><b>More classes.</b> Give each class its own score and normalise with softmax: <a href="/ml/classical/softmax-regression/">softmax regression</a>. With two classes it is exactly this model.</li>
+      <li data-step><b>Curved boundaries.</b> A line can't separate XOR. Learn the features too, by stacking logistic units: the <a href="/ml/nn/mlp/">multilayer perceptron</a>.</li>
+    </ul>
+  </section>
+
+</article>

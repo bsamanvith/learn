@@ -126,6 +126,18 @@
     <p>The practical fix is regularisation: minimise $J(\mathbf{w}) + \frac{\lambda}{2}\lVert\mathbf{w}\rVert^2$, which keeps the weights finite and the probabilities calibrated (lesson 05).</p>
   </section>
 
+  <section id="newton">
+    <h2>Rigour: Newton's method is reweighted least squares</h2>
+    <p class="muted"><b>Depth D3.</b> Why logistic regression software converges in a handful of iterations, and what that has to do with lesson 01.</p>
+    <p>Add a ridge penalty so a unique minimiser exists: $J(\mathbf{w}) = \frac1n\sum_i \ell(\mathbf{x}_i^\top\mathbf{w}, y_i) + \frac\lambda2\lVert\mathbf{w}\rVert^2$ (bias folded into $\mathbf{w}$). Its gradient and Hessian are</p>
+    <div class="eq">$$\mathbf{g} = \tfrac1n X^\top(\mathbf{p} - \mathbf{y}) + \lambda\mathbf{w}, \qquad \mathcal{H} = \tfrac1n X^\top S X + \lambda I, \quad S = \operatorname{diag}\bigl(p_i(1 - p_i)\bigr).$$</div>
+    <p>$\mathcal{H} \succeq \lambda I$, so $J$ is $\lambda$-strongly convex: there is exactly one minimiser and it is finite, even on separable data. Newton's method minimises the local quadratic model at each step, $\mathbf{w}^+ = \mathbf{w} - \mathcal{H}^{-1}\mathbf{g}$. Write $\mathbf{z} = X\mathbf{w} + S^{-1}(\mathbf{y} - \mathbf{p})$, the "working response". A line of algebra turns the Newton step into</p>
+    <div class="eq">$$\mathbf{w}^+ = \bigl(X^\top S X + n\lambda I\bigr)^{-1}X^\top S\,\mathbf{z},$$</div>
+    <p>which is the solution of a <b>weighted ridge least-squares</b> problem: fit $\mathbf{z}$ by $X\mathbf{w}$ with weight $p_i(1 - p_i)$ on example $i$. Points the model is already sure about ($p_i$ near 0 or 1) get almost no weight; points near the boundary dominate. Repeating this is <b>iteratively reweighted least squares</b> (IRLS), the default solver in statistics packages since the 1970s.</p>
+    <p>Because $\mathcal{H}$ is Lipschitz and bounded below, Newton's method converges <b>quadratically</b> once close: the error is roughly squared at each step, so the number of correct digits doubles. Each step costs $O(nd^2 + d^3)$, so for large $d$ one uses quasi-Newton methods (L-BFGS) or plain first-order methods instead.</p>
+    <p><b>Without a penalty, on separable data</b>, no minimiser exists and $\lVert\mathbf{w}_k\rVert \to \infty$ under gradient descent. Soudry, Hoffer, Nacson, Gunasekar and Srebro (2018) proved that the direction still converges: $\mathbf{w}_k/\lVert\mathbf{w}_k\rVert$ tends to the hard-margin support-vector-machine solution, at the slow rate $O(1/\log k)$. The algorithm has an <i>implicit bias</i> towards the largest margin, chosen by nobody. Similar implicit biases are part of the explanation for why huge neural networks generalise.</p>
+  </section>
+
   <section id="code">
     <h2>Code from scratch</h2>
 <pre><code>import numpy as np
@@ -154,13 +166,15 @@ print(w, log_loss(w))   # w keeps growing: this data is separable</code></pre>
     <h2>Exercises</h2>
     <p>Data: hours $x = (0, 1, 2, 3)$, passed $y = (0, 0, 1, 1)$.</p>
     <ol>
-      <li>Compute $\sigma(-2)$, $\sigma(0)$ and $\sigma(2)$.</li>
-      <li>For $w = 2$, $b = -3$, compute each $p_i$, the decision boundary, and the log-loss.</li>
-      <li>At that $(w, b)$, compute $\partial J/\partial w$ and $\partial J/\partial b$. Which way should each move?</li>
-      <li>Prove $\sigma'(z) = \sigma(z)(1 - \sigma(z))$ and $\sigma(-z) = 1 - \sigma(z)$.</li>
-      <li>Derive the Hessian $\frac1n X^\top S X$ and show it is positive semidefinite.</li>
-      <li>Show that for separable data the loss has no minimiser. What does gradient descent do?</li>
-      <li>With labels in $\{-1, +1\}$ instead of $\{0, 1\}$, show the log-loss can be written $\frac1n\sum_i \log\!\left(1 + e^{-y_i(\mathbf{w}^\top\mathbf{x}_i + b)}\right)$.</li>
+      <li><span class="tag warm-up">warm-up</span> Compute $\sigma(-2)$, $\sigma(0)$ and $\sigma(2)$.</li>
+      <li><span class="tag warm-up">warm-up</span><span class="tag key">key</span> For $w = 2$, $b = -3$, compute each $p_i$, the decision boundary, and the log-loss.</li>
+      <li><span class="tag core">core</span> At that $(w, b)$, compute $\partial J/\partial w$ and $\partial J/\partial b$. Which way should each move?</li>
+      <li><span class="tag core">core</span> Prove $\sigma'(z) = \sigma(z)(1 - \sigma(z))$ and $\sigma(-z) = 1 - \sigma(z)$.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the Hessian $\frac1n X^\top S X$ and show it is positive semidefinite.</li>
+      <li><span class="tag hard">hard</span> Show that for separable data the loss has no minimiser. What does gradient descent do?</li>
+      <li><span class="tag core">core</span> With labels in $\{-1, +1\}$ instead of $\{0, 1\}$, show the log-loss can be written $\frac1n\sum_i \log\!\left(1 + e^{-y_i(\mathbf{w}^\top\mathbf{x}_i + b)}\right)$.</li>
+      <li><span class="tag core">core</span> <b>Calibration in the large, and a bound on the weights.</b> (a) Show that at the maximum-likelihood fit of a model with an intercept, $\sum_i p_i = \sum_i y_i$: the predicted number of positives equals the actual number. (b) With the penalty $\frac\lambda2\lVert\mathbf{w}\rVert^2$ (intercept unpenalised and set to 0 for simplicity), show the minimiser satisfies $\lVert\mathbf{w}^*\rVert \le \sqrt{2\ln 2/\lambda}$.</li>
+      <li><span class="tag hard">hard</span> <b>Separable data sends the weights to infinity.</b> Use labels $y_i \in \{-1, +1\}$ and $J(\mathbf{w}) = \frac1n\sum_i \log(1 + e^{-y_i\mathbf{w}^\top\mathbf{x}_i})$. Suppose some $\mathbf{u}$ has $y_i\mathbf{u}^\top\mathbf{x}_i &gt; 0$ for all $i$, and take as given that gradient descent with a small enough step has $J(\mathbf{w}_t) \to \inf J$. Prove that $\inf J = 0$ and that $\lVert\mathbf{w}_t\rVert \to \infty$.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -172,6 +186,8 @@ print(w, log_loss(w))   # w keeps growing: this data is separable</code></pre>
         <p><b>5.</b> $\nabla J = \frac1n\sum_i (p_i - y_i)\mathbf{x}_i$; differentiating $p_i$ gives $p_i(1-p_i)\mathbf{x}_i^\top$, so $\nabla^2 J = \frac1n\sum_i p_i(1-p_i)\mathbf{x}_i\mathbf{x}_i^\top$. For any $\mathbf{v}$, $\mathbf{v}^\top\nabla^2 J\,\mathbf{v} = \frac1n\sum_i p_i(1 - p_i)(\mathbf{x}_i^\top\mathbf{v})^2 \ge 0$.</p>
         <p><b>6.</b> If $(\mathbf{w}, b)$ separates the data, every $z_i$ has the sign of its label, and $J(c\mathbf{w}, cb)$ strictly decreases toward 0 as $c \to \infty$, yet every term stays positive, so no finite point attains the infimum. Gradient descent keeps increasing $\lVert\mathbf{w}\rVert$ roughly logarithmically in the number of steps.</p>
         <p><b>7.</b> For $y = +1$ the term is $-\log\sigma(z) = \log(1 + e^{-z})$. For $y = -1$ (old label 0) it is $-\log(1 - \sigma(z)) = -\log\sigma(-z) = \log(1 + e^{z})$. Both are $\log(1 + e^{-yz})$.</p>
+        <p><b>8.</b> (a) The derivative with respect to the intercept is $\frac1n\sum_i (p_i - y_i)$, and it is zero at the optimum. (b) The loss at $\mathbf{w} = \mathbf{0}$ is $\frac1n\sum_i \ln 2 = \ln 2$, because every $p_i = \frac12$. The minimiser can't do worse, and log-loss is non-negative, so $\frac\lambda2\lVert\mathbf{w}^*\rVert^2 \le J(\mathbf{w}^*) \le J(\mathbf{0}) = \ln 2$. So the penalty alone caps the weights, whatever the data.</p>
+        <p><b>9.</b> Let $\gamma = \min_i y_i\mathbf{u}^\top\mathbf{x}_i &gt; 0$. Then $J(c\mathbf{u}) \le \log(1 + e^{-c\gamma}) \to 0$ as $c \to \infty$, and $J &gt; 0$ everywhere, so $\inf J = 0$. Now suppose $\lVert\mathbf{w}_t\rVert \le B$ for infinitely many $t$. With $R = \max_i\lVert\mathbf{x}_i\rVert$, each margin satisfies $y_i\mathbf{w}_t^\top\mathbf{x}_i \le BR$, so every term is at least $\log(1 + e^{-BR}) &gt; 0$ and $J(\mathbf{w}_t) \ge \log(1 + e^{-BR})$ along that subsequence, contradicting $J(\mathbf{w}_t) \to 0$. Hence $\lVert\mathbf{w}_t\rVert \to \infty$.</p>
       </div>
     </details>
   </section>

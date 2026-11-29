@@ -64,7 +64,7 @@
       for (const id of ["exp", "unif", "pareto", "normal"]) { const sel = id === S.dist || (S.dist !== "normal" && id !== "normal"); path(k, B, ERR[id].map(([l, e]) => [l, Math.max(-5, Math.log10(Math.max(e, 1e-6)))]), id === "normal" ? C.bad : C.data, sel ? 2.4 : 1.4, id === "normal" ? null : (id === "exp" ? null : [5, 4])); }
       dot(k, B.X(S.lg), B.Y(Math.max(-5, Math.log10(Math.max(1e-6, supErr(S.dist, n))))), 5, C.accent, C.panel, 1.5);
       label(k, narrow ? "largest CDF error vs n" : "largest CDF error against the limit, by n", b.x + 4, b.y + 13, { size: 11 });
-      label(k, narrow ? "blue: exp/unif/Pareto; red: normal" : "blue: exponential, uniform, Pareto (identical); red: normal", b.x + 4, b.y + 29, { size: 11 });
+      label(k, narrow ? "blue: exp/unif/Pareto; red: normal" : "blue: exp., uniform, Pareto; red: normal", b.x + 4, b.y + 29, { size: 11 });
       const e = supErr(S.dist, n);
       out.innerHTML = `${D.nm[0].toUpperCase() + D.nm.slice(1)} data, blocks of ${n.toLocaleString("en")}: the normalised maximum is within <b>${fmt(e, 4)}</b> of the ${D.lim} CDF everywhere. `
         + (S.dist === "normal" ? "Normal maxima converge only at a logarithmic rate: even at n = 100,000 the error is a few percent, which is why one fits a GEV with a free shape rather than a Gumbel." : "For this distribution the error falls like 1/n: the limit law is excellent already for modest blocks.");
@@ -126,7 +126,7 @@
       const sorted = zs.slice().sort((x, y) => y - x); sorted.forEach((v, i) => { const T = (S.m + 1) / (i + 1); if (T >= 1.1) dot(k, B.X(Math.log10(T)), B.Y(cl(v)), 2.6, C.data, null); });
       path(k, B, [[2, lo], [2, Math.min(top, 40)]], alpha(C.muted, 0.6), 1, [2, 4]);
       label(k, narrow ? "GEV orange, Gumbel grey, normal red" : "fits: GEV (orange), Gumbel (grey), normal (red dashed)", b.x + 4, b.y + 13, { size: 11 });
-      label(k, narrow ? "truth dotted; dots: data" : "black dotted: the true curve; dots: data at plotting positions", b.x + 4, b.y + 29, { size: 11 });
+      label(k, narrow ? "truth dotted; dots: data" : "dotted: the true curve; dots: the data", b.x + 4, b.y + 29, { size: 11 });
       const g = F.gev;
       out.innerHTML = `True shape ξ = ${fmt(S.xi, 2)}; the GEV fit gives ξ̂ = <b>${fmt(g[2], 2)}</b> from ${S.m} years. 100-year level: truth <b>${fmt(tru(100), 2)}</b>, GEV <b>${fmt(gv(100), 2)}</b>, Gumbel ${fmt(gu(100), 2)}, normal ${fmt(nr(100), 2)}. `
         + (S.xi > 0.1 ? "With a heavy tail, the Gumbel and normal fits bend over too early and understate rare levels." : S.xi < -0.1 ? "With a bounded tail, the Gumbel and normal fits overstate rare levels." : "Near ξ = 0 all three agree in the range of the data; they part company beyond it.") + " Resample to see how much the fitted curve moves.";

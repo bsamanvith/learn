@@ -72,8 +72,8 @@
       const top = Math.max(20, ...METHODS.map(q => Math.max(...BT.mape[q.id]))), B = boxIn(b, 0.5, 12.5, 0, top * 1.05, 40, 46, 12, 36);
       axes(k, B, { xs: [1, 3, 6, 9, 12], ys: [0, 5, 10, 15, 20].filter(v => v <= top), fx: String, fy: v => `${v}%`, xl: "horizon h (months)", grid: true });
       METHODS.forEach(q => { const sel = q.id === S.meth; path(k, B, BT.mape[q.id].map((v, h) => [h + 1, v]), sel ? C.accent : alpha(C.muted, 0.7), sel ? 2.6 : 1.3);
-        if (!narrow || sel) label(k, q.nm, B.X(12.4), B.Y(BT.mape[q.id][11]) - 4, { size: 10, align: "right", color: sel ? C.accent : C.muted }); });
-      label(k, narrow ? "MAPE by horizon, 73 origins" : "average % error by horizon, over 73 origins (1953–1959)", b.x + 4, b.y + 13, { size: 11 });
+        if (sel) label(k, q.nm, B.X(12.4), B.Y(BT.mape[q.id][11]) - 6, { size: 10, align: "right", color: C.accent }); });
+      label(k, narrow ? "MAPE by horizon, 73 origins" : "average % error by horizon, 73 origins; grey: others", b.x + 4, b.y + 13, { size: 11 });
       let e1 = 0; for (let h = 0; h < hmax; h++) e1 += Math.abs(fc[h] - AIR[S.o + h]) / AIR[S.o + h];
       const all = BT.mape[S.meth].reduce((s, v) => s + v, 0) / H;
       out.innerHTML = `${m.nm[0].toUpperCase() + m.nm.slice(1)}, refitted at every origin using only earlier data. ` + (hmax ? `From this origin its ${hmax}-month forecast is off by <b>${fmt(100 * e1 / hmax, 1)}%</b> on average. ` : "")

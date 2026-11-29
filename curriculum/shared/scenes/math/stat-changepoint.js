@@ -46,8 +46,8 @@
       path(k, B2, ds.map(d => [d, lg(1 / sf(c - d))]), C.bad, 2);
       path(k, B2, ds.map(d => [d, lg(siegmund(d, S.k, S.h))]), C.accent, 2.4);
       dot(k, B2.X(S.d), B2.Y(lg(siegmund(S.d, S.k, S.h))), 4.5, C.accent, C.panel, 1.5); dot(k, B2.X(S.d), B2.Y(lg(1 / sf(c - S.d))), 4.5, C.bad, C.panel, 1.5);
-      label(k, narrow ? "mean delay: CUSUM orange, chart red" : "average run length (log): CUSUM orange, control chart red", b.x + 4, b.y + 13, { size: 11 });
-      label(k, `both tuned to one false alarm per ${fmt(arl0, 0)} steps`, b.x + 4, b.y + 29, { size: 11 });
+      label(k, narrow ? "mean delay: CUSUM orange, chart red" : "mean delay (log): CUSUM orange, chart red", b.x + 4, b.y + 13, { size: 11 });
+      label(k, `same false-alarm rate: 1 per ${fmt(arl0, 0)}`, b.x + 4, b.y + 29, { size: 11 });
       const said = t => t === null ? "no alarm" : t < tau ? `a false alarm at t = ${t + 1}` : `an alarm ${t - tau + 1} steps after the shift`;
       out.innerHTML = `Shift δ = ${fmt(S.d, 2)} at t = 150; CUSUM with k = ${fmt(S.k, 2)}, h = ${fmt(S.h, 2)}. In-control ARL ≈ <b>${fmt(arl0, 0)}</b> for both schemes. Average delay after the shift: CUSUM <b>${fmt(siegmund(S.d, S.k, S.h), 1)}</b>, control chart <b>${fmt(1 / sf(c - S.d), 1)}</b>. This run: CUSUM gives ${said(tc)}; the chart gives ${said(ts)}.`;
     }
@@ -101,7 +101,7 @@
       const pts = []; D.grid.forEach((g, i) => { const c = Math.min(20, D.counts[i]); if (i) pts.push([g, Math.min(20, D.counts[i - 1])]); pts.push([g, c]); }); path(k, B, pts, C.data, 2);
       path(k, B, [[Math.log10(2 * Math.log(n)), 0], [Math.log10(2 * Math.log(n)), Math.min(ymax, 20) + 0.5]], C.muted, 1, [4, 3]);
       dot(k, B.X(S.lb), B.Y(Math.min(20, cps.length)), 5, C.accent, C.panel, 1.5);
-      label(k, narrow ? "change points found vs β" : "number of change points against β; dashed: 2 log n", pb.x + 4, pb.y + 13, { size: 11 });
+      label(k, narrow ? "change points found vs β" : "change points found; dashed: 2 log n", pb.x + 4, pb.y + 13, { size: 11 });
       const truth = LAY[S.lay].cps, hit = truth.filter(t => cps.some(c => Math.abs(c - t) <= 5)).length;
       out.innerHTML = `Penalty β = ${fmt(beta, 1)} (2 log n = ${fmt(2 * Math.log(n), 1)}). PELT finds <b>${cps.length}</b> change point${cps.length === 1 ? "" : "s"}: ${cps.length ? cps.join(", ") : "none"}. True changes at ${truth.join(", ")}; ${hit} of ${truth.length} found within 5 steps. `
         + (cps.length > truth.length + 2 ? "Too small a penalty: noise gets its own segments." : cps.length < truth.length ? "Too large a penalty, or changes too small for this noise level." : "A flat stretch in the right-hand curve is a range of penalties that agree.");

@@ -1,0 +1,88 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>What the processor actually runs</h1>
+  <p class="lede">Your C or Python ends up as a list of very simple instructions: add two registers, load a word, jump if not equal. This tour shows the machine those instructions talk to, steps a real RISC-V loop one instruction at a time, shows how a function call works with nothing but a jump and a stack, and explains the one equation behind every argument about instruction sets.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/architecture/digital-logic">digital logic</Ref>, <Ref to="computing/programming/memory-and-c">memory and C</Ref> · <b>Next:</b> <a href="/computing/architecture/pipelines/">pipelines</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-contract" class="slide">
+    <h2>A contract, not a circuit</h2>
+    <p class="say">The same program runs on a phone chip and on a server chip with completely different circuits inside. What they share is the <b>instruction set architecture</b> (ISA): the list of instructions, what each one does to the visible state, and how each is encoded in bits.</p>
+    <p class="q" data-step>What is the "visible state" a program can see?</p>
+    <p class="say" data-step>Very little: a <b>program counter</b> (pc, the address of the next instruction), 32 <b>registers</b> of 32 or 64 bits (in RISC-V, <code>x0</code> is always 0), and <b>memory</b>, a huge array of bytes. Every instruction is a small, exact change to these.</p>
+  </section>
+
+  <section id="tour-c-to-asm" class="slide">
+    <h2>One line of C, five instructions</h2>
+    <p class="say">Summing an array, <code>for (i = 0; i &lt; n; i++) sum += a[i];</code>, compiles to a loop like this, with the pointer <code>p</code> stepping 4 bytes per word:</p>
+    <div data-step><pre><code>loop: lw   t2, 0(t0)      # t2 = *p          (load)
+      add  a0, a0, t2     # sum += t2        (arithmetic)
+      addi t0, t0, 4      # p += 4
+      addi t1, t1, -1     # n -= 1
+      bne  t1, zero, loop # if n != 0, go back (branch)</code></pre></div>
+    <p class="say" data-step>Arithmetic works only on registers. Memory is touched only by <b>loads</b> and <b>stores</b>. Control flow is a <b>branch</b> that may change the pc. That is a <b>load–store</b> ISA, and almost every modern one is.</p>
+  </section>
+
+  <section id="tour-step" class="slide">
+    <h2>Step the loop yourself</h2>
+    <p class="say">Press <b>Step</b> to execute one instruction. Watch which register changes and which memory word is read.</p>
+    <figure class="plate" data-scene="tiny-cpu">
+      <div class="stage">
+        <canvas aria-label="Left: the program listing with the current instruction highlighted. Right: the registers pc, a0, t0, t1 and t2, and five words of memory holding 3, 1, 4, 1, 5."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="run">Run</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>How many instructions does the whole program execute?</p>
+    <p class="say" data-step>3 to set up, then 5 per element: $3 + 5 \times 5 = 28$. The answer, $3+1+4+1+5 = 14$, ends in <code>a0</code>.</p>
+  </section>
+
+  <section id="tour-encoding" class="slide">
+    <h2>Instructions are numbers</h2>
+    <p class="say">Every RISC-V base instruction is one 32-bit word, split into fields. <code>addi t0, zero, 42</code> is an I-type instruction:</p>
+    <div class="eq" data-step>$$\underbrace{000000101010}_{\text{imm}=42}\ \underbrace{00000}_{\text{rs1}=x0}\ \underbrace{000}_{\text{addi}}\ \underbrace{00101}_{\text{rd}=x5}\ \underbrace{0010011}_{\text{op-imm}} = \texttt{0x02a00293} .$$</div>
+    <p class="say" data-step>The register fields sit in the same bit positions in every format, so the hardware can read the register file before it even knows which instruction it has. A program is data: the pc points into memory, and the bytes there are fetched, decoded and executed.</p>
+  </section>
+
+  <section id="tour-call" class="slide">
+    <h2>A function call is a jump that remembers</h2>
+    <p class="say"><code>jal ra, f</code> jumps to <code>f</code> and puts the address of the next instruction in <code>ra</code>, the return address. <code>f</code> returns with <code>jalr zero, 0(ra)</code>. Arguments go in <code>a0</code> to <code>a7</code>, and the result comes back in <code>a0</code>.</p>
+    <p class="q" data-step>What goes wrong if <code>f</code> itself calls another function?</p>
+    <p class="say" data-step>The inner <code>jal</code> overwrites <code>ra</code>, and <code>f</code> forgets where to return. So <code>f</code> must save <code>ra</code> first, in its <b>stack frame</b>: it subtracts from the stack pointer <code>sp</code>, stores <code>ra</code> (and anything else it needs later), and restores them before returning. The stack grows down in memory, one frame per active call. The playground runs recursive factorial this way.</p>
+  </section>
+
+  <section id="tour-convention" class="slide">
+    <h2>Who saves what</h2>
+    <p class="say">The <b>calling convention</b> is a treaty between caller and callee, so separately compiled code can call each other:</p>
+    <ul class="say" data-step>
+      <li><code>a0–a7</code>: arguments and results. <code>ra</code>: return address. <code>sp</code>: stack pointer, kept 16-byte aligned.</li>
+      <li><code>t0–t6</code> are <b>caller-saved</b>: a callee may trash them, so the caller saves any it needs.</li>
+      <li><code>s0–s11</code> are <b>callee-saved</b>: a callee that uses one must restore it before returning.</li>
+    </ul>
+    <p class="say" data-step>Nothing in the hardware enforces this. Break it and two correct functions combine into a wrong program. Overwriting a saved <code>ra</code> on the stack is also exactly how a buffer-overflow attack hijacks control.</p>
+  </section>
+
+  <section id="tour-iron" class="slide">
+    <h2>RISC, CISC and the iron law</h2>
+    <div class="result"><span class="label">Iron law of performance</span><p>$\dfrac{\text{time}}{\text{program}} = \dfrac{\text{instructions}}{\text{program}} \times \dfrac{\text{cycles}}{\text{instruction}} \times \dfrac{\text{seconds}}{\text{cycle}}$</p></div>
+    <p class="say" data-step><b>CISC</b> (x86) packs more work into each instruction, from 1 to 15 bytes long, with memory operands, fewer instructions per program. <b>RISC</b> (ARM, RISC-V) uses simple fixed-length instructions that are easy to pipeline, lowering cycles per instruction and cycle time.</p>
+    <p class="say" data-step>Today the debate is mostly settled inside the chip: an x86 core decodes its instructions into RISC-like <b>micro-ops</b> and runs those. The ISA still matters for decoder power, code size and who may build a chip: RISC-V is an open standard anyone can implement.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Which RISC-V instructions may touch memory?</summary><p>Only loads (<code>lw</code>, <code>lb</code>, …) and stores (<code>sw</code>, <code>sb</code>, …). Arithmetic reads and writes registers only.</p></details>
+    <details><summary>Why must a non-leaf function save <code>ra</code> on the stack?</summary><p>Its own calls overwrite <code>ra</code> with their return addresses, so it would lose the address it must return to.</p></details>
+    <details><summary>A program runs $10^9$ instructions at CPI 1.2 on a 3 GHz clock. How long does it take?</summary><p>$10^9 \times 1.2 / (3\times10^9) = 0.4$ s.</p></details>
+    <p class="say">Next: <a href="/computing/architecture/pipelines/">pipelines</a>, where the hardware overlaps these instructions to lower the cycles per instruction.</p>
+  </section>
+
+</article>

@@ -1,0 +1,89 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Why the same loop can be ten times slower</h1>
+  <p class="lede">A processor can do an addition in a fraction of a nanosecond, but fetching a number from main memory takes a hundred. Caches bridge the gap, and they work only if your program has locality. This tour walks a matrix through a cache row by row and column by column, explains how a cache decides what to keep, and ends with the trick, blocking, that every fast matrix library and GPU kernel is built on.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/architecture/instruction-sets">loads and stores</Ref> · <b>Next:</b> <a href="/computing/architecture/parallel-hardware/">parallel hardware</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-gap" class="slide">
+    <h2>A hundred cycles of waiting</h2>
+    <p class="say">Rough latencies on a modern machine:</p>
+    <div class="tablewrap" data-step><table>
+      <thead><tr><th>where</th><th>size</th><th>latency</th></tr></thead>
+      <tbody>
+        <tr><td>register</td><td>a few hundred bytes</td><td>0 cycles</td></tr>
+        <tr><td>L1 cache</td><td>32–64 KiB</td><td>~4 cycles (1 ns)</td></tr>
+        <tr><td>L2 cache</td><td>1–2 MiB</td><td>~12 cycles</td></tr>
+        <tr><td>L3 cache</td><td>tens of MiB, shared</td><td>~40 cycles</td></tr>
+        <tr><td>DRAM</td><td>tens of GiB</td><td>~100 ns (300 cycles)</td></tr>
+        <tr><td>SSD</td><td>TiB</td><td>~100 µs</td></tr>
+      </tbody>
+    </table></div>
+    <p class="q" data-step>If 1 load in 3 instructions went to DRAM, how fast would a 3 GHz core run?</p>
+    <p class="say" data-step>About one instruction per 100 cycles: 1% of its peak. Caches are why it doesn't.</p>
+  </section>
+
+  <section id="tour-lines" class="slide">
+    <h2>Caches fetch lines, not bytes</h2>
+    <p class="say">A cache holds copies of memory in <b>lines</b> of 64 bytes. A miss fetches the whole line around the address you asked for, betting you'll want the neighbours soon (<b>spatial locality</b>). It keeps recently used lines, betting you'll reuse them (<b>temporal locality</b>).</p>
+    <p class="say" data-step>An address splits into three fields: the <b>offset</b> within the line, the <b>index</b> of the set it must go in, and the <b>tag</b> that identifies which line of memory it is. A set holds a few lines (its <b>associativity</b>); when it's full, the least recently used line is evicted.</p>
+  </section>
+
+  <section id="tour-order" class="slide">
+    <h2>The same sum, two orders</h2>
+    <p class="say">C stores a matrix row by row. Summing it with <code>for i: for j: s += A[i][j]</code> walks memory in order. Swapping the loops, <code>for j: for i</code>, gives the same answer but jumps a whole row between accesses.</p>
+    <p class="q" data-step>Each line holds 4 numbers. What fraction of accesses miss in each order?</p>
+    <p class="say" data-step>Row order: 1 in 4, always. Column order: it depends on the cache. Each column touches 16 different lines, and they must survive until the next column comes back for the neighbouring numbers. Try it on the next slide.</p>
+  </section>
+
+  <section id="tour-walk" class="slide">
+    <h2>Watch the misses</h2>
+    <p class="say">A 16 × 16 matrix, 4 numbers per line, a fully associative cache with LRU replacement. Red is a miss, green a hit. Change the order and the number of lines.</p>
+    <figure class="plate" data-scene="cache-walk">
+      <div class="stage">
+        <canvas aria-label="A 16 by 16 grid of matrix entries, coloured red for misses and green for hits as the traversal proceeds, with lines currently in the cache outlined. Beside it, the cache's lines and what they hold."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="order" role="group" aria-label="Traversal order"><button type="button" data-v="row">row by row</button><button type="button" data-v="col">column by column</button></div>
+            <label for="cw-l">cache lines <input id="cw-l" type="range" data-k="lines" min="2" max="24" step="1"><output data-out="lines"></output></label>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With 16 or more lines both orders miss 25%. With 15 or fewer, column order misses <b>every time</b>: each line is evicted just before it would have been reused. Performance falls off a cliff, not a slope.</p>
+  </section>
+
+  <section id="tour-amat" class="slide">
+    <h2>Averaging the levels</h2>
+    <div class="result"><span class="label">Average memory access time</span><p>$\text{AMAT} = t_\text{hit} + m \cdot t_\text{miss penalty}$, applied level by level: the penalty of L1 is the AMAT of L2, and so on.</p></div>
+    <p class="say" data-step>With L1 at 1 ns and 5% misses, L2 at 4 ns and 30% misses, L3 at 12 ns and 40% misses, DRAM at 80 ns: $1 + 0.05(4 + 0.3(12 + 0.4\cdot80)) = 1.86$ ns. A hundredfold gap shrinks to under twofold, because almost every access is caught early.</p>
+    <p class="say" data-step>Small miss rates matter enormously: going from 5% to 10% in L1 raises the AMAT by 0.86 ns, close to doubling it.</p>
+  </section>
+
+  <section id="tour-blocking" class="slide">
+    <h2>Blocking: reuse before you evict</h2>
+    <p class="say">Matrix multiply does $n^3$ multiply-adds on $3n^2$ numbers, so each number is used $n$ times. The naive triple loop streams through whole rows and columns and evicts them before the reuse.</p>
+    <p class="say" data-step><b>Blocking</b> (tiling) multiplies $b\times b$ sub-matrices that fit in the cache together. Each tile loaded is then used $b$ times before it leaves. The memory traffic falls from about $n^3$ words to about $n^3/b$, and with $b \approx \sqrt{M/3}$ for a cache of $M$ words, to $O(n^3/\sqrt M)$.</p>
+    <p class="say" data-step>Hong and Kung proved in 1981 that no order of the multiply-adds does better than $\Omega(n^3/\sqrt M)$. Every BLAS library, and every GPU matmul kernel with its shared-memory tiles, is this idea. The playground measures it.</p>
+  </section>
+
+  <section id="tour-coherence" class="slide">
+    <h2>Two cores, one line</h2>
+    <p class="say">Each core has its own L1. If both cache the same line and one writes, the other's copy is stale. A <b>coherence protocol</b> such as MESI keeps the rule: at any moment a line has <b>one writer or many readers</b>. A write first invalidates every other copy.</p>
+    <p class="q" data-step>Two threads increment two <i>different</i> counters that happen to sit in the same 64-byte line. What happens?</p>
+    <p class="say" data-step>Every increment steals the line from the other core: <b>false sharing</b>. In the chapter's model that is 2,000 coherence transactions for 2,000 increments, against 2 when the counters are on separate lines. The fix is padding the counters apart.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>A cache has 64-byte lines and 64 sets. Which bits of an address are the offset, the index and the tag?</summary><p>Offset: bits 0–5 ($2^6 = 64$). Index: bits 6–11 ($2^6$ sets). Tag: bits 12 and up.</p></details>
+    <details><summary>Why does row-order traversal of a row-major matrix miss once per line regardless of cache size?</summary><p>Each line's 4 (or 16) elements are used consecutively right after the miss that loads it, and never again, so only spatial locality matters, and one line of cache suffices.</p></details>
+    <details><summary>What is false sharing?</summary><p>Different cores writing different variables in the same cache line, so the coherence protocol bounces the line between them on every write, although no data is actually shared.</p></details>
+    <p class="say">Next: <a href="/computing/architecture/parallel-hardware/">parallel hardware</a>, where many cores and vector units all compete for the same memory.</p>
+  </section>
+
+</article>

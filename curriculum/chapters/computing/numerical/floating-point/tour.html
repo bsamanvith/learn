@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Numerical methods</div>
+  <h1>Every operation rounds</h1>
+  <p class="lede">A float is a binary number with a fixed number of significant bits. That one design choice explains why $0.1 + 0.2 \ne 0.3$, why a variance can come out negative, why softmax subtracts the maximum, and why a good algorithm can still give a bad answer. This tour builds the format, states the one rule it obeys, and shows how errors grow and how to stop them.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/complexity">operation counts</Ref> · <b>Next:</b> <a href="/computing/numerical/linear-solvers/">linear solvers</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-format" class="slide">
+    <h2>Scientific notation in binary</h2>
+    <p class="say">A float stores a sign, an exponent and $p$ fraction bits:</p>
+    <div class="eq" data-step>$$x = \pm\,1.f_1f_2\dots f_p \times 2^{e} .$$</div>
+    <p class="say" data-step>float64 has $p = 52$ (about 16 digits), float32 $p = 23$ (about 7), and bfloat16 $p = 7$ with float32's 8-bit exponent: the same range, only 2–3 digits. Neural networks train happily in bfloat16 because they need range more than precision.</p>
+  </section>
+
+  <section id="tour-line" class="slide">
+    <h2>The numbers are not evenly spaced</h2>
+    <p class="say">Between $2^e$ and $2^{e+1}$ there are exactly $2^p$ floats, so the gap doubles at each power of two. Change the number of fraction bits and move $x$.</p>
+    <figure class="plate" data-scene="float-line">
+      <div class="stage">
+        <canvas aria-label="A number line from 0 to 16 with a tick at each number a toy floating-point format can represent; the ticks get twice as far apart after each power of two. A marked value x is rounded to the nearest tick."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="fl-p">fraction bits p <input id="fl-p" type="range" data-k="p" min="1" max="5" step="1"><output data-out="p"></output></label>
+            <label for="fl-x">x <input id="fl-x" type="range" data-k="x" min="0.1" max="15.5" step="0.01"><output data-out="x"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The <em>absolute</em> gap grows with $|x|$, but the <em>relative</em> error of rounding never exceeds the unit roundoff $u = 2^{-(p+1)}$. In float64, $10^{16} + 1$ rounds back to $10^{16}$.</p>
+  </section>
+
+  <section id="tour-axiom" class="slide">
+    <h2>The one rule</h2>
+    <p class="say">IEEE 754 requires every basic operation to be correctly rounded:</p>
+    <div class="eq" data-step>$$\mathrm{fl}(a \circ b) = (a \circ b)(1 + \delta), \qquad |\delta| \le u .$$</div>
+    <p class="say" data-step>Each operation is as good as possible. Combinations are not: $(0.1 + 0.2) + 0.3 = 0.6000000000000001$ but $0.1 + (0.2 + 0.3) = 0.6$. Addition is not associative, so a GPU that sums in a different order can give a different answer.</p>
+  </section>
+
+  <section id="tour-cancel" class="slide">
+    <h2>Catastrophic cancellation</h2>
+    <p class="say">Subtracting nearly equal numbers keeps only their rounding noise. For data $10^9 + \mathcal N(0, 1)$:</p>
+    <div class="eq" data-step>$$\overline{x^2} - \bar x^2 = -128 \qquad\text{but}\qquad \tfrac1n\textstyle\sum(x_i - \bar x)^2 = 0.997 .$$</div>
+    <p class="say" data-step>Both terms on the left are about $10^{18}$, where floats are 128 apart. The two-pass formula subtracts first, while the numbers are still accurate. The cure for cancellation is almost always to rewrite the formula.</p>
+  </section>
+
+  <section id="tour-tricks" class="slide">
+    <h2>Stable formulas for ML</h2>
+    <p class="say">$e^{1000}$ overflows. Subtract the maximum first, which changes nothing mathematically:</p>
+    <div class="eq" data-step>$$\log\sum_ie^{z_i} = m + \log\sum_ie^{z_i - m}, \qquad m = \max_iz_i .$$</div>
+    <p class="say" data-step>The same shift makes softmax safe. Compute cross-entropy as $\operatorname{logsumexp}(z) - z_y$ rather than $-\log(\text{softmax})$: in float32 with logits $(60, 0, -60)$ the two-step version underflows to $\infty$, the fused one gives 120. And use <code>log1p</code> and <code>expm1</code> near zero.</p>
+  </section>
+
+  <section id="tour-stability" class="slide">
+    <h2>Blame the problem or the algorithm?</h2>
+    <p class="say">A <b>backward stable</b> algorithm returns the exact answer to a slightly perturbed problem. The <b>condition number</b> $\kappa$ says how much the problem amplifies such perturbations:</p>
+    <div class="eq" data-step>$$\text{forward error} \ \lesssim\ \kappa \times u .$$</div>
+    <p class="say" data-step>Solving Hilbert systems with pivoted LU, the backward error stays below $10^{-15}$ while the forward error is $3\times10^{-14}$, $7\times10^{-8}$ and $0.13$ as $\kappa$ grows to $10^{16}$. The algorithm is fine; the problem has no digits left to give. The text proves the bound $(n - 1)u\sum|x_i|$ for summation the same way.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Floats have $p$ significant bits; spacing doubles at each power of two; relative rounding error is at most $u = 2^{-(p+1)}$.</li>
+      <li data-step>Each operation rounds once, correctly. Order matters; long sums accumulate error.</li>
+      <li data-step>Subtracting close numbers exposes earlier errors: rewrite formulas to avoid it. Shift by the max in log-sum-exp and softmax.</li>
+      <li data-step>Forward error ≈ condition number × backward error. Next: <a href="/computing/numerical/linear-solvers/">solving linear systems</a>.</li>
+    </ul>
+  </section>
+
+</article>

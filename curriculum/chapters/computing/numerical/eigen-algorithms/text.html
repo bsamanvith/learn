@@ -1,0 +1,195 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Numerical methods</div>
+  <h1>Computing eigenvalues and the SVD</h1>
+  <p class="lede">The textbook route to eigenvalues, finding the roots of $\det(A - \lambda I)$, is useless on a computer. Every working algorithm instead multiplies by the matrix again and again, and lets the dominant directions emerge. This chapter builds the family from its simplest member: power iteration and its shifted and inverted variants, the QR algorithm that every library uses for dense matrices, Lanczos for large sparse ones, and randomised SVD, the fast way to get the top singular vectors of a huge matrix. The proof that the QR algorithm is power iteration on all vectors at once closes the chapter.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/linalg/eigenvectors">eigenvectors</Ref>, <Ref to="computing/numerical/linear-solvers">QR factorisation</Ref> · <b>See also:</b> <Ref to="math/linalg/eigen-svd-pca">eigenvalues, SVD and PCA</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="power">
+    <h2>Power iteration</h2>
+    <p>Why not the characteristic polynomial? Because its roots are hypersensitive to its coefficients. Wilkinson's example is $p(x) = (x - 1)(x - 2)\cdots(x - 20)$. Change the coefficient of $x^{19}$, which is $-210$, by $2^{-23} \approx 1.2\times10^{-7}$. The code finds that 10 of the 20 roots become complex, with imaginary parts up to 2.81. The eigenvalues of the matrix behind it, $\operatorname{diag}(1, \ldots, 20)$, are perfectly well-conditioned. Forming the polynomial destroys that, and by Abel's theorem there is no formula for the roots of a polynomial of degree 5 or more anyway, so every eigenvalue algorithm must iterate.</p>
+    <p>Take a symmetric $A$ with eigenvalues $|\lambda_1| &gt; |\lambda_2| \ge \dots$ and orthonormal eigenvectors $\mathbf v_i$. Write a random start as $\mathbf x_0 = \sum_ic_i\mathbf v_i$. Then</p>
+    $$A^k\mathbf x_0 = \lambda_1^k\Bigl(c_1\mathbf v_1 + \sum_{i\ge2}c_i\bigl(\tfrac{\lambda_i}{\lambda_1}\bigr)^k\mathbf v_i\Bigr),$$
+    <p>so the normalised iterates $\mathbf x_k = A^k\mathbf x_0/\lVert A^k\mathbf x_0\rVert$ turn towards $\mathbf v_1$, with the tangent of the angle shrinking by $|\lambda_2/\lambda_1|$ per step. This is <b>power iteration</b>. The eigenvalue estimate is the Rayleigh quotient $\mathbf x_k^\top A\mathbf x_k$, whose error shrinks twice as fast, by $|\lambda_2/\lambda_1|^2$, because the quotient is stationary at eigenvectors. The code confirms the rate: to bring the angle below $10^{-8}$ takes 27, 183 and 1,496 iterations for ratios 0.5, 0.9 and 0.99, matching $\log(10^{-8}c_1/c_2)/\log|\lambda_2/\lambda_1|$ exactly.</p>
+    <p>Power iteration needs only products with $A$, which is why it runs inside PageRank, spectral normalisation of GAN discriminators and many estimates of a network's largest Hessian eigenvalue. Its weakness is speed when $|\lambda_2| \approx |\lambda_1|$. Two variants fix this. <b>Inverse iteration</b> applies power iteration to $(A - \mu I)^{-1}$, whose dominant eigenvalue is $1/(\lambda_j - \mu)$ for the $\lambda_j$ closest to the shift $\mu$: a good shift gives a tiny ratio. <b>Rayleigh quotient iteration</b> updates the shift to the current Rayleigh quotient every step, and for symmetric matrices converges <em>cubically</em>. In the code the residual $\lVert A\mathbf x - \mu\mathbf x\rVert$ goes $8.8\times10^{-2}$, $5.1\times10^{-3}$, $2.6\times10^{-6}$, then below $10^{-14}$.</p>
+  </section>
+
+  <section id="qr-algorithm">
+    <h2>The QR algorithm</h2>
+    <p>To get all eigenvalues of a dense matrix, run the following, which looks like a trick:</p>
+    $$A_0 = A, \qquad A_k = Q_kR_k \ \ (\text{QR factorisation}), \qquad A_{k+1} = R_kQ_k .$$
+    <p>Since $A_{k+1} = Q_k^\top A_kQ_k$, every $A_k$ is similar to $A$ and has the same eigenvalues. Under mild conditions $A_k$ converges to upper-triangular form (diagonal when $A$ is symmetric), and the eigenvalues appear on the diagonal. The entry $(A_k)_{ij}$ below the diagonal decays like $|\lambda_i/\lambda_j|^k$. Why this works is the subject of the rigour section: the QR algorithm is power iteration applied to a whole basis at once.</p>
+    <p>Three refinements turn it into the algorithm in LAPACK:</p>
+    <ul>
+      <li><b>Hessenberg reduction first.</b> Householder reflections reduce $A$ to upper Hessenberg form (tridiagonal if symmetric) in $O(n^3)$, once. The QR algorithm preserves that form, and each step then costs $O(n^2)$ (or $O(n)$ for tridiagonal) instead of $O(n^3)$.</li>
+      <li><b>Shifts.</b> Factor $A_k - \mu_kI = Q_kR_k$ and set $A_{k+1} = R_kQ_k + \mu_kI$. With $\mu_k$ the bottom-right entry (the Rayleigh shift) or Wilkinson's shift, the last off-diagonal entry converges quadratically, cubically for symmetric matrices. Implicit double shifts keep real arithmetic for complex pairs.</li>
+      <li><b>Deflation.</b> When an off-diagonal entry falls below roundoff, the problem splits into two smaller ones.</li>
+    </ul>
+    <p>On the code's $5 \times 5$ symmetric example, the unshifted algorithm needs 82 iterations to reach $10^{-12}$ and the shifted one 13. In practice the shifted QR algorithm finds each eigenvalue in about two iterations, so the total cost is about $10n^3$ flops for a symmetric matrix with eigenvectors, and it is backward stable. The SVD is computed the same way, by bidiagonalising $A$ and applying an implicit QR-type iteration to $A^\top A$ without ever forming it (Golub–Kahan). Every <code>eig</code>, <code>eigh</code> and <code>svd</code> call you make runs one of these.</p>
+  </section>
+
+  <section id="lanczos">
+    <h2>Lanczos and Krylov methods</h2>
+    <p>For a large sparse symmetric matrix, the QR algorithm is out of the question: Hessenberg reduction fills the matrix in. Krylov methods need only products $A\mathbf v$. After $k$ products, the Krylov subspace $\mathcal K_k = \operatorname{span}\{\mathbf x_0, A\mathbf x_0, \ldots, A^{k-1}\mathbf x_0\}$ contains everything power iteration has seen and much more. The <b>Lanczos process</b> builds an orthonormal basis $Q_k$ of $\mathcal K_k$ with a three-term recurrence, and the projected matrix $T_k = Q_k^\top AQ_k$ is tridiagonal. The eigenvalues of $T_k$, the <b>Ritz values</b>, approximate those of $A$ (the <a href="/computing/numerical/iterative-solvers/">iterative solvers</a> chapter derives the same recurrence for linear systems).</p>
+    <p>Extreme eigenvalues converge first, and fast: a polynomial of degree $k$ can be large at an isolated end of the spectrum and small on the bulk, so the rate depends on the gap relative to the spread, like CG's $\sqrt\kappa$. The code's $2000\times2000$ matrix has a bulk of eigenvalues in $[0, 1]$ and three outliers 1.3, 1.6, 2.0. With 10 products Lanczos already has 2.0 and 1.599983; with 20 it has all three to six digits.</p>
+    <p>In floating point the Lanczos vectors lose orthogonality as soon as a Ritz value converges, and copies of converged eigenvalues appear. The code reorthogonalises fully, which is simple but costs $O(nk^2)$; production codes (ARPACK, behind <code>scipy.sparse.linalg.eigsh</code>) use selective reorthogonalisation and implicit restarts. For nonsymmetric matrices the Arnoldi process plays the same role. Lanczos also estimates spectral densities of neural-network Hessians with millions of parameters, using only Hessian–vector products.</p>
+  </section>
+
+  <section id="randomised">
+    <h2>Randomised SVD</h2>
+    <p>Often only the top $k$ singular vectors of a big $m \times n$ matrix are wanted, for <a href="/ml/classical/pca-in-practice/">PCA</a>, a low-rank approximation or a recommender. Randomisation gives a simple, fast and reliable algorithm (Halko, Martinsson and Tropp, 2011):</p>
+    <div class="result"><span class="label">Algorithm</span><p>1. Draw a Gaussian $\Omega$ of size $n \times (k + p)$, with oversampling $p \approx 5$–$10$. 2. Form $Y = A\Omega$ and orthonormalise it: $Y = QR$. 3. Compute the small SVD $Q^\top A = \tilde U\Sigma V^\top$. 4. Return $U = Q\tilde U$, $\Sigma$, $V$, truncated to rank $k$.</p></div>
+    <p>The idea: $A\Omega$ is a set of random combinations of $A$'s columns, so with high probability it captures the range of the top singular vectors. Everything after step 2 works on matrices with only $k + p$ columns. The cost is two passes over $A$ and $O(mnk)$ flops, all in matrix–matrix products, which run near peak speed on GPUs.</p>
+    <p>The error is close to optimal. By Eckart–Young, no rank-$k$ approximation beats $\sigma_{k+1}$ in spectral norm, and with $p \ge 2$,</p>
+    $$\mathbb E\lVert A - QQ^\top A\rVert \le \Bigl(1 + \sqrt{\tfrac{k}{p-1}}\Bigr)\sigma_{k+1} + \frac{e\sqrt{k + p}}{p}\Bigl(\sum_{j&gt;k}\sigma_j^2\Bigr)^{1/2}.$$
+    <p>The second term hurts when the tail of the spectrum is heavy. The cure is a few <b>power iterations</b>, $Y = (AA^\top)^qA\Omega$, which raise the singular values to the power $2q + 1$ and make the tail negligible (reorthogonalise between products to avoid losing the small ones to roundoff). The code's $2000\times500$ matrix has $\sigma_j = 1/j$, a slow decay. For rank 10, the best error is $\sigma_{11} = 0.0909$; plain randomised SVD gets 0.1575, 1.73 times the best, and one power iteration gets 1.00 times the best. The playground lets you change the decay rate.</p>
+  </section>
+
+  <section id="subspace-iteration">
+    <h2>Rigour: why the QR algorithm converges</h2>
+    <p class="muted"><b>Depth D3.</b> Here is the identity that shows the QR algorithm is power iteration on $n$ vectors at once, followed by the convergence proof for the symmetric case.</p>
+    <p><b>Simultaneous iteration</b> runs power iteration on a whole orthonormal basis, re-orthonormalising after each multiplication so the vectors don't all collapse onto $\mathbf v_1$: $\underline Q_0 = I$, and $A\underline Q_{k-1} = \underline Q_k\underline R_k$ (a QR factorisation) for $k \ge 1$. The first column is ordinary power iteration. The first $j$ columns span $A^k\operatorname{span}(\mathbf e_1, \ldots, \mathbf e_j)$, which converges to the span of the top $j$ eigenvectors.</p>
+    <div class="result"><span class="label">Theorem</span><p>Let $A_k$, $Q_k$, $R_k$ come from the QR algorithm and $\underline Q_k$, $\underline R_k$ from simultaneous iteration. Then, with $\underline R^{(k)} = R_k \cdots R_1$ (and the same for $\underline{R}$),
+    $$\underline Q_k = Q_1Q_2\cdots Q_k, \qquad A^k = \underline Q_k\,\underline R^{(k)}, \qquad A_k = \underline Q_k^\top A\underline Q_k .$$</p></div>
+    <p><em>Proof.</em> By induction on $k$; the case $k = 0$ is trivial. For simultaneous iteration, $A^k = A\cdot A^{k-1} = A\underline Q_{k-1}\underline R^{(k-1)} = \underline Q_k\underline R_k\underline R^{(k-1)} = \underline Q_k\underline R^{(k)}$. For the QR algorithm, define $\hat Q_k = Q_1\cdots Q_k$ and $\hat R^{(k)} = R_k\cdots R_1$. From $A_{k} = Q_{k}^\top A_{k-1}Q_{k}$ we get $A_k = \hat Q_k^\top A\hat Q_k$. Then
+    $$A^k = A\hat Q_{k-1}\hat R^{(k-1)} = \hat Q_{k-1}A_{k-1}\hat R^{(k-1)} = \hat Q_{k-1}Q_kR_k\hat R^{(k-1)} = \hat Q_k\hat R^{(k)} .$$
+    Both $\hat Q_k\hat R^{(k)}$ and $\underline Q_k\underline R^{(k)}$ are QR factorisations of $A^k$ (a product of upper-triangular matrices is upper triangular), and QR factorisations with positive diagonal are unique, so $\hat Q_k = \underline Q_k$. ∎</p>
+    <p>So the QR algorithm computes, implicitly, an orthonormal basis $\underline Q_k$ whose leading $j$ columns are the result of $k$ steps of power iteration on a $j$-dimensional subspace, and $A_k$ is $A$ written in that basis.</p>
+    <div class="result"><span class="label">Corollary</span><p>If $A$ is symmetric with $|\lambda_1| &gt; |\lambda_2| &gt; \dots &gt; |\lambda_n|$, and every leading principal submatrix of $V^\top$ (the eigenvector matrix) is nonsingular, then $A_k \to \operatorname{diag}(\lambda_1, \ldots, \lambda_n)$, and the off-diagonal entries satisfy $|(A_k)_{ij}| = O(\max_j|\lambda_{j+1}/\lambda_j|^k)$.</p></div>
+    <p><em>Proof sketch.</em> The span of the first $j$ columns of $\underline Q_k$ is $A^k\mathcal E_j$ with $\mathcal E_j = \operatorname{span}(\mathbf e_1, \ldots, \mathbf e_j)$. The nonsingularity condition says $\mathcal E_j$ has a nonzero component along the top-$j$ eigenspace $\mathcal V_j$. Exactly as in power iteration, the angle between $A^k\mathcal E_j$ and $\mathcal V_j$ shrinks like $|\lambda_{j+1}/\lambda_j|^k$. So the first $j$ columns of $\underline Q_k$ span an approximately invariant subspace, and in that basis the block $(A_k)_{j+1:n, 1:j}$, which measures how far the subspace is from invariant, is $O(|\lambda_{j+1}/\lambda_j|^k)$. This holds for every $j$, so every subdiagonal entry vanishes, and the diagonal converges to the eigenvalues. ∎</p>
+    <p>The proof also explains shifts. Shifting by $\mu$ runs the same iteration on $A - \mu I$, whose eigenvalue ratios $|(\lambda_n - \mu)/(\lambda_{n-1} - \mu)|$ are tiny when $\mu \approx \lambda_n$. And the last column of $\underline Q_k$ is doing <em>inverse</em> iteration, since $(A^\top)^{-k} = \underline Q_k(\underline R^{(k)})^{-\top}$, so the shifted QR algorithm is Rayleigh quotient iteration on its last row, hence the cubic convergence.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>Wilkinson's polynomial: why not use roots.</li>
+      <li>Power iteration rates against $|\lambda_2/\lambda_1|$, and the cubic convergence of Rayleigh quotient iteration.</li>
+      <li>The QR algorithm with and without shifts, with deflation.</li>
+      <li>Lanczos with full reorthogonalisation on a $2000\times2000$ matrix.</li>
+      <li>Randomised SVD with and without power iterations.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+def sym_with(eigs):
+    Q, _ = np.linalg.qr(rng.standard_normal((len(eigs), len(eigs)))); return Q @ np.diag(eigs) @ Q.T, Q
+
+# 0. Why not the characteristic polynomial: Wilkinson's polynomial (x-1)(x-2)...(x-20)
+c = np.poly(np.arange(1, 21)); c2 = c.copy(); c2[1] -= 2.0**-23            # nudge the x^19 coefficient by 2^-23
+r = np.roots(c2)
+print(f"Wilkinson: changing one coefficient by 2^-23 ≈ 1.2e-7 makes {np.sum(abs(r.imag) &gt; 1e-6)} of the 20 roots complex, "
+      f"with imaginary parts up to {abs(r.imag).max():.2f}")
+
+# 1. Power iteration converges at rate |λ2/λ1|
+print(" λ2/λ1   iterations to angle &lt; 1e-8   predicted log(1e-8 c1/c2)/log|λ2/λ1|")
+for ratio in [0.5, 0.9, 0.99]:
+    eigs = np.r_[1.0, ratio, ratio * np.linspace(0.9, 0.1, 48)]; A, Q = sym_with(eigs); v1 = Q[:, 0]
+    x = rng.standard_normal(50); x /= np.linalg.norm(x); t0 = abs(x @ Q[:, 1]) / abs(x @ v1); k = 0
+    while True:
+        k += 1; x = A @ x; x /= np.linalg.norm(x)
+        if np.linalg.norm(x - (x @ v1) * v1) &lt; 1e-8: break      # sine of the angle to v1
+    print(f" {ratio:&lt;5}   {k:5d}                        {np.log(1e-8 / t0) / np.log(ratio):7.0f}")
+A, Q = sym_with(np.r_[1.0, 0.99, np.linspace(0.9, 0.1, 48)]); x = rng.standard_normal(50); x /= np.linalg.norm(x); mu = x @ A @ x
+print("Rayleigh quotient iteration (shift by the current estimate, solve):")
+for k in range(5):
+    y = np.linalg.solve(A - mu * np.eye(50), x); x = y / np.linalg.norm(y); mu = x @ A @ x
+    res = np.linalg.norm(A @ x - mu * x); print(f"  step {k + 1}: residual ||Ax - μx|| = {res:.1e}" if res &gt; 1e-14 else f"  step {k + 1}: residual &lt; 1e-14")
+    if res &lt; 1e-14: break
+
+# 2. The QR algorithm: A &lt;- RQ is similar to A and converges to triangular (here diagonal)
+A0, _ = sym_with(np.array([10.0, 7.0, 4.0, 2.0, 1.0]))
+def qr_alg(A, shift, tol=1e-12):
+    A = A.copy(); n = len(A); its = 0; found = []
+    while n &gt; 1:
+        its += 1; mu = A[n - 1, n - 1] if shift else 0.0
+        Qk, Rk = np.linalg.qr(A[:n, :n] - mu * np.eye(n)); A[:n, :n] = Rk @ Qk + mu * np.eye(n)
+        if abs(A[n - 1, n - 2]) &lt; tol: n -= 1                                    # deflate
+    return np.sort(np.diag(A))[::-1], its
+for sh in [False, True]:
+    ev, its = qr_alg(A0, sh); print(f"QR algorithm {'with Rayleigh shifts' if sh else 'without shifts':22s}: eigenvalues {np.round(ev, 10).tolist()} in {its} iterations")
+
+# 3. Lanczos: extreme eigenvalues of a large sparse symmetric matrix from k matrix-vector products
+n = 2000; d = np.sort(rng.uniform(0, 1, n)); d[-3:] = [1.3, 1.6, 2.0]
+mv = lambda v: d * v                                                              # a diagonal matrix in a random basis is the same problem
+def lanczos(mv, n, k):
+    Qk = np.zeros((n, k + 1)); al = np.zeros(k); be = np.zeros(k); q = rng.standard_normal(n); Qk[:, 0] = q / np.linalg.norm(q)
+    for j in range(k):
+        w = mv(Qk[:, j]); al[j] = Qk[:, j] @ w; w -= al[j] * Qk[:, j] + (be[j - 1] * Qk[:, j - 1] if j else 0)
+        w -= Qk[:, :j + 1] @ (Qk[:, :j + 1].T @ w)                               # full reorthogonalisation
+        be[j] = np.linalg.norm(w); Qk[:, j + 1] = w / be[j]
+    T = np.diag(al) + np.diag(be[:-1], 1) + np.diag(be[:-1], -1); return np.sort(np.linalg.eigvalsh(T))[::-1]
+for k in [10, 20, 40]:
+    th = lanczos(mv, n, k); print(f"Lanczos k = {k:2d}: top Ritz values {np.round(th[:3], 6).tolist()}  (true 2.0, 1.6, 1.3)")
+
+# 4. Randomised SVD: sketch the range with a random matrix, then a small SVD
+m, nn = 2000, 500; U, _ = np.linalg.qr(rng.standard_normal((m, nn))); V, _ = np.linalg.qr(rng.standard_normal((nn, nn)))
+sv = 1.0 / np.arange(1, nn + 1); A = (U * sv) @ V.T                              # singular values 1/j
+k = 10; best = sv[k]
+def rsvd(A, k, p=10, q=0):
+    Y = A @ rng.standard_normal((A.shape[1], k + p))
+    for _ in range(q): Y = A @ (A.T @ Y)                                         # power iterations sharpen the spectrum
+    Qr, _ = np.linalg.qr(Y); Ub, s, Vt = np.linalg.svd(Qr.T @ A, full_matrices=False)
+    return (Qr @ Ub[:, :k]) * s[:k] @ Vt[:k]
+print(f"rank-{k} approximation of a 2000x500 matrix with singular values 1/j; best possible spectral error σ₁₁ = {best:.4f}")
+for q in [0, 1, 2]:
+    err = np.linalg.norm(A - rsvd(A, k, q=q), 2); print(f"  randomised SVD, oversampling 10, {q} power iterations: error {err:.4f} ({err / best:.2f} x best)")
+
+# Wilkinson: changing one coefficient by 2^-23 ≈ 1.2e-7 makes 10 of the 20 roots complex, with imaginary parts up to 2.81
+#  λ2/λ1   iterations to angle &lt; 1e-8   predicted log(1e-8 c1/c2)/log|λ2/λ1|
+#  0.5        27                             27
+#  0.9       183                            182
+#  0.99     1496                           1496
+# Rayleigh quotient iteration (shift by the current estimate, solve):
+#   step 1: residual ||Ax - μx|| = 8.8e-02
+#   step 2: residual ||Ax - μx|| = 5.1e-03
+#   step 3: residual ||Ax - μx|| = 2.6e-06
+#   step 4: residual &lt; 1e-14
+# QR algorithm without shifts        : eigenvalues [10.0, 7.0, 4.0, 2.0, 1.0] in 82 iterations
+# QR algorithm with Rayleigh shifts  : eigenvalues [10.0, 7.0, 4.0, 2.0, 1.0] in 13 iterations
+# Lanczos k = 10: top Ritz values [2.0, 1.599983, 0.971006]  (true 2.0, 1.6, 1.3)
+# Lanczos k = 20: top Ritz values [2.0, 1.6, 1.3]  (true 2.0, 1.6, 1.3)
+# Lanczos k = 40: top Ritz values [2.0, 1.6, 1.3]  (true 2.0, 1.6, 1.3)
+# rank-10 approximation of a 2000x500 matrix with singular values 1/j; best possible spectral error σ₁₁ = 0.0909
+#   randomised SVD, oversampling 10, 0 power iterations: error 0.1575 (1.73 x best)
+#   randomised SVD, oversampling 10, 1 power iterations: error 0.0909 (1.00 x best)
+#   randomised SVD, oversampling 10, 2 power iterations: error 0.0909 (1.00 x best)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Run three steps of power iteration on $A = \begin{pmatrix}2 &amp; 1\\ 1 &amp; 2\end{pmatrix}$ from $\mathbf x_0 = (1, 0)$. Which eigenvector does it approach, and at what rate?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that for symmetric $A$ and unit $\mathbf x$ at angle $\theta$ to an eigenvector $\mathbf v$ with eigenvalue $\lambda$, the Rayleigh quotient satisfies $|\mathbf x^\top A\mathbf x - \lambda| = O(\theta^2)$.</li>
+      <li><span class="tag core">core</span> Show that one step of the QR algorithm preserves upper Hessenberg form, and that it costs $O(n^2)$ flops with Givens rotations.</li>
+      <li><span class="tag core">core</span> What does power iteration do on $\begin{pmatrix}0 &amp; 1\\ 1 &amp; 0\end{pmatrix}$? Explain using the eigenvalues, and say how a shift fixes it.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In randomised SVD, show that if $A$ has rank exactly $k$ and $\Omega$ has $k$ Gaussian columns, then $QQ^\top A = A$ with probability 1.</li>
+      <li><span class="tag hard">hard</span> Show that with exact arithmetic, Lanczos's $T_k$ has the property that its extreme eigenvalues are monotone in $k$: $\theta_1^{(k)} \le \theta_1^{(k+1)} \le \lambda_1$. (Use the Courant–Fischer characterisation.)</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that power iteration on $AA^\top$ applied to $A\Omega$ ($q$ times) multiplies the error term in the randomised SVD bound by a factor like $(\sigma_{k+1}/\sigma_k)^{2q}$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $A\mathbf x_0 = (2, 1)$, then $(5, 4)$, then $(14, 13)$ (unnormalised). The iterates approach $\mathbf v_1 = (1, 1)/\sqrt2$, with eigenvalue 3; the other eigenvalue is 1, so the tangent of the angle shrinks by $1/3$ per step: $1, 1/3, 1/9, 1/27$.</p>
+        <p><b>2.</b> Write $\mathbf x = \cos\theta\,\mathbf v + \sin\theta\,\mathbf w$ with $\mathbf w \perp \mathbf v$ a unit vector. By symmetry $\mathbf v^\top A\mathbf w = \lambda\mathbf v^\top\mathbf w = 0$, so $\mathbf x^\top A\mathbf x = \lambda\cos^2\theta + \sin^2\theta\,\mathbf w^\top A\mathbf w$, and the difference from $\lambda$ is $\sin^2\theta(\mathbf w^\top A\mathbf w - \lambda) = O(\theta^2)$.</p>
+        <p><b>3.</b> For Hessenberg $A$, the QR factorisation needs $n - 1$ Givens rotations, one per subdiagonal entry, each acting on two rows: $O(n)$ per rotation, $O(n^2)$ in all. $Q$ is the product of these rotations and is itself Hessenberg, so $RQ$ (upper triangular times Hessenberg) is Hessenberg.</p>
+        <p><b>4.</b> The eigenvalues are $\pm1$, with equal magnitude, so the ratio is 1 and nothing converges: the iterates swap coordinates forever. With a shift, $A + \frac12I$ has eigenvalues $1.5$ and $-0.5$, ratio $1/3$, and power iteration converges to $(1, 1)/\sqrt2$.</p>
+        <p><b>5.</b> $A\Omega = U\Sigma(V^\top\Omega)$, and $V^\top\Omega$ is a $k\times k$ Gaussian matrix (by rotation invariance), which is nonsingular with probability 1. So $\operatorname{range}(A\Omega) = \operatorname{range}(U) = \operatorname{range}(A)$, and the projector $QQ^\top$ onto it fixes every column of $A$.</p>
+        <p><b>6.</b> $\theta_1^{(k)} = \max_{\mathbf y}\frac{\mathbf y^\top T_k\mathbf y}{\mathbf y^\top\mathbf y} = \max_{\mathbf x\in\mathcal K_k}\frac{\mathbf x^\top A\mathbf x}{\mathbf x^\top\mathbf x}$, using $T_k = Q_k^\top AQ_k$. Since $\mathcal K_k \subseteq \mathcal K_{k+1} \subseteq \mathbb R^n$, the maxima are nested.</p>
+        <p><b>7.</b> $B = (AA^\top)^qA$ has the same singular vectors as $A$ and singular values $\sigma_j^{2q+1}$. Apply the basic bound to $B$ and use $\lVert(I - QQ^\top)A\rVert \le \lVert(I - QQ^\top)B\rVert^{1/(2q+1)}$ (a consequence of the spectral theorem for the projector). The tail term, relative to $\sigma_{k+1}$, now involves $(\sum_{j&gt;k}\sigma_j^{2(2q+1)})^{1/2}/\sigma_{k+1}^{2q+1}$, which is close to 1 when the $\sigma_j/\sigma_{k+1}$ for $j &gt; k + 1$ are below 1 and $q$ is moderate, and its $(2q+1)$-th root is closer still.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Trefethen &amp; Bau, <i>Numerical Linear Algebra</i></b> (1997), lectures 24–33. Power iteration, the QR algorithm with shifts, Lanczos and Arnoldi, including the proof here.</li>
+      <li><b>Golub &amp; Van Loan, <i>Matrix Computations</i></b> (4th ed., 2013), ch. 7–8, 10. The full story, including the SVD algorithm.</li>
+      <li><b>Halko, Martinsson &amp; Tropp, "Finding structure with randomness"</b> (SIAM Review, 2011). The randomised SVD and its analysis, with practical advice.</li>
+      <li><b>Parlett, <i>The Symmetric Eigenvalue Problem</i></b> (1998). Lanczos in finite precision, in depth.</li>
+      <li><b>Martinsson &amp; Tropp, "Randomized numerical linear algebra: foundations and algorithms"</b> (Acta Numerica, 2020). A survey of the randomised methods.</li>
+    </ul>
+  </section>
+</article>

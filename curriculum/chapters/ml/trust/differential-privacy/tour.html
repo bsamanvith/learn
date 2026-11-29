@@ -1,0 +1,74 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Trustworthy ML</div>
+  <h1>Learning about everyone without learning about anyone</h1>
+  <p class="lede">Deleting names doesn't make data anonymous, and a trained model can repeat its training data word for word. Differential privacy is a promise that holds whatever an attacker knows: the output would have been almost the same if your data had never been used. This tour states the promise, shows how calibrated noise keeps it, how the cost adds up over many queries, and how to train a network under it.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/probability/the-gaussian">the Gaussian</Ref>, <Ref to="ml/nn/stochastic-optimisation">stochastic gradient descent</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-anon" class="slide">
+    <h2>Anonymous isn't private</h2>
+    <p class="say">In 2006 Netflix released 100 million movie ratings with names removed. Narayanan and Shmatikov showed that about eight ratings with rough dates single out almost every subscriber, and matched some to public reviews under real names.</p>
+    <p class="q" data-step>What would a guarantee have to say to survive any such linkage, with any outside information?</p>
+    <p class="say" data-step>That the release reveals essentially nothing about any one person that it wouldn't have revealed without them. Then linking it to anything else can't help.</p>
+  </section>
+
+  <section id="tour-rr" class="slide">
+    <h2>A survey with a coin</h2>
+    <p class="say">Ask "have you cheated on a test?" Each person flips a coin in secret: heads, they answer truthfully; tails, they flip again and answer "yes" on heads. No single answer is evidence of anything certain.</p>
+    <p class="say" data-step>A "yes" is three times as likely from a cheater (3/4) as from a non-cheater (1/4), and no more. Yet the population rate comes back: $P(\text{yes}) = \tfrac14 + \tfrac12p$, so $\hat p = 2\,\overline{\text{yes}} - \tfrac12$. With 100,000 people and a true rate of 0.3000, the code estimates 0.2999.</p>
+  </section>
+
+  <section id="tour-definition" class="slide">
+    <h2>The definition</h2>
+    <p class="say">Two datasets are <b>neighbours</b> if they differ in one person. A randomised algorithm $M$ is <b>$(\varepsilon, \delta)$-differentially private</b> if for all neighbours $D, D'$ and every set of outputs $S$:</p>
+    <div class="eq" data-step>$$P\bigl(M(D) \in S\bigr) \le e^{\varepsilon}\,P\bigl(M(D') \in S\bigr) + \delta .$$</div>
+    <p class="say" data-step>$\varepsilon$ bounds how much any one person can shift the odds of anything; $\delta$ is a small probability of failure, much less than $1/n$. Randomised response has $\varepsilon = \ln 3$ and $\delta = 0$.</p>
+  </section>
+
+  <section id="tour-noise" class="slide">
+    <h2>Noise in proportion to sensitivity</h2>
+    <p class="say">To release a count, add noise. One person changes a count by at most 1, its <b>sensitivity</b>. Laplace noise of scale $1/\varepsilon$ makes the two output densities stay within a factor $e^\varepsilon$ everywhere. Move $\varepsilon$ and switch to Gaussian noise.</p>
+    <figure class="plate" data-scene="dp-noise">
+      <div class="stage">
+        <canvas aria-label="Two noise distributions centred on the counts of two neighbouring datasets, 50 and 51, with their log-ratio plotted below against the bounds plus and minus epsilon."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="dn-e">ε <input id="dn-e" type="range" data-k="eps" min="0.1" max="3" step="0.05"><output data-out="eps"></output></label>
+            <div class="seg" data-opt="mech" role="group" aria-label="Mechanism"><button type="button" data-v="laplace">Laplace</button><button type="button" data-v="gauss">Gaussian (δ = 10⁻⁵)</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>For Laplace the log-ratio never leaves $[-\varepsilon, \varepsilon]$. For Gaussian noise it grows without bound in the tails, which is why the Gaussian mechanism needs a $\delta$: the tails where the ratio exceeds $e^\varepsilon$ have small probability.</p>
+  </section>
+
+  <section id="tour-composition" class="slide">
+    <h2>Privacy is spent</h2>
+    <p class="say">Every query leaks a little. Run $k$ mechanisms, each $\varepsilon_0$-DP, and the total is at most $k\varepsilon_0$ (<b>basic composition</b>). Because privacy losses are random and partly cancel, <b>advanced composition</b> gives about $\varepsilon_0\sqrt{2k\ln(1/\delta')}$.</p>
+    <p class="say" data-step>With $\varepsilon_0 = 0.1$ and 1,000 queries: basic says 100, advanced says 25.7. Gaussian mechanisms compose exactly: $k$ of them with noise $\sigma$ are one with noise $\sigma/\sqrt k$. A thousand queries at $\sigma = 10$ cost $\varepsilon = 17.9$ at $\delta = 10^{-5}$.</p>
+    <p class="say" data-step>Two free rules make DP practical: <b>post-processing</b> (anything computed from a private output is private) and <b>group privacy</b> (a group of $k$ people is protected at $k\varepsilon$).</p>
+  </section>
+
+  <section id="tour-dpsgd" class="slide">
+    <h2>Training a private model</h2>
+    <p class="say">A gradient step is a query on the data. DP-SGD makes each step private:</p>
+    <ol class="say" data-step>
+      <li>compute each example's gradient;</li>
+      <li><b>clip</b> it to norm at most $C$, so one person moves the sum by at most $C$;</li>
+      <li>add Gaussian noise $\mathcal N(0, \sigma^2C^2I)$ to the sum, then step as in <Ref to="ml/nn/stochastic-optimisation">SGD</Ref>.</li>
+    </ol>
+    <p class="say" data-step>An accountant adds up the privacy loss over all steps. On a small logistic regression, 100 full-batch steps cost $\varepsilon = 4.4$ at noise multiplier 10 with no visible loss of accuracy (0.816 against 0.817), $\varepsilon = 0.73$ at multiplier 50 (0.805), and $\varepsilon = 0.16$ at 200 (0.710).</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What noise makes a sum of values in $[0, 1]$ $\varepsilon$-DP?</summary><p>Laplace with scale $1/\varepsilon$, since one person changes the sum by at most 1.</p></details>
+    <details><summary>Ten queries, each $(0.5, 0)$-DP. What does basic composition give?</summary><p>$(5, 0)$-DP.</p></details>
+    <details><summary>Why does DP-SGD clip per-example gradients?</summary><p>Without clipping one example's gradient can be arbitrarily large, so the sensitivity of the gradient sum is unbounded and no finite noise suffices.</p></details>
+    <p class="say">Next: <a href="/ml/trust/federated-learning/">federated learning</a>, which keeps the data on the devices, and <a href="/ml/trust/fairness/">fairness</a>.</p>
+  </section>
+
+</article>

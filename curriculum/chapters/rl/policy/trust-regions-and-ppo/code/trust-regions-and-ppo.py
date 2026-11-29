@@ -27,7 +27,7 @@ print(f"J(pi') - J(pi) = {J2 - J1:+.6f}; performance difference lemma: {lemma:+.
 # TRPO lower bound J(pi') >= L_pi(pi') - 4 eps gamma / (1 - gamma)^2 * alpha^2, alpha = max_s TV.
 theta = rng.normal(0, 1, (nS, nA)); pi = softmax(theta)
 J0, V0, Q0, A0, eta0 = evaluate(pi)
-grad = eta0[:, None] * pi * A0                                     # the policy gradient (lesson 38)
+grad = eta0[:, None] * pi * A0                                     # the policy gradient (policy gradients and actor–critic)
 eps = np.abs(A0).max()
 print("  step   J(pi') - J(pi)   L(pi') - J(pi)   |J - L|   |J - L| / TV^2   max TV   bound - J(pi)")
 for t in [0.01, 0.03, 0.1, 0.3, 1, 3]:

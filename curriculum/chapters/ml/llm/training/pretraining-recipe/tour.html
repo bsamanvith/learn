@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM training lifecycle</div>
+  <h1>How to train a model you can only afford to train once</h1>
+  <p class="lede">A frontier pretraining run costs tens of millions of dollars and cannot be repeated to tune it. This tour covers the choices that make it work first time: the optimiser, the learning-rate schedule, the batch size, hyperparameters that transfer from small models, and the fixes that keep a months-long run from blowing up.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>, <Ref to="math/optimisation/momentum-and-adam">momentum and Adam</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>One shot</h2>
+    <p class="say">Llama 3 405B trained on 16,000 GPUs; in one 54-day stretch alone the team logged 466 job interruptions. Every learning rate, batch size and initialisation scale had been chosen before the first step.</p>
+    <p class="q" data-step>How can you pick a learning rate for a model you cannot afford to train twice?</p>
+    <p class="say" data-step>Tune it on small models, and parametrise the network so that the best value does not move as the model grows. That is μP, and it is one of five ingredients in this tour.</p>
+  </section>
+
+  <section id="tour-adamw" class="slide">
+    <h2>The optimiser</h2>
+    <p class="say">Nearly every large model is trained with AdamW: Adam's per-coordinate step sizes, plus weight decay applied directly to the weights rather than added to the gradient.</p>
+    <p class="q" data-step>Why does the "W" matter?</p>
+    <p class="say" data-step>Adam divides the gradient by its running scale. Decay added to the gradient gets divided too, so coordinates with large gradients are barely regularised. Decoupled decay shrinks every weight by the same fraction.</p>
+  </section>
+
+  <section id="tour-muon" class="slide">
+    <h2>Orthogonal updates</h2>
+    <p class="say">Muon treats each weight matrix as a matrix. It takes the momentum $M = U\Sigma V^\top$ and steps along $UV^\top$, setting every singular value to one, computed with five cheap Newton–Schulz iterations.</p>
+    <p class="q" data-step>What does that buy?</p>
+    <p class="say" data-step>$UV^\top$ is the steepest-descent direction when step size is measured in the spectral norm: rare directions get as much update as dominant ones. Moonshot's Moonlight study found it about twice as compute-efficient as AdamW, and their trillion-parameter Kimi K2 was trained with a Muon variant.</p>
+  </section>
+
+  <section id="tour-batch" class="slide">
+    <h2>The critical batch</h2>
+    <p class="say">A bigger batch averages away gradient noise, so fewer steps are needed, but each step costs more data. McCandlish et al. found steps and examples trade off along a hyperbola, with a knee at the noise scale $B_\text{noise}$. Move the batch along it.</p>
+    <figure class="plate" data-scene="batch-tradeoff">
+      <div class="stage">
+        <canvas aria-label="Optimisation steps against examples processed, both as multiples of their minimum on log scales: a hyperbola with a knee where the batch equals the noise scale; a dot marks the chosen batch."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="bt-b">batch (log₂) <input id="bt-b" type="range" data-k="lb" min="0" max="16" step="0.25"><output data-out="lb"></output></label>
+            <label for="bt-n">noise scale (log₂) <input id="bt-n" type="range" data-k="ln" min="2" max="14" step="0.25"><output data-out="ln"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-schedule" class="slide">
+    <h2>Warmup, stable, decay</h2>
+    <p class="say">The classic schedule warms up and then follows a cosine to near zero over a fixed number of steps. Warmup-stable-decay (WSD) holds the peak rate and drops it only in the last 10 to 20% of training.</p>
+    <p class="q" data-step>Why do labs prefer WSD?</p>
+    <p class="say" data-step>Its loss matches cosine's at the end, but the run does not need a fixed length: branch off a cooldown from any checkpoint of the stable phase, and continue the stable phase if more data arrives. The loss drop comes almost entirely from the decay.</p>
+  </section>
+
+  <section id="tour-mup" class="slide">
+    <h2>Transfer from small models</h2>
+    <p class="say">In the standard parametrisation, the best Adam learning rate shrinks roughly in proportion to width: tune at 256 and it is wrong at 8,192.</p>
+    <p class="q" data-step>What does μP change?</p>
+    <p class="say" data-step>It scales the hidden layers' learning rates by $1/\text{width}$ and the output layer's initialisation, so each update changes every activation by a width-independent amount. The best rate then stays put, and Yang et al. tuned a 6.7B GPT-3 by sweeping only a 40M proxy.</p>
+  </section>
+
+  <section id="tour-stability" class="slide">
+    <h2>Loss spikes</h2>
+    <p class="say">Long runs suffer sudden spikes. Two common causes are attention logits $q\cdot k/\sqrt d$ growing until softmax saturates, and output logits drifting to huge values.</p>
+    <p class="q" data-step>What are the standard fixes?</p>
+    <p class="say" data-step>QK-norm normalises queries and keys, which bounds every attention logit by $\sqrt d$ times the norm gains. A z-loss term $10^{-4}\log^2 Z$ keeps the softmax normaliser near one. Add a small enough Adam epsilon, gradient clipping, and restarting from a checkpoint while skipping the offending batches.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is the difference between Adam with L2 and AdamW?</summary><p>With L2 the decay passes through Adam's normalisation, so it is weakest where gradients are largest; AdamW shrinks every weight by the same factor $1 - \eta\lambda$.</p></details>
+    <details><summary>What happens above the critical batch?</summary><p>Doubling the batch barely reduces the steps needed, so the data needed nearly doubles.</p></details>
+    <details><summary>What does WSD let you do that cosine does not?</summary><p>Stop, or extend, at any point: a short decay from any stable checkpoint gives a finished model.</p></details>
+    <p class="say"><b>Next:</b> the text derives the critical batch, proves that Muon's update is the steepest direction under the spectral norm, and explains μP.</p>
+  </section>
+
+</article>

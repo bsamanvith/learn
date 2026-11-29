@@ -1,0 +1,224 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>Concurrency and synchronisation</h1>
+  <p class="lede">Threads that share memory are fast and dangerous: any interleaving of their instructions can happen, and some give wrong answers. This chapter defines race conditions and critical sections, builds locks from atomic instructions and makes them sleep instead of spin, introduces condition variables and semaphores for waiting, analyses deadlock and the global lock order that prevents it, and surveys event-driven and lock-free designs. The rigour section proves Peterson's algorithm correct.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">threads and context switches</Ref></span><span><b>Used in:</b> <a href="/computing/databases/transactions/">database transactions</a>, <a href="/computing/distributed/consensus/">consensus</a>, <a href="/computing/os/file-systems-and-storage/">file systems</a>, <a href="/computing/architecture/parallel-hardware/">memory consistency</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="race-conditions">
+    <h2>Race conditions</h2>
+    <p>Model a concurrent program as threads, each a sequence of atomic steps (here, single loads, stores and register operations), and an execution as an <b>interleaving</b>: a merge of the threads' sequences that keeps each thread's order. The scheduler, interrupts and parallel cores together can produce any interleaving, so a correct program must be correct for all of them. Two threads with $m$ and $n$ steps have $\binom{m+n}{m}$ interleavings, which is why testing alone cannot establish correctness.</p>
+    <p>A <b>race condition</b> is a result that depends on the interleaving. The standard example is two threads each executing <code>count = count + 1</code>, compiled to a load into a private register, an increment and a store. Of the $\binom63 = 20$ interleavings, only the 2 in which one thread's three steps all precede the other's give 2; in the other 18, both threads load 0 before either stores, and one increment is lost. A <b>data race</b>, in the narrower sense of language standards, is two accesses to the same location from different threads, at least one a write, not ordered by synchronisation; in C, C++ and Rust a program with a data race has undefined behaviour, so the compiler may reorder or merge the accesses as if no other thread existed.</p>
+    <p>A <b>critical section</b> is a piece of code that accesses shared state and must appear to execute indivisibly with respect to others that access the same state. A solution to the critical-section problem must provide <b>mutual exclusion</b> (at most one thread inside at a time), <b>progress</b> (if no thread is inside and some want to enter, one eventually does) and, ideally, <b>bounded waiting</b> (a thread that wants to enter is overtaken a bounded number of times).</p>
+  </section>
+
+  <section id="locks-and-atomics">
+    <h2>Locks and atomics</h2>
+    <p>A <b>lock</b> (mutex) is an object with <code>acquire</code> and <code>release</code>; wrapping each critical section in them gives mutual exclusion. On one core, disabling interrupts during a critical section works, but only the kernel may do it, and it does nothing on a multicore machine. Pure loads and stores can implement a lock (Peterson's algorithm, below, and Lamport's bakery for $n$ threads), but they need $\Omega(n)$ shared locations and only work if memory is <a href="/computing/architecture/parallel-hardware/">sequentially consistent</a>, which modern processors are not without fences. So hardware provides atomic read-modify-write instructions:</p>
+    <ul>
+      <li><b>test-and-set</b>: atomically set a word to 1 and return its old value;</li>
+      <li><b>fetch-and-add</b>: atomically add to a word and return its old value;</li>
+      <li><b>compare-and-swap</b> (CAS), <code>CAS(addr, expected, new)</code>: if <code>*addr == expected</code>, store <code>new</code> and return true, otherwise return false, all atomically. x86 has <code>lock cmpxchg</code>; ARM and RISC-V provide the equivalent load-linked/store-conditional pair.</li>
+    </ul>
+    <p>A <b>spin lock</b> is <code>while (test_and_set(&amp;held)) {}</code> to acquire and <code>held = 0</code> to release. It is correct and fast when critical sections are short and threads run on different cores, but it is not fair (a thread can lose every race) and it wastes a core when the holder has been descheduled. A <b>ticket lock</b> fixes fairness: <code>my = fetch_and_add(&amp;next, 1); while (serving != my) {}</code>, release with <code>serving++</code>, so threads enter in arrival order. Spinning on a shared word also causes heavy coherence traffic as the line bounces between caches; queue locks (MCS) have each thread spin on its own line.</p>
+    <p>To avoid burning CPU, operating systems put waiting threads to sleep. Linux's <code>futex</code> ("fast user-space mutex") makes the common case cheap: the lock word lives in user memory and an uncontended acquire is a single CAS with no system call; only when the CAS fails does the thread call <code>futex_wait</code> to sleep in the kernel until the holder's <code>futex_wake</code>. Glibc's mutexes spin briefly and then sleep, a two-phase lock. Locks interact with priority scheduling: if a low-priority thread holds a lock that a high-priority thread needs while medium-priority threads hog the CPU, the high-priority thread waits indefinitely (<b>priority inversion</b>); <b>priority inheritance</b> temporarily raises the holder to the waiter's priority.</p>
+  </section>
+
+  <section id="condition-variables-and-semaphores">
+    <h2>Condition variables and semaphores</h2>
+    <p>Mutual exclusion is not enough: threads also need to wait for each other, for example a consumer for an item to appear in a queue. Spinning on a flag wastes CPU, and sleeping without coordination loses wake-ups. A <b>condition variable</b> $c$ is a queue of sleeping threads associated with a mutex $m$, with two operations:</p>
+    <ul>
+      <li><code>wait(c, m)</code>: atomically release $m$ and sleep on $c$; on waking, re-acquire $m$ before returning;</li>
+      <li><code>signal(c)</code> wakes one waiting thread, if any; <code>broadcast(c)</code> wakes all.</li>
+    </ul>
+    <p>The atomic release-and-sleep is essential: if a thread released the lock and then slept, a signal sent in between would be lost and the thread might sleep forever. Under the <b>Mesa semantics</b> that every real system uses, a signalled thread merely becomes runnable; by the time it re-acquires the mutex, another thread may have consumed the item, and implementations also allow spurious wake-ups. So the rule is: <b>always wait in a while loop that rechecks the condition</b>. The bounded buffer with mutex $m$ and conditions <code>not_full</code> and <code>not_empty</code> is the pattern: the producer waits while the buffer is full, appends, and signals <code>not_empty</code>; the consumer is symmetric.</p>
+    <p>A <b>semaphore</b> (Dijkstra, 1965) is an integer $s \ge 0$ with two atomic operations, <code>P</code> (wait: block while $s = 0$, then decrement) and <code>V</code> (signal: increment, waking a waiter). A semaphore initialised to 1 is a lock; initialised to $n$, it bounds the number of threads using a pool of $n$ resources; initialised to 0, it lets one thread wait for an event another will post. The bounded buffer with semaphores uses <code>empty</code> $= n$, <code>full</code> $= 0$ and a mutex. Semaphores are convenient but unstructured, since nothing ties a <code>V</code> to its <code>P</code>; monitors, a lock plus condition variables bound to an object, are the structured alternative, as in Java's <code>synchronized</code> with <code>wait</code> and <code>notify</code>.</p>
+    <p>A common variant is the <b>readers–writers lock</b>, which admits many readers or one writer. Its design shows the policy questions synchronisation raises: preferring readers can starve writers, and vice versa.</p>
+  </section>
+
+  <section id="deadlock">
+    <h2>Deadlock</h2>
+    <p>A set of threads is <b>deadlocked</b> if each is waiting for an event that only another member of the set can cause. With locks, the simplest case is two threads that take locks $A$ and $B$ in opposite orders. Coffman, Elphick and Shoshani (1971) identified four conditions that must all hold for a resource deadlock:</p>
+    <ol>
+      <li><b>mutual exclusion</b>: a resource is held by at most one thread;</li>
+      <li><b>hold and wait</b>: a thread holds resources while waiting for more;</li>
+      <li><b>no preemption</b>: resources can't be taken away from their holder;</li>
+      <li><b>circular wait</b>: there is a cycle $T_1 \to T_2 \to \dots \to T_n \to T_1$ in which each thread waits for a resource held by the next.</li>
+    </ol>
+    <p><b>Prevention</b> breaks one condition by design. The most practical breaks circular wait:</p>
+    <div class="result">
+      <div class="label">Theorem (lock ordering)</div>
+      <p>If there is a total order on locks and every thread acquires the locks it holds simultaneously in increasing order, no deadlock among these locks is possible.</p>
+    </div>
+    <p><i>Proof.</i> Suppose threads $T_1, \dots, T_n$ form a cycle, where $T_i$ waits for lock $L_i$ held by $T_{i+1}$ (indices mod $n$). $T_{i+1}$ holds $L_i$ while waiting for $L_{i+1}$, and it acquires in increasing order, so $L_i &lt; L_{i+1}$. Around the cycle, $L_1 &lt; L_2 &lt; \dots &lt; L_n &lt; L_1$, a contradiction. $\blacksquare$</p>
+    <p>In the dining philosophers, ordering the forks by number means philosopher 4 reaches for fork 0 before fork 4, which breaks the cycle. Other prevention strategies: acquire all locks at once (breaks hold and wait), or use <code>trylock</code> and back off, releasing everything on failure (breaks no preemption, at the risk of livelock). <b>Avoidance</b> grants a request only if the system stays in a state from which all threads can finish, given declared maximum needs (Dijkstra's banker's algorithm); it is used in some resource managers but rarely for locks. <b>Detection</b> builds the <b>wait-for graph</b>, with an edge from each waiting thread to the holder of what it waits for, and looks for a cycle; databases do exactly this and abort one transaction of each cycle. In the chapter's code, the naive philosophers' graph has the cycle $P_0 \to P_1 \to \dots \to P_4 \to P_0$, and with lock ordering it is acyclic.</p>
+  </section>
+
+  <section id="async-and-lock-free-designs">
+    <h2>Async and lock-free designs</h2>
+    <p>Threads are not the only way to handle concurrency. An <b>event-driven</b> server runs one thread in a loop: ask the kernel which file descriptors are ready (<code>select</code>, <code>poll</code>, Linux's <code>epoll</code>, BSD's <code>kqueue</code>, or submit operations through <code>io_uring</code>), run each ready connection's handler until it would block, and repeat. Since only one handler runs at a time, there are no data races within the loop, and each connection costs a small state object rather than a thread stack. The price is that a handler must never block, so code becomes callbacks or state machines; <code>async</code>/<code>await</code> in JavaScript, Python, C# and Rust lets the compiler turn sequential-looking code into those state machines. nginx, Node.js and Redis are built this way, often with one event loop per core.</p>
+    <p>A <b>lock-free</b> data structure guarantees that some thread always makes progress, even if others are descheduled or die mid-operation, which no lock-based structure can. The typical operation reads the shared state, prepares a new state privately and installs it with a CAS, retrying on failure. The Treiber stack pushes by setting <code>new.next = top</code> and <code>CAS(&amp;top, new.next, new)</code>. Lock-free code has its own pitfalls. In the <b>ABA problem</b>, a thread reads <code>top = A</code>, others pop A and B and push A back, and the first thread's CAS succeeds although the stack changed beneath it; fixes include version counters next to the pointer and safe memory reclamation (hazard pointers, epochs). The Michael–Scott queue (1996), used in Java's <code>ConcurrentLinkedQueue</code>, is the standard lock-free FIFO.</p>
+    <p>Why CAS and not just reads and writes? Herlihy (1991) defined an object's <b>consensus number</b>, the largest number of threads for which it can solve wait-free consensus. Read/write registers have consensus number 1, test-and-set and fetch-and-add have 2, and compare-and-swap has $\infty$, so CAS can implement any concurrent object wait-free, while registers alone can't even let two threads agree. That is why every modern processor provides CAS or LL/SC.</p>
+  </section>
+
+  <section id="mutual-exclusion-proof">
+    <h2>Rigour: Peterson's algorithm</h2>
+    <p class="muted"><b>Depth D2.</b> Mutual exclusion for two threads from loads and stores alone, and what it assumes.</p>
+    <p>Threads 0 and 1 share <code>flag[0]</code>, <code>flag[1]</code> (initially 0) and <code>turn</code>. Thread $i$, with $j = 1 - i$, runs:</p>
+<pre><code>flag[i] = 1;                       // I want to enter
+turn = j;                          // but you go first
+while (flag[j] == 1 &amp;&amp; turn == j) {}
+/* critical section */
+flag[i] = 0;</code></pre>
+    <div class="result">
+      <div class="label">Theorem (Peterson 1981)</div>
+      <p>Under sequential consistency (every execution is some interleaving of the threads' loads and stores, each in program order), Peterson's algorithm satisfies mutual exclusion, progress and bounded waiting: a thread that wants to enter does so before the other enters twice.</p>
+    </div>
+    <p><i>Proof of mutual exclusion.</i> Suppose both threads are in the critical section at the same time. Each wrote <code>turn</code> once on the way in; consider whichever of these writes came later, say thread 0's write <code>turn = 1</code> (the other case is symmetric). Thread 1 wrote <code>flag[1] = 1</code> before its own write to <code>turn</code>, hence before thread 0's, and doesn't reset it while it is in its entry protocol or critical section. So from thread 0's write of <code>turn</code> until thread 0 enters, <code>flag[1] = 1</code>, and <code>turn = 1</code> since no later write to <code>turn</code> occurs. Every test thread 0 makes of its loop condition in that interval therefore finds it true, so thread 0 cannot leave the loop: it is not in the critical section. Contradiction. $\blacksquare$</p>
+    <p><i>Progress and bounded waiting.</i> If both threads are in the loop, <code>turn</code> has some value $k$, and the condition of thread $1 - k$ is false, so it enters; they can't both wait forever. If thread $i$ is waiting and thread $j$ leaves the critical section and tries to re-enter, $j$ sets <code>turn = i</code> on the way in, after which $i$'s condition is false and stays false until $i$ enters, so $j$ can overtake $i$ at most once. $\blacksquare$</p>
+    <p>The code's model check explores all 26 reachable states of the two threads and finds none with both in the critical section and none in which the threads are stuck.</p>
+    <p>The assumption matters. On x86, a store may wait in the core's store buffer while a later load goes ahead (the <a href="/computing/architecture/parallel-hardware/">TSO memory model</a>), so each thread can write its flag, read the other's still-zero flag, and both enter. Correct implementations insert a full fence between the stores and the loads, or use atomic operations with sequentially consistent ordering. Peterson's algorithm is rarely used directly today, but its proof pattern, finding the last write to a shared variable and reasoning about what every later read must see, is the basic tool for verifying concurrent code.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Every interleaving of two unprotected increments; an explicit-state model check of Peterson's algorithm; a compare-and-swap increment loop run by four real threads; a bounded buffer with a mutex and two condition variables; and deadlock detection as cycle finding in the wait-for graph.</p>
+<pre><code>import itertools, threading
+
+# 1. Two threads each run  r = count; r = r + 1; count = r.  Try every interleaving.
+def run(order):
+    count, r, pc = 0, [0, 0], [0, 0]
+    for t in order:
+        if pc[t] == 0: r[t] = count
+        elif pc[t] == 1: r[t] += 1
+        else: count = r[t]
+        pc[t] += 1
+    return count
+orders = set(itertools.permutations([0, 0, 0, 1, 1, 1]))
+results = [run(o) for o in orders]
+print(f"{len(orders)} interleavings: count = 2 in {results.count(2)}, count = 1 in {results.count(1)}")
+
+# 2. Model-check Peterson's lock: explore every reachable state of two threads.
+#    pc 0: flag[me] = 1; 1: turn = other; 2: wait while flag[other] and turn == other; 3: critical; 4: flag[me] = 0
+def successors(s):
+    pcs, flag, turn = s
+    for me in (0, 1):
+        o, pc, f, P = 1 - me, pcs[me], list(flag), list(pcs); tn = turn
+        if pc == 0: f[me] = 1
+        elif pc == 1: tn = o
+        elif pc == 2:
+            if f[o] and turn == o: continue           # still waiting: no move
+        elif pc == 4: f[me] = 0
+        P[me] = (pc + 1) % 5
+        yield (tuple(P), tuple(f), tn)
+def explore(start):
+    seen, todo = {start}, [start]
+    while todo:
+        for n in successors(todo.pop()):
+            if n not in seen: seen.add(n); todo.append(n)
+    return seen
+states = explore(((0, 0), (0, 0), 0))
+print(f"Peterson: {len(states)} reachable states, both in the critical section in "
+      f"{sum(s[0] == (3, 3) for s in states)}, stuck states {sum(not list(successors(s)) for s in states)}")
+
+# 3. Compare-and-swap: an increment that retries instead of locking.
+class Atomic:
+    def __init__(self, v): self.v, self._l = v, threading.Lock()
+    def cas(self, expect, new):                       # the hardware does this in one instruction
+        with self._l:
+            if self.v == expect: self.v = new; return True
+            return False
+def cas_increment(a):
+    while True:
+        old = a.v
+        if a.cas(old, old + 1): return
+a = Atomic(0)
+ts = [threading.Thread(target=lambda: [cas_increment(a) for _ in range(10_000)]) for _ in range(4)]
+for t in ts: t.start()
+for t in ts: t.join()
+print("4 threads x 10,000 CAS increments -&gt;", a.v)
+
+# 4. A bounded buffer with a mutex and two condition variables.
+class BoundedBuffer:
+    def __init__(self, n):
+        self.items, self.n, self.m = [], n, threading.Lock()
+        self.not_full, self.not_empty = threading.Condition(self.m), threading.Condition(self.m)
+    def put(self, x):
+        with self.m:
+            while len(self.items) == self.n: self.not_full.wait()     # always 'while', never 'if'
+            self.items.append(x); self.not_empty.notify()
+    def get(self):
+        with self.m:
+            while not self.items: self.not_empty.wait()
+            x = self.items.pop(0); self.not_full.notify(); return x
+buf, total = BoundedBuffer(4), [0]
+def consumer():
+    for _ in range(500): total[0] += buf.get()          # one consumer, so no race on total
+prod = [threading.Thread(target=lambda k=k: [buf.put(k * 1000 + i) for i in range(250)]) for k in (1, 2)]
+cons = threading.Thread(target=consumer)
+for t in prod + [cons]: t.start()
+for t in prod + [cons]: t.join()
+print("bounded buffer: consumer received sum", total[0], "expected", sum(k * 1000 + i for k in (1, 2) for i in range(250)))
+
+# 5. Deadlock detection: a cycle in the wait-for graph.
+def has_cycle(g):
+    color = {}
+    def dfs(u):
+        color[u] = 1
+        for v in g.get(u, []):
+            if color.get(v) == 1 or (v not in color and dfs(v)): return True
+        color[u] = 2; return False
+    return any(u not in color and dfs(u) for u in g)
+naive = {f"P{i}": [f"P{(i + 1) % 5}"] for i in range(5)}        # each waits for the fork its neighbour holds
+ordered = {f"P{i}": [f"P{(i + 1) % 5}"] for i in range(4)}       # P4 waits for f0 first, so it holds nothing
+print("wait-for cycle, naive philosophers:", has_cycle(naive), "| lock ordering:", has_cycle(ordered))
+
+# 20 interleavings: count = 2 in 2, count = 1 in 18
+# Peterson: 26 reachable states, both in the critical section in 0, stuck states 0
+# 4 threads x 10,000 CAS increments -&gt; 40000
+# bounded buffer: consumer received sum 812250 expected 812250
+# wait-for cycle, naive philosophers: True | lock ordering: False</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Three threads each run the three-step increment once. How many interleavings are there, and what final values of <code>count</code> are possible?</li>
+      <li><span class="tag warm-up">warm-up</span> Implement <code>acquire</code> and <code>release</code> for a spin lock with CAS, and for a ticket lock with fetch-and-add.</li>
+      <li><span class="tag core">core</span> Show that replacing <code>while</code> by <code>if</code> in the bounded buffer's consumer breaks it with two consumers and one producer: give an interleaving in which a consumer takes from an empty buffer.</li>
+      <li><span class="tag core">core</span> Implement a semaphore using a mutex and a condition variable, and a mutex and condition variable using semaphores. Which direction is harder, and why?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Two threads transfer money: <code>transfer(a, b)</code> locks account $a$ then $b$. Show how <code>transfer(x, y)</code> and <code>transfer(y, x)</code> can deadlock, and fix it using the lock-ordering theorem.</li>
+      <li><span class="tag core">core</span> For each of the four Coffman conditions, name a technique that breaks it and a cost of doing so.</li>
+      <li><span class="tag core">core</span> Explain the ABA problem in the Treiber stack's <code>pop</code> with a concrete interleaving, and how a version counter fixes it.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that the "flags only" algorithm, <code>flag[i] = 1; while (flag[j]) {}</code>, guarantees mutual exclusion but can deadlock, and that the "turn only" algorithm, <code>while (turn == j) {}</code> with <code>turn = j</code> on exit, guarantees mutual exclusion but violates progress. Peterson's combines the two.</li>
+      <li><span class="tag hard">hard</span> Prove that the waiter solution to the dining philosophers (at most $N - 1$ philosophers may hold or request forks at once) cannot deadlock.</li>
+      <li><span class="tag code">code</span> Extend the Peterson model checker to model x86's store buffer (a store becomes visible to the other thread only some steps later, but a thread sees its own stores at once) and find the execution in which both threads enter. Then add a fence and check that the violation disappears.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $9!/(3!)^3 = 1680$ interleavings. Final values 1, 2 or 3: 3 when the increments don't overlap; 1 when all three load 0 before any stores, among others.</p>
+        <p><b>2.</b> Spin: <code>while (!CAS(&amp;held, 0, 1)) {}</code> and <code>held = 0</code> (with release ordering). Ticket: <code>my = FAA(&amp;next, 1); while (serving != my) {}</code> and <code>serving = serving + 1</code>.</p>
+        <p><b>3.</b> Buffer empty; consumer C1 waits. The producer adds an item and signals; C1 becomes runnable but before it reacquires the mutex, consumer C2 takes the lock, sees the item and removes it. C1 then returns from <code>wait</code> and, having used <code>if</code>, takes from an empty buffer.</p>
+        <p><b>4.</b> Semaphore from mutex + condition: keep the count under the mutex; <code>P</code> waits on the condition while the count is 0 and then decrements; <code>V</code> increments and signals. The reverse is harder: a condition variable's <code>wait</code> must release the mutex and sleep atomically, and <code>signal</code> with no waiter must do nothing (unlike <code>V</code>, which is remembered), so you must count waiters yourself.</p>
+        <p><b>5.</b> Thread 1 locks $x$, thread 2 locks $y$, each then waits for the other's lock. Fix: lock the account with the smaller id first, whatever the direction of the transfer.</p>
+        <p><b>6.</b> Mutual exclusion: make resources shareable (read-only data, lock-free structures), not always possible. Hold and wait: acquire everything at once, which reduces concurrency and needs advance knowledge. No preemption: <code>trylock</code> and release on failure, which can livelock. Circular wait: a global lock order, which needs discipline across modules.</p>
+        <p><b>7.</b> T1 reads <code>top = A</code> and <code>next = B</code>, then pauses. T2 pops A, pops B, pushes A again (B is freed). T1's <code>CAS(&amp;top, A, B)</code> succeeds and makes the freed B the top. With a counter incremented on every change, T1's CAS compares (A, 5) against (A, 8) and fails.</p>
+        <p><b>8.</b> Flags only: if both set their flags before either tests, both spin forever. It still excludes, since a thread enters only after seeing the other's flag 0, which happens only if the other hasn't yet set it, and then the other will see this thread's flag. Turn only: strict alternation, so if thread 1 never wants to enter, thread 0 can enter only once.</p>
+        <p><b>9.</b> Suppose no philosopher can make progress. Each active philosopher is then waiting for a fork held by a neighbour (each picks up its left fork, then its right one), so each points to the neighbour holding the fork it wants. Inactive philosophers hold no forks, so the neighbour pointed to is always active, and following the pointers from any active philosopher goes round the table in one direction through active philosophers only. That requires all $N$ philosophers to be active, but at most $N - 1$ are. So some philosopher can always take the fork it wants, eventually eats and releases its forks.</p>
+        <p><b>10.</b> The violation: both threads put their flag stores in their buffers, both read the other's flag as 0 from memory, both enter. A fence that drains the buffer before the loads restores the sequentially consistent behaviour.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, ch. 26–33. The concurrency part, from threads to event loops.</li>
+      <li><b>Herlihy, Shavit, Luchangco &amp; Spear, <i>The Art of Multiprocessor Programming</i></b> (2nd ed., 2020). Proofs of mutual exclusion, the consensus hierarchy and lock-free structures.</li>
+      <li><b>Dijkstra, "Cooperating sequential processes"</b> (1965). Semaphores and the deadly embrace, the original.</li>
+      <li><b>Herlihy, "Wait-free synchronization"</b> (1991). Consensus numbers and the universality of CAS.</li>
+    </ul>
+  </section>
+</article>

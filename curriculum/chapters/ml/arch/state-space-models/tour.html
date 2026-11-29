@@ -1,0 +1,85 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>Linear recurrences that remember</h1>
+  <p class="lede">A transformer's cost grows with the square of the sequence length; a recurrence grows linearly but trains one step at a time. State-space models get both: a linear recurrence that runs step by step at inference and trains as one long convolution or a parallel scan. This tour builds the recurrence from an ODE, plays with its kernel, shows how HiPPO and Mamba make it remember, and proves the algebra that makes the parallel scan work.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/rnns">recurrent networks</Ref>, <Ref to="math/ode/odes-and-flows">linear ODEs</Ref>, <Ref to="math/fourier/convolution-theorem">the convolution theorem</Ref> · <b>Next:</b> <a href="/ml/arch/transformer/">the transformer</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-linear" class="slide">
+    <h2>Drop the nonlinearity, gain a convolution</h2>
+    <p class="say">An <Ref to="ml/arch/rnns">RNN</Ref> updates $\mathbf h_t = \tanh(W\mathbf h_{t-1} + U x_t)$, and the $\tanh$ forces you to compute $\mathbf h_1, \mathbf h_2, \dots$ in order. Remove it:</p>
+    <div class="eq" data-step>$$\mathbf h_t = \bar A\,\mathbf h_{t-1} + \bar B\,x_t, \qquad y_t = C\,\mathbf h_t .$$</div>
+    <p class="say" data-step>Unroll from $\mathbf h_{-1} = 0$: $\;y_t = \sum_{k=0}^{t} C\bar A^k\bar B\,x_{t-k}$. The output is the input convolved with a fixed <b>kernel</b> $K_k = C\bar A^k\bar B$.</p>
+    <p class="q" data-step>The kernel is as long as the sequence. How can it be applied to $T$ tokens faster than $O(T^2)$?</p>
+    <p class="say" data-step>By the <Ref to="math/fourier/convolution-theorem">convolution theorem</Ref>: transform, multiply, transform back, in $O(T\log T)$ and fully in parallel.</p>
+  </section>
+
+  <section id="tour-kernel" class="slide">
+    <h2>From an ODE to a kernel</h2>
+    <p class="say">S4 starts in continuous time, $\mathbf h'(t) = A\mathbf h + Bx$, a <Ref to="math/ode/odes-and-flows">linear ODE</Ref>. Holding $x$ constant over a step $\Delta$ (zero-order hold) solves it exactly:</p>
+    <div class="eq" data-step>$$\bar A = e^{\Delta A}, \qquad \bar B = (\Delta A)^{-1}\bigl(e^{\Delta A} - I\bigr)\,\Delta B .$$</div>
+    <p class="say" data-step>With $A$ diagonal, each state channel is one complex number $\lambda$, and its kernel is a damped oscillation $e^{k\Delta\lambda}$. Change the decay $-\operatorname{Re}\lambda$, the frequency $\operatorname{Im}\lambda$ and the step $\Delta$.</p>
+    <figure class="plate" data-scene="ssm-kernel">
+      <div class="stage">
+        <canvas aria-label="Left: the convolution kernel of a one-channel complex SSM against the lag. Right: an input signal in grey and the SSM's output."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sk-d">decay −Re λ <input id="sk-d" type="range" data-k="decay" min="0.02" max="3" step="0.02"><output data-out="decay"></output></label>
+            <label for="sk-f">frequency Im λ <input id="sk-f" type="range" data-k="freq" min="0" max="12" step="0.1"><output data-out="freq"></output></label>
+            <label for="sk-t">log₁₀ Δ <input id="sk-t" type="range" data-k="ldt" min="-2" max="0" step="0.05"><output data-out="ldt"></output></label>
+            <div class="seg" data-opt="input" role="group" aria-label="Input"><button type="button" data-v="pulse">pulse</button><button type="button" data-v="step">step</button><button type="button" data-v="spikes">spikes</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>$|\bar A| = e^{\Delta\operatorname{Re}\lambda} &lt; 1$ whenever $\operatorname{Re}\lambda &lt; 0$, for <b>any</b> step: stability is built in. The memory half-life is $\ln 2/(\Delta|\operatorname{Re}\lambda|)$ steps, so a small $\Delta$ means a long memory.</p>
+  </section>
+
+  <section id="tour-three" class="slide">
+    <h2>One model, three algorithms</h2>
+    <p class="say">The same SSM can be computed three ways, and they give the same numbers:</p>
+    <ul class="say" data-step>
+      <li><b>Recurrence</b>: $T$ sequential steps of $O(N)$ each. Constant memory per token, ideal for generating text.</li>
+      <li><b>Convolution</b>: build $K$, then one FFT product, $O(T\log T)$ in parallel. Ideal for training, but only if $\bar A, \bar B, C$ are the same at every step.</li>
+      <li><b>Parallel scan</b>: combine steps pairwise in $\lceil\log_2 T\rceil$ rounds. Parallel, and it still works when the parameters change from step to step.</li>
+    </ul>
+    <p class="say" data-step>For $T = 2048$ and $N = 16$ the chapter's code gets agreement to about $10^{-14}$ between all three, with the scan finishing in 11 rounds.</p>
+  </section>
+
+  <section id="tour-hippo" class="slide">
+    <h2>HiPPO: a state that summarises the whole past</h2>
+    <p class="say">A random $A$ forgets quickly. HiPPO-LegS picks $A$ so that the state $\mathbf c(t)$ holds the coefficients of the best degree-$(N{-}1)$ Legendre approximation of the entire history $x(s)$, $0 \le s \le t$:</p>
+    <div class="eq" data-step>$$\mathbf c'(t) = \tfrac1t\bigl(A\mathbf c + B x(t)\bigr),\qquad A_{nk} = -\begin{cases}\sqrt{2n+1}\sqrt{2k+1} & n &gt; k\\ n + 1 & n = k\\ 0 & n &lt; k\end{cases},\qquad B_n = \sqrt{2n+1}.$$</div>
+    <p class="say" data-step>Reconstructing a two-tone signal from the final state alone, the chapter's code gets RMS errors 0.237, 0.106, 0.038 and 0.025 for $N = 8, 16, 32, 64$. The chapter's playground streams signals into the state and redraws the history live. S4 starts from this $A$, writes it as normal plus low-rank, and computes the kernel fast.</p>
+  </section>
+
+  <section id="tour-selective" class="slide">
+    <h2>Mamba: let the input decide what to keep</h2>
+    <p class="say">With fixed parameters, everything decays at the same rate. Store one important token, then feed 200 filler tokens with $\bar a = 0.9$: the state falls from 0.1 to $7\times10^{-11}$. The model cannot choose to hold on.</p>
+    <p class="say" data-step><b>Selectivity.</b> Mamba computes $\Delta_t$, $B_t$ and $C_t$ from the current input $x_t$. Since $\bar A_t = e^{\Delta_t A}$, a filler token can set $\Delta_t \approx 0$, so $\bar A_t \approx I$ and $\bar B_t \approx 0$: the state is held unchanged. A large $\Delta_t$ overwrites it. In the same test the state stays at 0.1 after 200 fillers.</p>
+    <p class="q" data-step>Which of the three algorithms survive?</p>
+    <p class="say" data-step>The recurrence and the scan. The kernel now differs at each step, so the convolution form is lost. Mamba uses a hardware-aware scan that keeps the state in fast on-chip memory.</p>
+  </section>
+
+  <section id="tour-scan" class="slide">
+    <h2>Rigour: why the scan is allowed</h2>
+    <div class="result"><span class="label">Claim</span><p>Write step $t$ as the affine map $\mathbf h \mapsto \bar A_t\mathbf h + \mathbf b_t$, stored as the pair $(\bar A_t, \mathbf b_t)$. Composition $(A_2, \mathbf b_2)\circ(A_1, \mathbf b_1) = (A_2A_1,\ A_2\mathbf b_1 + \mathbf b_2)$ is associative, so all prefixes $\mathbf h_1, \dots, \mathbf h_T$ can be computed in $O(\log T)$ parallel rounds.</p></div>
+    <p class="say" data-step><b>Proof.</b> Composition of functions is always associative: $(f\circ g)\circ k$ and $f\circ(g\circ k)$ both send $\mathbf h$ to $f(g(k(\mathbf h)))$. The pair formula is just composition written out: $A_2(A_1\mathbf h + \mathbf b_1) + \mathbf b_2 = A_2A_1\mathbf h + (A_2\mathbf b_1 + \mathbf b_2)$.</p>
+    <p class="say" data-step>Any associative operation admits a parallel prefix scan (Blelloch 1990): combine neighbours, then neighbours at distance 2, 4, 8, … After $\lceil\log_2 T\rceil$ rounds every position holds the composition of all steps up to it, and applied to $\mathbf h_0 = 0$ that is $\mathbf h_t$. $\blacksquare$</p>
+    <p class="say" data-step>Unroll the selective recurrence and $y_t = \sum_{s\le t} C_t\bar A_t\cdots\bar A_{s+1}\bar B_s\,x_s$: a lower-triangular matrix times $x$, like causal attention with a structured mask. Mamba-2 calls this <b>state-space duality</b>, and it is the precise sense in which SSMs and <Ref to="ml/arch/transformer">transformers</Ref> differ.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>A linear recurrence $\mathbf h_t = \bar A\mathbf h_{t-1} + \bar Bx_t$ is a convolution with kernel $C\bar A^k\bar B$.</li>
+      <li data-step>Discretise $\mathbf h' = A\mathbf h + Bx$ with zero-order hold; $\operatorname{Re}\lambda &lt; 0$ gives stability for every step size.</li>
+      <li data-step>HiPPO makes the state an online Legendre summary of the whole past; S4 makes it fast.</li>
+      <li data-step>Mamba makes $\Delta, B, C$ depend on the input, losing the convolution but keeping the associative scan. Next: <a href="/ml/arch/transformer/">the transformer</a>.</li>
+    </ul>
+  </section>
+
+</article>

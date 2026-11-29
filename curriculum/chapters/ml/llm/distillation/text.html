@@ -1,0 +1,155 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Knowledge distillation and small models</h1>
+  <p class="lede">Knowledge distillation trains a small student to match a large teacher's outputs instead of, or as well as, the original labels. This chapter derives why that works: soft targets carry far more information per example and remove the noise of sampled labels, and in the limit of high temperature they reduce to matching logits. It then extends the idea to sequences, where the choice between forward and reverse KL and between the teacher's text and the student's own decides what the student learns, and reviews how today's small models, including distilled reasoning models, are built.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>, <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>, <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>A small model trained to imitate a large one usually ends up better than the same small model trained directly on the large one's training data. Yet the teacher learned everything it knows from that data. Distillation adds no new facts. What it adds is a better signal: the teacher's answer to every example, with its uncertainty, rather than the bare label the data provides. The rest of this chapter makes "better signal" precise.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: an answer key and a tutor</h2>
+    <p>A student working from an answer key learns that the answer to question 7 is (b). A tutor says "(b), though (d) is a reasonable reading, and (a) is a common mistake for a reason". Every question now teaches the shape of the subject, not just one fact, and the tutor never contradicts themselves the way a noisy answer key can. A tutor who watches the student work, and corrects them where they actually go wrong, teaches better still. These are soft targets, their lower variance, and on-policy distillation.</p>
+  </section>
+
+  <section id="soft-targets">
+    <h2>Soft targets</h2>
+    <p>Distillation goes back to <i>model compression</i> (Buciluǎ, Caruana and Niculescu-Mizil, 2006), which trained small networks on the outputs of large ensembles. Hinton, Vinyals and Dean (2015) gave it its standard form. The teacher has logits $v \in \mathbb R^N$ for $N$ classes and the student logits $z$. At temperature $T$ both are softened,</p>
+    <div class="eq">$$p_i = \frac{e^{v_i/T}}{\sum_j e^{v_j/T}}, \qquad q_i = \frac{e^{z_i/T}}{\sum_j e^{z_j/T}},$$</div>
+    <p>and the student minimises $T^2\,\mathrm{KL}(p\,\|\,q)$, usually added to the ordinary cross-entropy with the true label at $T = 1$. The temperature raises the small probabilities that encode similarity (the figure in the tour shows $p(9)$ for an image of a 7 going from 0.007 at $T = 1$ to 0.12 at $T = 4$). The factor $T^2$ keeps the gradient's size comparable across temperatures:</p>
+    <div class="result"><span class="label">Proposition 1 (the distillation gradient and its high-temperature limit)</span>
+      <p>The gradient of $T^2\,\mathrm{KL}(p\,\|\,q)$ with respect to the student's logits is $T(q - p)$. If both logit vectors have mean zero, then as $T \to \infty$,</p>
+      <div class="eq">$$T(q_i - p_i) \to \frac{z_i - v_i}{N},$$</div>
+      <p>the gradient of $\frac1{2N}\|z - v\|^2$: distillation at high temperature is matching logits.</p>
+    </div>
+    <p><b>Proof.</b> $\mathrm{KL}(p\,\|\,q)$ $= \sum_j p_j\log p_j - \sum_j p_j\log q_j$, and $\log q_j = z_j/T - \log\sum_l e^{z_l/T}$, so $\partial(-\sum_j p_j\log q_j)/\partial z_i$ $= -p_i/T + q_i/T$. Multiplying by $T^2$ gives $T(q_i - p_i)$. For the limit, $e^{z_i/T} = 1 + z_i/T + O(T^{-2})$, and with $\sum_j z_j = 0$ the denominator is $N + O(T^{-2})$, so $q_i = 1/N + z_i/(NT) + O(T^{-2})$. Likewise for $p_i$, and $T(q_i - p_i) = (z_i - v_i)/N + O(1/T)$. $\blacksquare$</p>
+    <p>Without the $T^2$, the gradient would shrink like $1/T^2$ at high temperature. In the code, the relative difference from logit matching is 0.74 at $T = 5$, 0.17 at $T = 20$ and 0.03 at $T = 100$. In practice moderate temperatures (1 to 4) work best, and language-model distillation often uses $T = 1$: a vocabulary of 100,000 tokens already has a long tail.</p>
+    <p>The second reason soft targets help is statistical. A hard label is like a sample from a distribution; a soft label is the distribution itself.</p>
+    <div class="result"><span class="label">Proposition 2 (soft labels remove sampling noise)</span>
+      <p>Let the student's cross-entropy gradient for a label $y$ be $g(y) = q - e_y$, where $e_y$ is the one-hot vector, and let $y \sim p$. Then $\mathbb E\,g(y) = q - p$, the soft-label gradient, and the noise removed by using the soft label is</p>
+      <div class="eq">$$\mathbb E\,\|g(y) - (q - p)\|^2 = 1 - \textstyle\sum_i p_i^2.$$</div>
+    </div>
+    <p><b>Proof.</b> $\mathbb E\,e_y = p$, so $\mathbb E\,g(y) = q - p$. Then $g(y) - (q - p) = p - e_y$ and $\mathbb E\|p - e_y\|^2$ $= \mathbb E\|e_y\|^2 - \|p\|^2$ $= 1 - \sum_i p_i^2$. $\blacksquare$</p>
+    <p>This is Rao–Blackwellisation: replacing a random quantity by its conditional expectation keeps the mean and cannot increase the variance. For the 7 at $T = 2$, $1 - \sum p_i^2 = 0.38$, checked by simulation in the code. Training on true labels is training on samples from the data distribution; training on a good teacher's probabilities is training on (an estimate of) its expectation.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: ten classes from thirty examples</h2>
+    <p>The code draws ten Gaussian clusters in 20 dimensions, overlapping enough that the Bayes-optimal classifier is right 79.9% of the time, and takes that classifier as a perfect teacher. A linear-softmax student is trained on $n$ examples, with hard labels or with the teacher's probabilities. Accuracy on fresh data, averaged over 10 draws:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>examples</th><th>hard labels</th><th>soft, $T = 1$</th><th>soft, $T = 4$</th></tr></thead>
+      <tbody>
+        <tr><td>30</td><td>45.2%</td><td>71.0%</td><td>79.9%</td></tr>
+        <tr><td>100</td><td>61.0%</td><td>79.5%</td><td>80.0%</td></tr>
+        <tr><td>300</td><td>69.8%</td><td>80.0%</td><td>80.0%</td></tr>
+        <tr><td>3,000</td><td>79.1%</td><td>80.0%</td><td>79.9%</td></tr>
+      </tbody>
+    </table></div>
+    <p>With soft labels the student needs about a hundredth of the data. This is the best case: the teacher's log-probabilities are linear in $x$, so the student can represent the teacher exactly, and each soft label pins down nine numbers. Real students cannot represent their teachers, and real teachers are not Bayes-optimal, so gains are smaller; but the direction is the same, and it is why a strong teacher lets a small model learn more from the same tokens.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/distillation/scenes/kl-fit-lab.html">KL direction lab: fit one Gaussian to a teacher with two modes</a></p></blockquote>
+  </section>
+
+  <section id="sequence-level-distillation">
+    <h2>Sequence-level distillation</h2>
+    <p>A language model defines a distribution over whole sequences, $P(y) = \prod_t P(y_t \mid y_{\lt t})$. Distilling it can mean matching every next-token distribution, or matching sequences. The two are linked by the chain rule.</p>
+    <div class="result"><span class="label">Proposition 3 (sequence KL is a sum of token KLs)</span>
+      <p>For autoregressive teacher $P$ and student $Q$ over sequences of length $L$,</p>
+      <div class="eq">$$\mathrm{KL}(P\,\|\,Q) = \mathbb E_{y \sim P}\sum_{t=1}^{L}\mathrm{KL}\big(P(\cdot \mid y_{\lt t})\,\big\|\,Q(\cdot \mid y_{\lt t})\big),$$</div>
+      <p>and the same holds with $P$ and $Q$ exchanged, the expectation then being over the student's own sequences.</p>
+    </div>
+    <p><b>Proof.</b> $\log\frac{P(y)}{Q(y)}$ $= \sum_t \log\frac{P(y_t \mid y_{\lt t})}{Q(y_t \mid y_{\lt t})}$. Take the expectation under $P$ one token at a time: conditioning on $y_{\lt t}$, the expectation of the $t$-th term over $y_t \sim P(\cdot \mid y_{\lt t})$ is the KL between the two next-token distributions. Exchanging $P$ and $Q$ changes nothing in the argument. $\blacksquare$</p>
+    <p>Three practical methods follow.</p>
+    <ul>
+      <li><b>Token-level distillation on fixed text.</b> Run the teacher on a corpus and match its next-token distributions at every position. On text the teacher wrote, this is exactly the forward sequence KL; on human text, it is a proxy. Storing the teacher's distributions is the cost: 0.26 MB per token for a 128K vocabulary in 16 bits, 257 PB for a trillion tokens. Labs keep the top 8 to 64 probabilities (48 to 384 bytes per token) or run the teacher online.</li>
+      <li><b>Sequence-level distillation</b> (Kim and Rush, 2016): have the teacher generate outputs, usually by beam search or sampling, and train the student on them with ordinary cross-entropy. By Proposition 3 this is a Monte Carlo estimate of the forward KL, with hard tokens sampled from the teacher in place of its distributions (and so, by Proposition 2, noisier). It needs only the teacher's text, so it works through an API, and it is how most instruction-following and reasoning students are made.</li>
+      <li><b>Reverse KL on the student's own samples</b>, the second form of Proposition 3, which leads to on-policy distillation below.</li>
+    </ul>
+    <p>The direction matters when the student is too small to match the teacher everywhere. Minimising $\mathrm{KL}(P\,\|\,Q)$ makes $Q$ cover all of $P$'s support, since $Q(y) \approx 0$ where $P(y) \gt 0$ costs infinitely much. Minimising $\mathrm{KL}(Q\,\|\,P)$ makes $Q$ avoid where $P$ is small, and so concentrate on some of $P$'s modes. In the code, fitting one Gaussian to two equal modes at $\pm2$ with standard deviation 0.5, the forward fit has mean 0 and standard deviation 2.05, putting most of its mass between the modes where the teacher has almost none; the reverse fit sits on one mode with standard deviation 0.50. For a language model, the forward student's "between the modes" is text no good teacher would write. MiniLLM (Gu et al., 2024) argued for the reverse direction for this reason.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Why multiply the distillation loss by $T^2$?</summary><p>Its gradient is $(q - p)/T$ per unit of loss, and $q - p$ itself shrinks like $1/T$, so without $T^2$ the soft loss would vanish relative to the hard one at high temperature.</p></details>
+    <details><summary>The teacher is 99% sure of every training example. Does distilling it help?</summary><p>Little at $T = 1$: $1 - \sum p_i^2 \approx 0.02$, so the soft label is nearly the hard one. A higher temperature exposes the remaining structure.</p></details>
+    <details><summary>Sequence-level distillation trains on what?</summary><p>The teacher's own generated outputs, with ordinary cross-entropy: a sampled estimate of the forward sequence KL.</p></details>
+  </section>
+
+  <section id="on-policy-distillation">
+    <h2>On-policy distillation</h2>
+    <p>Every method so far trains the student on prefixes the teacher (or a human) wrote. At generation time the student conditions on its own prefixes. Once it makes a mistake it is in a state that training never showed it: this is <i>exposure bias</i>, the imitation-learning problem studied in <a href="/rl/frontier/imitation-and-inverse-rl/">imitation and inverse RL</a>.</p>
+    <div class="result"><span class="label">Proposition 4 (compounding errors, after Ross and Bagnell)</span>
+      <p>Generate $T$ tokens with a student. Count a cost of 1 at each step where the student's prefix differs from the teacher's or its token does. (a) If the student errs with probability at most $\varepsilon$ at each step where its prefix equals the teacher's, the expected total cost is at most $\varepsilon\,T(T+1)/2$, and a student that never recovers comes close to this when $\varepsilon T$ is small. (b) If instead the student errs with probability at most $\varepsilon$ at every step, measured on the prefixes it generates itself, and the cost counts only disagreements with what the teacher would do from the student's prefix, the expected cost is at most $\varepsilon T$.</p>
+    </div>
+    <p><b>Proof.</b> (a) The student is off the teacher's path or erring at step $t$ only if it erred at one of steps $1, \dots, t$ while on the path; by the union bound this has probability at most $t\varepsilon$. Summing over $t$ by linearity of expectation gives $\varepsilon\sum_{t=1}^{T}t$ $= \varepsilon T(T+1)/2$. A student that never recovers is off the path at step $t$ with probability $1 - (1 - \varepsilon)^t \approx t\varepsilon$, so its cost approaches the bound. (b) Each step contributes at most $\varepsilon$ in expectation; sum over $T$ steps. $\blacksquare$</p>
+    <p>In the code, with $\varepsilon = 0.02$, a student that never recovers spends 1.0, 19 and 152 of 10, 50 and 200 steps off the teacher's path, while one that has learned to return spends 0.2, 1.0 and 4.0. The fix, as in DAgger (Ross, Gordon and Bagnell, 2011), is to train on the student's own states with the teacher's labels:</p>
+    <ul>
+      <li><b>Generalised knowledge distillation</b> (GKD; Agarwal et al., 2024) samples outputs from the student, scores every token with the teacher's distribution, and minimises a divergence (forward, reverse or a mix) per token on those student-generated prefixes. With reverse KL this is the second form of Proposition 3, minimised exactly where the student will go.</li>
+      <li>The per-token reverse KL is the same objective as reinforcement learning with a reward $\log P(y_t \mid y_{\lt t}) - \log Q(y_t \mid y_{\lt t})$ for each token, but a dense one: every token gets a signal, where <Ref to="ml/llm/training/rl-with-verifiable-rewards">RL with verifiable rewards</Ref> gives one number per answer. Qwen3's small models were trained this way, with off-policy distillation first and on-policy distillation after, at a fraction of the compute of training them with RL.</li>
+    </ul>
+    <p>On-policy distillation needs the teacher to score the student's samples during training, so it needs the teacher's weights or at least its log-probabilities, and the two models must share a tokenizer (or be aligned across tokenizers).</p>
+  </section>
+
+  <section id="reasoning-distillation">
+    <h2>Distilling reasoning</h2>
+    <p>Chain-of-thought reasoning (see <a href="/ml/llm/inference/test-time-compute/">test-time compute</a>) distils remarkably well by the plain sequence-level method. DeepSeek-R1 (2025) fine-tuned Qwen and Llama models on about 800,000 samples generated by R1, 600,000 of them reasoning traces filtered for correct answers. On AIME 2024 the distilled models scored 28.9% (1.5B), 55.5% (7B) and 72.6% (32B) at one sample. The 32B base model trained with large-scale RL directly reached 47.0%. The report's conclusion: distilling a stronger model is far more effective for small models than RL on them, though going beyond the teacher still needs RL or more data on a large model.</p>
+    <p>Why does it work so well? A reasoning trace is a long sequence that shows the intermediate steps, so the student learns the procedure, not only the answer. Small models also have limited capacity to discover long strategies by trial and error, which RL requires; imitation gives them the strategy directly. <Ref to="ml/llm/reasoning-models">Reasoning models</Ref> covers how the teacher itself is trained. Pitfalls are the usual ones of sequence-level distillation: the student copies the teacher's habits (length, phrasing, overthinking) along with its reasoning, and a capacity gap that is too large hurts (see below).</p>
+  </section>
+
+  <section id="small-model-recipes">
+    <h2>Small-model recipes</h2>
+    <p>Most strong small models released since 2024 use a larger teacher somewhere:</p>
+    <ul>
+      <li><b>Distillation during pretraining.</b> Gemma 2's 2B and 9B models were trained on 2T and 8T tokens to match a larger teacher's next-token distributions instead of the one-hot next token; the report found it clearly better than the ordinary objective on the same tokens. Llama 3.2's 1B and 3B models used logits from Llama 3.1 8B and 70B as token-level targets.</li>
+      <li><b>Pruning, then distillation.</b> Minitron (Muralidharan et al., 2024) and Llama 3.2 cut a trained model down (layers, heads, MLP width; see <Ref to="ml/llm/inference/pruning-and-sparsity">pruning and sparsity</Ref>) and recover its quality by distilling from the original, using a small fraction of the tokens of training from scratch.</li>
+      <li><b>Synthetic data from a teacher.</b> Phi-1 (Gunasekar et al., 2023), a 1.3B code model, was trained largely on "textbook quality" text and exercises written by a larger model, an indirect form of sequence-level distillation where the teacher chooses what to teach.</li>
+      <li><b>Post-training distillation</b>, as for reasoning above: instruction-following and reasoning abilities are routinely transferred by fine-tuning on a frontier model's answers.</li>
+    </ul>
+    <p>Two cautions. First, a much larger teacher is not always a better one: when the gap in capacity is too large, the student cannot follow the teacher's distribution, and an intermediate "teacher assistant" can help (Mirzadeh et al., 2020). Distillation scaling laws (Busbridge et al., 2025) quantify this, and find distillation most worthwhile when a teacher already exists or many students share one. Second, terms of service of commercial models often forbid using their outputs to train competing models.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Different tokenizers.</b> Token-level distillation needs the teacher's and student's vocabularies to match; otherwise only sequence-level methods (or special alignment) are available.</li>
+      <li><b>Copying the teacher's errors.</b> The student inherits the teacher's mistakes and biases along with its knowledge; filter generated data by correctness where you can.</li>
+      <li><b>Mode averaging.</b> Forward KL with a small student produces blurred outputs between the teacher's modes; consider reverse KL or on-policy training.</li>
+      <li><b>Evaluating on the teacher's data.</b> Benchmarks the teacher was tuned on, or that leaked into its outputs, overstate the student.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/distillation.py</code> computes the softened distributions and the logit-matching limit, checks the variance of sampled against soft labels, trains linear students on hard and soft labels, fits a Gaussian to a two-mode teacher by forward and reverse KL, simulates compounding errors off-policy and on-policy, and prices the storage of teacher logits.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/distillation/scenes/kl-fit-lab.html">KL direction lab: forward against reverse KL</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="math/information/entropy-and-kl">Entropy and KL divergence</Ref>: the objectives, and why their direction matters.</li>
+      <li>← <Ref to="ml/llm/pretraining-and-scaling">Pretraining and scaling</Ref>: where teachers come from, and the token budgets distillation saves.</li>
+      <li>← <Ref to="ml/llm/decoding-and-sampling">Decoding and sampling</Ref>: how teacher outputs are generated for sequence-level distillation.</li>
+      <li>→ <Ref to="ml/llm/training/reasoning-training">Reasoning training</Ref>: distilled reasoning traces as the cheap route to small reasoning models.</li>
+      <li>↔ <Ref to="ml/llm/inference/pruning-and-sparsity">Pruning and sparsity</Ref>: pruned models are repaired by distillation.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Hinton, Vinyals and Dean, <i>Distilling the Knowledge in a Neural Network</i> (2015).</li>
+      <li>Kim and Rush, <i>Sequence-Level Knowledge Distillation</i> (2016).</li>
+      <li>Agarwal et al., <i>On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes</i> (2024).</li>
+      <li>Gu et al., <i>MiniLLM: Knowledge Distillation of Large Language Models</i> (2024).</li>
+      <li>Gemma Team, <i>Gemma 2: Improving Open Language Models at a Practical Size</i> (2024).</li>
+      <li>DeepSeek-AI, <i>DeepSeek-R1</i> (2025), section on distillation.</li>
+      <li>Busbridge et al., <i>Distillation Scaling Laws</i> (2025).</li>
+    </ul>
+  </section>
+
+</article>

@@ -608,4 +608,268 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Analytic continuation · carrying log z, √z and 1/(1 − z) along a path, disc by disc ----------
+  // The path is the trail of the dragged point. The continued value is the one that varies continuously along it,
+  // which is what re-expanding the power series in a chain of overlapping discs produces.
+  const CONT = {
+    log: { sing: [0, 0], start: [1, 0], name: "log z" },
+    sqrt: { sing: [0, 0], start: [1, 0], name: "√z" },
+    geo: { sing: [1, 0], start: [0, 0], name: "1/(1 − z)" },
+  };
+  L.register("pm-continuation", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "log", trail: [], wind: 0, queue: [] };
+    const reset = () => { const c = CONT[S.f]; S.trail = [c.start.slice()]; S.wind = 0; S.queue = []; };
+    reset();
+    const push = z => {
+      const c = CONT[S.f], last = S.trail[S.trail.length - 1];
+      let w = csub(z, c.sing); const r = cabs(w); if (r < 0.12) w = [w[0] / r * 0.12, w[1] / r * 0.12];
+      z = cadd(w, c.sing);
+      const d = carg(csub(z, c.sing)) - carg(csub(last, c.sing)); S.wind += Math.atan2(Math.sin(d), Math.cos(d));
+      S.trail.push(z); if (S.trail.length > 1500) S.trail.splice(1, S.trail.length - 1500);
+    };
+    wire(root, S, {
+      reset,
+      loop: () => { const c = CONT[S.f], last = S.trail[S.trail.length - 1], w = csub(last, c.sing), r = Math.max(0.4, cabs(w)), a0 = carg(w);
+        S.queue = []; for (let i = 1; i <= 90; i++) S.queue.push(cadd(c.sing, [r * Math.cos(a0 + 2 * Math.PI * i / 90), r * Math.sin(a0 + 2 * Math.PI * i / 90)])); if (L.reduced()) { S.queue.forEach(push); S.queue = []; } },
+    }, () => reset());
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; const z = S.trail[S.trail.length - 1]; return Math.hypot(B.X(z[0]) - x, B.Y(z[1]) - y) < 22 ? 1 : null; },
+      move: (_, x, y) => { S.queue = []; const target = B.inv(x, y), last = S.trail[S.trail.length - 1], dist = cabs(csub(target, last)), n = Math.ceil(dist / 0.05);
+        for (let i = 1; i <= n; i++) push(cadd(last, [(target[0] - last[0]) * i / n, (target[1] - last[1]) * i / n])); },
+    });
+    function draw() {
+      const c = CONT[S.f], { k, W, H } = shape(cv, 0.5, 1.17), narrow = W < 600;
+      const pane = narrow ? { x: 0, y: 0, w: W, h: Math.min(W, H - 10) } : { x: 0, y: 0, w: Math.min(H, W * 0.58), h: H };
+      B = sqIn(pane, 2.3); planeGrid(k, B, 1);
+      const z = S.trail[S.trail.length - 1];
+      // discs of convergence along the path, every ~0.45 units of arc length
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.size, B.size); k.clip();
+      let acc = 0; const centres = [S.trail[0]];
+      for (let i = 1; i < S.trail.length; i++) { acc += cabs(csub(S.trail[i], S.trail[i - 1])); if (acc > 0.45) { centres.push(S.trail[i]); acc = 0; } }
+      const shownC = centres.slice(-24);
+      shownC.forEach((p, i) => { const r = cabs(csub(p, c.sing)); k.strokeStyle = alpha(C.data, i === shownC.length - 1 ? 0.8 : 0.18 + 0.3 * i / shownC.length); k.lineWidth = i === shownC.length - 1 ? 1.8 : 1; k.beginPath(); k.arc(B.X(p[0]), B.Y(p[1]), r * B.s, 0, 2 * Math.PI); k.stroke(); dot(k, B.X(p[0]), B.Y(p[1]), 2, alpha(C.data, 0.7)); });
+      k.strokeStyle = C.accent; k.lineWidth = 2.2; k.beginPath(); S.trail.forEach((p, i) => i ? k.lineTo(B.X(p[0]), B.Y(p[1])) : k.moveTo(B.X(p[0]), B.Y(p[1]))); k.stroke();
+      k.restore();
+      const sx = B.X(c.sing[0]), sy = B.Y(c.sing[1]); k.strokeStyle = C.bad; k.lineWidth = 2.5; k.beginPath(); k.moveTo(sx - 6, sy - 6); k.lineTo(sx + 6, sy + 6); k.moveTo(sx + 6, sy - 6); k.lineTo(sx - 6, sy + 6); k.stroke();
+      dot(k, B.X(c.start[0]), B.Y(c.start[1]), 4, C.ink);
+      dot(k, B.X(z[0]), B.Y(z[1]), 9, C.accent, C.panel, 2);
+      // values
+      const w = csub(z, c.sing), r = cabs(w), th0 = carg(c.start[0] === c.sing[0] && c.start[1] === c.sing[1] ? [1, 0] : csub(c.start, c.sing)), th = th0 + S.wind;
+      const turns = Math.round((th - carg(w)) / (2 * Math.PI));
+      let cont, princ, diff;
+      if (S.f === "log") { cont = [Math.log(r), th]; princ = [Math.log(r), carg(w)]; diff = turns ? `${turns > 0 ? "+" : "−"} ${Math.abs(turns) === 1 ? "" : Math.abs(turns)}2πi` : "0"; }
+      else if (S.f === "sqrt") { cont = [Math.sqrt(r) * Math.cos(th / 2), Math.sqrt(r) * Math.sin(th / 2)]; princ = [Math.sqrt(r) * Math.cos(carg(w) / 2), Math.sqrt(r) * Math.sin(carg(w) / 2)]; diff = turns % 2 ? "sign flipped" : "same"; }
+      else { const d = csub([1, 0], z), m = d[0] * d[0] + d[1] * d[1]; cont = princ = [d[0] / m, -d[1] / m]; diff = "same"; }
+      const rows = [["z", cs(z)], ["winding round ×", `${fmt(S.wind / (2 * Math.PI), 2)} turns`], [`continued ${c.name}`, cs(cont)], ["principal value", cs(princ)], ["difference", diff]];
+      if (!narrow) rows.forEach(([t, v], i) => { label(k, t, pane.w + 24, 40 + i * 28, { size: 12 }); label(k, v, W - 12, 40 + i * 28, { size: 13, color: C.ink, align: "right" }); });
+      else { label(k, `continued ${c.name}: ${cs(cont)}`, 8, pane.h + 16, { size: 11, color: C.ink }); label(k, `principal value: ${cs(princ)}`, 8, pane.h + 32, { size: 11, color: C.ink }); }
+      const near = `the disc around each point of the path reaches to the singularity at ${c.sing[0] ? "1" : "0"}, so each disc overlaps the last and its power series continues the previous one`;
+      out.innerHTML = `Drag the orange point (or press <b>go round</b>). The value of ${c.name} is carried along the path: ${near}. Now z = ${cs(z)} and the continued value is <b>${cs(cont)}</b>; the principal value is ${cs(princ)}. ` +
+        (S.f === "log" ? `Each loop around 0 adds 2πi: the continuation depends on the path, and log is single-valued only on the Riemann surface that records the winding.` : S.f === "sqrt" ? `One loop around 0 flips the sign, two loops restore it: √z lives on a two-sheeted surface.` : `Here the singularity is a pole, and looping around it changes nothing: 1/(1 − z) is single-valued, though its first power series, Σ zⁿ, only converges for |z| < 1.`);
+    }
+    return { el: root, tick(dt) { if (S.queue.length && dt > 0) { const n = Math.max(1, Math.round(dt / 16)); S.queue.splice(0, n).forEach(push); } draw(); } };
+  });
+
+  // ---------- The Riemann zeta function on a vertical line, by Euler–Maclaurin summation ----------
+  const BERN = [1 / 6, -1 / 30, 1 / 42, -1 / 30, 5 / 66, -691 / 2730, 7 / 6, -3617 / 510, 43867 / 798, -174611 / 330, 854513 / 138, -236364091 / 2730];
+  const npow = (n, s) => { const l = Math.log(n), m = Math.exp(-s[0] * l); return [m * Math.cos(-s[1] * l), m * Math.sin(-s[1] * l)]; };  // n^{-s}
+  function zetaEM(s, N = 20) {
+    let tot = [0, 0]; for (let n = 1; n < N; n++) tot = cadd(tot, npow(n, s));
+    const sm1 = [s[0] - 1, s[1]], Nms = npow(N, s);
+    tot = cadd(tot, cdiv(cm([N, 0], Nms), sm1)); tot = cadd(tot, [Nms[0] / 2, Nms[1] / 2]);
+    let fac = s.slice(), pw = cdiv(Nms, [N, 0]), f = 1;
+    for (let k = 1; k <= BERN.length; k++) {
+      f *= (2 * k - 1) * (2 * k); const c = BERN[k - 1] / f;
+      const t = cm(fac, pw); tot = cadd(tot, [c * t[0], c * t[1]]);
+      fac = cm(fac, cm([s[0] + 2 * k - 1, s[1]], [s[0] + 2 * k, s[1]])); pw = cdiv(pw, [N * N, 0]);
+    }
+    return tot;
+  }
+  const ZEROS = [14.134725, 21.02204, 25.010858, 30.424876, 32.935062, 37.586178, 40.918719, 43.327073, 48.005151, 49.773832];
+  L.register("pm-zeta", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { sig: 0.5, T: 40 };
+    knobs(root, S, 2);
+    let cache = { key: "" , pts: [] };
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.48, wide: 0.48, narrow: 1.7 });
+      const key = `${S.sig}|${S.T}`;
+      if (cache.key !== key) { const pts = []; for (let t = 0; t <= S.T + 1e-9; t += 0.02) pts.push([t, zetaEM([S.sig, t])]); cache = { key, pts }; }
+      const pts = cache.pts, onLine = Math.abs(S.sig - 0.5) < 0.005;
+      const B = sqIn(a, 3.2, 10), off = 0.9, X = x => B.X(x - off), Y = y => B.Y(y);
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.size, B.size); k.clip();
+      k.strokeStyle = alpha(C.line, 0.7); k.lineWidth = 1; k.beginPath(); k.moveTo(B.left, Y(0)); k.lineTo(B.left + B.size, Y(0)); k.moveTo(X(0), B.top); k.lineTo(X(0), B.top + B.size); k.stroke();
+      k.strokeStyle = C.accent; k.lineWidth = 1.6; k.beginPath(); pts.forEach(([, z], i) => i ? k.lineTo(X(z[0]), Y(z[1])) : k.moveTo(X(z[0]), Y(z[1]))); k.stroke();
+      k.restore();
+      dot(k, X(0), Y(0), 5, null, C.ink, 2);
+      const zT = pts[pts.length - 1][1]; dot(k, X(zT[0]), Y(zT[1]), 5, C.data);
+      k.strokeStyle = alpha(C.line, 0.9); k.strokeRect(B.left, B.top, B.size, B.size);
+      label(k, `ζ(${fmt(S.sig, 2)} + it), 0 ≤ t ≤ ${Math.round(S.T)}`, a.x + 14, a.y + 24, { size: 12, color: C.ink });
+      label(k, "0", X(0) + 7, Y(0) - 7, { size: 11, color: C.ink });
+      // |zeta| against t
+      const top = 4, E = { left: b.x + 34, top: b.y + 30, width: b.w - 44, height: b.h - 62 };
+      const tx = t => E.left + t / S.T * E.width, ty = v => E.top + E.height - Math.min(v, top) / top * E.height;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(E.left, E.top, E.width, E.height);
+      [0, 1, 2, 3, 4].forEach(v => label(k, String(v), E.left - 6, ty(v) + 4, { size: 10, align: "right" }));
+      ZEROS.filter(t => t <= S.T).forEach(t => { k.strokeStyle = alpha(C.bad, 0.45); k.setLineDash([3, 3]); k.beginPath(); k.moveTo(tx(t), E.top); k.lineTo(tx(t), E.top + E.height); k.stroke(); k.setLineDash([]); });
+      k.strokeStyle = C.data; k.lineWidth = 1.6; k.beginPath(); pts.forEach(([t, z], i) => { const v = cabs(z); i ? k.lineTo(tx(t), ty(v)) : k.moveTo(tx(t), ty(v)); }); k.stroke();
+      for (let t = 0; t <= S.T; t += 10) label(k, String(t), tx(t), E.top + E.height + 14, { size: 10, align: "center" });
+      label(k, `|ζ(${fmt(S.sig, 2)} + it)| against t`, b.x + 4, b.y + 16, { size: 12, color: C.ink });
+      if (!narrow) label(k, "dashed: ordinates of the zeros on Re s = ½", E.left + E.width, E.top + E.height + 30, { size: 10, align: "right", color: C.bad });
+      let mn = 1e9, mt = 0; pts.forEach(([t, z]) => { const v = cabs(z); if (t > 5 && v < mn) { mn = v; mt = t; } });
+      const found = []; for (let i = 1; i < pts.length - 1; i++) { const v = cabs(pts[i][1]); if (pts[i][0] > 5 && v < 0.03 && v <= cabs(pts[i - 1][1]) && v <= cabs(pts[i + 1][1])) found.push(pts[i][0]); }
+      out.innerHTML = `On the line Re s = ${fmt(S.sig, 2)}, ζ traces the orange curve as t runs from 0 to ${Math.round(S.T)}. ` +
+        (onLine ? `On the critical line the curve passes through 0 at t ≈ <b>${found.map(t => fmt(t, 2)).join(", ") || "—"}</b>: these are the zeros ½ + it, and the Riemann hypothesis says all nontrivial zeros are like this.`
+          : `Off the critical line it misses 0: the smallest |ζ| for 5 < t ≤ ${Math.round(S.T)} is <b>${fmt(mn, 3)}</b> at t ≈ ${fmt(mt, 2)}. Move σ to 0.50 to see the curve hit the origin.`) +
+        ` The series Σ n⁻ˢ diverges for σ ≤ 1; these values come from the analytic continuation (Euler–Maclaurin summation).`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- Riemann surfaces · sheets: carry a branch of √z, ∛z, √(z² − 1) or log z around branch points ----------
+  const SHEETS = {
+    sqrt: { name: "√z", n: 2, bps: [[0, 0]], cuts: [[[-2.3, 0], [0, 0]]], start: [1.2, 0.3] },
+    cbrt: { name: "∛z", n: 3, bps: [[0, 0]], cuts: [[[-2.3, 0], [0, 0]]], start: [1.2, 0.3] },
+    sq2: { name: "√(z² − 1)", n: 2, bps: [[-1, 0], [1, 0]], cuts: [[[-1, 0], [1, 0]]], start: [0.3, 1.1] },
+    log: { name: "log z", n: 5, bps: [[0, 0]], cuts: [[[-2.3, 0], [0, 0]]], start: [1.2, 0.3] },
+  };
+  const csqrt = z => { const r = Math.sqrt(cabs(z)), t = carg(z) / 2; return [r * Math.cos(t), r * Math.sin(t)]; };
+  const princ = (f, z) => f === "sqrt" ? csqrt(z) : f === "cbrt" ? (() => { const r = Math.cbrt(cabs(z)), t = carg(z) / 3; return [r * Math.cos(t), r * Math.sin(t)]; })()
+    : f === "sq2" ? cm(csqrt(csub(z, [1, 0])), csqrt(cadd(z, [1, 0]))) : [Math.log(cabs(z)), carg(z)];
+  // all values over z, as sheet index → value (sheet 0 = principal branch)
+  const allVals = (f, z) => { const p = princ(f, z);
+    if (f === "sqrt" || f === "sq2") return [p, [-p[0], -p[1]]];
+    if (f === "cbrt") return [0, 1, 2].map(j => cm(p, [Math.cos(2 * Math.PI * j / 3), Math.sin(2 * Math.PI * j / 3)]));
+    return [0, 1, 2, -2, -1].map(j => [p[0], p[1] + 2 * Math.PI * j]); };
+  L.register("pm-sheets", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "sqrt", trail: [], queue: [] };
+    // trail entries: {z, w, sh}; w is the continued value, sh the sheet it is on
+    const reset = () => { const c = SHEETS[S.f]; S.trail = [{ z: c.start.slice(), w: princ(S.f, c.start), sh: 0 }]; S.queue = []; };
+    reset();
+    const push = z => {
+      const c = SHEETS[S.f];
+      c.bps.forEach(b => { const d = csub(z, b), r = cabs(d); if (r < 0.1) z = cadd(b, [d[0] / (r || 1) * 0.1, d[1] / (r || 1) * 0.1]); });
+      if (Math.abs(z[0]) > 2.25 || Math.abs(z[1]) > 2.25) z = [Math.max(-2.25, Math.min(2.25, z[0])), Math.max(-2.25, Math.min(2.25, z[1]))];
+      const last = S.trail[S.trail.length - 1], vals = allVals(S.f, z);
+      let best = 0, bd = Infinity; vals.forEach((v, i) => { const d = cabs(csub(v, last.w)); if (d < bd) { bd = d; best = i; } });
+      if (S.f === "log" && bd > 1) { const w = [Math.log(cabs(z)), last.w[1] + Math.atan2(Math.sin(carg(z) - last.w[1]), Math.cos(carg(z) - last.w[1]))]; const j = Math.round((w[1] - carg(z)) / (2 * Math.PI)); S.trail.push({ z, w, sh: j }); }
+      else S.trail.push({ z, w: vals[best], sh: S.f === "log" ? Math.round((vals[best][1] - carg(z)) / (2 * Math.PI)) : best });
+      if (S.trail.length > 1600) S.trail.splice(0, S.trail.length - 1600);
+    };
+    const loopRound = (ctr, r) => { const last = S.trail[S.trail.length - 1].z; S.queue = [];
+      // walk straight to the start of the circle, then go once round it counterclockwise
+      const a0 = carg(csub(last, ctr)), p0 = cadd(ctr, [r * Math.cos(a0), r * Math.sin(a0)]), d = cabs(csub(p0, last)), m = Math.ceil(d / 0.05);
+      for (let i = 1; i <= m; i++) S.queue.push(cadd(last, [(p0[0] - last[0]) * i / m, (p0[1] - last[1]) * i / m]));
+      for (let i = 1; i <= 120; i++) S.queue.push(cadd(ctr, [r * Math.cos(a0 + 2 * Math.PI * i / 120), r * Math.sin(a0 + 2 * Math.PI * i / 120)]));
+      if (L.reduced()) { S.queue.forEach(push); S.queue = []; } };
+    wire(root, S, {
+      reset,
+      one: () => { const c = SHEETS[S.f]; loopRound(c.bps[c.bps.length - 1], S.f === "sq2" ? 0.7 : 1.1); },
+      all: () => loopRound([0, 0], 1.9),
+    }, () => reset());
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; const z = S.trail[S.trail.length - 1].z; return Math.hypot(B.X(z[0]) - x, B.Y(z[1]) - y) < 24 ? 1 : null; },
+      move: (_, x, y) => { S.queue = []; const target = B.inv(x, y), last = S.trail[S.trail.length - 1].z, n = Math.ceil(cabs(csub(target, last)) / 0.04);
+        for (let i = 1; i <= n; i++) push(cadd(last, [(target[0] - last[0]) * i / n, (target[1] - last[1]) * i / n])); },
+    });
+    const cross = (k, x, y, col) => { k.strokeStyle = col; k.lineWidth = 2.5; k.beginPath(); k.moveTo(x - 6, y - 6); k.lineTo(x + 6, y + 6); k.moveTo(x + 6, y - 6); k.lineTo(x - 6, y + 6); k.stroke(); };
+    function draw() {
+      const c = SHEETS[S.f], { k, a, b, narrow } = panes(cv, { frac: 0.46, wide: 0.5, narrow: 1.75 });
+      B = sqIn(a, 2.3); planeGrid(k, B, 1);
+      const sheetCol = i => [C.accent, C.data, C.good, C.bad, alpha(C.ink, 0.8)][((i % 5) + 5) % 5];
+      // cuts
+      k.setLineDash([6, 4]); k.strokeStyle = alpha(C.bad, 0.8); k.lineWidth = 2;
+      c.cuts.forEach(([p, q]) => { k.beginPath(); k.moveTo(B.X(p[0]), B.Y(p[1])); k.lineTo(B.X(q[0]), B.Y(q[1])); k.stroke(); }); k.setLineDash([]);
+      // trail coloured by sheet
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.size, B.size); k.clip(); k.lineWidth = 2.4;
+      for (let i = 1; i < S.trail.length; i++) { const p = S.trail[i - 1], q = S.trail[i]; k.strokeStyle = sheetCol(q.sh); k.beginPath(); k.moveTo(B.X(p.z[0]), B.Y(p.z[1])); k.lineTo(B.X(q.z[0]), B.Y(q.z[1])); k.stroke(); }
+      k.restore();
+      c.bps.forEach(bp => cross(k, B.X(bp[0]), B.Y(bp[1]), C.bad));
+      const cur = S.trail[S.trail.length - 1];
+      dot(k, B.X(cur.z[0]), B.Y(cur.z[1]), 9, sheetCol(cur.sh), C.panel, 2);
+      label(k, "z-plane", B.left + 6, B.top + 16, { size: 11 });
+      // stacked sheets, oblique view
+      const shown = S.f === "log" ? [-2, -1, 0, 1, 2] : [...Array(c.n).keys()];
+      const ns = shown.length, dep = Math.min(b.h * 0.3, 90, (b.h - 50) / (ns * 0.9)), gap = ns > 1 ? Math.min(dep * 1.15, (b.h - 50 - dep) / (ns - 1)) : 0;
+      const sw = Math.min(b.w * 0.6, narrow ? 230 : 280), sk = sw * 0.3, ox = b.x + (b.w - sw - sk) / 2, base = b.y + (b.h + (ns - 1) * gap + dep) / 2 + 6;
+      const P = (z, i) => { const row = ns - 1 - shown.indexOf(i); return [ox + (z[0] + 2.3) / 4.6 * sw + (z[1] + 2.3) / 4.6 * sk, base - row * gap - (z[1] + 2.3) / 4.6 * dep]; };
+      shown.forEach(i => { const q = [[-2.3, -2.3], [2.3, -2.3], [2.3, 2.3], [-2.3, 2.3]].map(z => P(z, i)), on = i === cur.sh;
+        k.fillStyle = alpha(sheetCol(i), on ? 0.2 : 0.07); k.strokeStyle = alpha(sheetCol(i), on ? 0.9 : 0.45); k.lineWidth = on ? 1.6 : 1;
+        k.beginPath(); q.forEach(([x, y], j) => j ? k.lineTo(x, y) : k.moveTo(x, y)); k.closePath(); k.fill(); k.stroke();
+        k.setLineDash([4, 3]); k.strokeStyle = alpha(C.bad, 0.75); c.cuts.forEach(([p0, p1]) => { const [x0, y0] = P(p0, i), [x1, y1] = P(p1, i); k.beginPath(); k.moveTo(x0, y0); k.lineTo(x1, y1); k.stroke(); }); k.setLineDash([]);
+        const [lx, ly] = P([2.3, -2.3], i); label(k, `sheet ${i}`, lx + 6, ly + 4, { size: 11, color: on ? C.ink : C.muted });
+        // the recent trail on this sheet
+        k.strokeStyle = sheetCol(i); k.lineWidth = 1.8; k.beginPath(); let pen = false;
+        S.trail.slice(-500).forEach(t => { if (t.sh !== i) { pen = false; return; } const [x, y] = P(t.z, i); pen ? k.lineTo(x, y) : k.moveTo(x, y); pen = true; }); k.stroke();
+      });
+      if (shown.includes(cur.sh)) { const [x, y] = P(cur.z, cur.sh); dot(k, x, y, 6, sheetCol(cur.sh), C.panel, 2); }
+      label(k, S.f === "log" ? "sheets −2 … 2 of infinitely many" : `${c.n} sheets, glued across the cut`, b.x + 4, b.y + 14, { size: 11 });
+      // winding numbers round each branch point
+      const wind = c.bps.map(bp => { let t = 0; for (let i = 1; i < S.trail.length; i++) { const d = carg(csub(S.trail[i].z, bp)) - carg(csub(S.trail[i - 1].z, bp)); t += Math.atan2(Math.sin(d), Math.cos(d)); } return t / (2 * Math.PI); });
+      const wtxt = c.bps.map((bp, i) => `round ${fmt(bp[0], 0).replace("-", "−")}: ${fmt(wind[i], 2)}`).join(", ");
+      const why = { sqrt: "Each loop round 0 crosses the cut once and moves you to the other sheet; two loops bring you back. The big loop also goes round 0, so it too swaps the sheets (∞ is the other branch point).",
+        cbrt: "Each loop round 0 moves you up one sheet, mod 3: the sheets are cyclically permuted.",
+        sq2: "A loop round +1 alone swaps the sheets, but the big loop goes round both branch points and the two sign changes cancel, so you come back to the sheet you started on. That is why the cut can join −1 to +1 and ∞ is not a branch point.",
+        log: "Each loop round 0 adds 2πi and climbs one sheet; you never come back, so the surface has infinitely many sheets (it is a helicoid, and exp maps ℂ onto it)." }[S.f];
+      out.innerHTML = `${c.name}: drag the point or press a loop button. Winding (${wtxt}). Now on <b>sheet ${cur.sh}</b>, value <b>${cs(cur.w)}</b>; the principal branch gives ${cs(princ(S.f, cur.z))}. ${why}`;
+    }
+    return { el: root, tick(dt) { if (S.queue.length && dt > 0) { const n = Math.max(1, Math.round(dt / 16)); S.queue.splice(0, n).forEach(push); } draw(); } };
+  });
+
+  // ---------- Riemann surfaces · Riemann–Hurwitz for wⁿ = (z − a₁)…(z − a_k) ----------
+  const gcdI = (a, b) => b ? gcdI(b, a % b) : Math.abs(a);
+  L.register("pm-hurwitz", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { n: 2, k: 4, pts: [] };
+    const seed = () => { S.pts = []; for (let i = 0; i < 8; i++) { const t = 2 * Math.PI * i / 8 + 0.35, r = 1.1 + 0.45 * ((i * 5) % 3) / 2; S.pts.push([r * Math.cos(t), r * Math.sin(t)]); } };
+    seed();
+    knobs(root, S, 0);
+    wire(root, S, { reset: seed }, () => {});
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; for (let i = 0; i < Math.round(S.k); i++) if (Math.hypot(B.X(S.pts[i][0]) - x, B.Y(S.pts[i][1]) - y) < 20) return i + 1; return null; },
+      move: (i, x, y) => { const [u, v] = B.inv(x, y); S.pts[i - 1] = [Math.max(-2.1, Math.min(2.1, u)), Math.max(-2.1, Math.min(2.1, v))]; },
+    });
+    function draw() {
+      const n = Math.round(S.n), kk = Math.round(S.k), { k, a, b, narrow } = panes(cv, { frac: 0.46, wide: 0.5, narrow: 1.8 });
+      B = sqIn(a, 2.3); planeGrid(k, B, 1);
+      const pts = S.pts.slice(0, kk), ginf = gcdI(n, kk), einf = n / ginf;
+      // ramification: each finite a_i has e = n (one point above it); ∞ has n/gcd(n,k) sheets meeting at each of gcd(n,k) points
+      const R = kk * (n - 1) + (n - ginf), chi = -2 * n + R, g = 1 + chi / 2;
+      // draw cuts from each branch point outward when ∞ is ramified, else pair them up
+      const order = pts.map((p, i) => i).sort((i, j) => carg(pts[i]) - carg(pts[j]));
+      k.setLineDash([5, 4]); k.strokeStyle = alpha(C.bad, 0.7); k.lineWidth = 1.8;
+      if (einf === 1 && n === 2) for (let i = 0; i + 1 < order.length; i += 2) { const p = pts[order[i]], q = pts[order[i + 1]]; k.beginPath(); k.moveTo(B.X(p[0]), B.Y(p[1])); k.lineTo(B.X(q[0]), B.Y(q[1])); k.stroke(); }
+      else pts.forEach(p => { const r = cabs(p) || 1, f = 2.3 / r * 1.5; k.beginPath(); k.moveTo(B.X(p[0]), B.Y(p[1])); k.lineTo(B.X(Math.max(-2.3, Math.min(2.3, p[0] * f))), B.Y(Math.max(-2.3, Math.min(2.3, p[1] * f)))); k.stroke(); });
+      k.setLineDash([]);
+      pts.forEach((p, i) => { dot(k, B.X(p[0]), B.Y(p[1]), 8, C.bad, C.panel, 2); label(k, `a${"₁₂₃₄₅₆₇₈"[i]}`, B.X(p[0]) + 10, B.Y(p[1]) - 8, { size: 11, color: C.ink }); });
+      label(k, `${n} sheets over the z-sphere`, B.left + 6, B.top + 16, { size: 11 });
+      // the surface: a genus-g blob, holes in rows of up to 6
+      const per = 6, rows = Math.max(1, Math.ceil(g / per)), cols = Math.max(1, Math.min(g, per));
+      const sc = g <= 1 ? 1.8 : g <= 3 ? 1.4 : 1;
+      const bw = Math.min(b.w - 20, 70 * sc + cols * 46 * sc), bh = Math.min(b.h * (narrow ? 0.34 : 0.5), 50 * sc + rows * 38 * sc), bx = b.x + (b.w - bw) / 2, by = b.y + (narrow ? 26 : 40);
+      k.fillStyle = alpha(C.data, 0.12); k.strokeStyle = alpha(C.data, 0.85); k.lineWidth = 1.6;
+      k.beginPath(); k.ellipse(bx + bw / 2, by + bh / 2, bw / 2, bh / 2, 0, 0, 2 * Math.PI); k.fill(); k.stroke();
+      for (let h = 0; h < Math.max(0, g); h++) {
+        const r = Math.floor(h / per), cc = h % per, inRow = Math.min(per, g - r * per);
+        const hx = bx + bw / 2 + (cc - (inRow - 1) / 2) * 40 * sc, hy = by + bh / 2 + (r - (rows - 1) / 2) * 34 * sc;
+        k.strokeStyle = alpha(C.data, 0.9); k.lineWidth = 1.4;
+        k.beginPath(); k.ellipse(hx, hy - 2 * sc, 13 * sc, 6 * sc, 0, 0.15 * Math.PI, 0.85 * Math.PI); k.stroke();
+        k.beginPath(); k.ellipse(hx, hy + 6 * sc, 10 * sc, 5 * sc, 0, 1.15 * Math.PI, 1.85 * Math.PI); k.stroke();
+      }
+      const ty = by + bh + 26, lx = b.x + 8;
+      label(k, `wⁿ = (z − a₁)⋯(z − aₖ),  n = ${n}, k = ${kk}`, lx, ty, { size: 12, color: C.ink });
+      label(k, `ramification: ${kk} × (${n} − 1) at the aᵢ,`, lx, ty + 20, { size: 11 });
+      label(k, n - ginf ? `plus ${n} − ${ginf} = ${n - ginf} at ∞` : "none at ∞", lx, ty + 36, { size: 11 });
+      label(k, `2g − 2 = ${n}·(−2) + ${R} = ${chi}`, lx, ty + 58, { size: 12, color: C.ink });
+      label(k, `genus g = ${g}`, lx, ty + 84, { size: 15, color: C.accent });
+      out.innerHTML = `Riemann–Hurwitz: an n-sheeted branched cover of the sphere has χ = n·χ(S²) − Σ(eₚ − 1), so 2g − 2 = −2n + Σ(eₚ − 1). Over each aᵢ all ${n} sheets meet (eₚ = ${n}); over ∞ the sheets meet in ${ginf} point${ginf > 1 ? "s" : ""} of ${einf} sheet${einf > 1 ? "s" : ""} each, because gcd(n, k) = ${ginf}. Total ${R}, so <b>g = ${g}</b>.` +
+        (n === 2 ? ` For n = 2 this is the hyperelliptic formula g = ⌈k/2⌉ − 1: ${kk % 2 ? `k is odd, so ∞ is a branch point too and the ${kk + 1} branch points pair up` : `the ${kk} branch points pair up along the cuts`}.` : "") +
+        (n === kk ? ` With n = k this is (a projective model of) the Fermat curve xⁿ + yⁿ = 1, of genus (n − 1)(n − 2)/2 = ${(n - 1) * (n - 2) / 2}.` : "") + ` Drag the aᵢ: the genus doesn't move.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

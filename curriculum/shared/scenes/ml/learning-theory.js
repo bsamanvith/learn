@@ -300,4 +300,432 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- Grokking tour: recorded training curves for (a + b) mod 47, by weight decay ----------
+  // Rows are [step, train accuracy, test accuracy, weight norm, median top-frequency share], recorded by
+  // curriculum/chapters/ml/theory/grokking-and-emergence/code/grokking-and-emergence.py --dump.
+  const GROK = {"0.0":[[250,0.028460543337645538,0.021,54.99,0.159],[500,0.06338939197930142,0.019,46.26,0.155],[750,0.5200517464424321,0.016,40.34,0.152],[1000,0.9948253557567918,0.015,38.73,0.156],[1250,0.9974126778783958,0.01,39.11,0.161],[1500,1.0,0.013,39.12,0.167],[1750,1.0,0.01,39.09,0.166],[2000,1.0,0.011,39.04,0.166],[2250,1.0,0.013,38.98,0.168],[2500,1.0,0.015,38.93,0.171],[2750,1.0,0.017,38.86,0.172],[3000,1.0,0.018,38.82,0.179],[3250,1.0,0.022,38.8,0.178],[3500,1.0,0.025,38.78,0.184],[3750,1.0,0.024,38.75,0.185],[4000,1.0,0.02,38.74,0.18],[4250,1.0,0.023,38.77,0.181],[4500,1.0,0.022,38.79,0.181],[4750,1.0,0.022,38.81,0.186],[5000,1.0,0.023,38.81,0.192],[5250,1.0,0.026,38.79,0.19],[5500,1.0,0.031,38.76,0.193],[5750,1.0,0.033,38.74,0.191],[6000,1.0,0.032,38.76,0.191],[6250,1.0,0.032,38.8,0.196],[6500,1.0,0.032,38.84,0.197],[6750,1.0,0.032,38.85,0.199],[7000,1.0,0.035,38.87,0.197],[7250,1.0,0.034,38.91,0.199],[7500,1.0,0.036,38.92,0.2],[7750,1.0,0.038,38.93,0.198],[8000,1.0,0.042,38.97,0.2],[8250,1.0,0.047,39.05,0.197],[8500,1.0,0.052,39.12,0.196],[8750,1.0,0.054,39.2,0.196],[9000,1.0,0.058,39.29,0.201],[9250,1.0,0.061,39.38,0.202],[9500,1.0,0.067,39.46,0.206],[9750,1.0,0.065,39.52,0.214],[10000,1.0,0.071,39.57,0.214],[10250,1.0,0.08,39.64,0.208],[10500,1.0,0.09,39.73,0.209],[10750,1.0,0.105,39.83,0.211],[11000,1.0,0.122,39.96,0.21],[11250,1.0,0.139,40.13,0.203],[11500,1.0,0.159,40.35,0.205],[11750,1.0,0.186,40.56,0.206],[12000,1.0,0.2,40.77,0.211],[12250,1.0,0.214,40.96,0.206],[12500,1.0,0.243,41.13,0.207],[12750,1.0,0.265,41.29,0.208],[13000,1.0,0.283,41.5,0.21],[13250,1.0,0.296,41.76,0.212],[13500,1.0,0.314,42.04,0.216],[13750,1.0,0.345,42.32,0.22],[14000,1.0,0.364,42.6,0.222],[14250,1.0,0.391,42.86,0.221],[14500,1.0,0.412,43.1,0.223],[14750,1.0,0.446,43.32,0.222],[15000,1.0,0.471,43.54,0.223],[15250,1.0,0.492,43.75,0.227],[15500,1.0,0.516,43.94,0.235],[15750,1.0,0.53,44.15,0.243],[16000,1.0,0.546,44.36,0.246]],"0.03":[[250,0.028460543337645538,0.021,54.61,0.159],[500,0.06597671410090557,0.019,45.64,0.155],[750,0.5510996119016818,0.016,39.54,0.152],[1000,0.9948253557567918,0.015,37.83,0.157],[1250,0.9987063389391979,0.013,38.02,0.163],[1500,1.0,0.01,37.86,0.165],[1750,1.0,0.01,37.65,0.168],[2000,1.0,0.013,37.44,0.162],[2250,1.0,0.015,37.29,0.173],[2500,1.0,0.017,37.13,0.18],[2750,1.0,0.017,36.98,0.182],[3000,1.0,0.018,36.86,0.177],[3250,1.0,0.015,36.84,0.18],[3500,1.0,0.017,36.83,0.178],[3750,1.0,0.017,36.79,0.177],[4000,1.0,0.019,36.7,0.181],[4250,1.0,0.022,36.56,0.183],[4500,1.0,0.029,36.41,0.18],[4750,1.0,0.033,36.34,0.179],[5000,1.0,0.047,36.36,0.184],[5250,1.0,0.058,36.38,0.193],[5500,1.0,0.062,36.38,0.19],[5750,1.0,0.073,36.42,0.188],[6000,1.0,0.079,36.47,0.192],[6250,1.0,0.094,36.5,0.189],[6500,1.0,0.127,36.55,0.187],[6750,1.0,0.161,36.65,0.197],[7000,1.0,0.215,36.81,0.195],[7250,1.0,0.258,37.12,0.198],[7500,1.0,0.316,37.54,0.204],[7750,1.0,0.377,37.99,0.204],[8000,1.0,0.435,38.43,0.211],[8250,1.0,0.472,38.83,0.214],[8500,1.0,0.514,39.19,0.224],[8750,1.0,0.56,39.57,0.231],[9000,1.0,0.608,39.97,0.243],[9250,1.0,0.653,40.35,0.261],[9500,1.0,0.689,40.72,0.257],[9750,1.0,0.725,41.1,0.272],[10000,1.0,0.76,41.49,0.281],[10250,1.0,0.789,41.87,0.293],[10500,1.0,0.806,42.21,0.293],[10750,1.0,0.833,42.53,0.311],[11000,1.0,0.844,42.82,0.308],[11250,1.0,0.855,43.07,0.312],[11500,1.0,0.869,43.29,0.323],[11750,1.0,0.882,43.5,0.346],[12000,1.0,0.896,43.69,0.368],[12250,1.0,0.897,43.87,0.393],[12500,1.0,0.903,44.02,0.41],[12750,1.0,0.909,44.16,0.423],[13000,1.0,0.911,44.3,0.437],[13250,1.0,0.918,44.43,0.468],[13500,1.0,0.923,44.54,0.502],[13750,1.0,0.927,44.63,0.525],[14000,1.0,0.928,44.72,0.551],[14250,1.0,0.93,44.78,0.578],[14500,1.0,0.932,44.84,0.605],[14750,1.0,0.935,44.88,0.631],[15000,1.0,0.937,44.91,0.648],[15250,1.0,0.942,44.93,0.655],[15500,1.0,0.944,44.95,0.661],[15750,1.0,0.948,44.95,0.662],[16000,1.0,0.949,44.96,0.653]],"0.1":[[250,0.028460543337645538,0.022,53.74,0.159],[500,0.07373868046571798,0.019,44.22,0.154],[750,0.6209573091849935,0.015,37.75,0.152],[1000,0.9961190168175937,0.013,35.89,0.158],[1250,0.9987063389391979,0.009,35.7,0.166],[1500,1.0,0.013,35.35,0.165],[1750,1.0,0.011,35.03,0.173],[2000,1.0,0.014,34.84,0.181],[2250,1.0,0.018,34.84,0.19],[2500,1.0,0.018,34.96,0.197],[2750,1.0,0.021,34.97,0.201],[3000,1.0,0.036,35.01,0.195],[3250,1.0,0.071,35.06,0.196],[3500,1.0,0.122,35.39,0.205],[3750,1.0,0.206,35.9,0.205],[4000,1.0,0.263,36.33,0.212],[4250,1.0,0.334,36.73,0.231],[4500,1.0,0.437,37.09,0.245],[4750,1.0,0.541,37.48,0.242],[5000,1.0,0.627,37.89,0.263],[5250,1.0,0.681,38.36,0.267],[5500,1.0,0.719,38.83,0.28],[5750,1.0,0.757,39.27,0.282],[6000,1.0,0.787,39.69,0.294],[6250,1.0,0.819,40.06,0.326],[6500,1.0,0.843,40.4,0.369],[6750,1.0,0.87,40.7,0.384],[7000,1.0,0.889,40.97,0.39],[7250,1.0,0.9,41.19,0.399],[7500,1.0,0.913,41.34,0.409],[7750,1.0,0.933,41.46,0.469],[8000,1.0,0.939,41.56,0.52],[8250,1.0,0.944,41.63,0.578],[8500,1.0,0.953,41.69,0.618],[8750,1.0,0.964,41.72,0.655],[9000,1.0,0.965,41.73,0.699],[9250,1.0,0.971,41.73,0.743],[9500,1.0,0.974,41.71,0.777],[9750,1.0,0.976,41.66,0.804],[10000,1.0,0.979,41.59,0.83],[10250,1.0,0.983,41.49,0.868],[10500,1.0,0.986,41.37,0.909],[10750,1.0,0.99,41.23,0.932],[11000,1.0,0.99,41.08,0.947],[11250,1.0,0.993,40.92,0.954],[11500,1.0,0.994,40.74,0.962],[11750,1.0,0.996,40.56,0.969],[12000,1.0,0.997,40.39,0.974],[12250,1.0,0.998,40.2,0.977],[12500,1.0,0.998,40.02,0.98],[12750,1.0,0.998,39.83,0.984],[13000,1.0,0.999,39.65,0.986],[13250,1.0,0.999,39.45,0.991],[13500,1.0,0.999,39.25,0.993],[13750,1.0,0.999,39.05,0.995],[14000,1.0,0.999,38.86,0.996],[14250,1.0,0.999,38.67,0.997],[14500,1.0,0.999,38.49,0.997],[14750,1.0,0.999,38.31,0.997],[15000,1.0,0.999,38.15,0.998],[15250,1.0,0.999,38.0,0.999],[15500,1.0,0.999,37.86,0.999],[15750,1.0,0.999,37.72,0.999],[16000,1.0,0.999,37.6,0.999]],"0.3":[[250,0.028460543337645538,0.022,51.32,0.159],[500,0.09961190168175937,0.018,40.47,0.154],[750,0.7943078913324709,0.013,33.29,0.155],[1000,0.9961190168175937,0.011,31.58,0.16],[1250,0.9987063389391979,0.015,31.36,0.17],[1500,1.0,0.021,31.56,0.18],[1750,1.0,0.021,31.86,0.183],[2000,1.0,0.026,32.26,0.186],[2250,1.0,0.033,32.62,0.189],[2500,1.0,0.048,33.04,0.201],[2750,1.0,0.081,33.35,0.198],[3000,1.0,0.141,33.6,0.209],[3250,1.0,0.219,33.77,0.217],[3500,1.0,0.301,33.97,0.222],[3750,1.0,0.397,34.14,0.25],[4000,1.0,0.562,34.29,0.281],[4250,1.0,0.732,34.65,0.314],[4500,1.0,0.842,35.19,0.338],[4750,1.0,0.919,35.82,0.337],[5000,1.0,0.955,36.4,0.37],[5250,1.0,0.981,36.92,0.481],[5500,1.0,0.988,37.32,0.585],[5750,1.0,0.992,37.5,0.733],[6000,1.0,0.997,37.57,0.797],[6250,1.0,0.998,37.52,0.889],[6500,1.0,0.998,37.43,0.939],[6750,1.0,0.998,37.3,0.977],[7000,1.0,0.998,37.14,0.991],[7250,1.0,0.998,36.97,0.995],[7500,1.0,0.998,36.81,0.998],[7750,1.0,0.999,36.69,0.999],[8000,1.0,0.999,36.6,0.999],[8250,1.0,0.999,36.56,0.999],[8500,1.0,0.999,36.55,0.999],[8750,1.0,0.999,36.57,0.999],[9000,1.0,0.999,36.62,0.999],[9250,1.0,1.0,36.66,0.999],[9500,1.0,0.999,36.71,1.0],[9750,1.0,0.999,36.77,1.0],[10000,1.0,0.999,36.83,1.0],[10250,1.0,0.999,36.89,1.0],[10500,1.0,0.999,36.95,1.0],[10750,1.0,0.999,37.0,1.0],[11000,1.0,1.0,37.04,1.0],[11250,1.0,1.0,37.08,1.0],[11500,1.0,1.0,37.12,1.0],[11750,1.0,1.0,37.15,1.0],[12000,1.0,1.0,37.19,1.0],[12250,1.0,1.0,37.2,1.0],[12500,1.0,1.0,37.23,1.0],[12750,1.0,1.0,37.26,1.0],[13000,1.0,1.0,37.28,1.0],[13250,1.0,1.0,37.31,1.0],[13500,1.0,1.0,37.33,1.0],[13750,1.0,1.0,37.35,1.0],[14000,1.0,1.0,37.37,1.0],[14250,1.0,1.0,37.39,1.0],[14500,1.0,1.0,37.41,1.0],[14750,1.0,1.0,37.42,1.0],[15000,1.0,1.0,37.43,1.0],[15250,1.0,1.0,37.45,1.0],[15500,1.0,1.0,37.45,1.0],[15750,1.0,1.0,37.45,1.0],[16000,1.0,1.0,37.47,1.0]]};
+  L.register("grok-curves", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { wd: "0.1" }; let t0 = performance.now();
+    wire(root, S, { replay: () => { t0 = performance.now(); } }, () => { t0 = performance.now(); });
+    function draw() {
+      const run = GROK[S.wd], T = 16000, nr = narrowOf(cv), P = panes(cv, { frac: 0.6, wide: 0.42, narrow: 1.5 }), k = P.k;
+      const frac = Math.min(1, (performance.now() - t0) / 6000), shown = run.filter(r => r[0] <= T * frac + 1), cur = shown[shown.length - 1] || run[0];
+      const lx = s => Math.log10(s);
+      const A = pbox(lx(250), lx(T), 0, 1.02, P.a.x + 44, P.a.y + 24, P.a.w - 58, P.a.h - 62);
+      axes(k, A, { xs: [lx(250), 3, lx(4000), 4], ys: [0, 0.5, 1], fx: v => String(Math.round(Math.pow(10, v))), grid: true });
+      label(k, "accuracy", A.left, A.top - 10, { size: 11, color: C.ink });
+      label(k, "training step (log)", A.left + A.width, A.top + A.height + 30, { align: "right", size: 11 });
+      path(k, A, shown.map(r => [lx(r[0]), r[1]]), C.accent, 2.4); path(k, A, shown.map(r => [lx(r[0]), r[2]]), C.data, 2.4);
+      label(k, "train", A.left + 8, A.top + 16, { size: 11.5, color: C.accent }); label(k, "held out", A.left + 60, A.top + 16, { size: 11.5, color: C.data });
+      const B = pbox(lx(250), lx(T), 0, 1.02, P.b.x + 44, P.b.y + 24, P.b.w - 58, P.b.h - 62);
+      axes(k, B, { xs: [lx(250), 3, 4], ys: [0, 0.5, 1], fx: v => String(Math.round(Math.pow(10, v))), grid: true });
+      label(k, nr ? "Fourier sparsity of the weights" : "how Fourier-sparse each unit's weights are", B.left, B.top - 10, { size: 11, color: C.ink });
+      path(k, B, shown.map(r => [lx(r[0]), r[4]]), C.good, 2.4);
+      label(k, "step", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      out.innerHTML = `weight decay ${S.wd} · step ${cur[0]} · train accuracy <b>${fmt(cur[1], 3)}</b> · held-out accuracy <b>${fmt(cur[2], 3)}</b> · weight norm ${fmt(cur[3], 1)} · median share of a hidden unit's weight power in its strongest frequency <b>${fmt(cur[4], 2)}</b>`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Emergence playground: a smooth per-token improvement seen through different metrics ----------
+  L.register("mirage", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { len: 30, b: 0.3, metric: "exact", pts: 5 }; knobs(root, S, 2); wire(root, S);
+    const q = (lN, b) => clamp(1 - 0.6 * Math.pow(10, -(lN - 6) * b), 0, 1);
+    function draw() {
+      const L_ = Math.round(S.len), m = S.metric, nr = narrowOf(cv), { k: g, W, H } = fit(cv, nr ? 0.95 : 0.42);
+      const on = root.querySelector('[data-out=len]'); if (on) on.textContent = L_; const op = root.querySelector('[data-out=pts]'); if (op) op.textContent = Math.round(S.pts);
+      const f = lN => { const p = q(lN, S.b); return m === "token" ? p : m === "exact" ? Math.pow(p, L_) : Math.log(Math.max(p, 1e-9)) * L_; };
+      const logm = m === "logprob", y0 = logm ? -L_ * 1.0 : 0, y1 = logm ? 0 : 1.02;
+      const B = pbox(6, 12, y0, y1, 54, 26, W - 74, H - 72);
+      axes(g, B, { xs: [6, 7, 8, 9, 10, 11, 12], ys: logm ? [y0, y0 / 2, 0] : [0, 0.5, 1], fx: v => `1e${v}`, fy: v => fmt(v, logm ? 1 : 1), grid: true });
+      label(g, m === "token" ? "per-token accuracy" : m === "exact" ? `exact match on a ${L_}-token answer` : `log-probability of the right ${L_}-token answer`, B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "model size N (log scale)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      curve(g, B, f, 6, 12, alpha(C.data, 0.35), 1.6, { dash: [5, 4] });
+      const n = Math.round(S.pts), xs = Array.from({ length: n }, (_, i) => 6.5 + 5 * i / (n - 1));
+      path(g, B, xs.map(x => [x, f(x)]), C.accent, 2.2);
+      xs.forEach(x => dot(g, B.X(x), B.Y(f(x)), 5, C.accent, C.panel, 1.5));
+      const jumps = xs.slice(1).map((x, i) => f(x) - f(xs[i])), big = Math.max(...jumps), at = xs[1 + jumps.indexOf(big)];
+      out.innerHTML = `the per-token accuracy improves smoothly in every case: 1 − 0.6 (N/10⁶)^(−${fmt(S.b, 2)}) · measured at ${n} model sizes, the largest jump between neighbours is <b>${fmt(big, 3)}</b>, ending at N = 1e${fmt(at, 1)}` + (m === "exact" ? ` · exact match multiplies ${L_} per-token accuracies, so it stays near zero and then shoots up` : m === "logprob" ? " · the log-probability, a continuous metric, rises steadily" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- muP tour: final loss against learning rate at three widths, standard parameterisation vs muP ----------
+  // From curriculum/chapters/ml/theory/infinite-width-and-mup/code/infinite-width-and-mup.py (null = diverged).
+  const LRT = {
+    lrs: [-4, -3, -2, -1, 0, 1, 2, 3],
+    SP: { 64: [0.0113, 0.0089, 0.0066, 0.0046, 0.0071, null, null, null], 256: [0.0066, 0.0042, 0.0030, null, null, null, null, null], 1024: [0.0020, null, null, null, null, null, null, null] },
+    muP: { 64: [0.0096, 0.0085, 0.0071, 0.0055, 0.0036, null, null, null], 256: [0.0070, 0.0061, 0.0046, 0.0027, 0.0040, null, null, null], 1024: [0.0062, 0.0054, 0.0039, 0.0019, 0.0013, null, null, null] },
+  };
+  L.register("lr-transfer", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "SP" }; wire(root, S);
+    const cols = { 64: C.good, 256: C.data, 1024: C.accent };
+    function draw() {
+      const nr = narrowOf(cv), { k: g, W, H } = fit(cv, nr ? 0.95 : 0.42), D = LRT[S.mode];
+      const B = pbox(-4.4, 3.4, Math.log10(0.001), Math.log10(0.015), 58, 26, W - 78, H - 72);
+      axes(g, B, { xs: [-4, -2, 0, 2], ys: [-3, Math.log10(0.003), -2], fx: v => v === 0 ? "1" : `2^${v}`, fy: v => fmt(Math.pow(10, v), 3), grid: true });
+      label(g, "final training loss (log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "learning rate", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const parts = [];
+      for (const w of [64, 256, 1024]) {
+        const pts = LRT.lrs.map((x, i) => [x, D[w][i]]).filter(p => p[1] !== null).map(([x, v]) => [x, Math.log10(v)]);
+        path(g, B, pts, cols[w], 2.4); pts.forEach(([x, v]) => dot(g, B.X(x), B.Y(v), 3.5, cols[w], C.panel, 1.2));
+        const dead = LRT.lrs.find((x, i) => D[w][i] === null); if (dead !== undefined) label(g, "✕", B.X(dead), B.Y(Math.log10(0.0125)) + (w === 64 ? 0 : w === 256 ? 14 : 28), { align: "center", size: 12, color: cols[w] });
+        const bi = D[w].reduce((b, v, i) => v !== null && (b < 0 || v < D[w][b]) ? i : b, -1);
+        g.strokeStyle = cols[w]; g.lineWidth = 2; g.beginPath(); g.arc(B.X(LRT.lrs[bi]), B.Y(Math.log10(D[w][bi])), 8, 0, 2 * Math.PI); g.stroke();
+        parts.push(`width ${w}: best 2^${LRT.lrs[bi]}`);
+      }
+      [64, 256, 1024].forEach((w, i) => { const lx = B.left + B.width - 112, ly = B.top + B.height - 70 + i * 18; g.fillStyle = cols[w]; g.fillRect(lx, ly - 4, 16, 3); label(g, `width ${w}`, lx + 22, ly, { size: 11, color: C.ink }); });
+      label(g, "✕ diverged", B.left + B.width - 112, B.top + B.height - 16, { size: 11, color: C.muted });
+      out.innerHTML = `${S.mode === "SP" ? "standard parameterisation" : "μP"} · circles mark each width's best learning rate: ${parts.join(", ")}` + (S.mode === "SP" ? " · the optimum moves left as the network widens, and the old one diverges" : " · the optimum stays put, and wider is better at every learning rate that trains");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Infinite-width playground: neurons as particles, lazy (NTK) versus rich (mean-field) scaling ----------
+  L.register("particles", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lw: 8, mode: "mf", eta: 0.5 }; knobs(root, S, 2);
+    const nd = 96, R = rng(3), xs = [], ys = [];
+    for (let i = 0; i < nd; i++) { const x = [gauss(R), gauss(R)]; xs.push(x); ys.push(Math.tanh(2 * x[0]) * 0.6 - 0.4 * Math.tanh(1.5 * x[1])); }
+    let st, key = "";
+    function reset() {
+      const n = Math.round(Math.pow(2, S.lw)), r = rng(7), a = S.mode === "ntk" ? 0.5 : 1;
+      const w = Array.from({ length: n }, () => [gauss(r) / Math.SQRT2, gauss(r) / Math.SQRT2]), c = Array.from({ length: n }, () => gauss(r));
+      st = { n, a, w, w0: w.map(v => v.slice()), c, t: 0, hist: [], lr: S.eta * Math.pow(n, 2 * a - 1) };
+    }
+    wire(root, S, { restart: () => { key = ""; } }, () => { key = ""; });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { key = ""; }));
+    function step() {
+      const { n, a, w, c } = st, sc = Math.pow(n, -a), gw = w.map(() => [0, 0]), gc = new Float64Array(n); let L2 = 0;
+      for (let k = 0; k < nd; k++) {
+        const x = xs[k]; let f = 0; const hs = new Float64Array(n);
+        for (let i = 0; i < n; i++) { hs[i] = Math.tanh(w[i][0] * x[0] + w[i][1] * x[1]); f += c[i] * hs[i]; }
+        f *= sc; const e = (f - ys[k]) / nd; L2 += 0.5 * (f - ys[k]) ** 2 / nd;
+        for (let i = 0; i < n; i++) { gc[i] += sc * e * hs[i]; const q = sc * e * c[i] * (1 - hs[i] * hs[i]); gw[i][0] += q * x[0]; gw[i][1] += q * x[1]; }
+      }
+      for (let i = 0; i < n; i++) { c[i] -= st.lr * gc[i]; w[i][0] -= st.lr * gw[i][0]; w[i][1] -= st.lr * gw[i][1]; }
+      st.t++; st.hist.push([st.t, Math.log10(Math.max(L2, 1e-4))]);
+    }
+    function draw() {
+      const kk = `${Math.round(S.lw)}:${S.mode}:${S.eta}`; if (kk !== key) { key = kk; reset(); }
+      const ol = root.querySelector('[data-out=lw]'); if (ol) ol.textContent = Math.round(S.lw);
+      const per = Math.max(1, Math.round(4096 / st.n)); for (let s = 0; s < per && st.t < 400; s++) step();
+      const nr = narrowOf(cv), P = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.7 }), k = P.k;
+      const A = squareBox({ x: P.a.x, y: P.a.y + 18, w: P.a.w, h: P.a.h - 18 }, -3, 3, -3, 3, 8); frame(k, A);
+      label(k, nr ? "each dot is one neuron's weights w_i" : "each dot is one hidden neuron's input weights w_i (grey: at initialisation)", A.left, A.top - 6, { size: 11, color: C.ink });
+      clip(k, A, () => {
+        const show = Math.min(st.n, 400);
+        for (let i = 0; i < show; i++) { const p = st.w0[i]; k.fillStyle = alpha(C.muted, 0.35); k.fillRect(A.X(p[0]) - 1.5, A.Y(p[1]) - 1.5, 3, 3); }
+        for (let i = 0; i < show; i++) { const p = st.w0[i], q = st.w[i]; k.strokeStyle = alpha(C.accent, 0.35); k.lineWidth = 1; k.beginPath(); k.moveTo(A.X(p[0]), A.Y(p[1])); k.lineTo(A.X(q[0]), A.Y(q[1])); k.stroke(); dot(k, A.X(q[0]), A.Y(q[1]), 2.4, C.accent, C.accent, 0); }
+      });
+      const B = pbox(0, 400, -4, 0, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [0, 100, 200, 300, 400], ys: [-4, -3, -2, -1, 0], fy: v => `1e${v}`, grid: true });
+      label(k, "training loss (log)", B.left, B.top - 10, { size: 11, color: C.ink }); label(k, "step", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, st.hist, C.data, 2.2);
+      let mv = 0, nw = 0; for (let i = 0; i < st.n; i++) { mv += (st.w[i][0] - st.w0[i][0]) ** 2 + (st.w[i][1] - st.w0[i][1]) ** 2; nw += st.w0[i][0] ** 2 + st.w0[i][1] ** 2; }
+      out.innerHTML = `${S.mode === "ntk" ? "NTK scaling f = n^(−1/2) Σ cᵢ tanh(wᵢ·x)" : "mean-field scaling f = n^(−1) Σ cᵢ tanh(wᵢ·x)"}, width n = ${st.n}, step ${st.t} · learning rate ${fmt(S.eta, 2)} × n^${S.mode === "ntk" ? "0" : "1"} · relative weight movement ‖W − W₀‖/‖W₀‖ = <b>${fmt(Math.sqrt(mv / nw), 3)}</b>` + (st.n > 400 ? " · showing 400 of the neurons" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Scaling-law tour: Zipf-distributed quanta, the learned ones shaded, and the loss they leave ----------
+  L.register("quanta", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.5, ln: 1.5, mode: "n" }; knobs(root, S, 2); wire(root, S);
+    const K = 100000; let cache = { a: null };
+    function dist(a) {
+      if (cache.a === a) return cache;
+      // ranks beyond K are summed in closed form, Σ_{k>K} k^-(a+1) ≈ (K + 1/2)^-a / a, so the tail never truncates
+      const p = new Float64Array(K), far = Math.pow(K + 0.5, -a) / a; let z = far; for (let k = 0; k < K; k++) { p[k] = Math.pow(k + 1, -(a + 1)); z += p[k]; }
+      const tail = new Float64Array(K + 1); tail[K] = far / z; for (let k = K - 1; k >= 0; k--) { p[k] /= z; tail[k] = tail[k + 1] + p[k]; }
+      cache = { a, p, tail, z }; return cache;
+    }
+    const learnedAt = (c, D) => { let n = 0; while (n < K && D * c.p[n] >= 5) n++; return n < K ? n : Math.floor(Math.pow(D / (5 * c.z), 1 / (c.a + 1))); };
+    const tailAt = (c, n) => n < K ? c.tail[n] : Math.pow(n + 0.5, -c.a) / (c.a * c.z);
+    function draw() {
+      const c = dist(S.a), { p } = c, dm = S.mode === "D", nr = narrowOf(cv);
+      const xlo = dm ? 2 : 0, xhi = dm ? 9 : 4.5, D = Math.pow(10, S.ln * 7 / 4.5 + 2);
+      const n = dm ? learnedAt(c, D) : Math.round(Math.pow(10, S.ln));
+      const ol = root.querySelector('[data-out=ln]'); if (ol) ol.textContent = dm ? `D = ${D.toExponential(1).replace("e+", "e")}` : `n = ${n}`;
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.6 }), k = P.k, nb = 40;
+      const A = pbox(0, nb, 0, p[0] * 1.08, P.a.x + 14, P.a.y + 24, P.a.w - 24, P.a.h - 56);
+      label(k, nr ? "use frequency of each quantum" : "how often each quantum is needed (Zipf, k^−(a+1))", A.left, A.top - 8, { size: 11, color: C.ink });
+      const bw = A.width / nb;
+      for (let i = 0; i < nb; i++) { const h = A.Y(0) - A.Y(p[i]); k.fillStyle = i < n ? C.accent : alpha(C.muted, 0.45); k.fillRect(A.left + i * bw + 1, A.Y(p[i]), Math.max(1, bw - 2), h); }
+      k.strokeStyle = C.line; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      label(k, `rank 1 … ${nb}` + (n > nb ? ` (and ${n - nb} more learned)` : ""), A.left, A.Y(0) + 18, { size: 11 });
+      label(k, "learned", A.left + A.width - 4, A.top + 14, { align: "right", size: 11.5, color: C.accent });
+      label(k, "not yet", A.left + A.width - 4, A.top + 30, { align: "right", size: 11.5, color: C.muted });
+      const loss = x => tailAt(c, dm ? learnedAt(c, Math.pow(10, x)) : Math.round(Math.pow(10, x)));
+      const ylo = Math.log10(Math.max(1e-6, loss(xhi))) - 0.2, yhi = 0.1;
+      const B = pbox(xlo, xhi, ylo, yhi, P.b.x + 50, P.b.y + 24, P.b.w - 64, P.b.h - 62);
+      const ys = []; for (let v = Math.ceil(ylo); v <= 0; v++) ys.push(v);
+      axes(k, B, { xs: dm ? [2, 4, 6, 8] : [0, 1, 2, 3, 4], ys, fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(k, nr ? "unlearned share (log)" : "loss = share of uses not covered (log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, dm ? "training samples D (log)" : "quanta learned n (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const pts = []; for (let i = 0; i <= 160; i++) { const x = xlo + (xhi - xlo) * i / 160, l = loss(x); if (l > 0) pts.push([x, Math.log10(l)]); }
+      path(k, B, pts, C.data, 2.4);
+      const ex = dm ? S.a / (S.a + 1) : S.a, x0 = dm ? 4 : 1.5, y0 = Math.log10(loss(x0)) + 0.35;
+      curve(k, B, x => y0 - ex * (x - x0), xlo, xhi, alpha(C.ink, 0.5), 1.2, { dash: [5, 4] });
+      const cx = dm ? Math.log10(D) : Math.log10(Math.max(1, n)), cl = tailAt(c, n);
+      dot(k, B.X(cx), B.Y(Math.log10(cl)), 6, C.accent, C.panel, 2);
+      out.innerHTML = `${n} quanta learned · loss ${fmt(cl, 4)}` + (dm ? ` · with D samples, a quantum is learned once it appears at least 5 times, i.e. when D·p_k ≥ 5 · slope −a/(a+1) = <b>−${fmt(ex, 3)}</b>` : ` · the loss is the frequency mass of the unlearned tail, Σ_{k>n} p_k · slope −a = <b>−${fmt(ex, 2)}</b>`) + " (dashed line)";
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Scaling-law playground: Chinchilla's parametric loss along fixed-compute curves ----------
+  L.register("compute-optimal", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lc: 23, al: 0.34, be: 0.28, data: "fresh", lu: 12 }; knobs(root, S, 2); wire(root, S);
+    const E = 1.69, A0 = 406.4, B0 = 410.7, Rs = 15.4;
+    const eff = D => { if (S.data === "fresh") return D; const U = Math.pow(10, S.lu); if (D <= U) return D; const R = D / U - 1; return U * (1 + Rs * (1 - Math.exp(-R / Rs))); };
+    const loss = (lN, lC) => { const N = Math.pow(10, lN), D = Math.pow(10, lC) / (6 * N); return E + A0 / Math.pow(N, S.al) + B0 / Math.pow(eff(D), S.be); };
+    function best(lC) { let bx = 7, bl = Infinity; for (let i = 0; i <= 1200; i++) { const x = 6 + 8 * i / 1200, l = loss(x, lC); if (l < bl) { bl = l; bx = x; } } return [bx, bl]; }
+    function draw() {
+      const nr = narrowOf(cv), P = panes(cv, { frac: 0.58, wide: 0.42, narrow: 1.6 }), k = P.k;
+      const ou = root.querySelector('[data-out=lu]'); if (ou) ou.textContent = `1e${Math.round(S.lu * 10) / 10}`;
+      const oc = root.querySelector('[data-out=lc]'); if (oc) oc.textContent = `1e${Math.round(S.lc * 10) / 10}`;
+      const cs = [-2, -1, 0, 1, 2].map(d => S.lc + d), opt = cs.map(best);
+      const ymin = Math.min(...opt.map(o => o[1])) - 0.08, ymax = Math.max(...opt.map(o => o[1])) + 0.9;
+      const A = pbox(6, 14, ymin, ymax, P.a.x + 46, P.a.y + 24, P.a.w - 60, P.a.h - 62);
+      const step = ymax - ymin > 2 ? 0.5 : 0.25, ys = []; for (let v = Math.ceil(ymin / step) * step; v <= ymax; v += step) ys.push(v);
+      axes(k, A, { xs: [6, 8, 10, 12, 14], ys, fx: v => `1e${v}`, fy: v => fmt(v, 2), grid: true });
+      label(k, nr ? "loss at fixed compute" : "loss of each model size at fixed compute C = 6ND", A.left, A.top - 10, { size: 11, color: C.ink });
+      label(k, "parameters N (log)", A.left + A.width, A.top + A.height + 30, { align: "right", size: 11 });
+      clip(k, A, () => cs.forEach((c, i) => { const cur = i === 2; curve(k, A, x => loss(x, c), 6, 14, cur ? C.data : alpha(C.data, 0.3), cur ? 2.6 : 1.4); dot(k, A.X(opt[i][0]), A.Y(opt[i][1]), cur ? 6 : 3.5, cur ? C.accent : alpha(C.accent, 0.5), C.panel, cur ? 2 : 1); }));
+      path(k, A, opt.map(o => [o[0], o[1]]), alpha(C.accent, 0.6), 1.2);
+      label(k, nr ? `bold: C = 1e${fmt(S.lc, 1)}` : `bold: C = 1e${fmt(S.lc, 1)} · faint: ±1 and ±2 decades`, A.left + A.width - 8, A.top + 16, { align: "right", size: 11, color: C.ink });
+      const xs = []; for (let c = 19; c <= 27.001; c += 0.25) xs.push([c, best(c)[0]]);
+      const B = pbox(19, 27, 6, 15, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [19, 21, 23, 25, 27], ys: [6, 9, 12, 15], fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(k, "best N* and its D* = C/6N*", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "compute C in FLOPs (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, xs, C.data, 2.4); path(k, B, xs.map(([c, n]) => [c, c - Math.log10(6) - n]), C.accent, 2.4);
+      if (S.data === "repeat") { k.setLineDash([5, 4]); k.strokeStyle = alpha(C.ink, 0.6); k.lineWidth = 1.2; k.beginPath(); k.moveTo(B.left, B.Y(S.lu)); k.lineTo(B.left + B.width, B.Y(S.lu)); k.stroke(); k.setLineDash([]); label(k, "unique tokens U", B.left + 6, B.Y(S.lu) - 6, { size: 11, color: C.muted }); }
+      const [nx, nl] = opt[2], dx = S.lc - Math.log10(6) - nx;
+      dot(k, B.X(S.lc), B.Y(nx), 5, C.data, C.panel, 2); dot(k, B.X(S.lc), B.Y(dx), 5, C.accent, C.panel, 2);
+      label(k, "N*", B.left + B.width - 6, B.Y(xs[xs.length - 1][1]) + 16, { align: "right", size: 11.5, color: C.data });
+      label(k, "D*", B.left + B.width - 6, B.Y(27 - Math.log10(6) - xs[xs.length - 1][1]) - 8, { align: "right", size: 11.5, color: C.accent });
+      const ep = Math.pow(10, dx - S.lu);
+      out.innerHTML = `C = 1e${fmt(S.lc, 1)} FLOPs · best N* = <b>${Math.pow(10, nx).toExponential(2)}</b> parameters, D* = ${Math.pow(10, dx).toExponential(2)} tokens, <b>${fmt(Math.pow(10, dx - nx), 1)} tokens per parameter</b>, loss ${fmt(nl, 3)} · fresh data: N* ∝ C^(β/(α+β)) = C^${fmt(S.be / (S.al + S.be), 3)}` + (S.data === "repeat" ? ` · the best run sees the ${fmt(Math.pow(10, S.lu) / 1e12, 2)}T unique tokens ${fmt(Math.max(1, ep), 1)} times` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Transformer expressivity tour: majority and parity from one uniform-attention head at b bits ----------
+  L.register("precision", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { ln: 2.5, b: 10, task: "par" }; knobs(root, S, 2); wire(root, S);
+    const rnd = (m, b) => Math.round(m * 2 ** b) / 2 ** b;
+    const isRight = (k, n, b, task) => { const m = rnd(k / n, b); return task === "maj" ? (m > 0.5) === (k > n / 2) : (Math.cos(Math.PI * n * m) < 0) === (k % 2 === 1); };
+    let acc = { b: null };
+    function curves(b) {
+      if (acc.b === b) return acc;
+      const xs = [], par = [], maj = [];
+      for (let x = 1; x <= 5.0001; x += 0.05) {
+        const n = Math.round(Math.pow(10, x)); let cp = 0, cm = 0;
+        for (let k = 0; k <= n; k++) { if (isRight(k, n, b, "par")) cp++; if (isRight(k, n, b, "maj")) cm++; }
+        xs.push(x); par.push(cp / (n + 1)); maj.push(cm / (n + 1));
+      }
+      acc = { b, xs, par, maj }; return acc;
+    }
+    function draw() {
+      const b = Math.round(S.b), n = Math.round(Math.pow(10, S.ln)), par = S.task === "par", nr = narrowOf(cv);
+      const on = root.querySelector('[data-out=ln]'); if (on) on.textContent = `n = ${n}`; const ob = root.querySelector('[data-out=b]'); if (ob) ob.textContent = `${b} bits`;
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.5 }), k = P.k;
+      // left: a window of k/n values around 1/2, the readout function, exact and rounded inputs
+      const k0 = Math.floor(n / 2) - 3, k1 = k0 + 7, m0 = (k0 - 0.5) / n, m1 = (k1 + 0.5) / n;
+      const A = pbox(m0, m1, -1.3, 1.3, P.a.x + 14, P.a.y + 24, P.a.w - 24, P.a.h - 64);
+      label(k, par ? "parity readout cos(π n m), near m = 1/2" : "majority readout: is m > 1/2?", A.left, A.top - 8, { size: 11, color: C.ink });
+      frame(k, A, alpha(C.line, 0.6));
+      clip(k, A, () => {
+        const step = 2 ** -b; if ((m1 - m0) / step < 120) { k.strokeStyle = alpha(C.muted, 0.5); k.lineWidth = 1; for (let g = Math.ceil(m0 / step) * step; g < m1; g += step) { k.beginPath(); k.moveTo(A.X(g), A.Y(-1.3)); k.lineTo(A.X(g), A.Y(-1.12)); k.stroke(); } }
+        k.strokeStyle = alpha(C.ink, 0.25); k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+        if (par) curve(k, A, m => Math.cos(Math.PI * n * m), m0, m1, C.data, 2);
+        else path(k, A, [[m0, -1], [0.5, -1], [0.5, 1], [m1, 1]], C.data, 2);
+        for (let kk = k0; kk <= k1; kk++) {
+          const m = kk / n, mr = rnd(m, b), f = x => par ? Math.cos(Math.PI * n * x) : (x > 0.5 ? 1 : -1), ok = isRight(kk, n, b, S.task);
+          dot(k, A.X(m), A.Y(f(m)), 4, null, alpha(C.ink, 0.6), 1.5);
+          dot(k, A.X(mr), A.Y(f(mr)), 6, ok ? C.good : C.bad, C.panel, 1.5);
+          label(k, String(kk % 2 ? "odd" : "even"), A.X(m), A.Y(0) + (kk % 2 ? -10 : 18), { align: "center", size: 10, color: C.muted });
+        }
+      });
+      label(k, nr ? "rings: exact k/n · dots: rounded" : "rings: exact k/n · dots: rounded (green right, red wrong)", A.left, A.top + A.height + 18, { size: 11 });
+      // right: accuracy against n at this precision
+      const c = curves(b), B = pbox(1, 5, 0, 1.05, P.b.x + 44, P.b.y + 24, P.b.w - 58, P.b.h - 62);
+      axes(k, B, { xs: [1, 2, 3, 4, 5], ys: [0, 0.25, 0.5, 0.75, 1], fx: v => `1e${v}`, fy: v => fmt(v, 2), grid: true });
+      label(k, `accuracy over all k at ${b} bits`, B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "length n (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, c.xs.map((x, i) => [x, c.maj[i]]), C.data, 2.2); path(k, B, c.xs.map((x, i) => [x, c.par[i]]), C.accent, 2.2);
+      label(k, "majority", B.left + 8, B.Y(0.12), { size: 11.5, color: C.data }); label(k, "parity", B.left + 80, B.Y(0.12), { size: 11.5, color: C.accent });
+      const i = Math.round((Math.log10(n) - 1) / 0.05), cur = par ? c.par : c.maj; if (i >= 0 && i < c.xs.length) dot(k, B.X(c.xs[i]), B.Y(cur[i]), 6, C.accent, C.panel, 2);
+      let right = 0; for (let kk = 0; kk <= n; kk++) if (isRight(kk, n, b, S.task)) right++;
+      out.innerHTML = `${par ? "parity" : "majority"} at length ${n} with the head's output rounded to ${b} bits · correct for <b>${right} of ${n + 1}</b> values of k (${fmt(right / (n + 1), 3)})` + (par ? ` · neighbouring k/n are 1/n = ${(1 / n).toExponential(1)} apart, the precision is 2^−${b} = ${(2 ** -b).toExponential(1)}` : " · a threshold only fails right next to the tie");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Transformer expressivity playground: flip one token and watch every position's representation move ----------
+  L.register("sensitivity", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lg: 7, j: 0.3, attn: "soft", seed: 1 }; knobs(root, S, 2);
+    const d = 16, Ly = 3; let model = null, key = "", res = null;
+    wire(root, S, { reseed: () => { S.seed++; key = ""; model = null; } }, () => { key = ""; });
+    function build(seed) {
+      const r = rng(seed), M = (a, b, s) => Array.from({ length: a }, () => Array.from({ length: b }, () => gauss(r) * s));
+      return { emb: M(2, d, 1), layers: Array.from({ length: Ly }, () => ({ Q: M(d, d, 1 / Math.sqrt(d)), K: M(d, d, 1 / Math.sqrt(d)), V: M(d, d, 1 / Math.sqrt(d)), W1: M(d, 2 * d, 1 / Math.sqrt(d)), W2: M(2 * d, d, 1 / Math.sqrt(2 * d)) })), bits: Array.from({ length: 6 }, () => Array.from({ length: 512 }, () => r() < 0.5 ? 1 : 0)) };
+    }
+    const mv = (x, W) => { const o = new Float64Array(W[0].length); for (let a = 0; a < x.length; a++) { const xa = x[a], Wa = W[a]; for (let b = 0; b < o.length; b++) o[b] += xa * Wa[b]; } return o; };
+    const lnorm = x => { let m = 0; for (const v of x) m += v; m /= x.length; let s = 0; for (const v of x) s += (v - m) ** 2; s = Math.sqrt(s / x.length) + 1e-6; return x.map(v => (v - m) / s); };
+    function forward(bits, hard) {
+      const n = bits.length, hs = [];
+      let h = bits.map((b, i) => lnorm(Float64Array.from(model.emb[b], (v, c) => v + 0.8 * (c % 2 ? Math.cos : Math.sin)(i / Math.pow(64, Math.floor(c / 2) / (d / 2))))));
+      hs.push(h);
+      for (const P of model.layers) {
+        const q = h.map(x => mv(x, P.Q)), kk = h.map(x => mv(x, P.K)), v = h.map(x => mv(x, P.V)), nh = [];
+        for (let i = 0; i < n; i++) {
+          const s = new Float64Array(i + 1); let mx = -Infinity, am = 0;
+          for (let t = 0; t <= i; t++) { let z = 0; for (let c = 0; c < d; c++) z += q[i][c] * kk[t][c]; s[t] = z / Math.sqrt(d); if (s[t] > mx) { mx = s[t]; am = t; } }
+          const o = new Float64Array(d);
+          if (hard) { for (let c = 0; c < d; c++) o[c] = v[am][c]; }
+          else { let Z = 0; for (let t = 0; t <= i; t++) { s[t] = Math.exp(s[t] - mx); Z += s[t]; } for (let t = 0; t <= i; t++) { const w = s[t] / Z; for (let c = 0; c < d; c++) o[c] += w * v[t][c]; } }
+          let x = lnorm(h[i].map((y, c) => y + o[c]));
+          const u = mv(x, P.W1).map(z => Math.max(z, 0)), w2 = mv(u, P.W2); x = lnorm(x.map((y, c) => y + w2[c]));
+          nh.push(x);
+        }
+        h = nh; hs.push(h);
+      }
+      return hs;
+    }
+    const run = (n, j, hard, t = 0) => { const bits = model.bits[t].slice(0, n), flip = bits.slice(); flip[j] ^= 1; const A = forward(bits, hard), B = forward(flip, hard); return A.map((h, l) => h.map((x, i) => { let z = 0; for (let c = 0; c < d; c++) z += (x[c] - B[l][i][c]) ** 2; return Math.sqrt(z); })); };
+    const posOf = n => Math.min(n - 2, Math.floor(S.j * n));
+    let skey = "", series = [];
+    function compute() {
+      if (!model) model = build(S.seed);
+      const n = 2 ** Math.round(S.lg), j = posOf(n), hard = S.attn === "hard";
+      const sk = `${S.j}:${S.attn}:${S.seed}`;
+      if (sk !== skey) { skey = sk; series = []; for (let lg = 4; lg <= 9; lg++) { const m = 2 ** lg, Ds = model.bits.map((_, t) => run(m, posOf(m), hard, t)); series.push([lg, Ds.reduce((a, D) => a + D[Ly][m - 1], 0) / Ds.length, Ds[0]]); } }
+      res = { n, j, D: series[Math.round(S.lg) - 4][2] };
+    }
+    function draw() {
+      compute();
+      const { n, j, D } = res, nr = narrowOf(cv), P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.5 }), k = P.k;
+      const ol = root.querySelector('[data-out=lg]'); if (ol) ol.textContent = `n = ${n}`; const oj = root.querySelector('[data-out=j]'); if (oj) oj.textContent = `${Math.round(S.j * 100)}% in (${j})`;
+      // left: heat strip, rows = layers, columns = positions
+      const A = pbox(0, n, -0.5, Ly + 0.5, P.a.x + 64, P.a.y + 24, P.a.w - 74, P.a.h - 64), rh = A.height / (Ly + 1), cw = A.width / n;
+      label(k, nr ? "how far each position moved" : "how far each position's representation moved (log colour)", A.left - 60, A.top - 8, { size: 11, color: C.ink });
+      for (let l = 0; l <= Ly; l++) {
+        label(k, l ? `layer ${l}` : "input", A.left - 8, A.top + (Ly - l) * rh + rh / 2 + 4, { align: "right", size: 11 });
+        for (let i = 0; i < n; i++) { const v = D[l][i]; const t = v <= 1e-9 ? 0 : clamp((Math.log10(v) + 4) / 4.5, 0.03, 1); k.fillStyle = t ? alpha(C.accent, t) : alpha(C.muted, 0.08); k.fillRect(A.left + i * cw, A.top + (Ly - l) * rh + 2, Math.max(cw, 1) + 0.3, rh - 4); }
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1.5; k.strokeRect(A.left + j * cw - 1, A.top, Math.max(cw, 1) + 2, A.height);
+      label(k, nr ? `flipped at ${j}; earlier positions can't see it` : `flipped token at ${j}; the causal mask keeps earlier positions fixed`, A.left - 60, A.top + A.height + 18, { size: 11 });
+      // right: movement of the last position against the length, log-log, with a slope -1 guide
+      const B = pbox(3.7, 9.3, -4, 1, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [4, 5, 6, 7, 8, 9], ys: [-4, -3, -2, -1, 0], fx: v => String(2 ** v), fy: v => `1e${v}`, grid: true });
+      label(k, nr ? "last position's movement" : "last position's movement, mean of 6 inputs (log-log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "length n", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const ly = v => Math.log10(Math.max(v, 1e-6)), pts = series.map(([lg, v]) => [lg, ly(v)]);
+      const cur = series[Math.round(S.lg) - 4];
+      if (S.attn === "soft") curve(k, B, x => ly(cur[1]) - (x - cur[0]) * Math.LOG10E * Math.LN2, 3.7, 9.3, alpha(C.ink, 0.5), 1.2, { dash: [5, 4] });
+      clip(k, B, () => { path(k, B, pts, C.accent, 2.2); pts.forEach(([x, y]) => dot(k, B.X(x), B.Y(y), 4, C.accent, C.panel, 1.5)); dot(k, B.X(cur[0]), B.Y(ly(cur[1])), 7, C.accent, C.panel, 2.5); });
+      if (S.attn === "hard") label(k, "points below the axis: no movement at all", B.left + 8, B.top + B.height - 8, { size: 11, color: C.muted });
+      const last = cur[1], sl = (ly(series[5][1]) - ly(series[0][1])) / (5 * Math.log10(2));
+      out.innerHTML = `${S.attn} attention, length ${n}, flipping the token at position ${j} · averaged over 6 random inputs, the last position's representation moves by <b>${last.toExponential(2)}</b>` + (S.attn === "soft" ? ` · n × movement = <b>${fmt(n * last, 2)}</b> · fitted slope from 16 to 512: <b>${fmt(sl, 2)}</b> (dashed: slope −1)` : " · hard attention either ignores the token or copies it whole, so movements are zero or of order one");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Generalisation tour: the same network fits true, noisy and random labels ----------
+  // Rows are [step, train accuracy, test accuracy], recorded by
+  // curriculum/chapters/frontier/open-problems/why-deep-learning-generalises/code/why-deep-learning-generalises.py --dump.
+  const RANDLAB = {"true":[[1,0.49,0.562],[2,0.615,0.606],[5,0.878,0.78],[10,0.958,0.84],[20,1.0,0.898],[30,1.0,0.883],[40,1.0,0.884],[50,1.0,0.888],[60,1.0,0.887],[70,1.0,0.886],[80,1.0,0.886],[90,1.0,0.886],[100,1.0,0.885],[150,1.0,0.884],[200,1.0,0.885],[250,1.0,0.884],[300,1.0,0.884],[350,1.0,0.883],[400,1.0,0.882],[450,1.0,0.882],[500,1.0,0.881],[550,1.0,0.88],[600,1.0,0.88],[650,1.0,0.88],[700,1.0,0.88],[750,1.0,0.88],[800,1.0,0.88],[850,1.0,0.88],[900,1.0,0.881],[950,1.0,0.881],[1000,1.0,0.881],[1050,1.0,0.881],[1100,1.0,0.881],[1150,1.0,0.881],[1200,1.0,0.881],[1250,1.0,0.88],[1300,1.0,0.88],[1350,1.0,0.88],[1400,1.0,0.88],[1450,1.0,0.881],[1500,1.0,0.88],[1550,1.0,0.88],[1600,1.0,0.88],[1650,1.0,0.88],[1700,1.0,0.88],[1750,1.0,0.88],[1800,1.0,0.88],[1850,1.0,0.881],[1900,1.0,0.881],[1950,1.0,0.882],[2000,1.0,0.88],[2050,1.0,0.88],[2100,1.0,0.88],[2150,1.0,0.88],[2200,1.0,0.88],[2250,1.0,0.88],[2300,1.0,0.88],[2350,1.0,0.88],[2400,1.0,0.88],[2450,1.0,0.879],[2500,1.0,0.879],[2550,1.0,0.878],[2600,1.0,0.878],[2650,1.0,0.878],[2700,1.0,0.878],[2750,1.0,0.878],[2800,1.0,0.878],[2850,1.0,0.878],[2900,1.0,0.877],[2950,1.0,0.877],[3000,1.0,0.877]],"20% noise":[[1,0.468,0.534],[2,0.572,0.56],[5,0.795,0.74],[10,0.855,0.772],[20,0.93,0.784],[30,0.988,0.734],[40,1.0,0.72],[50,1.0,0.712],[60,1.0,0.706],[70,1.0,0.704],[80,1.0,0.706],[90,1.0,0.702],[100,1.0,0.702],[150,1.0,0.7],[200,1.0,0.7],[250,1.0,0.698],[300,1.0,0.697],[350,1.0,0.695],[400,1.0,0.694],[450,1.0,0.694],[500,1.0,0.694],[550,1.0,0.693],[600,1.0,0.692],[650,1.0,0.693],[700,1.0,0.692],[750,1.0,0.693],[800,1.0,0.693],[850,1.0,0.692],[900,1.0,0.692],[950,1.0,0.69],[1000,1.0,0.692],[1050,1.0,0.691],[1100,1.0,0.691],[1150,1.0,0.692],[1200,1.0,0.692],[1250,1.0,0.692],[1300,1.0,0.692],[1350,1.0,0.693],[1400,1.0,0.693],[1450,1.0,0.693],[1500,1.0,0.693],[1550,1.0,0.693],[1600,1.0,0.693],[1650,1.0,0.692],[1700,1.0,0.692],[1750,1.0,0.692],[1800,1.0,0.692],[1850,1.0,0.692],[1900,1.0,0.692],[1950,1.0,0.692],[2000,1.0,0.692],[2050,1.0,0.692],[2100,1.0,0.692],[2150,1.0,0.692],[2200,1.0,0.692],[2250,1.0,0.692],[2300,1.0,0.692],[2350,1.0,0.691],[2400,1.0,0.692],[2450,1.0,0.692],[2500,1.0,0.692],[2550,1.0,0.692],[2600,1.0,0.692],[2650,1.0,0.691],[2700,1.0,0.691],[2750,1.0,0.691],[2800,1.0,0.691],[2850,1.0,0.691],[2900,1.0,0.691],[2950,1.0,0.691],[3000,1.0,0.691]],"40% noise":[[1,0.44,0.528],[2,0.578,0.536],[5,0.722,0.643],[10,0.765,0.635],[20,0.938,0.615],[30,0.992,0.602],[40,0.998,0.596],[50,1.0,0.594],[60,1.0,0.592],[70,1.0,0.592],[80,1.0,0.59],[90,1.0,0.593],[100,1.0,0.594],[150,1.0,0.59],[200,1.0,0.589],[250,1.0,0.59],[300,1.0,0.589],[350,1.0,0.588],[400,1.0,0.588],[450,1.0,0.588],[500,1.0,0.588],[550,1.0,0.588],[600,1.0,0.588],[650,1.0,0.588],[700,1.0,0.586],[750,1.0,0.586],[800,1.0,0.586],[850,1.0,0.586],[900,1.0,0.586],[950,1.0,0.586],[1000,1.0,0.587],[1050,1.0,0.588],[1100,1.0,0.588],[1150,1.0,0.588],[1200,1.0,0.588],[1250,1.0,0.588],[1300,1.0,0.588],[1350,1.0,0.588],[1400,1.0,0.587],[1450,1.0,0.586],[1500,1.0,0.588],[1550,1.0,0.588],[1600,1.0,0.588],[1650,1.0,0.588],[1700,1.0,0.588],[1750,1.0,0.588],[1800,1.0,0.587],[1850,1.0,0.587],[1900,1.0,0.587],[1950,1.0,0.587],[2000,1.0,0.587],[2050,1.0,0.587],[2100,1.0,0.587],[2150,1.0,0.587],[2200,1.0,0.586],[2250,1.0,0.586],[2300,1.0,0.586],[2350,1.0,0.586],[2400,1.0,0.586],[2450,1.0,0.586],[2500,1.0,0.586],[2550,1.0,0.586],[2600,1.0,0.586],[2650,1.0,0.586],[2700,1.0,0.586],[2750,1.0,0.586],[2800,1.0,0.586],[2850,1.0,0.586],[2900,1.0,0.586],[2950,1.0,0.586],[3000,1.0,0.586]],"random":[[1,0.502,0.491],[2,0.512,0.498],[5,0.698,0.501],[10,0.835,0.5],[20,0.97,0.508],[30,0.998,0.508],[40,1.0,0.514],[50,1.0,0.512],[60,1.0,0.513],[70,1.0,0.516],[80,1.0,0.514],[90,1.0,0.515],[100,1.0,0.514],[150,1.0,0.511],[200,1.0,0.509],[250,1.0,0.509],[300,1.0,0.507],[350,1.0,0.507],[400,1.0,0.506],[450,1.0,0.507],[500,1.0,0.507],[550,1.0,0.508],[600,1.0,0.509],[650,1.0,0.509],[700,1.0,0.508],[750,1.0,0.508],[800,1.0,0.506],[850,1.0,0.506],[900,1.0,0.505],[950,1.0,0.506],[1000,1.0,0.506],[1050,1.0,0.506],[1100,1.0,0.506],[1150,1.0,0.507],[1200,1.0,0.506],[1250,1.0,0.507],[1300,1.0,0.507],[1350,1.0,0.507],[1400,1.0,0.507],[1450,1.0,0.507],[1500,1.0,0.507],[1550,1.0,0.506],[1600,1.0,0.506],[1650,1.0,0.505],[1700,1.0,0.505],[1750,1.0,0.505],[1800,1.0,0.505],[1850,1.0,0.505],[1900,1.0,0.505],[1950,1.0,0.505],[2000,1.0,0.505],[2050,1.0,0.505],[2100,1.0,0.505],[2150,1.0,0.504],[2200,1.0,0.504],[2250,1.0,0.504],[2300,1.0,0.504],[2350,1.0,0.504],[2400,1.0,0.504],[2450,1.0,0.504],[2500,1.0,0.504],[2550,1.0,0.504],[2600,1.0,0.504],[2650,1.0,0.504],[2700,1.0,0.504],[2750,1.0,0.504],[2800,1.0,0.505],[2850,1.0,0.504],[2900,1.0,0.504],[2950,1.0,0.504],[3000,1.0,0.504]]};
+  const RANDFIT = { "true": 16, "20% noise": 38, "40% noise": 41, "random": 33 };
+  L.register("random-labels", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { run: "true" }; wire(root, S);
+    const names = { "true": "true labels", "20% noise": "20% of labels flipped", "40% noise": "40% of labels flipped", "random": "random labels" };
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.95 : 0.42), run = RANDLAB[S.run], lx = Math.log10;
+      const B = pbox(0, lx(3000), 0.4, 1.02, 50, 26, W - 70, H - 72);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1], fx: v => String(Math.round(Math.pow(10, v))), fy: v => fmt(v, 1), grid: true });
+      label(k, "accuracy", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "training step (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      k.setLineDash([5, 4]); k.strokeStyle = alpha(C.ink, 0.5); k.lineWidth = 1.2; k.beginPath(); k.moveTo(B.left, B.Y(0.5)); k.lineTo(B.left + B.width, B.Y(0.5)); k.stroke(); k.setLineDash([]);
+      label(k, "chance", B.left + B.width - 6, B.Y(0.5) - 6, { align: "right", size: 11, color: C.muted });
+      for (const nm of Object.keys(RANDLAB)) if (nm !== S.run) path(k, B, RANDLAB[nm].map(r => [lx(r[0]), r[2]]), alpha(C.data, 0.22), 1.4);
+      path(k, B, run.map(r => [lx(r[0]), r[1]]), C.accent, 2.6); path(k, B, run.map(r => [lx(r[0]), r[2]]), C.data, 2.6);
+      const ly = B.Y(0.43); label(k, "train", B.left + B.width - (nr ? 90 : 380), ly, { size: 11.5, color: C.accent }); label(k, "test", B.left + B.width - (nr ? 40 : 330), ly, { size: 11.5, color: C.data });
+      if (!nr) label(k, "faint: test accuracy of the other runs", B.left + B.width - 6, ly, { align: "right", size: 11, color: C.muted });
+      const fitAt = RANDFIT[S.run], last = run[run.length - 1];
+      out.innerHTML = `${names[S.run]} · 400 training points, a width-256 ReLU network, Adam · training accuracy first reaches <b>100%</b> at step ${fitAt} · test accuracy after 3000 steps <b>${fmt(last[2], 3)}</b>` + (S.run === "random" ? " · it memorised: nothing about the labels carries over" : S.run === "true" ? " · the same capacity, used to generalise" : " · it fits the flipped labels too, and pays for it on test data");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Generalisation playground: benign overfitting of the minimum-norm interpolant ----------
+  L.register("benign", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 5, lt: 0.7, sig: 0.5, lp: 3 }; knobs(root, S, 2);
+    const n = 100, grid = []; for (let x = 1.1; x <= 4.51; x += 0.1) { const p = Math.round(Math.pow(10, x)); if (Math.abs(p - n) >= 4) grid.push(p); }
+    let key = "", res = [], R = rng(11);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { if (el.dataset.k !== "lp") key = ""; }));
+    function chol(A, m) { const Lm = new Float64Array(m * m); for (let i = 0; i < m; i++) for (let j = 0; j <= i; j++) { let s = A[i * m + j]; for (let t = 0; t < j; t++) s -= Lm[i * m + t] * Lm[j * m + t]; Lm[i * m + j] = i === j ? Math.sqrt(Math.max(s, 1e-12)) : s / Lm[j * m + j]; } return Lm; }
+    function solve(Lm, b, m) { const z = new Float64Array(m); for (let i = 0; i < m; i++) { let s = b[i]; for (let t = 0; t < i; t++) s -= Lm[i * m + t] * z[t]; z[i] = s / Lm[i * m + i]; } for (let i = m - 1; i >= 0; i--) { let s = z[i]; for (let t = i + 1; t < m; t++) s -= Lm[t * m + i] * z[t]; z[i] = s / Lm[i * m + i]; } return z; }
+    const chi2 = df => { if (df > 60) { const c = 2 / (9 * df); return df * Math.pow(Math.max(0, 1 - c + gauss(R) * Math.sqrt(c)), 3); } let s = 0; for (let i = 0; i < df; i++) s += gauss(R) ** 2; return s; }; // Wilson-Hilferty for large df
+    function risk(p) {
+      const k = Math.round(S.k), tail = Math.pow(10, S.lt), eps = tail / (p - k), m = p - k, sw = 1 / Math.sqrt(k);
+      if (m <= 0) return null;
+      const Zs = Array.from({ length: n }, () => Float64Array.from({ length: k }, () => gauss(R)));
+      const y = Zs.map(r => r.reduce((a, v) => a + v * sw, 0) + S.sig * gauss(R));
+      if (p < n) { // least squares in p dimensions: explicit tail features
+        const Zt = Array.from({ length: n }, () => Float64Array.from({ length: m }, () => gauss(R) * Math.sqrt(eps))), Z = Zs.map((r, i) => [...r, ...Zt[i]]);
+        const G = new Float64Array(p * p), b = new Float64Array(p);
+        for (let i = 0; i < n; i++) for (let a = 0; a < p; a++) { b[a] += Z[i][a] * y[i]; for (let c = 0; c <= a; c++) G[a * p + c] += Z[i][a] * Z[i][c]; }
+        for (let a = 0; a < p; a++) for (let c = 0; c < a; c++) G[c * p + a] = G[a * p + c];
+        const w = solve(chol(G, p), b, p); let r = 0; for (let a = 0; a < k; a++) r += (w[a] - sw) ** 2; for (let a = k; a < p; a++) r += eps * w[a] ** 2; return r;
+      }
+      // p > n: kernel form. The tail Gram matrix eps * G G^T is Wishart; sample it by Bartlett's decomposition when m >= n.
+      const T = new Float64Array(n * n);
+      if (m >= n) { const A = new Float64Array(n * n); for (let i = 0; i < n; i++) { A[i * n + i] = Math.sqrt(chi2(m - i)); for (let j = 0; j < i; j++) A[i * n + j] = gauss(R); } for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) { let s = 0; for (let t = 0; t <= j; t++) s += A[i * n + t] * A[j * n + t]; T[i * n + j] = T[j * n + i] = eps * s; } }
+      else { const Gt = Array.from({ length: n }, () => Float64Array.from({ length: m }, () => gauss(R))); for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) { let s = 0; for (let t = 0; t < m; t++) s += Gt[i][t] * Gt[j][t]; T[i * n + j] = T[j * n + i] = eps * s; } }
+      const K = Float64Array.from(T); for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { let s = 0; for (let t = 0; t < k; t++) s += Zs[i][t] * Zs[j][t]; K[i * n + j] += s; }
+      const al = solve(chol(K, n), y, n); let r = 0;
+      for (let t = 0; t < k; t++) { let s = 0; for (let i = 0; i < n; i++) s += Zs[i][t] * al[i]; r += (s - sw) ** 2; }
+      let q = 0; for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < n; j++) s += T[i * n + j] * al[j]; q += al[i] * s; } return r + eps * q;
+    }
+    function draw() {
+      const kk = `${Math.round(S.k)}:${S.lt}:${S.sig}`; if (kk !== key) { key = kk; res = []; R = rng(11); }
+      const t0 = performance.now(); while (res.length < grid.length && performance.now() - t0 < 30) { const p = grid[res.length], v = [0, 1, 2, 3].map(() => risk(p)).filter(x => x !== null); res.push(v.length ? [p, v.reduce((a, b) => a + b, 0) / v.length] : null); }
+      const k = Math.round(S.k), tail = Math.pow(10, S.lt), pc = Math.round(Math.pow(10, S.lp)), nr = narrowOf(cv), P = panes(cv, { frac: 0.36, wide: 0.42, narrow: 1.5 }), g = P.k;
+      const ok = root.querySelector('[data-out=k]'); if (ok) ok.textContent = k; const ot = root.querySelector('[data-out=lt]'); if (ot) ot.textContent = fmt(tail, 2); const op = root.querySelector('[data-out=lp]'); if (op) op.textContent = `p = ${pc}`;
+      // left: the spectrum at the chosen p
+      const eps = tail / Math.max(1, pc - k), A = pbox(0, 1, -6, 0.6, P.a.x + 44, P.a.y + 24, P.a.w - 56, P.a.h - 62);
+      axes(g, A, { xs: [], ys: [-6, -4, -2, 0], fy: v => `1e${v}`, grid: true });
+      label(g, `covariance eigenvalues at p = ${pc}`, A.left, A.top - 10, { size: 11, color: C.ink });
+      const sw = A.width * 0.3; g.fillStyle = C.accent; for (let i = 0; i < k; i++) g.fillRect(A.left + 4 + i * (sw / k), A.Y(0), Math.max(2, sw / k - 3), A.Y(-6) - A.Y(0));
+      g.fillStyle = alpha(C.data, 0.55); g.fillRect(A.left + sw + 10, A.Y(Math.log10(Math.max(eps, 1e-6))), A.width - sw - 14, A.Y(-6) - A.Y(Math.log10(Math.max(eps, 1e-6))));
+      label(g, `${k} signal`, A.left + 4, A.Y(0) - 6, { size: 11, color: C.accent }); label(g, `${pc - k} tail, each ${eps.toExponential(1)}`, A.left + sw + 12, A.Y(Math.log10(Math.max(eps, 1e-6))) - 6, { size: 11, color: C.data });
+      // right: excess risk against p
+      const B = pbox(1.1, 4.5, -3, 1.5, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(g, B, { xs: [2, 3, 4], ys: [-3, -2, -1, 0, 1], fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(g, nr ? `excess test risk, n = ${n} (log)` : `excess test risk of the minimum-norm fit, n = ${n} (log)`, B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "number of features p (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const hl = (v, c, t, dy) => { g.setLineDash([5, 4]); g.strokeStyle = c; g.lineWidth = 1.2; g.beginPath(); g.moveTo(B.left, B.Y(v)); g.lineTo(B.left + B.width, B.Y(v)); g.stroke(); g.setLineDash([]); label(g, t, B.left + B.width - 6, B.Y(v) + dy, { align: "right", size: 11, color: c }); };
+      hl(0, alpha(C.ink, 0.55), "predict 0: risk 1", -6); if (S.sig > 0.03) hl(Math.log10(S.sig ** 2), alpha(C.bad, 0.7), "noise variance σ²", 14);
+      g.strokeStyle = alpha(C.muted, 0.6); g.beginPath(); g.moveTo(B.X(2), B.top); g.lineTo(B.X(2), B.top + B.height); g.stroke(); label(g, "p = n", B.X(2) + 4, B.top + 12, { size: 11, color: C.muted });
+      const pts = res.filter(Boolean).map(([p, r]) => [Math.log10(p), Math.log10(Math.max(r, 1e-3))]);
+      clip(g, B, () => { path(g, B, pts.filter(q => q[0] < 2), C.accent, 2.4); path(g, B, pts.filter(q => q[0] > 2), C.accent, 2.4); pts.forEach(([x, y]) => dot(g, B.X(x), B.Y(y), 3, C.accent, C.panel, 1)); });
+      let near = null; res.forEach(r => { if (r && (!near || Math.abs(Math.log10(r[0]) - S.lp) < Math.abs(Math.log10(near[0]) - S.lp))) near = r; });
+      if (near) dot(g, B.X(Math.log10(near[0])), B.Y(Math.log10(Math.max(near[1], 1e-3))), 7, C.accent, C.panel, 2.5);
+      out.innerHTML = (res.length < grid.length ? `computing… ${res.length} of ${grid.length} sizes · ` : "") + (near ? `p = ${near[0]}: excess risk <b>${fmt(near[1], 3)}</b> (average of 4 draws)` : "") + ` · ${k} signal directions with eigenvalue 1 and the truth spread over them; ${Math.max(0, pc - k)} tail directions sharing total variance ${fmt(tail, 2)} · noise variance ${fmt(S.sig ** 2, 2)}` + (near && near[0] > 5 * n && near[1] < 0.25 * S.sig ** 2 ? " · <b>benign</b>: it fits every noisy label and still predicts well" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

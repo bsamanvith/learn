@@ -468,4 +468,198 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Algebraic number theory · prime ideals in the ring of integers of ℚ(√d), d < 0 ----------
+  // O_K = ℤ[ω], ω = √d (d ≡ 2, 3 mod 4) or (1 + √d)/2 (d ≡ 1 mod 4), drawn as a lattice in ℂ.
+  // A prime p factors as the roots of the minimal polynomial of ω mod p (Dedekind–Kummer): P = (p, ω − r).
+  const QFD = { m1: -1, m2: -2, m3: -3, m5: -5, m6: -6, m23: -23 };
+  const qfield = d => { const one = mod(d, 4) === 1, t = one ? 1 : 0, n = one ? (1 - d) / 4 : -d; return { d, one, t, n, D: one ? d : 4 * d, w: one ? [0.5, Math.sqrt(-d) / 2] : [0, Math.sqrt(-d)] }; };
+  const qnorm = (K, a, b) => a * a + K.t * a * b + K.n * b * b;
+  const wname = K => K.one ? `(1 + √${K.d})/2` : `√${K.d}`;
+  const IDEAL_PRIMES = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29];
+  L.register("pm-ideals", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { d: "m5", pi: 0 };
+    const show = knobs(root, S, 0); wire(root, S, {}, () => {});
+    const pOut = root.querySelector("[data-out=pi]");
+    function draw() {
+      const K = qfield(QFD[S.d]), p = IDEAL_PRIMES[Math.round(S.pi)], { k, W, H } = shape(cv, 0.5, 1.1), narrow = W < 600;
+      if (pOut) pOut.textContent = String(p);
+      const roots = []; for (let r = 0; r < p; r++) if (mod(r * r - K.t * r + K.n, p) === 0) roots.push(r);
+      const type = !roots.length ? "inert" : roots.length === 1 ? "ramified" : "split";
+      const inP = (a, b, r) => r === null ? mod(a, p) === 0 && mod(b, p) === 0 : mod(a + b * r, p) === 0;
+      const r1 = roots.length ? roots[0] : null, r2 = roots.length === 2 ? roots[1] : null;
+      const NP = type === "inert" ? p * p : p;
+      // a generator, if P is principal: an element of P of norm N(P)
+      let gen = null; const lim = 12;
+      for (let a = -lim; a <= lim && !gen; a++) for (let b = -lim; b <= lim; b++) if (qnorm(K, a, b) === NP && inP(a, b, r1)) { gen = [a, b]; break; }
+      const pane = narrow ? { x: 0, y: 0, w: W, h: Math.min(W * 0.9, H - 20) } : { x: 0, y: 0, w: W * 0.62, h: H };
+      const span = 7.5, sc = Math.min(pane.w, pane.h) / (2 * span), cx = pane.x + pane.w / 2, cy = pane.y + pane.h / 2;
+      const P2 = (a, b) => [cx + (a + b * K.w[0]) * sc, cy - b * K.w[1] * sc];
+      k.save(); k.beginPath(); k.rect(pane.x + 4, pane.y + 4, pane.w - 8, pane.h - 8); k.clip();
+      k.strokeStyle = alpha(C.line, 0.7); k.lineWidth = 1; k.beginPath(); k.moveTo(pane.x, cy); k.lineTo(pane.x + pane.w, cy); k.moveTo(cx, pane.y); k.lineTo(cx, pane.y + pane.h); k.stroke();
+      const bmax = Math.ceil(span / K.w[1]) + 1;
+      for (let b = -bmax; b <= bmax; b++) for (let a = -Math.ceil(span) - 4; a <= Math.ceil(span) + 4; a++) {
+        const [x, y] = P2(a, b); if (x < pane.x - 5 || x > pane.x + pane.w + 5 || y < pane.y - 5 || y > pane.y + pane.h + 5) continue;
+        const A = inP(a, b, r1), B2 = r2 !== null && inP(a, b, r2);
+        if (A && B2) dot(k, x, y, 5.5, C.ink);
+        else if (A) dot(k, x, y, 5, C.accent);
+        else if (B2) dot(k, x, y, 4.5, null, C.data, 2);
+        else dot(k, x, y, 2, alpha(C.muted, 0.55));
+      }
+      if (gen) { const units = K.d === -1 ? [[1, 0], [0, 1], [-1, 0], [0, -1]] : K.d === -3 ? [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]] : [[1, 0], [-1, 0]];
+        units.forEach(([u, v]) => { const g = [gen[0] * u - K.n * gen[1] * v, gen[0] * v + gen[1] * u + K.t * gen[1] * v], [x, y] = P2(g[0], g[1]); dot(k, x, y, 10, null, C.ink, 2); }); }
+      k.restore();
+      k.strokeStyle = alpha(C.line, 0.9); k.strokeRect(pane.x + 4, pane.y + 4, pane.w - 8, pane.h - 8);
+      label(k, "0", cx + 5, cy + 14, { size: 10 });
+      const Pname = type === "inert" ? `(${p})` : `(${p}, ω − ${r1})`, poly = K.one ? `x² − x + ${K.n}` : `x² + ${K.n}`;
+      const fact = type === "inert" ? "irreducible" : type === "ramified" ? `(x − ${r1})²` : `(x − ${r1})(x − ${r2})`;
+      const ideal = type === "split" ? `(${p}) = P·P′` : type === "ramified" ? `(${p}) = P²` : `(${p}) stays prime`;
+      if (!narrow) {
+        const x0 = pane.w + 22;
+        [["field", `ℚ(√${K.d})`], ["ω", wname(K)], ["disc D", K.D], [`${poly} mod ${p}`, fact], ["so", ideal], ["P", Pname], ["N(P)", NP], ["principal?", gen ? `yes: (${gen[0]} + ${gen[1]}ω)` : "no"]].forEach(([t, v], i) => {
+          label(k, t, x0, 30 + i * 26, { size: 12 }); label(k, String(v), W - 10, 30 + i * 26, { size: 12, color: C.ink, align: "right" }); });
+        label(k, "● P   ○ P′ (conjugate)   ◎ generator", x0, 30 + 8 * 26 + 10, { size: 11 });
+      }
+      out.innerHTML = `In ℤ[ω], ω = ${wname(K)}, the minimal polynomial ${poly} of ω is <b>${fact}</b> mod ${p}, so ${p} is <b>${type}</b>: ${ideal}` + (type === "inert" ? "." : `, with P = ${Pname} (orange points; ${type === "split" ? "the conjugate P′ is ringed" : "here P = P′"}).`) +
+        ` N(P) = ${NP}. ` + (gen ? `P is principal, generated by ${gen[0]} + ${gen[1]}ω (ringed with its unit multiples), of norm ${NP}.`
+          : `No element of P has norm ${NP}, so <b>P is not principal</b>: the class group of ℚ(√${K.d}) is nontrivial, and unique factorisation of elements fails, though ideals still factor uniquely.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Algebraic number theory · reduced binary quadratic forms and the class number ----------
+  const sqf = n => { n = Math.abs(n); for (let q = 2; q * q <= n; q++) if (n % (q * q) === 0) return false; return true; };
+  const FUND = []; for (let D = -3; D >= -600; D--) { if ((mod(D, 4) === 1 && sqf(D)) || (mod(D, 4) === 0 && [2, 3].includes(mod(D / 4, 4)) && sqf(D / 4))) FUND.push(D); }
+  function reducedForms(D) {
+    const outF = [];
+    for (let a = 1; 3 * a * a <= -D; a++) for (let b = -a + 1; b <= a; b++) {
+      if (mod(b * b - D, 4 * a)) continue; const c = (b * b - D) / (4 * a);
+      if (c < a || (b < 0 && a === c) || gcd(gcd(a, b), c) !== 1) continue; outF.push([a, b, c]);
+    }
+    return outF;
+  }
+  L.register("pm-forms", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { di: FUND.indexOf(-23) };
+    knobs(root, S, 0);
+    const inp = root.querySelector("input[data-k=di]"); if (inp) inp.max = String(FUND.length - 1);
+    const dOut = root.querySelector("[data-out=di]");
+    function draw() {
+      const D = FUND[Math.round(S.di)], F = reducedForms(D), h = F.length, { k, W, H } = shape(cv, 0.46, 1.0), narrow = W < 600;
+      if (dOut) dOut.textContent = String(D).replace("-", "−");
+      const ymax = Math.max(1.4, Math.sqrt(-D) / 2 * 1.25), y0 = 0.45;
+      const E = { left: narrow ? 30 : 46, top: 20, width: (narrow ? W - 40 : W * 0.6 - 60), height: H - 50 };
+      const X = x => E.left + (x + 0.75) / 1.5 * E.width, Y = y => E.top + E.height - (Math.log(y) - Math.log(y0)) / (Math.log(ymax) - Math.log(y0)) * E.height;
+      // the fundamental domain |x| ≤ 1/2, |τ| ≥ 1, with a log scale on y
+      k.fillStyle = alpha(C.accent, 0.08); k.beginPath(); k.moveTo(X(-0.5), Y(ymax));
+      for (let i = 0; i <= 60; i++) { const th = Math.PI * 2 / 3 - i / 60 * Math.PI / 3; k.lineTo(X(Math.cos(th)), Y(Math.sin(th))); }
+      k.lineTo(X(0.5), Y(ymax)); k.closePath(); k.fill();
+      k.save(); k.beginPath(); k.rect(E.left, E.top, E.width, E.height); k.clip();
+      k.strokeStyle = alpha(C.accent, 0.6); k.lineWidth = 1.2; k.beginPath(); for (let i = 0; i <= 90; i++) { const th = Math.PI * 0.9 - i / 90 * Math.PI * 0.8, y = Math.sin(th); if (y < y0) continue; const px = X(Math.cos(th)), py = Y(y); i ? k.lineTo(px, py) : k.moveTo(px, py); } k.stroke();
+      [-0.5, 0.5].forEach(x => { k.beginPath(); k.moveTo(X(x), Y(Math.sqrt(3) / 2)); k.lineTo(X(x), Y(ymax)); k.stroke(); }); k.restore();
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(E.left, E.top, E.width, E.height);
+      [-0.5, 0, 0.5].forEach(x => label(k, String(x).replace("-", "−"), X(x), E.top + E.height + 14, { size: 10, align: "center" }));
+      [0.5, 1, 2, 5, 10, 20].filter(y => y < ymax).forEach(y => label(k, String(y), E.left - 5, Y(y) + 4, { size: 10, align: "right" }));
+      label(k, "Re τ", E.left + E.width, E.top + E.height + 14, { size: 10, align: "right" });
+      label(k, "Im τ (log scale)", E.left, E.top - 6, { size: 10 });
+      F.forEach(([a, b, c], i) => { const x = -b / (2 * a), y = Math.sqrt(-D) / (2 * a); dot(k, X(x), Y(y), 6, a === 1 ? C.data : C.accent, C.panel, 1.5); if (h <= 12 && !narrow) label(k, `(${a}, ${b}, ${c})`.replace(/-/g, "−"), X(x) + 9, Y(y) + 4, { size: 11, color: C.ink }); });
+      if (!narrow) {
+        const x0 = W * 0.6 + 10;
+        label(k, `D = ${D}`.replace("-", "−"), x0, 30, { size: 14, color: C.ink });
+        label(k, `h(D) = ${h}`, x0, 56, { size: 14, color: C.accent });
+        F.slice(0, 14).forEach(([a, b, c], i) => label(k, `${a}x² ${b < 0 ? "−" : "+"} ${Math.abs(b)}xy + ${c}y²`, x0, 86 + i * 20, { size: 11, color: C.ink }));
+        if (F.length > 14) label(k, `… ${F.length - 14} more`, x0, 86 + 14 * 20, { size: 11 });
+      }
+      const heeg = [-3, -4, -7, -8, -11, -19, -43, -67, -163].includes(D);
+      out.innerHTML = `Discriminant D = ${D} (the field ℚ(√${mod(D, 4) === 0 ? D / 4 : D})). Each reduced form ax² + bxy + cy² with b² − 4ac = D, |b| ≤ a ≤ c is one ideal class, the ideal (a, (−b + √D)/2), and sits at τ = (−b + √D)/2a in the shaded fundamental domain. ` +
+        `There are <b>h(D) = ${h}</b>` + (h === 1 ? ` (class number one${heeg ? ": one of the nine Heegner discriminants, so ℤ[ω] has unique factorisation" : ""})` : "") + `. The blue point is the principal form x² + ⋯, the identity of the class group.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- analytic number theory · Riemann's explicit formula: ψ(x) rebuilt from the zeros of ζ ----------
+  const ZZ = [14.134725, 21.022040, 25.010858, 30.424876, 32.935062, 37.586178, 40.918719, 43.327073, 48.005151, 49.773832,
+    52.970321, 56.446248, 59.347044, 60.831779, 65.112544, 67.079811, 69.546402, 72.067158, 75.704691, 77.144840,
+    79.337375, 82.910381, 84.735493, 87.425275, 88.809111, 92.491899, 94.651344, 95.870634, 98.831194, 101.317851];
+  // ψ(x) = Σ_{p^k ≤ x} log p, as a step function on integers
+  let PSI = null;
+  const psiTab = N => { if (PSI && PSI.length > N) return PSI; const T = sieve(N), ps = new Float64Array(N + 1);
+    for (let n = 2; n <= N; n++) { let m = n, p = T.spf[n]; while (m % p === 0) m /= p; ps[n] = ps[n - 1] + (m === 1 ? Math.log(p) : 0); } return (PSI = ps); };
+  const psiExplicit = (x, nz) => { const lx = Math.log(x), r = Math.sqrt(x); let s = x - Math.log(2 * Math.PI) - 0.5 * Math.log(1 - 1 / (x * x));
+    for (let j = 0; j < nz; j++) { const g = ZZ[j]; s -= 2 * r * (0.5 * Math.cos(g * lx) + g * Math.sin(g * lx)) / (0.25 + g * g); } return s; };
+  L.register("pm-explicit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { nz: 10, X: 50 };
+    knobs(root, S, 0);
+    wire(root, S, {}, () => {});
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 0.9), nz = Math.round(S.nz), X = Math.round(S.X), ps = psiTab(1000);
+      const top = Math.ceil(X * 1.15 / 10) * 10, B = boxIn({ x: 0, y: 0, w: W, h: H }, 0, X, 0, top, 46, 22, 20, 40);
+      const step = X <= 30 ? 5 : X <= 60 ? 10 : 20, xs = [], ys = [];
+      for (let v = 0; v <= X; v += step) xs.push(v); for (let v = 0; v <= top; v += top <= 60 ? 10 : 20) ys.push(v);
+      axes(k, B, { xs, ys, grid: true, xl: "x" });
+      path(k, B, [[0, 0], [X, X]], alpha(C.muted, 0.8), 1.2, [4, 4]);
+      const st = []; for (let n = 1; n <= X; n++) { st.push([n, ps[n - 1] || 0]); st.push([n, ps[n]]); } st.push([X, ps[X]]);
+      path(k, B, st, C.ink, 2);
+      const ap = []; for (let i = 0; i <= 900; i++) { const x = 1.02 + (X - 1.02) * i / 900; ap.push([x, psiExplicit(x, nz)]); }
+      path(k, B, ap, C.accent, 1.8);
+      const lx = B.left + 10; let ly = B.top + 12;
+      [[W < 600 ? "ψ(x)" : "ψ(x) = Σ log p over prime powers pᵏ ≤ x", C.ink, null], [W < 600 ? `explicit formula, ${nz} zero pairs` : `x − Σ over ${nz} pairs of zeros − log 2π − ½ log(1 − x⁻²)`, C.accent, null], ["y = x", alpha(C.muted, 0.8), [4, 4]]].forEach(([t, c, d]) => {
+        k.strokeStyle = c; k.lineWidth = 2; k.setLineDash(d || []); k.beginPath(); k.moveTo(lx, ly - 4); k.lineTo(lx + 20, ly - 4); k.stroke(); k.setLineDash([]);
+        label(k, t, lx + 26, ly, { size: W < 600 ? 10 : 12, color: C.ink }); ly += 17; });
+      const x0 = X + 0.5, err = Math.abs(psiExplicit(x0, nz) - ps[X]);
+      out.innerHTML = `Riemann's explicit formula: ψ(x) = x − Σ<sub>ρ</sub> x<sup>ρ</sup>/ρ − log 2π − ½ log(1 − x<sup>−2</sup>), one term per zero ρ = ½ + iγ of ζ. ` +
+        `Each pair ρ, ρ̄ adds a wave 2√x (½ cos(γ ln x) + γ sin(γ ln x))/(¼ + γ²). With <b>${nz}</b> pair${nz === 1 ? "" : "s"} (γ up to ${nz ? ZZ[nz - 1].toFixed(1) : "–"}), the smooth curve ` +
+        (nz ? `already climbs the staircase: at x = ${x0}, ψ = ${ps[X].toFixed(2)} and the sum gives ${psiExplicit(x0, nz).toFixed(2)} (off by ${err.toFixed(2)}).` : `is just x: the primes are invisible without the zeros.`) +
+        ` More zeros sharpen the jumps at prime powers. The waves have amplitude about √x because every zero found so far has real part ½.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- analytic number theory · prime races: primes in the residue classes mod q ----------
+  const totient = q => { let r = 0; for (let a = 1; a <= q; a++) if (gcd(a, q) === 1) r++; return r; };
+  L.register("pm-prime-race", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { q: "4", lg: 4 };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => show());
+    const xo = root.querySelector("[data-out=lg]"), cache = {};
+    function draw() {
+      const q = +S.q, N = Math.round(10 ** S.lg), T = sieve(1000000), K = kinds(), ph = totient(q);
+      if (xo) xo.textContent = N.toLocaleString("en");
+      const cls = []; for (let a = 1; a < q; a++) if (gcd(a, q) === 1) cls.push(a);
+      const key = `${q}:${N}`;
+      if (cache.key !== key) {
+        const cnt = new Map(cls.map(a => [a, 0])), M = 300, race = cls.map(() => []);
+        let tot = 0, inCls = 0, nextS = 0;
+        for (let n = 2; n <= N; n++) {
+          if (T.spf[n] === n) { tot++; if (cnt.has(n % q)) { cnt.set(n % q, cnt.get(n % q) + 1); inCls++; } }
+          if (n >= nextS) { cls.forEach((a, i) => race[i].push([n, cnt.get(a) - inCls / ph])); nextS += Math.max(1, N / M); }
+        }
+        Object.assign(cache, { key, cnt, race, tot, inCls });
+      }
+      const { cnt, race, tot, inCls } = cache;
+      const { k, a, b, narrow } = panes(cv, { frac: 0.4, wide: 0.42, narrow: 1.4 });
+      // bars
+      const mx = Math.max(...cnt.values()) * 1.15, Bb = boxIn(a, 0, cls.length, 0, mx, 52, 26, 10, 34), bw = Bb.width / cls.length;
+      axes(k, Bb, { ys: [0, mx / 2, mx].map(v => Math.round(v)), fy: v => v.toLocaleString("en") });
+      cls.forEach((r, i) => { const v = cnt.get(r), x = Bb.left + i * bw + bw * 0.15; k.fillStyle = alpha(K[i % K.length], 0.8); k.fillRect(x, Bb.Y(v), bw * 0.7, Bb.Y(0) - Bb.Y(v));
+        label(k, `${r}`, x + bw * 0.35, Bb.top + Bb.height + 15, { align: "center", size: 12, color: C.ink }); });
+      k.setLineDash([5, 4]); k.strokeStyle = C.ink; k.lineWidth = 1.2; k.beginPath(); k.moveTo(Bb.left, Bb.Y(inCls / ph)); k.lineTo(Bb.left + Bb.width, Bb.Y(inCls / ph)); k.stroke(); k.setLineDash([]);
+      label(k, `primes p ≤ x with p ≡ a (mod ${q})`, a.x + 6, a.y + 14, { size: 11 });
+      // race: count minus fair share
+      let lo = 0, hi = 0; race.forEach(r => r.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }));
+      const pad = Math.max(1, (hi - lo) * 0.1), Br = boxIn(b, 0, N, lo - pad, hi + pad, 46, 26, 12, 34);
+      const tick = v => Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
+      axes(k, Br, { xs: [0, N / 2, N], fx: v => v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)), ys: [Math.round(lo), 0, Math.round(hi)].filter((v, i, A) => A.indexOf(v) === i), fy: tick });
+      path(k, Br, [[0, 0], [N, 0]], alpha(C.muted, 0.8), 1, [3, 3]);
+      race.forEach((r, i) => path(k, Br, r, K[i % K.length], 1.8));
+      label(k, `π(x; ${q}, a) − π(x)/φ(${q}), as x grows`, b.x + 6, b.y + 14, { size: 11 });
+      const qr = cls.filter(r => cls.some(t => (t * t) % q === r)), nqr = cls.filter(r => !qr.includes(r));
+      out.innerHTML = `Up to x = ${N.toLocaleString("en")} there are ${tot.toLocaleString("en")} primes; φ(${q}) = ${ph}, so each class's fair share is ${(inCls / ph).toFixed(1)}. Counts: ` +
+        cls.map(r => `${r}: <b>${cnt.get(r)}</b>`).join(", ") + `. ` +
+        `Dirichlet's theorem says each class gets infinitely many primes, and the prime number theorem for progressions says each gets a share → 1/φ(q). ` +
+        (nqr.length && qr.length > 0 ? `But the races are biased: the non-squares mod ${q} (${nqr.join(", ")}) usually lead the squares (${qr.join(", ")}). That is <b>Chebyshev's bias</b>: counting primes rather than prime powers leaves out the squares of primes, which all land in the square classes, and that correction, of size about √x/ln x, tips the race. The lead still changes hands infinitely often.` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

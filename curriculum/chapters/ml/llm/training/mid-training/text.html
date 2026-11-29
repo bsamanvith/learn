@@ -1,0 +1,133 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>Mid-training: annealing, long context and continued pretraining</h1>
+  <p class="lede">Modern training runs do not end with a single fixed mixture. As the learning rate decays, they switch to their best data; then they extend the context window, and sometimes they continue on a new domain. This chapter explains why the final phase has so much influence, how rotary position embeddings are rescaled so that a model can read far longer inputs than it was trained on, how replay keeps old abilities during continued pretraining, and why reasoning data placed in mid-training changes what reinforcement learning can achieve later.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/training/pretraining-recipe">the pretraining recipe</Ref>, <Ref to="ml/llm/training/pretraining-data">pretraining data</Ref>, <Ref to="ml/arch/transformer">the transformer</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Llama 3 405B trained on about 15 trillion tokens. Its context window went from 8K to 128K tokens in six stages over roughly the last 800 billion, and over the final 40 million the learning rate was annealed to zero on a mixture upweighted towards the highest-quality sources. On the 8B model, that kind of annealing on maths and code improved GSM8K by 24% and MATH by 6.4%. Why should the last fraction of a percent of training count for so much, and how can a model learn about positions it has never seen?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: wet clay that slowly sets</h2>
+    <p>Early in training the model is like wet clay: every batch reshapes it and the shape left by older batches is soon smoothed over. As the learning rate decays the clay sets. Whatever is pressed into it last leaves the deepest lasting mark, because nothing afterwards is strong enough to erase it. Mid-training is the deliberate choice of what to press in while the clay is setting: the best text, long documents, a new domain, worked reasoning.</p>
+  </section>
+
+  <section id="annealing">
+    <h2>Annealing on high-quality data</h2>
+    <p>Model the loss along one direction of weight space as a quadratic with curvature $h$ whose minimum $w^\star_t$ depends on the data being trained on at step $t$. Gradient descent with learning rate $\eta_t$ then updates $w_{t+1}$ $= w_t - \eta_th(w_t - w^\star_t)$, ignoring noise.</p>
+    <div class="result"><span class="label">Proposition 1 (the final weights are a weighted average of the data)</span>
+      <p>Unrolling the update,</p>
+      <div class="eq">$$w_T = \Big(\prod_{t<T}(1 - \eta_th)\Big)w_0 + \sum_{t<T}\alpha_t\,w^\star_t,\qquad \alpha_t = \eta_th\prod_{t<s<T}(1 - \eta_sh).$$</div>
+      <p>The data seen in the last $D$ steps carries total weight $1 - \prod_{T-D\le t<T}(1 - \eta_th)$. For a linear decay from $\eta$ to zero over those $D$ steps this is approximately</p>
+      <div class="eq">$$1 - e^{-\eta hD/2}.$$</div>
+    </div>
+    <p><b>Proof.</b> The first formula follows by induction on $T$: $w_{T+1}$ $= (1 - \eta_Th)w_T + \eta_Thw^\star_T$, which multiplies every existing weight by $(1 - \eta_Th)$ and adds $\alpha_T = \eta_Th$. The weights of the last $D$ steps sum to one minus what survives from before them, a telescoping identity: $\sum_{t}\eta_th\prod_{s>t}(1-\eta_sh)$ $= 1 - \prod_t(1-\eta_th)$ over those steps. Finally, $\prod(1 - \eta_th) \approx \exp(-h\sum\eta_t)$ for small $\eta_th$, and a linear decay from $\eta$ to zero over $D$ steps has $\sum\eta_t \approx \eta D/2$. $\blacksquare$</p>
+    <p>In the code, with $\eta = 0.01$ and a 2,000-step decay, the decay-phase data carries a share of 1.000 along a direction with curvature 1, 0.632 at curvature 0.1, 0.095 at 0.01 and 0.010 at 0.001, exactly matching $1 - e^{-\eta hD/2}$. So annealing data decides the sharply curved directions, the ones the model can learn quickly, and leaves the flat directions where pretraining put them. That is the formal sense in which annealing is a targeted change rather than retraining.</p>
+    <p>Labs exploit this in three ways.</p>
+    <ul>
+      <li><b>Upweighting quality at the end.</b> Llama 3, OLMo 2 (Dolmino mix), MiniCPM and others switch to a mixture rich in curated text, maths, code and instruction-like data during the decay. OLMo 2 runs several annealing runs on different data orderings and averages their weights ("model souping"), which gives a better model than any single run.</li>
+      <li><b>Data ablations by annealing.</b> To judge a candidate dataset, Meta annealed a half-trained 8B model to zero over 40B tokens with 30% of the mix from the new data, and compared benchmarks. This is far cheaper than training from scratch with and without it.</li>
+      <li><b>Branching WSD runs.</b> With a warmup-stable-decay schedule (see <Ref to="ml/llm/training/pretraining-recipe">the pretraining recipe</Ref>), each cooldown from a stable checkpoint is an annealing run, so the choice of annealing data can be made late.</li>
+    </ul>
+    <p>Annealing helps most when the model is small or undertrained: on Llama 3 405B the gain was negligible. And because benchmark-like data in the final mix moves benchmark scores quickly, it must be decontaminated with special care.</p>
+  </section>
+
+  <section id="context-extension">
+    <h2>Extending the context window</h2>
+    <p>Training on long sequences is expensive, because attention cost grows with the square of the length and long documents are rare. So models are pretrained at 4K or 8K tokens and extended afterwards. The obstacle is the position encoding. Rotary position embedding (RoPE; Su et al., 2021) splits a query or key vector of dimension $d$ into $d/2$ pairs and rotates pair $i$ at position $m$ by the angle $m\theta_i$, where</p>
+    <div class="eq">$$\theta_i = b^{-2i/d},\qquad i = 0, \dots, d/2 - 1,$$</div>
+    <p>with base $b = 10{,}000$ originally. Write $R_m$ for the block-diagonal matrix of these $2\times2$ rotations.</p>
+    <div class="result"><span class="label">Proposition 2 (RoPE scores depend only on the offset)</span>
+      <p>For all $q, k$ and positions $m, n$: $(R_mq)^\top(R_nk) = q^\top R_{n-m}k$.</p>
+    </div>
+    <p><b>Proof.</b> Each block of $R_m$ is a rotation by $m\theta_i$, so $R_m^\top = R_{-m}$ and $R_{-m}R_n = R_{n-m}$, blockwise. Then $(R_mq)^\top R_nk$ $= q^\top R_m^\top R_nk$ $= q^\top R_{n-m}k$. $\blacksquare$</p>
+    <p>The code checks this: a random $q, k$ pair scores 17.116595 at positions (1000, 1037) and at (5, 42). Pair $i$ has wavelength $\lambda_i$ $= 2\pi/\theta_i$ $= 2\pi b^{2i/d}$ tokens. For $d = 128$ and $b = 10{,}000$, wavelengths run from 6.3 to 54,410 tokens, and 18 of the 64 pairs never complete one turn within a 4,096-token context. For those slow pairs, training shows the model only an arc of angles. Beyond the trained length they reach angles never seen, and attention scores become unpredictable: perplexity explodes a little past the training length.</p>
+    <p><b>Position interpolation</b> (PI; Chen et al., 2023) divides every position by the extension factor $s$, that is, $\theta_i' = \theta_i/s$. All angles at the new length $sL$ then lie within the range seen in training, and a short fine-tune (about 1,000 steps for LLaMA at 32K) suffices. But the fast pairs, which locate nearby tokens precisely, now turn $s$ times more slowly, so adjacent tokens become harder to distinguish.</p>
+    <p><b>NTK-aware scaling</b> (bloc97, 2023) instead raises the base, interpolating slow pairs and leaving fast ones nearly alone.</p>
+    <div class="result"><span class="label">Proposition 3 (NTK-aware base change)</span>
+      <p>With base $b' = b\,s^{d/(d-2)}$, the new frequencies are $\theta_i' = \theta_i\,s^{-2i/(d-2)}$: the fastest pair is unchanged ($\theta_0' = \theta_0$) and the slowest is interpolated exactly by $s$ ($\theta_{d/2-1}' = \theta_{d/2-1}/s$), with a geometric progression in between.</p>
+    </div>
+    <p><b>Proof.</b> $\theta_i'$ $= (b')^{-2i/d}$ $= b^{-2i/d}s^{-\frac{d}{d-2}\cdot\frac{2i}{d}}$ $= \theta_i\,s^{-2i/(d-2)}$. At $i = 0$ the factor is 1; at $i = d/2 - 1$ the exponent is $-(d-2)/(d-2) = -1$. $\blacksquare$</p>
+    <p><b>YaRN</b> (Peng et al., 2023) makes the split explicit using how many turns each pair completes within the training context, $r_i = L/\lambda_i$. Pairs with $r_i > \beta$ (many turns; $\beta = 32$) are left unchanged, pairs with $r_i < \alpha$ (less than $\alpha = 1$ turn) are interpolated fully, and a linear ramp $\gamma_i$ $= (r_i - \alpha)/(\beta - \alpha)$ blends between them: $\theta_i'$ $= (1-\gamma_i)\theta_i/s + \gamma_i\theta_i$. It also multiplies attention logits by $(0.1\ln s + 1)^2$, because interpolation makes attention distributions flatter over the longer context. YaRN extended Llama 2 to 64K and then 128K with fine-tuning on about 0.1% of its pretraining tokens.</p>
+    <p>In the code, for $s = 8$ and $L = 4{,}096$: the slowest pair is divided by 8 under all three schemes; pair 32 (wavelength 628) is divided by 8 under PI, 2.88 under NTK and 3.56 under YaRN; the fastest pair by 8, 1 and 1. YaRN keeps 21 pairs unchanged, interpolates 18 fully and ramps 25. Its attention factor is 1.208 at $s = 8$ and 1.277 at $s = 16$ (as $\sqrt{1/t}$, before squaring).</p>
+    <p>Llama 3 took a simpler route at pretraining time: a base of 500,000, under which 32 of 64 pairs do not complete a turn within 4,096 tokens, then gradual extension by continued training at longer lengths, in six stages to 128K, each stage continuing until short-context performance recovered and long-context retrieval was solved. Long-context data has to be built deliberately (books, code repositories, concatenated related documents), since naturally long documents are a small and skewed part of the web. How models then use their long context, and its cost at inference, are in <Ref to="ml/llm/long-context">long context</Ref>.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/mid-training/scenes/rope-lab.html">RoPE lab: PI, NTK and YaRN pair by pair</a></p></blockquote>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>With $\eta = 0.01$ and a 2,000-step linear decay, what share of the final weights along a direction of curvature 0.1 comes from the decay-phase data?</summary><p>$1 - e^{-0.01\times0.1\times2000/2}$ $= 1 - e^{-1} \approx 0.63$.</p></details>
+    <details><summary>What is the wavelength of RoPE pair $i$, and which pairs cause trouble beyond the trained length?</summary><p>$\lambda_i = 2\pi b^{2i/d}$; the slow pairs whose wavelength exceeds the training length, which never completed a turn in training.</p></details>
+    <details><summary>Which pairs does NTK-aware scaling leave unchanged, and which does it interpolate fully?</summary><p>The fastest pair is unchanged and the slowest is divided by $s$, with a geometric progression between.</p></details>
+  </section>
+
+  <section id="continued-pretraining">
+    <h2>Continued pretraining and forgetting</h2>
+    <p>Continued pretraining adapts a trained model to a new domain or language with many billions of tokens: Code Llama continued Llama 2 on 500B tokens mostly of code, and Llemma continued Code Llama on 55B tokens of mathematics. The risk is <i>catastrophic forgetting</i>. Two remedies dominate. <b>Re-warming</b>: the old run ended at a tiny learning rate, and the new one must raise it again (and decay it again) to learn efficiently, which by Proposition 1 also erases more of the old state. <b>Replay</b>: mixing a fraction of the original data into the new stream. Ibrahim et al. (2024) found that re-warming, re-decaying and replaying 5% of old data for a mild shift (one English corpus to another), or 25% for a strong one (English to German), matched retraining from scratch on the union. Why does a little replay go so far?</p>
+    <div class="result"><span class="label">Proposition 4 (forgetting with replay)</span>
+      <p>Let the old and new losses be $L_A(w)$ $= \tfrac12\sum_ia_i(w_i - w^A_i)^2$ and $L_B(w)$ $= \tfrac12\sum_ib_i(w_i - w^B_i)^2$, with $a_i, b_i > 0$. Training on the mixture $\rho L_A + (1-\rho)L_B$ converges to</p>
+      <div class="eq">$$w_i = \frac{\rho a_iw^A_i + (1-\rho)b_iw^B_i}{\rho a_i + (1-\rho)b_i},$$</div>
+      <p>and the increase in old-domain loss along coordinate $i$ is</p>
+      <div class="eq">$$\tfrac12a_i(w^B_i - w^A_i)^2\Big(\frac{(1-\rho)b_i}{\rho a_i + (1-\rho)b_i}\Big)^2.$$</div>
+      <p>Coordinates where the new domain is flat compared with the old, $b_i \ll \rho a_i/(1-\rho)$, are almost fully protected.</p>
+    </div>
+    <p><b>Proof.</b> The mixture is separable and strictly convex in each coordinate; setting its derivative $\rho a_i(w_i - w_i^A) + (1-\rho)b_i(w_i - w_i^B)$ to zero gives $w_i$. Then $w_i - w_i^A$ $= \frac{(1-\rho)b_i}{\rho a_i + (1-\rho)b_i}(w_i^B - w_i^A)$; substitute into $\tfrac12a_i(w_i - w_i^A)^2$. $\blacksquare$</p>
+    <p>A domain shift changes the curvature in only some directions; a German corpus barely constrains most of what an English model knows. Along the many directions where $b_i$ is small, any replay at all keeps $w_i$ near $w^A_i$. In the code, 200 coordinates with lognormal curvatures, the new domain nearly flat along 70% of them: without replay the old-domain loss at the new optimum rises by 349, with 1% replay by 69, with 5% by 45 and with 25% by 22, while the new domain's own loss rises only from 0 to 0.26, 0.83 and 4.4. Running SGD for a finite time without replay gives 137, less than 349, because along the flattest directions the weights have not yet moved: forgetting also takes time.</p>
+  </section>
+
+  <section id="reasoning-mid-training">
+    <h2>Mid-training for reasoning</h2>
+    <p>Reinforcement learning with verifiable rewards (see <Ref to="ml/llm/training/rl-with-verifiable-rewards">RL with verifiable rewards</Ref>) can only reinforce behaviour that the base model already produces sometimes. Gandhi et al. (2025) found that Qwen-2.5-3B improved rapidly under RL on a countdown arithmetic game while Llama-3.2-3B plateaued, and traced the difference to four behaviours in the base model's outputs: verification, backtracking, subgoal setting and working backwards. Priming Llama with a small set of examples showing those behaviours, even with incorrect final answers, or continuing its pretraining on maths text filtered to emphasise them, let it match Qwen's improvement. OctoThinker (Wang et al., 2025) reached the same conclusion with mid-training on high-quality mathematical web text and chain-of-thought data before RL.</p>
+    <p>Recent model families now build this into the plan. Qwen3's pretraining has three stages: about 30T tokens of general data at 4K context, a reasoning stage of about 5T tokens weighted towards STEM, code, reasoning and synthetic data with a faster learning-rate decay, and a long-context stage extending to 32K. The reasoning stage is where long synthetic chains of thought (often distilled from stronger reasoning models; see <a href="/ml/llm/distillation/">distillation</a>) first enter the model.</p>
+  </section>
+
+  <section id="where-the-lines-are">
+    <h2>Where the phases blur</h2>
+    <p>"Pretraining", "mid-training" and "post-training" are names for regions of a two-dimensional schedule: the data distribution and the learning rate over time. Pretraining is broad data at a high rate; mid-training narrows the data while the rate decays and the context grows; supervised fine-tuning narrows it further to formatted conversations at a low rate (see <Ref to="ml/llm/training/supervised-fine-tuning">supervised fine-tuning</Ref>). Modern recipes blur these: instruction-like data appears in annealing mixes, synthetic reasoning traces appear in mid-training, and continued pretraining re-opens the schedule. A useful test of what a phase does is Proposition 1: data seen at a high learning rate early in training is largely overwritten, data seen at a decaying rate at the end largely stays.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Benchmark leakage through the anneal.</b> High-quality, benchmark-like data in the final mix moves scores quickly; decontaminate it more carefully than the bulk corpus.</li>
+      <li><b>Extending context and losing short-context skill.</b> Long-context training needs short data mixed in, and checks on short benchmarks at every stage.</li>
+      <li><b>Mistaking a short fine-tune for real long-context ability.</b> Passing a "needle in a haystack" retrieval test does not mean the model can reason over 128K tokens.</li>
+      <li><b>Continued pretraining without re-warming.</b> At the tiny final learning rate of the old run the model barely learns the new domain; re-warm, and replay to protect the old one.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/mid-training.py</code> computes the weight of decay-phase data in the final iterate and checks it by simulation, verifies the relative-position property of RoPE, counts slow pairs for two bases and context lengths, tabulates PI, NTK and YaRN scale factors pair by pair, and measures forgetting against replay on separable quadratics.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/mid-training/scenes/rope-lab.html">RoPE lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/training/pretraining-recipe">The pretraining recipe</Ref>: WSD schedules make every cooldown an annealing run.</li>
+      <li>← <Ref to="ml/llm/training/pretraining-data">Pretraining data</Ref>: annealing mixtures are built from the same pipeline.</li>
+      <li>← <Ref to="ml/arch/transformer">The transformer</Ref>: where rotary embeddings enter attention.</li>
+      <li>→ <Ref to="ml/llm/long-context">Long context</Ref>: using and serving long contexts.</li>
+      <li>→ <Ref to="ml/llm/training/supervised-fine-tuning">Supervised fine-tuning</Ref> and <Ref to="ml/llm/training/rl-with-verifiable-rewards">RL with verifiable rewards</Ref>: the phases that follow.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Grattafiori et al., <i>The Llama 3 Herd of Models</i> (2024), sections on annealing and long-context pretraining.</li>
+      <li>OLMo Team, <i>2 OLMo 2 Furious</i> (2024), on mid-training and souping.</li>
+      <li>Chen et al., <i>Extending Context Window of Large Language Models via Positional Interpolation</i> (2023).</li>
+      <li>Peng et al., <i>YaRN: Efficient Context Window Extension of Large Language Models</i> (2023).</li>
+      <li>Ibrahim et al., <i>Simple and Scalable Strategies to Continually Pre-train Large Language Models</i> (2024).</li>
+      <li>Gandhi et al., <i>Cognitive Behaviors that Enable Self-Improving Reasoners</i> (2025).</li>
+    </ul>
+  </section>
+
+</article>

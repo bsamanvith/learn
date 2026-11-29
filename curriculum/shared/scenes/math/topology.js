@@ -661,4 +661,253 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Cohomology · 1-cochains on an annulus: coboundary, closed vs exact, and the pairing with a loop ----------
+  // Grid 4 × 4 vertices, the 3 × 3 squares minus the middle one, each square cut by the diagonal (i, j) → (i+1, j+1).
+  const ANN = (() => {
+    const V = (i, j) => 4 * j + i, E = [], key = {}, T = [];
+    const edge = (u, v) => { const k = `${u}-${v}`; if (!(k in key)) { key[k] = E.length; E.push([u, v]); } return key[k]; };
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+      if (i === 1 && j === 1) continue;
+      const a = V(i, j), b = V(i + 1, j), c = V(i + 1, j + 1), d = V(i, j + 1);
+      // counterclockwise boundaries as [edge, sign]
+      T.push({ v: [a, b, c], bd: [[edge(a, b), 1], [edge(b, c), 1], [edge(a, c), -1]] });
+      T.push({ v: [a, c, d], bd: [[edge(a, c), 1], [edge(d, c), -1], [edge(a, d), -1]] });
+    }
+    const hole = [[key[`${V(1, 1)}-${V(2, 1)}`], 1], [key[`${V(2, 1)}-${V(2, 2)}`], 1], [key[`${V(1, 2)}-${V(2, 2)}`], -1], [key[`${V(1, 1)}-${V(1, 2)}`], -1]];
+    const cut = [key[`${V(2, 1)}-${V(2, 2)}`], key[`${V(2, 1)}-${V(3, 2)}`], key[`${V(3, 1)}-${V(3, 2)}`]];
+    return { V, E, T, hole, cut, pos: v => [v % 4, Math.floor(v / 4)] };
+  })();
+  L.register("pm-cochain", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: ANN.E.map(() => 0), seed: 3 };
+    const rnd = () => { S.seed = (S.seed * 1103515245 + 12345) % 2147483648; return S.seed / 2147483648; };
+    const addExact = () => { const g = Array.from({ length: 16 }, () => Math.floor(rnd() * 3) - 1); ANN.E.forEach(([u, v], i) => { S.f[i] += g[v] - g[u]; }); };
+    wire(root, S, {
+      clear: () => { S.f = ANN.E.map(() => 0); },
+      exact: () => { S.f = ANN.E.map(() => 0); addExact(); },
+      gen: () => { S.f = ANN.E.map(() => 0); ANN.cut.forEach(i => { S.f[i] = 1; }); },
+      add: () => addExact(),
+    });
+    let G = null;
+    cv.style.cursor = "pointer";
+    cv.addEventListener("click", e => {
+      if (!G) return; const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      let best = -1, bd = 1e9; ANN.E.forEach(([u, v], i) => { const [a, b] = ANN.pos(u), [c, d] = ANN.pos(v), mx = G.X((a + c) / 2), my = G.Y((b + d) / 2), dd = Math.hypot(mx - x, my - y); if (dd < bd) { bd = dd; best = i; } });
+      if (bd < 22) S.f[best] = S.f[best] === 1 ? -1 : S.f[best] + 1;
+    });
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 1.12), narrow = W < 600;
+      const side = narrow ? Math.min(W - 40, H - 80) : Math.min(H - 50, W * 0.55), ox = narrow ? (W - side) / 2 : 30, oy = 20, u = side / 3;
+      G = { X: a => ox + a * u, Y: b => oy + side - b * u };
+      const dval = ANN.T.map(t => t.bd.reduce((s, [e, sg]) => s + sg * S.f[e], 0));
+      ANN.T.forEach((t, i) => { const P = t.v.map(ANN.pos); k.fillStyle = dval[i] ? alpha(C.bad, 0.25) : alpha(C.accent, 0.07); k.beginPath(); P.forEach(([a, b], j) => j ? k.lineTo(G.X(a), G.Y(b)) : k.moveTo(G.X(a), G.Y(b))); k.closePath(); k.fill();
+        if (dval[i]) { const cx = P.reduce((s, p) => s + p[0], 0) / 3, cy = P.reduce((s, p) => s + p[1], 0) / 3; label(k, `δf=${dval[i]}`.replace("-", "−"), G.X(cx), G.Y(cy) + 4, { size: 10, color: C.bad, align: "center" }); } });
+      k.setLineDash([5, 4]); k.strokeStyle = alpha(C.data, 0.8); k.lineWidth = 1.5; k.strokeRect(G.X(1) - 6, G.Y(2) - 6, u + 12, u + 12); k.setLineDash([]);
+      ANN.E.forEach(([a, b], i) => {
+        const [x0, y0] = ANN.pos(a), [x1, y1] = ANN.pos(b), v = S.f[i];
+        k.strokeStyle = v ? (v > 0 ? C.accent : C.data) : alpha(C.line, 0.9); k.lineWidth = v ? 3 : 1.2;
+        k.beginPath(); k.moveTo(G.X(x0), G.Y(y0)); k.lineTo(G.X(x1), G.Y(y1)); k.stroke();
+        if (v) { const mx = (G.X(x0) + G.X(x1)) / 2, my = (G.Y(y0) + G.Y(y1)) / 2; L.arrow(k, mx - (G.X(x1) - G.X(x0)) * 0.08, my - (G.Y(y1) - G.Y(y0)) * 0.08, mx + (G.X(x1) - G.X(x0)) * 0.1, my + (G.Y(y1) - G.Y(y0)) * 0.1, v > 0 ? C.accent : C.data, 2, 8);
+          dot(k, mx + 9, my - 9, 8, C.panel, v > 0 ? C.accent : C.data, 1.2); label(k, String(v).replace("-", "−"), mx + 9, my - 5, { size: 10, color: C.ink, align: "center" }); }
+      });
+      for (let v = 0; v < 16; v++) { const [a, b] = ANN.pos(v); dot(k, G.X(a), G.Y(b), 3.5, C.ink); }
+      const closed = dval.every(x => !x), pair = ANN.hole.reduce((s, [e, sg]) => s + sg * S.f[e], 0), nz = S.f.filter(x => x).length;
+      const verdict = !closed ? "not closed" : pair ? "closed, not exact" : "closed and exact";
+      if (!narrow) {
+        const x0 = ox + side + 30;
+        [["edges with f ≠ 0", nz], ["triangles with δf ≠ 0", dval.filter(x => x).length], ["f around the hole (dashed)", closed ? pair : "—"], ["verdict", verdict]].forEach(([t, v], i) => {
+          label(k, t, x0, 40 + i * 28, { size: 12 }); label(k, String(v), W - 12, 40 + i * 28, { size: 13, color: i === 3 ? C.accent : C.ink, align: "right" }); });
+        label(k, "tap an edge: 0 → 1 → −1 → 0", x0, 40 + 4 * 28 + 12, { size: 11 });
+        label(k, "(edges point right, up, or up-right)", x0, 40 + 4 * 28 + 30, { size: 11 });
+      }
+      out.innerHTML = `A 1-cochain f puts a number on each oriented edge; δf puts on each triangle the sum of f around its boundary. ` +
+        (!closed ? `Here δf ≠ 0 on the red triangles, so f is <b>not a cocycle</b>.`
+          : `δf = 0 everywhere, so f is a <b>cocycle</b>, and its sum around the dashed loop is <b>${pair}</b>. ` + (pair ? `A coboundary δg (f(u → v) = g(v) − g(u)) sums to 0 around every loop, so f is not exact: it represents ${pair} times the generator of H¹ ≅ ℤ, the class that detects the hole.` : `Since the loop around the hole is the only obstruction, f is exact: f = δg for a function g on the vertices.`)) +
+        ` Try "add δg": the edge values change but the class does not.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Cohomology · the angle form dθ = (−y dx + x dy)/(x² + y²): closed, not exact on the punctured plane ----------
+  const FORMS = {
+    dth: { P: (x, y) => -y / (x * x + y * y), Q: (x, y) => x / (x * x + y * y), name: "dθ" },
+    df: { P: (x, y) => y, Q: (x, y) => x, name: "d(xy)" },
+    mix: { P: (x, y) => -y / (x * x + y * y) + 0.6 * y, Q: (x, y) => x / (x * x + y * y) + 0.6 * x, name: "dθ + 0.6 d(xy)" },
+  };
+  L.register("pm-windingform", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "dth", cx: 0.6, cy: 0.3, r: 1.4, shape: "circle" };
+    knobs(root, S, 2); wire(root, S, {}, () => {});
+    let B = null;
+    L.drag(cv, { hit: (x, y) => B && Math.hypot(B.X(S.cx) - x, B.Y(S.cy) - y) < 20 ? 1 : null, move: (_, x, y) => { const [a, b] = B.inv(x, y); S.cx = Math.max(-2.4, Math.min(2.4, a)); S.cy = Math.max(-2.4, Math.min(2.4, b)); } });
+    const curve = t => { const th = 2 * Math.PI * t, rr = S.shape === "circle" ? S.r : S.r * (1 + 0.35 * Math.cos(3 * th)); return S.shape === "twice" ? [S.cx + S.r * Math.cos(2 * th) * (1 + 0.25 * Math.cos(th)), S.cy + S.r * Math.sin(2 * th) * (1 + 0.25 * Math.cos(th))] : [S.cx + rr * Math.cos(th), S.cy + rr * Math.sin(th)]; };
+    function draw() {
+      const F = FORMS[S.f], { k, W, H } = shape(cv, 0.5, 1.1), narrow = W < 600;
+      const pane = narrow ? { x: 0, y: 0, w: W, h: Math.min(W, H - 10) } : { x: 0, y: 0, w: Math.min(H, W * 0.58), h: H };
+      const half = 3, s = (Math.min(pane.w, pane.h) - 20) / (2 * half), cx0 = pane.x + pane.w / 2, cy0 = pane.y + pane.h / 2;
+      B = { X: x => cx0 + x * s, Y: y => cy0 - y * s, inv: (px, py) => [(px - cx0) / s, (cy0 - py) / s] };
+      k.strokeStyle = alpha(C.line, 0.8); k.lineWidth = 1; k.strokeRect(B.X(-half), B.Y(half), 2 * half * s, 2 * half * s);
+      // the dual vector field (P, Q), normalised arrows
+      for (let i = -5; i <= 5; i++) for (let j = -5; j <= 5; j++) {
+        const x = i * 0.55, y = j * 0.55; if (Math.hypot(x, y) < 0.25) continue;
+        const P = F.P(x, y), Q = F.Q(x, y), m = Math.hypot(P, Q); if (!m) continue;
+        const len = Math.min(0.42, 0.18 + 0.12 * Math.log1p(m)), ux = P / m * len, uy = Q / m * len;
+        L.arrow(k, B.X(x - ux / 2), B.Y(y - uy / 2), B.X(x + ux / 2), B.Y(y + uy / 2), alpha(C.muted, 0.75), 1.3, 6);
+      }
+      // the loop and the integral
+      const n = 1200; let tot = 0, wind = 0; const pts = [];
+      for (let q = 0; q <= n; q++) pts.push(curve(q / n));
+      for (let q = 0; q < n; q++) { const [x0, y0] = pts[q], [x1, y1] = pts[q + 1], xm = (x0 + x1) / 2, ym = (y0 + y1) / 2; tot += F.P(xm, ym) * (x1 - x0) + F.Q(xm, ym) * (y1 - y0); const d = Math.atan2(y1, x1) - Math.atan2(y0, x0); wind += Math.atan2(Math.sin(d), Math.cos(d)); }
+      wind = Math.round(wind / (2 * Math.PI));
+      k.save(); k.beginPath(); k.rect(B.X(-half), B.Y(half), 2 * half * s, 2 * half * s); k.clip();
+      k.strokeStyle = C.accent; k.lineWidth = 2.5; k.beginPath(); pts.forEach(([x, y], q) => q ? k.lineTo(B.X(x), B.Y(y)) : k.moveTo(B.X(x), B.Y(y))); k.stroke();
+      const [ax, ay] = pts[Math.floor(n * 0.1)], [bx, by] = pts[Math.floor(n * 0.1) + 8]; L.arrow(k, B.X(ax), B.Y(ay), B.X(bx), B.Y(by), C.accent, 2.5, 11);
+      k.restore();
+      dot(k, B.X(0), B.Y(0), 6, C.panel, C.bad, 2.5); label(k, "0 (removed)", B.X(0) + 9, B.Y(0) + 16, { size: 10, color: C.bad });
+      dot(k, B.X(S.cx), B.Y(S.cy), 7, C.data, C.panel, 2);
+      const per = tot / (2 * Math.PI);
+      if (!narrow) {
+        const x0 = pane.w + 24;
+        [["form ω", F.name], ["closed?", "yes: dω = 0 off 0"], ["winding number of loop", wind], ["∮ ω", fmt(tot, 4)], ["∮ ω / 2π", fmt(per, 4)]].forEach(([t, v], i) => {
+          label(k, t, x0, 40 + i * 28, { size: 12 }); label(k, String(v), W - 12, 40 + i * 28, { size: 13, color: C.ink, align: "right" }); });
+      }
+      out.innerHTML = `The loop winds <b>${wind}</b> time${Math.abs(wind) === 1 ? "" : "s"} around the removed origin, and ∮ ${F.name} = <b>${fmt(tot, 4)}</b>${S.f === "df" ? "" : ` = ${fmt(per, 3)} × 2π`}. ` +
+        (S.f === "df" ? `d(xy) is exact, so its integral around every closed loop is 0, whatever the loop does.`
+          : `dθ is closed (its "curl" vanishes), so the integral doesn't change as you deform the loop, but it is not exact: a loop around 0 gives 2π ≠ 0. ${S.f === "mix" ? "Adding the exact form 0.6 d(xy) changes the arrows but not a single integral: the same de Rham class. " : ""}Drag the loop's centre across the origin and the integral jumps by 2π, the generator of H¹ of the punctured plane.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- topological data analysis · Vietoris–Rips complexes and persistent homology ----------
+  // Point clouds, a Rips filtration (vertices at 0, an edge at its length, a triangle at its longest edge),
+  // and the standard column reduction of the boundary matrix over Z/2, which pairs births with deaths.
+  const CLOUDS = {
+    circle: { name: "a noisy circle", make: r => Array.from({ length: 16 }, (_, i) => { const t = 2 * Math.PI * (i + 0.3 * r()) / 16, q = 1 + 0.08 * L.gauss(r); return [q * Math.cos(t), q * Math.sin(t)]; }) },
+    two: { name: "two circles", make: r => Array.from({ length: 20 }, (_, i) => { const c = i < 10 ? -0.78 : 0.78, rad = i < 10 ? 0.62 : 0.5, t = 2 * Math.PI * (i % 10 + 0.3 * r()) / 10; return [c + rad * Math.cos(t), rad * Math.sin(t) + (i < 10 ? 0.2 : -0.2)]; }) },
+    blobs: { name: "three clusters", make: r => Array.from({ length: 18 }, (_, i) => { const c = [[-0.8, -0.5], [0.85, -0.35], [0, 0.85]][i % 3]; return [c[0] + 0.16 * L.gauss(r), c[1] + 0.16 * L.gauss(r)]; }) },
+    uniform: { name: "uniform noise", make: r => Array.from({ length: 18 }, () => [2.6 * r() - 1.3, 2.6 * r() - 1.3]) },
+  };
+  // Persistence pairs of the Rips filtration of pts (up to triangles): {h0: [[b, d]], h1: [[b, d]]}, d = Infinity if never killed.
+  function rips(pts) {
+    const n = pts.length, d = (i, j) => Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+    const S = [], eid = new Map();
+    for (let i = 0; i < n; i++) S.push({ dim: 0, v: 0, f: [i] });
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) S.push({ dim: 1, v: d(i, j), f: [i, j] });
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let l = j + 1; l < n; l++) S.push({ dim: 2, v: Math.max(d(i, j), d(i, l), d(j, l)), f: [i, j, l] });
+    S.sort((a, b) => a.v - b.v || a.dim - b.dim);
+    S.forEach((s, o) => { if (s.dim === 1) eid.set(s.f[0] * n + s.f[1], o); s.o = o; });
+    const vid = []; S.forEach(s => { if (!s.dim) vid[s.f[0]] = s.o; });
+    const bd = s => (s.dim === 1 ? [vid[s.f[0]], vid[s.f[1]]] : s.dim === 2 ? [eid.get(s.f[0] * n + s.f[1]), eid.get(s.f[0] * n + s.f[2]), eid.get(s.f[1] * n + s.f[2])] : []).sort((a, b) => a - b);
+    const owner = new Map(), R = [], paired = new Set(), h0 = [], h1 = [];
+    for (const s of S) {
+      let col = bd(s);
+      while (col.length && owner.has(col[col.length - 1])) {
+        const other = R[owner.get(col[col.length - 1])], out = []; let a = 0, b = 0;
+        while (a < col.length || b < other.length) { // symmetric difference of sorted arrays
+          if (b >= other.length || (a < col.length && col[a] < other[b])) out.push(col[a++]);
+          else if (a >= col.length || other[b] < col[a]) out.push(other[b++]);
+          else { a++; b++; }
+        }
+        col = out;
+      }
+      R[s.o] = col;
+      if (col.length) { const lo = col[col.length - 1]; owner.set(lo, s.o); paired.add(lo); paired.add(s.o);
+        const born = S[lo]; if (s.v > born.v) (born.dim === 0 ? h0 : h1).push([born.v, s.v]); }
+    }
+    S.forEach(s => { if (!paired.has(s.o) && s.dim < 2) (s.dim ? h1 : h0).push([s.v, Infinity]); });
+    const cnt = e => { let V = n, E = 0, T = 0; S.forEach(s => { if (s.v <= e) { if (s.dim === 1) E++; else if (s.dim === 2) T++; } }); return [V, E, T]; };
+    return { h0: h0.sort((a, b) => b[1] - a[1]), h1: h1.sort((a, b) => (b[1] - b[0]) - (a[1] - a[0])), cnt, d };
+  }
+  const bettiAt = (bars, e) => bars.filter(([b, dd]) => b <= e && e < dd).length;
+
+  L.register("pm-rips", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { data: "circle", eps: 0.6, seed: 3 };
+    let P = CLOUDS[S.data].make(L.rng(S.seed)), key = "", PH = null;
+    const show = knobs(root, S, 2);
+    wire(root, S, { shuffle: () => { S.seed++; P = CLOUDS[S.data].make(L.rng(S.seed)); } }, () => { P = CLOUDS[S.data].make(L.rng(S.seed)); show(); });
+    let B = null;
+    L.drag(cv, {
+      hit: (x, y) => { if (!B) return null; let best = null, bd = 18; P.forEach((p, i) => { const dd = Math.hypot(B.X(p[0]) - x, B.Y(p[1]) - y); if (dd < bd) { bd = dd; best = i; } }); return best; },
+      move: (i, x, y) => { const [a, b] = B.inv(x, y); P[i] = [Math.max(-1.6, Math.min(1.6, a)), Math.max(-1.6, Math.min(1.6, b))]; },
+    });
+    function draw() {
+      const kk = P.map(p => p[0].toFixed(3) + "," + p[1].toFixed(3)).join(";"); if (kk !== key) { key = kk; PH = rips(P); }
+      const { k, a, b, narrow } = panes(cv, { frac: 0.58, wide: 0.5, narrow: 1.75 });
+      const half = 1.7, side = Math.min(a.w, a.h) - 16, s = side / (2 * half), cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+      B = { X: x => cx + x * s, Y: y => cy - y * s, inv: (px, py) => [(px - cx) / s, (cy - py) / s] };
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(cx - half * s, cy - half * s, side, side);
+      const e = S.eps, n = P.length;
+      k.save(); k.beginPath(); k.rect(cx - half * s, cy - half * s, side, side); k.clip();
+      P.forEach(p => { k.beginPath(); k.arc(B.X(p[0]), B.Y(p[1]), e / 2 * s, 0, 2 * Math.PI); k.fillStyle = alpha(C.data, 0.07); k.fill(); });
+      // one path for all triangles, filled once, so overlaps don't darken
+      k.fillStyle = alpha(C.accent, 0.25); k.beginPath();
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (PH.d(i, j) <= e) for (let l = j + 1; l < n; l++) if (PH.d(i, l) <= e && PH.d(j, l) <= e) {
+        const cw = (P[j][0] - P[i][0]) * (P[l][1] - P[i][1]) - (P[j][1] - P[i][1]) * (P[l][0] - P[i][0]) > 0, [u, v] = cw ? [j, l] : [l, j];
+        k.moveTo(B.X(P[i][0]), B.Y(P[i][1])); k.lineTo(B.X(P[u][0]), B.Y(P[u][1])); k.lineTo(B.X(P[v][0]), B.Y(P[v][1])); k.closePath(); }
+      k.fill("nonzero");
+      k.strokeStyle = alpha(C.ink, 0.65); k.lineWidth = 1.4; k.beginPath();
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (PH.d(i, j) <= e) { k.moveTo(B.X(P[i][0]), B.Y(P[i][1])); k.lineTo(B.X(P[j][0]), B.Y(P[j][1])); }
+      k.stroke(); k.restore();
+      P.forEach(p => dot(k, B.X(p[0]), B.Y(p[1]), 5, C.data, C.panel, 1.5));
+      const [V, E, T] = PH.cnt(e), b0 = bettiAt(PH.h0, e), b1 = bettiAt(PH.h1, e);
+      const rows = [["scale ε", fmt(e, 2)], ["vertices V", V], ["edges E (length ≤ ε)", E], ["triangles T", T], ["V − E + T", V - E + T], ["β₀ components", b0], ["β₁ holes", b1]];
+      const lx = b.x + 8, rx = b.x + Math.min(b.w - 8, 300); let ly = b.y + (narrow ? 16 : 30);
+      rows.forEach(([t, v], i) => { label(k, t, lx, ly, { size: 12, color: i >= 5 ? C.accent : C.muted }); label(k, String(v), rx, ly, { size: 14, color: C.ink, align: "right" }); ly += narrow ? 22 : 30; });
+      const big = PH.h1.filter(([bb, dd]) => dd - bb > 0.3);
+      out.innerHTML = `${CLOUDS[S.data].name}: join two points when they are within ε, and fill a triangle when all three of its edges are present. ` +
+        `At ε = ${fmt(e, 2)} the complex has ${b0} component${b0 === 1 ? "" : "s"} and ${b1} hole${b1 === 1 ? "" : "s"}. ` +
+        (big.length ? `The long-lived hole${big.length > 1 ? "s live" : " lives"} for ε in ${big.map(([bb, dd]) => `[${fmt(bb, 2)}, ${fmt(dd, 2)})`).join(" and ")}: too small an ε sees only dust, too large fills everything in. ` : `No hole lives long here: whatever loops appear are filled in almost immediately. `) +
+        `Drag the points, or slide ε.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  L.register("pm-persistence", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { data: "circle", noise: 0.08, eps: 0.6, view: "bars" };
+    const show = knobs(root, S, 2);
+    let base = null, PH0 = null, keyN = "", PH = null, dir = null;
+    const reset = () => { base = CLOUDS[S.data].make(L.rng(3)); PH0 = rips(base); const r = L.rng(11); dir = base.map(() => { const t = 2 * Math.PI * r(); return [Math.cos(t), Math.sin(t)]; }); keyN = ""; };
+    reset();
+    wire(root, S, {}, () => { reset(); show(); });
+    function diagram(k, p, bars0, bars, top, d) {
+      const x0 = p.x + 40, y1 = p.y + p.h - 30, sz = Math.min(p.w - 56, p.h - 46), X = v => x0 + Math.min(v, top) / top * sz, Y = v => y1 - Math.min(v, top) / top * sz;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y1 - sz, sz, sz);
+      k.strokeStyle = alpha(C.muted, 0.7); k.beginPath(); k.moveTo(X(0), Y(0)); k.lineTo(X(top), Y(top)); k.stroke();
+      label(k, "birth", x0 + sz / 2, y1 + 22, { size: 11, align: "center" });
+      label(k, "death", x0 - 8, y1 - sz - 6, { size: 11 });
+      [0, 1, 2].forEach(t => { if (t <= top) { label(k, String(t), X(t), y1 + 12, { size: 10, align: "center" }); label(k, String(t), x0 - 6, Y(t) + 3, { size: 10, align: "right" }); } });
+      // the stability boxes: every finite point of the noisy diagram lies within 2δ (in the max norm) of the clean one, or of the diagonal
+      const r = 2 * d;
+      k.save(); k.beginPath(); k.rect(x0, y1 - sz, sz, sz); k.clip();
+      [[bars0.h0, C.data], [bars0.h1, C.accent]].forEach(([bs, col]) => bs.forEach(([bb, dd]) => { if (dd === Infinity) return;
+        if (r > 0) { k.strokeStyle = alpha(col, col === C.data ? 0.25 : 0.5); k.lineWidth = 1; k.strokeRect(X(bb - r), Y(dd + r), X(bb + r) - X(bb - r), Y(dd - r) - Y(dd + r)); }
+        dot(k, X(bb), Y(dd), 4.5, C.panel, col, 1.6); }));
+      k.restore();
+      [[bars.h0, C.data], [bars.h1, C.accent]].forEach(([bs, col]) => bs.forEach(([bb, dd]) => dot(k, X(bb), Y(dd === Infinity ? top : dd), 3.6, col, null, 0)));
+      k.setLineDash([4, 4]); k.strokeStyle = alpha(C.ink, 0.5); k.beginPath(); k.moveTo(X(S.eps), Y(S.eps)); k.lineTo(X(S.eps), y1 - sz); k.moveTo(x0, Y(S.eps)); k.lineTo(X(S.eps), Y(S.eps)); k.stroke(); k.setLineDash([]);
+    }
+    function barcode(k, p, bars, top) {
+      const x0 = p.x + 44, x1 = p.x + p.w - 10, X = v => x0 + Math.min(v, top) / top * (x1 - x0);
+      const all = [...bars.h0.map(b => [b, C.data, 0]), ...bars.h1.map(b => [b, C.accent, 1])], rows = all.length;
+      const yTop = p.y + 22, h = Math.max(3, Math.min(9, (p.h - 50) / (rows + 1)));
+      label(k, "H₀", p.x + 6, yTop + 8, { size: 12, color: C.data }); label(k, "H₁", p.x + 6, yTop + bars.h0.length * h + 18, { size: 12, color: C.accent });
+      all.forEach(([[bb, dd], col, dim], i) => { const y = yTop + i * h + dim * 10; k.fillStyle = col; k.fillRect(X(bb), y, Math.max(2, X(dd) - X(bb)), h * 0.7); if (dd === Infinity) label(k, "→", X(top) + 2, y + h * 0.7, { size: 10, color: col }); });
+      const yb = p.y + p.h - 18; k.strokeStyle = alpha(C.line, 0.9); k.beginPath(); k.moveTo(x0, yb); k.lineTo(x1, yb); k.stroke();
+      [0, 0.5, 1, 1.5, 2].forEach(t => { if (t <= top) label(k, String(t), X(t), yb + 13, { size: 10, align: "center" }); });
+      k.setLineDash([4, 4]); k.strokeStyle = alpha(C.ink, 0.55); k.beginPath(); k.moveTo(X(S.eps), yTop - 6); k.lineTo(X(S.eps), yb); k.stroke(); k.setLineDash([]);
+      label(k, `ε = ${fmt(S.eps, 2)}`, Math.min(X(S.eps) + 4, x1 - 50), yTop - 8, { size: 11, color: C.ink });
+    }
+    function draw() {
+      const kN = `${S.data}:${S.noise}`; if (kN !== keyN) { keyN = kN; PH = rips(base.map((p, i) => [p[0] + S.noise * dir[i][0], p[1] + S.noise * dir[i][1]])); }
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.7 });
+      const top = 2.2;
+      barcode(k, a, PH, top); diagram(k, b, PH0, PH, top, S.noise);
+      const b0 = bettiAt(PH.h0, S.eps), b1 = bettiAt(PH.h1, S.eps), long = PH.h1.length ? PH.h1[0] : null;
+      out.innerHTML = `Every bar is a feature: it is born at the ε where it first appears and dies where it is filled in or merges. At ε = ${fmt(S.eps, 2)} the bars crossing the dashed line count β₀ = ${b0} and β₁ = ${b1}. ` +
+        (long ? `The longest H₁ bar, [${fmt(long[0], 2)}, ${fmt(long[1], 2)}), is the ${S.data === "two" ? "pair of circles' loops" : S.data === "circle" ? "circle" : "biggest loop the noise makes"}; short bars near the diagonal are noise. ` : "") +
+        `Each point was moved by δ = ${fmt(S.noise, 2)}, so every distance moved by at most 2δ, and the stability theorem keeps each filled dot within 2δ (the boxes) of a hollow dot from the unmoved cloud, or of the diagonal.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

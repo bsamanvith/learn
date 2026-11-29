@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Soft actor–critic in eight slides</h1>
+  <p class="lede">Reward the policy for staying random where randomness is cheap, and the optimal policy becomes a Boltzmann distribution over action values, with log-sum-exp in place of the max. Soft actor–critic learns that policy off-policy with twin critics, a reparametrised squashed Gaussian and a temperature that tunes itself. Its zero-temperature cousins, DDPG and TD3, push the critic's slope straight into a deterministic actor.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/policy/policy-gradients">actor–critic</Ref>, <Ref to="rl/value/dqn">replay and target networks</Ref>, <Ref to="physics/thermal/boltzmann-distribution">the Boltzmann distribution</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Off-policy and continuous</h2>
+    <p class="say"><Ref to="rl/policy/policy-gradients">Actor–critic</Ref> methods handle continuous actions but learn on-policy. <Ref to="rl/value/dqn">DQN</Ref> reuses experience from a replay buffer but needs an argmax.</p>
+    <p class="say" data-step>SAC takes both: an actor that proposes actions, critics trained from a replay buffer. And it changes the objective so the policy stays random wherever that costs little.</p>
+  </section>
+
+  <section id="max-ent-objective" class="slide">
+    <h2>Add entropy to the reward</h2>
+    <div class="eq">$$J_\alpha(\pi) = \mathbb E\Big[\sum_t\gamma^t\big(R_{t+1} + \alpha\,\mathcal H(\pi(\cdot\mid S_t))\big)\Big]$$</div>
+    <p class="say" data-step>In one state, $\mathbb E_\pi[Q] + \alpha\mathcal H(\pi) = \alpha\log Z - \alpha D_\text{KL}(\pi\,\|\,e^{Q/\alpha}/Z)$. So the best policy is the <Ref to="physics/thermal/boltzmann-distribution">Boltzmann distribution</Ref> $\pi\propto e^{Q/\alpha}$, and the best value is $\alpha\log\sum_ae^{Q_a/\alpha}$: a smooth max.</p>
+  </section>
+
+  <section id="soft-bellman" class="slide">
+    <h2>Soft Bellman equations</h2>
+    <div class="eq">$$Q(s, a) = r + \gamma\mathbb E[V(s')],\qquad V(s) = \alpha\log\sum_ae^{Q(s, a)/\alpha}$$</div>
+    <figure class="plate" data-scene="soft-boltzmann" data-step>
+      <div class="stage">
+        <canvas aria-label="A two-peaked action-value curve with its Boltzmann policy, and a gridworld with soft-optimal policy arrows"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>temperature α <input type="range" data-k="alpha" min="0.005" max="0.15" step="0.005"><output data-out="alpha"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Low α: split evenly between equally good moves. High α: once $\alpha\log4$ beats the step cost, wandering pays more than the goal.</p>
+  </section>
+
+  <section id="soft-policy-iteration" class="slide">
+    <h2>Soft policy iteration</h2>
+    <p class="say">Evaluate: $V^\pi(s) = \mathbb E_{a\sim\pi}[Q^\pi(s, a) - \alpha\log\pi(a\mid s)]$.</p>
+    <p class="say" data-step>Improve: $\pi_\text{new} = \arg\min_{\pi'\in\Pi}D_\text{KL}\big(\pi'\,\|\,e^{Q^\pi/\alpha}/Z\big)$. Then $Q^{\pi_\text{new}}\ge Q^\pi$: the policy improvement theorem with Boltzmann in place of greedy.</p>
+  </section>
+
+  <section id="sac" class="slide">
+    <h2>SAC's three updates</h2>
+    <p class="say"><b>Critics</b>: $y = r + \gamma\big(\min_jQ_{\bar\phi_j}(s', a') - \alpha\log\pi(a'\mid s')\big)$, $a'\sim\pi$. Fresh next actions make it off-policy; the min fights overestimation.</p>
+    <p class="say" data-step><b>Actor</b>: minimise $\mathbb E[\alpha\log\pi(a\mid s) - \min_jQ(s, a)]$ with $a = a_\text{max}\tanh(\mu + \sigma\varepsilon)$, differentiating through the critic.</p>
+    <p class="say" data-step><b>Temperature</b>: $\alpha$ is a Lagrange multiplier for a target entropy; it rises when the policy gets too sure of itself.</p>
+  </section>
+
+  <section id="deterministic" class="slide">
+    <h2>Zero temperature: DDPG and TD3</h2>
+    <div class="eq">$$\nabla_\theta J = \mathbb E_s\big[\nabla_\theta\mu_\theta(s)^\top\nabla_aQ(s, a)\big|_{a = \mu_\theta(s)}\big]$$</div>
+    <p class="say" data-step>DDPG uses this with deep networks; the actor exploits every critic error. TD3 adds twin critics, delayed actor updates and smoothed target actions.</p>
+  </section>
+
+  <section id="pendulum" class="slide">
+    <h2>On the pendulum</h2>
+    <div class="result">
+      <div class="label">In the chapter's code (numpy, 15,000 steps, 3 seeds)</div>
+      <p>SAC: last-ten-episode returns −118, −121, −123, with α tuned from 1 down to about 0.035. TD3: −157, −170, −157.</p>
+    </div>
+    <p class="say" data-step>Both swing the pole up and hold it from 75 episodes of experience, reusing every transition many times.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why is the soft value always at least the ordinary one?</summary><p>Log-sum-exp is at least the max, so every soft backup is at least the ordinary backup, and the inequality survives the iteration. It is at most $\alpha\log|\mathcal A|/(1 - \gamma)$ above.</p></details>
+    <details data-step><summary>Why does SAC's log-probability need a correction for the tanh?</summary><p>The density of $a = a_\text{max}\tanh u$ is the Gaussian density of $u$ divided by $da/du = a_\text{max}(1 - \tanh^2u)$. Without the correction the entropy would ignore the squashing and reward saturating the actions.</p></details>
+  </section>
+
+</article>

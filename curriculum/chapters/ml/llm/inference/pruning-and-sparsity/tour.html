@@ -1,0 +1,88 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Deleting half the weights</h1>
+  <p class="lede">Quantisation keeps every weight and stores it in fewer bits. Pruning removes weights altogether. Language models can lose half their weights with little damage, if the right ones go and the survivors adjust. Whether that makes anything faster depends on the shape of what is removed. This tour covers how to choose the weights, which sparsity patterns hardware can use, and a second kind of sparsity that changes with every token.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Half a model for free?</h2>
+    <p class="say">In 2023 SparseGPT pruned OPT-175B, the largest open model of the time, to 50% sparsity in under 4.5 hours on one GPU, with almost no loss in perplexity and no retraining.</p>
+    <p class="q" data-step>Then why don't we serve every model at half size, twice as fast?</p>
+    <p class="say" data-step>Because zeros scattered at random save almost nothing on a GPU. The hardware multiplies dense tiles, and a sparse format must store the position of every surviving weight. The savings appear only when the zeros have a shape the hardware understands.</p>
+  </section>
+
+  <section id="tour-saliency" class="slide">
+    <h2>Which weights can go?</h2>
+    <p class="say">The obvious rule removes the smallest weights. But a layer's output is $WX$, and a small weight multiplying a loud input channel can matter more than a large one on a quiet channel.</p>
+    <p class="q" data-step>Removing weight $w_{ij}$ alone changes output $i$ by $-w_{ij}x_j$ on each token. What is a natural score?</p>
+    <p class="say" data-step>The size of that change over the calibration tokens: $|w_{ij}|\,\lVert X_j\rVert_2$. This is Wanda (2023): one multiplication per weight, no updates, and nearly as good as SparseGPT on large models.</p>
+  </section>
+
+  <section id="tour-mask" class="slide">
+    <h2>Three ways to prune one layer</h2>
+    <p class="say">A layer with 64 inputs, two of them loud. Magnitude pruning ignores the inputs. Wanda weights each score by its input's size. SparseGPT also adjusts the surviving weights to compensate, with the same Hessian update as GPTQ.</p>
+    <figure class="plate" data-scene="prune-mask">
+      <div class="stage">
+        <canvas aria-label="Left: a heat map of a layer's weights, rows by input channels, with pruned weights shown as empty cells and the two loud input channels marked. Right: bars of the relative output error for magnitude, Wanda and SparseGPT pruning."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="pm-p">sparsity <input id="pm-p" type="range" data-k="p" min="0.1" max="0.9" step="0.05"><output data-out="p"></output></label>
+            <div class="seg" data-opt="pattern" role="group" aria-label="Sparsity pattern"><button type="button" data-v="un">any weights</button><button type="button" data-v="24">2:4</button></div>
+            <div class="seg" data-opt="show" role="group" aria-label="Mask shown"><button type="button" data-v="mag">magnitude</button><button type="button" data-v="wanda">Wanda</button><button type="button" data-v="sgpt">SparseGPT</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-compare" class="slide">
+    <h2>How much does the choice matter?</h2>
+    <p class="say">The code prunes a 512-input layer with five loud channels to 50%, and measures the error in its output.</p>
+    <p class="q" data-step>Magnitude pruning leaves 7.1% relative error. Wanda and SparseGPT?</p>
+    <div class="result" data-step>
+      <div class="label">1.3% and 0.39%</div>
+      <p>Magnitude pruning removes half the weights on the loud channels; Wanda removes 3%. SparseGPT's updates cut the error by another factor of three. At 80% sparsity the three give 35%, 6.1% and 2.6%.</p>
+    </div>
+  </section>
+
+  <section id="tour-24" class="slide">
+    <h2>A pattern the hardware can use</h2>
+    <p class="say">Since the A100, NVIDIA tensor cores support 2:4 sparsity: in every group of four consecutive weights, at most two are nonzero. The hardware stores the two values and a 2-bit position for each, and skips the zeros, doubling peak throughput.</p>
+    <p class="q" data-step>How many bits per weight does a 2:4 matrix of 16-bit values take?</p>
+    <p class="say" data-step>Nine: two 16-bit values and two 2-bit indices for every four weights, so 1.78 times smaller than dense. The constraint costs some accuracy: in the code SparseGPT's 50% error rises from 0.39% to 0.75%. In practice LLMs lose noticeably more at 2:4 than at unstructured 50%, and the end-to-end speed-up is well under 2×.</p>
+  </section>
+
+  <section id="tour-structured" class="slide">
+    <h2>Removing whole pieces</h2>
+    <p class="say">Structured pruning removes entire attention heads, MLP neurons, embedding channels or layers. The result is simply a smaller dense model, which runs faster on any hardware. But it damages the model far more, so it is followed by training.</p>
+    <p class="q" data-step>NVIDIA's Minitron pruned a 15B model's width and depth, then distilled it from the original. What did that save?</p>
+    <p class="say" data-step>Its 8B and 4B models needed up to 40 times fewer training tokens than training each from scratch, and matched or beat comparable models. Meta built Llama 3.2 1B and 3B the same way, from Llama 3.1 8B. That is how most small models are made now.</p>
+  </section>
+
+  <section id="tour-lottery" class="slide">
+    <h2>Lottery tickets</h2>
+    <p class="say">Frankle and Carbin (2019) trained a network, pruned its smallest weights, reset the survivors to their <i>initial</i> values and retrained. The sparse network trained as well as the dense one. A random sparse network did not.</p>
+    <p class="q" data-step>Is it the mask or the initial values that matter? The code keeps 13% of a small MLP's weights.</p>
+    <p class="say" data-step>Here, the mask. The ticket reaches error 0.231, the same mask from fresh random weights 0.223, and random masks 0.353. Liu et al. (2019) found the same in many settings. For large networks, Frankle et al. (2020) had to rewind the weights to an early point in training, not to initialisation.</p>
+  </section>
+
+  <section id="tour-activation" class="slide">
+    <h2>Sparsity that changes every token</h2>
+    <p class="say">In a ReLU MLP, most neurons output zero for any given token, so their weights need not be read. Deja Vu (2023) found most of OPT's MLP neurons idle for any given token, and trained small predictors to guess which ones would fire.</p>
+    <p class="q" data-step>Decoding is limited by reading weights. Which weights can a predictor save?</p>
+    <p class="say" data-step>The rows and columns of idle neurons, so the saving is bandwidth, exactly where decoding is slow. PowerInfer keeps the frequently active "hot" neurons on the GPU and the rest on the CPU. Modern SwiGLU models are not exactly sparse, but TEAL zeroes their smallest activations and gets 40 to 50% sparsity without training.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is Wanda's pruning score?</summary><p>$|w_{ij}|\,\lVert X_j\rVert_2$: the weight's size times the norm of its input channel over the calibration tokens.</p></details>
+    <details><summary>What does SparseGPT add on top of choosing a mask?</summary><p>It updates the remaining weights of each row to compensate, using the inverse Hessian $H^{-1}$ of the layer's squared error, column by column as in GPTQ.</p></details>
+    <details><summary>Why is 2:4 sparsity useful when unstructured sparsity is not?</summary><p>Its regular pattern lets tensor cores store a short index and skip the zeros, doubling peak throughput; scattered zeros cannot be skipped efficiently.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/low-memory-inference/">low-memory inference</a>: running a model that does not fit in the GPU at all.</p>
+  </section>
+
+</article>

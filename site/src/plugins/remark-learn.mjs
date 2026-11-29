@@ -77,6 +77,40 @@ export default function remarkLearn({ base = "" } = {}) {
     const file = vfile.path || (vfile.history && vfile.history[0]) || "";
     const isExercises = file.endsWith(`${path.sep}problems${path.sep}exercises.md`);
 
+    // remark-math reads $$…$$ written on one line as inline math. Lift it out of its paragraph as display math.
+    const src = String(vfile.value ?? "");
+    visit(tree, "paragraph", (para, index, parent) => {
+      if (!parent || index == null) return;
+      const isDisplay = (n) => n.type === "inlineMath" && n.position && src.startsWith("$$", n.position.start.offset);
+      if (!para.children.some(isDisplay)) return;
+      const out = [];
+      let run = [];
+      const flush = () => {
+        while (run.length && run[0].type === "text" && !run[0].value.trim()) run.shift();
+        if (run.length && run[0].type === "text") run[0] = { ...run[0], value: run[0].value.replace(/^\s+/, "") };
+        if (run.length && run.at(-1).type === "text") run[run.length - 1] = { ...run.at(-1), value: run.at(-1).value.replace(/\s+$/, "") };
+        if (run.some((n) => n.type !== "text" || n.value)) out.push({ type: "paragraph", children: run });
+        run = [];
+      };
+      const kids = para.children;
+      for (let i = 0; i < kids.length; i++) {
+        const n = kids[i];
+        if (!isDisplay(n)) { run.push(n); continue; }
+        flush();
+        let value = n.value;
+        // Punctuation right after the equation belongs inside it.
+        const next = kids[i + 1];
+        if (next && next.type === "text") {
+          const m = next.value.match(/^[.,;:]/);
+          if (m) { value += m[0]; kids[i + 1] = { ...next, value: next.value.slice(1) }; }
+        }
+        out.push({ type: "math", value, data: { hName: "pre", hChildren: [{ type: "element", tagName: "code", properties: { className: ["language-math", "math-display"] }, children: [{ type: "text", value }] }] } });
+      }
+      flush();
+      parent.children.splice(index, 1, ...out);
+      return index + out.length;
+    });
+
     // Widget links are rewritten inside widgetEmbed, so embed first, then fix every other link.
     visit(tree, "blockquote", (quote) => { widgetEmbed(quote, file, base); });
     visit(tree, "link", (link) => { link.url = rewriteHref(link.url, file, base); });

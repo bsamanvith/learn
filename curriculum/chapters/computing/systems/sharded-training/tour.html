@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Splitting the model across GPUs</h1>
+  <p class="lede">Training a 70B model needs 1.1 TB for its weights, gradients and Adam state, fourteen GPUs' worth. Data parallelism copies all of it to every GPU. This tour shows how ZeRO and FSDP split it instead, what that costs in communication, and how the cost is hidden.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/systems/parallelism">parallel training</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-bytes" class="slide">
+    <h2>Sixteen bytes per parameter</h2>
+    <div class="eq">$$\underbrace{2}_{\text{bf16 } w} + \underbrace{2}_{\text{bf16 } g} + \underbrace{4}_{\text{fp32 } w} + \underbrace{4 + 4}_{\text{Adam } m,\,v} = 16 \text{ bytes}$$</div>
+    <p class="say" data-step>For 70B parameters that is 1,120 GB, before any activations.</p>
+  </section>
+
+  <section id="tour-collectives" class="slide">
+    <h2>Two collectives</h2>
+    <p class="say"><b>All-gather</b>: everyone has one chunk, and everyone ends with all of them. <b>Reduce-scatter</b>: everyone has a full vector, and each ends with one chunk of the sum.</p>
+    <p class="say" data-step>Each sends $(p-1)N/p$ values per device on a ring, and one after the other they make an all-reduce.</p>
+  </section>
+
+  <section id="tour-zero" class="slide">
+    <h2>ZeRO's three stages</h2>
+    <figure class="plate" data-scene="zero-memory">
+      <div class="stage">
+        <canvas aria-label="Stacked bars of per-GPU memory on a log scale for plain data parallelism and ZeRO stages 1, 2 and 3, split into bf16 weights, bf16 gradients and fp32 optimiser state, with a dashed line at 80 GB."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="zm-p">log₁₀ billions of params <input id="zm-p" type="range" data-k="lp" min="0" max="3" step="0.05"><output data-out="lp"></output></label>
+            <label for="zm-g">log₂ GPUs <input id="zm-g" type="range" data-k="lg" min="0" max="10" step="1"><output data-out="lg"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Stage 1 shards the optimiser state, stage 2 the gradients too, stage 3 the weights too. Stages 1 and 2 cost no extra communication; stage 3 costs 1.5 times as much.</p>
+  </section>
+
+  <section id="tour-fsdp" class="slide">
+    <h2>FSDP: gather just in time</h2>
+    <p class="say">Before computing a layer, all-gather its weights; afterwards, free them. In the backward pass, gather again and reduce-scatter the gradients.</p>
+    <p class="say" data-step>Prefetch the next layer's gather while this one computes. If a gather is shorter than a layer's compute, the communication disappears from the step time.</p>
+  </section>
+
+  <section id="tour-checkpoint" class="slide">
+    <h2>Activations: recompute instead</h2>
+    <p class="say">Store every $k$-th layer's input and recompute the rest during the backward pass. Memory is $n/k + k$, smallest at $k = \sqrt n$.</p>
+    <p class="say" data-step>That costs one extra forward pass, about a third more compute, for memory that grows like $\sqrt n$ instead of $n$.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Model state is $16\Psi$ bytes. ZeRO stage 3 divides all of it by the number of GPUs.</li>
+      <li data-step>Reduce-scatter plus all-gather is an all-reduce, so stages 1–2 are free and stage 3 costs $3\Psi$ instead of $2\Psi$.</li>
+      <li data-step>Prefetching hides the gathers when each takes less than a layer's compute.</li>
+    </ul>
+  </section>
+
+</article>

@@ -1,0 +1,20 @@
+# Retrieval questions, one or more per topic. Answer from memory, then reveal.
+checks:
+  - topic: memory-of-training
+    q: 'Account for the 16 bytes per parameter of mixed-precision Adam training, and say what else uses memory.'
+    a: '2 bytes of bf16 weights, 2 of bf16 gradients, 4 of fp32 master weights, and 4 + 4 of fp32 Adam moments. Activations come on top: about $sbh(34 + 5as/h)$ bytes per layer, or $34\,sbh$ with FlashAttention.'
+  - topic: collectives
+    q: 'Define all-gather and reduce-scatter, and give their cost on a ring.'
+    a: 'All-gather: each device starts with one chunk and ends with all of them. Reduce-scatter: each starts with a full vector and ends with one chunk of the sum. Each takes $p - 1$ steps and sends $(p-1)N/p$ values per device; one after the other they make an all-reduce.'
+  - topic: zero-stages
+    q: 'What does each ZeRO stage shard, and what is the per-device model state and communication of each?'
+    a: 'Stage 1 shards the optimiser state ($4\Psi + 12\Psi/N_d$), stage 2 also the gradients ($2\Psi + 14\Psi/N_d$), stage 3 also the weights ($16\Psi/N_d$). Stages 1 and 2 send $2\Psi$ like data parallelism; stage 3 sends $3\Psi$ because weights are gathered for both passes.'
+  - topic: fsdp
+    q: 'How does FSDP hide its all-gathers, and when does that fail?'
+    a: 'It prefetches: it issues the all-gather for the next unit while the current unit computes, on a separate stream, keeping at most two units gathered. It fails when a gather takes longer than a unit''s forward compute, or a gather plus a reduce-scatter longer than its backward compute; then the step becomes communication-bound.'
+  - topic: checkpointing
+    q: 'What is the square-root rule for activation checkpointing, and what does it cost?'
+    a: 'Store every $k$-th layer''s input and recompute each segment during backward: memory $n/k + k$, minimised at $k = \sqrt n$ with $2\sqrt n$. It costs one extra forward pass, about a third more compute.'
+  - topic: sharding-proofs
+    q: 'Why does ZeRO stage 2 cost no more communication than data parallelism?'
+    a: 'Data parallelism''s ring all-reduce is a reduce-scatter followed by an all-gather. Stage 2 does the reduce-scatter on gradients, updates its shard, then all-gathers the updated weights: the same two halves, $2\frac{p-1}{p}\Psi$ values per device.'

@@ -1,0 +1,130 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Architectures</div>
+  <h1>Mixture-of-experts layers</h1>
+  <p class="lede">A mixture-of-experts (MoE) layer holds many expert networks and lets a learned router send each input to a few of them, so the number of parameters can grow while the computation per token does not. This chapter defines the layer and its routing, derives how the router learns through the gates, proves why the standard balancing loss is minimised by uniform routing, and covers capacity, collapse, loss-free balancing, fine-grained and shared experts, expert parallelism and the trade-offs that have made MoE the default design for the largest open models.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/transformer">the Transformer</Ref> (the MLP block an MoE layer replaces)</span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In a dense transformer every parameter takes part in every token, so a model twice as large costs twice as much to train and to run. Yet DeepSeek-V3 has 671 billion parameters and spends, per token, about the compute of a 37-billion-parameter dense model. It is not a compressed model: it is a model in which different tokens use different weights. The question is how to decide which weights, in a way that gradient descent can learn and hardware can run efficiently.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a hospital with specialists</h2>
+    <p>A general practitioner who knows a little of everything sees every patient. A hospital employs many specialists, and a triage nurse sends each patient to one or two of them. The hospital knows far more than any doctor, yet each patient takes up only two doctors' time. The nurse must learn whom to send where; if she sends everyone to the cardiologist, a queue forms and the other specialists forget their skills. That queue is the load-balancing problem.</p>
+  </section>
+
+  <section id="gating-and-top-k-routing">
+    <h2>Gating and top-k routing</h2>
+    <p>An MoE layer replaces the MLP of a transformer block. It has $E$ experts $\mathrm{FFN}_1, \dots, \mathrm{FFN}_E$, each an ordinary MLP, and a router $W_r\in\mathbb R^{E\times d}$. For a token with hidden state $\mathbf x\in\mathbb R^d$:</p>
+    <div class="eq">$$\mathbf p = \mathrm{softmax}(W_r\mathbf x),$$</div>
+    <p>let $\mathcal T$ be the indices of the $k$ largest $p_i$, and</p>
+    <div class="eq">$$\mathbf y = \sum_{i\in\mathcal T}g_i\,\mathrm{FFN}_i(\mathbf x).$$</div>
+    <p>The gates are the selected probabilities, $g_i = p_i$ (Switch Transformer, $k = 1$), or the same renormalised to sum to 1, $g_i = p_i/\sum_{j\in\mathcal T}p_j$ (Mixtral, $k = 2$). Only the $k$ selected experts run.</p>
+    <div class="result"><span class="label">Proposition 1 (how the router learns)</span>
+      <p>Hold the selected set $\mathcal T$ fixed. With $g_i = p_i$, the gradient of the loss $\ell$ with respect to the router scores $\mathbf s = W_r\mathbf x$ is</p>
+      <div class="eq">$$\frac{\partial\ell}{\partial s_j} = p_j\Big(a_j - \sum_{i\in\mathcal T}p_ia_i\Big),$$</div>
+      <p>where $a_i$ $= \langle\partial\ell/\partial\mathbf y,\ \mathrm{FFN}_i(\mathbf x)\rangle$ for $i\in\mathcal T$ and $a_i = 0$ otherwise.</p>
+    </div>
+    <p><b>Proof.</b> $\partial\ell/\partial p_i = a_i$ for $i\in\mathcal T$ and 0 otherwise, since $\mathbf y$ depends on $p_i$ only through the term $p_i\,\mathrm{FFN}_i(\mathbf x)$. The softmax Jacobian is $\partial p_i/\partial s_j$ $= p_i(\delta_{ij} - p_j)$, so $\partial\ell/\partial s_j$ $= \sum_ia_ip_i(\delta_{ij} - p_j)$ $= p_ja_j - p_j\sum_ip_ia_i$. $\blacksquare$</p>
+    <p>So the router learns only from the experts it chose. A selected expert whose output helps ($a_j \lt$ the weighted average, i.e. its output points downhill) has its score raised relative to the others; an expert that was not chosen has $a_j = 0$ and its score is lowered slightly whenever the chosen ones help. Nothing tells the router that an unchosen expert would have done better. This asymmetry is the root of <b>routing collapse</b>: an expert that wins early gets the gradient, improves, and wins more. Shazeer et al. (2017), who introduced sparsely gated MoE layers, added noise to the scores before the top-$k$ for exploration, and a balancing loss.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: one token, four experts</h2>
+    <p>Scores $\mathbf s = (2, 1, 0, -1)$ give $\mathbf p$ $= (0.644, 0.237, 0.087, 0.032)$. With $k = 2$, experts 1 and 2 run, with Mixtral-style gates $g = (0.731, 0.269)$. Suppose the loss gradient makes $a_1 = -0.5$ (expert 1's output helps) and $a_2 = 0.2$ (expert 2's hurts), using Switch-style gates $g_i = p_i$ for simplicity.</p>
+    <ol>
+      <li>Weighted average: $\sum_{i\in\mathcal T}p_ia_i$ $= 0.644(-0.5) + 0.237(0.2)$ $= -0.275$.</li>
+      <li>$\partial\ell/\partial s_1$ $= 0.644(-0.5 + 0.275)$ $= -0.145$: gradient descent raises $s_1$.</li>
+      <li>$\partial\ell/\partial s_2$ $= 0.237(0.2 + 0.275)$ $= 0.113$: lowers $s_2$.</li>
+      <li>$\partial\ell/\partial s_3$ $= 0.087(0 + 0.275)$ $= 0.024$ and $\partial\ell/\partial s_4 = 0.009$: the unchosen experts are pushed down a little, because the chosen expert 1 is doing well.</li>
+    </ol>
+    <p>Expert 3 might have been better than either, but this token gives no evidence of it.</p>
+  </section>
+
+  <section id="load-balancing">
+    <h2>Load balancing</h2>
+    <p>Hardware needs balance as much as learning does. Experts run in parallel, often on different devices, and a step waits for the busiest. Implementations therefore give each expert a <b>capacity</b>: with $T$ tokens in a batch, top-$k$ routing and capacity factor $C$, each expert processes at most $CTk/E$ token assignments. Assignments beyond that are dropped: the token skips that expert and passes through the residual connection. In the code, a router that favours some experts sends 2.3 times the fair share to the busiest; at $C = 1.25$, 18% of assignments are dropped, and even at $C = 2$, 3.8%.</p>
+    <p><b>The auxiliary loss.</b> The Switch Transformer (Fedus, Zoph and Shazeer, 2021) adds $\alpha\,\mathcal L_{\text{bal}}$ to the training loss, with</p>
+    <div class="eq">$$\mathcal L_{\text{bal}} = E\sum_{i=1}^Ef_iP_i,$$</div>
+    <p>where $f_i$ is the fraction of the batch's $T$ tokens routed to expert $i$ and $P_i = \frac1T\sum_tp_{ti}$ is its mean router probability.</p>
+    <p>The counts $f_i$ are not differentiable; the gradient flows through the mean probabilities $P_i$, pushing down the router probability of experts in proportion to how many tokens they already receive.</p>
+    <div class="result"><span class="label">Proposition 2 (the balancing loss is minimised by uniform routing)</span>
+      <p>If the routed fractions match the probabilities, $f_i = P_i$, then $\mathcal L_{\text{bal}}$ $= E\sum_iP_i^2 \ge 1$, with equality if and only if $P_i = 1/E$ for all $i$. For fixed $f$, the gradient with respect to $P_i$ is $Ef_i$: largest for the busiest expert.</p>
+    </div>
+    <p><b>Proof.</b> By Cauchy–Schwarz, $1$ $= \big(\sum_i1\cdot P_i\big)^2 \le \sum_i1^2\sum_iP_i^2$ $= E\sum_iP_i^2$, with equality iff $P$ is proportional to $(1, \dots, 1)$. The gradient is immediate. $\blacksquare$</p>
+    <p>With $\alpha = 0.01$ this balances well, but the auxiliary gradient competes with the language-modelling gradient: too small and experts collapse, too large and routing ignores content. ST-MoE (Zoph et al., 2022) also added a <b>router z-loss</b>, penalising $(\log\sum_ie^{s_i})^2$, to keep scores small and training stable in low precision.</p>
+    <p><b>Loss-free balancing.</b> DeepSeek-V3 (2024) adds a bias $b_i$ to each expert's score for the top-$k$ selection only. The gate values still use the unbiased scores, so the bias changes which experts are chosen but not how their outputs are weighted, and it receives no gradient. After each step, $b_i \leftarrow b_i - \gamma\,\mathrm{sign}(\text{load}_i - \overline{\text{load}})$. In the code (8 experts, top 2, $\gamma = 0.01$), the busiest expert's load falls from 2.30 times the average to 1.47 after 50 steps and 1.04 after 300, and the learned biases come to within about 0.1 of the negated skew. DeepSeek kept only a tiny sequence-level auxiliary loss, to avoid extreme imbalance within single sequences.</p>
+    <p>Other designs avoid the problem by construction. In <b>expert-choice routing</b> (Zhou et al., 2022) each expert picks its top tokens, so every expert is exactly full, at the price that some tokens get no expert and the choice depends on the rest of the batch, which is awkward for autoregressive decoding.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Which experts receive gradient for a token?</summary><p>Only the $k$ selected experts' parameters; the router's scores for all experts receive gradient through the softmax, but only via the selected experts' contributions.</p></details>
+    <details><summary>What is $\mathcal L_{\text{bal}}$ for perfectly uniform routing?</summary><p>$E\sum_i(1/E)(1/E) = 1$, its minimum.</p></details>
+    <details><summary>What happens to a token whose expert is over capacity?</summary><p>That assignment is dropped: the token skips the expert and continues through the residual connection (or only through its other selected experts).</p></details>
+  </section>
+
+  <section id="trade-offs">
+    <h2>Trade-offs: memory against compute</h2>
+    <p>Let the shared parts (attention, embeddings, norms, any shared experts) have $N_{\text{sh}}$ parameters and each routed expert $n_e$. Then</p>
+    <div class="eq">$$N_{\text{total}} = N_{\text{sh}} + En_e,$$</div>
+    <div class="eq">$$N_{\text{active}} = N_{\text{sh}} + kn_e,$$</div>
+    <p>and a token costs about $2N_{\text{active}}$ FLOPs in the forward pass. Memory, and the bytes read by a decoding step at batch 1, scale with $N_{\text{total}}$ in the worst case. The code's accounting for Mixtral 8x7B: each SwiGLU expert has $3\cdot4096\cdot14336 = 176$M parameters per layer; with 32 layers, 8 experts, top-2, attention and embeddings, $N_{\text{total}} = 46.7$B and $N_{\text{active}} = 12.9$B. "Eight 7B models" would be 58B: the experts share everything but their MLPs.</p>
+    <p>At a fixed compute budget per token, MoE models reach lower loss than dense ones: the Switch Transformer reported up to 7 times faster pre-training than a dense T5 of the same FLOPs, and scaling-law studies find the benefit grows with the number of experts and their granularity. The costs are memory (all experts must be stored and, for serving, held in fast memory), communication, and training instabilities. That is why MoE suits large-scale serving, where batches are big and each expert sees many tokens, better than single-user devices.</p>
+    <p><b>Fine-grained and shared experts.</b> DeepSeekMoE (Dai et al., 2024) splits each expert into $m$ smaller ones and routes to $mk$ of them, keeping $N_{\text{active}}$ fixed, and adds shared experts that every token uses.</p>
+    <div class="result"><span class="label">Proposition 3 (granularity multiplies the choices)</span>
+      <p>Splitting $E$ experts into $mE$ experts of $1/m$ the size and routing to $mk$ keeps the active parameters and FLOPs the same, and the number of possible expert sets satisfies $\binom{mE}{mk} \ge \binom Ek^m$.</p>
+    </div>
+    <p><b>Proof.</b> Active parameters are $mk\cdot n_e/m = kn_e$. Partition the $mE$ experts into $m$ blocks of $E$. Choosing $k$ from each block gives $\binom Ek^m$ distinct sets of size $mk$, all among the $\binom{mE}{mk}$. $\blacksquare$</p>
+    <p>Top-2 of 16 experts allows 120 combinations; top-8 of 64 allows 4.4 billion; DeepSeek-V3's top-8 of 256 allows $4\times10^{14}$. More combinations let experts specialise more narrowly, while the shared expert holds what every token needs. Recent open models follow this pattern: DeepSeek-V3 (671B total, 37B active, 1 shared and 256 routed experts, top 8), Qwen3-235B-A22B, OpenAI's gpt-oss-120b (117B total, 5.1B active, 128 experts, top 4) and Kimi K2 (1 trillion total, 32B active).</p>
+  </section>
+
+  <section id="expert-parallelism">
+    <h2>Expert parallelism</h2>
+    <p>When the experts of a layer do not fit on one device, they are spread across devices, each holding $E/D$ of them. A layer then runs in three phases: every device routes its tokens and sends each token's hidden state to the devices of its $k$ experts (an all-to-all exchange, the <b>dispatch</b>); each device runs its experts on the tokens it received; and the outputs return (a second all-to-all, the <b>combine</b>), where they are weighted by the gates and summed. GShard (Lepikhin et al., 2020) introduced this scheme to train a 600B-parameter translation model.</p>
+    <p>Each token crosses the network $2k$ times per MoE layer, carrying $d$ numbers each way: for Mixtral-like sizes ($d = 4096$, $k = 2$, 16-bit), 32 KiB per token per layer. On a fast interconnect within a node this is affordable; across nodes it can rival the experts' compute. DeepSeek-V3 limited each token to experts on at most 4 nodes, dispatched in FP8, and overlapped the all-to-all of one micro-batch with computation of another. Imbalance compounds the cost: the step waits for the device with the busiest experts. Serving these models, where batches and routing behave differently, is the subject of <a href="/ml/llm/inference/moe-inference/">serving mixture-of-experts models</a>.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Collapse.</b> Without balancing, a few experts take everything; the rest are wasted parameters.</li>
+      <li><b>Dropped tokens.</b> A low capacity factor silently skips experts for some tokens, worst for unusual inputs.</li>
+      <li><b>Balance is not specialisation.</b> Experts specialise by surface features (token types, syntax) more than by topics; do not expect a "maths expert".</li>
+      <li><b>Fine-tuning instability.</b> MoE models overfit and destabilise more easily when fine-tuned on small data; keep balancing on and learning rates low.</li>
+      <li><b>Memory is the real price.</b> An MoE with the quality of a dense model needs several times its memory.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/mixture-of-experts.py</code> counts Mixtral's parameters; trains mixtures of linear experts on a bent 1-D function, with and without the auxiliary loss, against a single line and a small dense network; simulates top-2 routing with skewed experts, capacity drops, the auxiliary loss and bias balancing; and counts expert combinations. On the 1-D task, one line has relative error 0.48; four linear experts with top-1 routing reach a median of 0.035, but without balancing one run in five collapses onto a single expert (error 0.48 again). With the auxiliary loss at 0.01, no run collapses and more experts are used, though the error is not lower: balance is chiefly for the hardware.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/arch/mixture-of-experts/scenes/expert-fit-lab.html">Expert fit lab: watch a router divide up the input</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/transformer">The Transformer</Ref>: an MoE layer replaces its MLP block; attention is unchanged.</li>
+      <li>→ <Ref to="frontier/threads/mixture-of-experts">Mixture of experts (frontier)</Ref>: open problems in routing, balancing and scaling.</li>
+      <li>→ <a href="/ml/llm/inference/moe-inference/">Serving mixture-of-experts models</a>: expert placement, all-to-all and offloading at inference.</li>
+      <li>↔ <a href="/ml/llm/inference/low-memory-inference/">Low-memory inference</a>: keeping experts in CPU memory, since each token reads only a few.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Jacobs, Jordan, Nowlan and Hinton, <i>Adaptive Mixtures of Local Experts</i> (1991): the original idea.</li>
+      <li>Shazeer et al., <i>Outrageously Large Neural Networks: The Sparsely-Gated Mixture-of-Experts Layer</i> (2017).</li>
+      <li>Lepikhin et al., <i>GShard</i> (2020); Fedus, Zoph and Shazeer, <i>Switch Transformers</i> (2021); Zoph et al., <i>ST-MoE</i> (2022).</li>
+      <li>Zhou et al., <i>Mixture-of-Experts with Expert Choice Routing</i> (2022).</li>
+      <li>Jiang et al., <i>Mixtral of Experts</i> (2024); Dai et al., <i>DeepSeekMoE</i> (2024); DeepSeek-AI, <i>DeepSeek-V3 Technical Report</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

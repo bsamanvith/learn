@@ -42,7 +42,7 @@ Run llama.cpp's benchmark on a model of your choice at Q8_0, Q4_K_M and Q2_K. Co
 
 <details><summary>LM.1</summary>
 
-Weights: $13\times10^9\times4.5/8 = 7.3$ GB. Cache per token: $2\cdot40\cdot40\cdot128\cdot2 = 819{,}200$ bytes (800 KiB), so 4,096 tokens take 3.1 GiB. Without grouped-query attention the cache is 6 times larger per token than the 8B model's, although the model is less than twice the size.
+Weights: $13\times10^9\times4.5/8 = 7.3$ GB. Cache per token: $2\cdot40\cdot40\cdot128\cdot2$ $= 819{,}200$ bytes (800 KiB), so 4,096 tokens take 3.1 GiB. Without grouped-query attention the cache is 6 times larger per token than the 8B model's, although the model is less than twice the size.
 </details>
 
 <details><summary>LM.2</summary>
@@ -52,17 +52,17 @@ $546/4.5 = 121$ tokens/s at 4.5 bits, and $546/16.1 = 34$ at 16 bits. Fewer bits
 
 <details><summary>LM.3</summary>
 
-See the text for the proof. With $r = B_{\text{CPU}}/B_{\text{GPU}} = 0.089$, a speed-up $\sigma$ needs $1 - g(1 - r) = 1/\sigma$, so $g = (1 - 1/\sigma)/(1 - r)$: $g = 0.55$ for $2\times$ and $g = 0.88$ for $5\times$. A 24 GB card holds $g = 0.53$, just short of doubling.
+See the text for the proof. With $r$ $= B_{\text{CPU}}/B_{\text{GPU}}$ $= 0.089$, a speed-up $\sigma$ needs $1 - g(1 - r) = 1/\sigma$, so $g = (1 - 1/\sigma)/(1 - r)$: $g = 0.55$ for $2\times$ and $g = 0.88$ for $5\times$. A 24 GB card holds $g = 0.53$, just short of doubling.
 </details>
 
 <details><summary>LM.4</summary>
 
-Q3_K: $(256\cdot3 + 16\cdot6 + 16)/256 = 880/256 = 3.4375$. Q5_K: $(256\cdot5 + 8\cdot12 + 32)/256 = 1408/256 = 5.5$.
+Q3_K: $(256\cdot3 + 16\cdot6 + 16)/256$ $= 880/256$ $= 3.4375$. Q5_K: $(256\cdot5 + 8\cdot12 + 32)/256$ $= 1408/256$ $= 5.5$.
 </details>
 
 <details><summary>LM.5</summary>
 
-See the text for the proof. The crossover is $B^* = SF/(2NB_{\text{PCIe}}) = bF/(16B_{\text{PCIe}})$, independent of $N$: both transfer and compute scale with $N$. For $b = 16$: $16\cdot165\times10^{12}/(16\cdot32\times10^9) = 5{,}156$. For $b = 4.5$: 1,450. Quantising the weights cuts the transfer and so lowers the batch needed to keep the GPU busy, but only if the GPU can compute on dequantised weights at full speed.
+See the text for the proof. The crossover is $B^*$ $= SF/(2NB_{\text{PCIe}})$ $= bF/(16B_{\text{PCIe}})$, independent of $N$: both transfer and compute scale with $N$. For $b = 16$: $16\cdot165\times10^{12}/(16\cdot32\times10^9)$ $= 5{,}156$. For $b = 4.5$: 1,450. Quantising the weights cuts the transfer and so lowers the batch needed to keep the GPU busy, but only if the GPU can compute on dequantised weights at full speed.
 </details>
 
 <details><summary>LM.6</summary>
@@ -72,7 +72,7 @@ $256\times1024\times327{,}680$ bytes $= 85.9$ GB, twice the 4.5-bit weights. It 
 
 <details><summary>LM.7</summary>
 
-Prefill: $2\times8\times10^9\times2000 = 3.2\times10^{13}$ FLOPs, so 32 s at 1 TFLOP/s, and 1.2 s at 27 TFLOP/s. Decoding: about $89.6/4.5 = 20$ tokens/s, so 500 tokens take 25 s. On the CPU the user waits longer for the first token than for the whole answer.
+Prefill: $2\times8\times10^9\times2000$ $= 3.2\times10^{13}$ FLOPs, so 32 s at 1 TFLOP/s, and 1.2 s at 27 TFLOP/s. Decoding: about $89.6/4.5 = 20$ tokens/s, so 500 tokens take 25 s. On the CPU the user waits longer for the first token than for the whole answer.
 </details>
 
 <details><summary>LM.8</summary>

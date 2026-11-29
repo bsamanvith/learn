@@ -20,8 +20,8 @@
   <section id="memory-budget">
     <h2>The memory budget</h2>
     <p>A model with $N$ weights at $b$ bits per weight occupies $Nb/8$ bytes. A transformer's KV cache adds, per token of context,</p>
-    <div class="eq">$$\kappa = 2\cdot n_{\text{layers}}\cdot n_{\text{kv heads}}\cdot d_{\text{head}}\cdot(\text{bytes per number}),$$</div>
-    <p>131,072 bytes (128 KiB) for the 8B model and 327,680 (320 KiB) for a 70B model with 80 layers, both at 16 bits. Activations are small at decode time. The code tabulates the weights:</p>
+    <div class="eq">$$\kappa = 2\,\ell\,h\,d_h\,\beta,$$</div>
+    <p>for $\ell$ layers, $h$ key-value heads of dimension $d_h$ and $\beta$ bytes per number (the 2 counts keys and values): 131,072 bytes (128 KiB) for the 8B model and 327,680 (320 KiB) for a 70B model with 80 layers, both at 16 bits. Activations are small at decode time. The code tabulates the weights:</p>
     <div class="tablewrap"><table>
       <thead><tr><th>weights (GB)</th><th>16 bits</th><th>8.5 bits (Q8_0)</th><th>4.5 bits (Q4_K)</th><th>2.625 bits (Q2_K)</th></tr></thead>
       <tbody>
@@ -64,7 +64,7 @@
         <tr><td>Q2_K</td><td>256 × 2-bit; 16 blocks, 4-bit scale and min each; 16-bit super-scale and super-min</td><td>2.625</td></tr>
       </tbody>
     </table></div>
-    <p>For example, Q4_K uses $(256\cdot4 + 8\cdot(6+6) + 2\cdot16)/256 = 4.5$ bits. "Mixed" files such as Q4_K_M give some tensors (parts of attention and the MLP down-projection) a higher-precision format, a coarse form of the sensitivity-aware allocation in <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>. Importance-weighted variants calibrate the rounding on sample text.</p>
+    <p>For example, Q4_K uses $(256\cdot4 + 8\cdot(6+6) + 2\cdot16)/256$ $= 4.5$ bits. "Mixed" files such as Q4_K_M give some tensors (parts of attention and the MLP down-projection) a higher-precision format, a coarse form of the sensitivity-aware allocation in <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>. Importance-weighted variants calibrate the rounding on sample text.</p>
     <p><b>Prefill is different.</b> Processing a prompt is compute-bound: $2N$ FLOPs per prompt token. A desktop CPU sustaining about 1 TFLOP/s takes about 16 s to read a 1,000-token prompt into an 8B model, while decoding runs at its bandwidth ceiling of about 20 tokens/s. That is why long prompts feel slow on CPUs, and why phones and laptops ship neural engines and GPUs with high peak FLOPs: they serve prefill.</p>
     <p><b>On phones,</b> DRAM is 8–16 GB and shared with everything else, so on-device models are small and heavily quantised. Apple's 2024 on-device model has about 3B parameters at a mix of 2-bit and 4-bit weights averaging 3.7 bits; Gemma 3n and other mobile-first models are designed so that parts of the model can stay out of memory.</p>
   </section>
@@ -75,13 +75,13 @@
     <p><b>Partial offload.</b> Put a fraction $g$ of the layers on the GPU and run the rest on the CPU, from CPU memory. By Proposition 1, the step time is</p>
     <div class="eq">$$t(g) = \frac{gS}{B_{\text{GPU}}} + \frac{(1-g)S}{B_{\text{CPU}}}.$$</div>
     <div class="result"><span class="label">Proposition 2 (diminishing returns of partial offload)</span>
-      <p>The speed-up over running everything on the CPU is $\frac{t(0)}{t(g)} = \frac{1}{1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})} \lt \frac{1}{1-g}$. It is convex in $g$: the last layers moved to the GPU help the most.</p>
+      <p>The speed-up over running everything on the CPU is $\frac{t(0)}{t(g)}$ $= \frac{1}{1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})} \lt \frac{1}{1-g}$. It is convex in $g$: the last layers moved to the GPU help the most.</p>
     </div>
-    <p><b>Proof.</b> Divide: $t(g)/t(0) = gB_{\text{CPU}}/B_{\text{GPU}} + 1 - g = 1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})$, which exceeds $1 - g$. The reciprocal of a decreasing linear function of $g$ is convex. $\blacksquare$</p>
+    <p><b>Proof.</b> Divide: $t(g)/t(0)$ $= gB_{\text{CPU}}/B_{\text{GPU}} + 1 - g$ $= 1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}})$, which exceeds $1 - g$. The reciprocal of a decreasing linear function of $g$ is convex. $\blacksquare$</p>
     <p>For the 70B model at 4.5 bits, an RTX 4090 and DDR5 ($B_{\text{CPU}}/B_{\text{GPU}} = 0.089$): the 21 GB of weights that fit on the card give $g = 0.53$ and 4.35 tokens/s, 1.9 times the CPU's 2.26. At $g = 0.9$ it would be 12.5, and at $g = 1$, 25.4. This is Amdahl's law, with bytes in place of work.</p>
     <p><b>Layer streaming.</b> Keep all weights in CPU memory and copy each layer to the GPU just before it runs, over PCIe (about 32 GB/s for 4.0 ×16). One step costs $S/B_{\text{PCIe}}$ of transfer whatever the batch, and $2NB_{\text{batch}}/F$ of compute for $B_{\text{batch}}$ sequences on a GPU of peak $F$.</p>
     <div class="result"><span class="label">Proposition 3 (streaming throughput)</span>
-      <p>With transfer and compute overlapped, throughput is $\dfrac{B_{\text{batch}}}{\max\big(S/B_{\text{PCIe}},\ 2NB_{\text{batch}}/F\big)}$ tokens per second. It grows linearly in the batch until $B_{\text{batch}} = SF/(2NB_{\text{PCIe}})$, then stays at the compute limit $F/2N$.</p>
+      <p>With transfer and compute overlapped, throughput is $\dfrac{B_{\text{batch}}}{\max\big(S/B_{\text{PCIe}},\ 2NB_{\text{batch}}/F\big)}$ tokens per second. It grows linearly in the batch until $B_{\text{batch}}$ $= SF/(2NB_{\text{PCIe}})$, then stays at the compute limit $F/2N$.</p>
     </div>
     <p><b>Proof.</b> A step produces one token per sequence and takes the longer of its two overlapped parts. The first part is constant in the batch and the second linear, and they are equal at the stated batch. $\blacksquare$</p>
     <p>For the 70B model in 16 bits (141 GB) and an RTX 4090 (about 165 TFLOP/s dense), a step's transfer takes 4.4 s; batch 1 gets 0.23 tokens/s, worse than leaving it on the CPU, but batch 256 gets 58, and the crossover is near 5,000 sequences. Their KV caches would need hundreds of GB, so FlexGen (Sheng et al., 2023) offloads weights, cache and activations across GPU, CPU memory and disk, and chooses the order of the computation (by column of layers rather than row of tokens) by solving a small linear program. It generated about 1 token/s for OPT-175B on a single 16 GB GPU, with an effective batch of 144. Streaming suits offline throughput jobs; interactive use needs the model to fit.</p>

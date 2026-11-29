@@ -505,4 +505,78 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Virtualisation tour: trap-and-emulate, and the x86 instruction that broke it ----------
+  L.register("virt-trap", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { hw: "classic" };
+    const prog = [["add r1, r2", "plain"], ["cli", "priv"], ["mov cr3, r4", "priv"], ["popf", "sens"], ["add r3, 1", "plain"], ["sti", "priv"]];
+    let i = -1, vif = true, pt = "0x1000", log = [];
+    const reset = () => { i = -1; vif = true; pt = "0x1000"; log = []; };
+    const step = () => {
+      if (i >= prog.length - 1) return; i++;
+      const [ins, kind] = prog[i];
+      if (kind === "plain") log.push(`${ins}: runs directly on the CPU at full speed`);
+      else if (kind === "priv") { if (ins === "cli") vif = false; else if (ins === "sti") vif = true; else pt = "0x5000"; log.push(`${ins}: privileged, so it traps; the VMM emulates it on the virtual CPU`); }
+      else if (S.hw === "classic") log.push(`popf: runs in user mode, where it silently ignores the interrupt flag. No trap, so the VMM never sees it: the guest's state is now wrong`);
+      else { vif = true; log.push(`popf: with VT-x, the VMM can make it exit to the VMM, which emulates it correctly`); }
+    };
+    wire(root, S, { step, reset }, reset);
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.32 : 0.27);
+      const gx = 12, gw = nr ? W - 24 : W * 0.34, lh = 24;
+      label(k, "guest kernel code (runs deprivileged)", gx, 16, { size: 11, color: C.muted });
+      prog.forEach(([ins, kind], j) => {
+        const y = 26 + j * lh, cur = j === i;
+        if (cur) { k.fillStyle = alpha(kind === "plain" ? C.good : kind === "priv" ? C.accent : (S.hw === "classic" ? C.bad : C.accent), 0.2); k.fillRect(gx - 4, y, gw, lh - 2); }
+        label(k, ins, gx, y + lh * 0.66, { size: 12.5, color: j <= i ? C.ink : C.muted, font: C.mono });
+        label(k, kind === "plain" ? "" : kind === "priv" ? "privileged" : "sensitive", gx + gw - 8, y + lh * 0.66, { align: "right", size: 10, color: C.muted });
+      });
+      const vx = nr ? 12 : W * 0.44, vy = nr ? 26 + prog.length * lh + 18 : 26, vw = nr ? W - 24 : W * 0.24;
+      rbox(k, vx, vy, vw, 86, { fill: alpha(C.accent, 0.08) });
+      label(k, "VMM: the guest's virtual CPU", vx + 10, vy + 18, { size: 11, color: C.muted });
+      label(k, `interrupts ${vif ? "enabled" : "disabled"}`, vx + 10, vy + 44, { size: 12, color: C.ink });
+      label(k, `page table ${pt}`, vx + 10, vy + 66, { size: 12, color: C.ink });
+      if (i >= 0 && prog[i][1] !== "plain" && !(prog[i][1] === "sens" && S.hw === "classic")) arrow(k, gx + gw, 26 + i * lh + lh / 2, vx - 4, vy + 40, C.accent, 1.5, 6);
+      const lx = nr ? 12 : W * 0.72, ly = nr ? vy + 106 : 26;
+      label(k, "what happened", lx, ly - 10, { size: 11, color: C.muted });
+      let yy = ly + 6; log.slice(nr ? -1 : -3).forEach(t => { const maxC = nr ? 40 : 32, words = t.split(" "); let line = ""; for (const w of words) { if ((line + " " + w).length > maxC) { label(k, line, lx, yy, { size: 10.5, color: C.ink }); yy += 14; line = w; } else line = line ? line + " " + w : w; } label(k, line, lx, yy, { size: 10.5, color: C.ink }); yy += 22; });
+      const bad = S.hw === "classic" && (i === 3 || i === 4);
+      out.innerHTML = i < 0 ? `The guest kernel thinks it controls the machine, but the VMM runs it in user mode. Press <b>Step</b>.` : bad ? `The guest's <code>popf</code> was meant to re-enable interrupts, but in user mode it is silently ignored and doesn't trap, so the virtual CPU still says <b>disabled</b>. An instruction that is <b>sensitive but not privileged</b> breaks trap-and-emulate (Popek and Goldberg). Restart and switch to VT-x.` : `Ordinary instructions run natively; privileged ones trap and the VMM applies them to the virtual CPU. That is <b>trap-and-emulate</b>.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Virtualisation playground: the two-dimensional page walk of nested paging ----------
+  L.register("virt-2d-walk", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { n: 4, m: 4, h: 0.98, t: 0 };
+    knobs(root, S, 3); ints(root, S, ["n", "m"]);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { S.t = 0; }));
+    wire(root, S, { replay: () => { S.t = 0; } });
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.1 : 0.4);
+      const n = Math.round(S.n), m = Math.round(S.m), refs = (n + 1) * (m + 1) - 1;
+      const gx = nr ? 70 : 150, gy = 40, gw = (nr ? W - 90 : W * 0.5), gh = H - 90, cw = gw / (m + 1), ch = gh / (n + 1);
+      label(k, "host page-table levels →", gx, 18, { size: 11, color: C.muted });
+      for (let c = 0; c < m; c++) label(k, `L${m - c}`, gx + c * cw + cw / 2, gy - 6, { align: "center", size: 10.5, color: C.muted });
+      label(k, "read", gx + m * cw + cw / 2, gy - 6, { align: "center", size: 10.5, color: C.muted });
+      const shown = Math.min(refs, Math.floor(S.t / 180)); let cnt = 0;
+      for (let r = 0; r <= n; r++) {
+        label(k, r < n ? `guest L${n - r}` : "guest data", gx - 8, gy + r * ch + ch / 2, { align: "right", base: "middle", size: nr ? 9.5 : 10.5, color: C.muted });
+        for (let c = 0; c <= m; c++) {
+          if (r === n && c === m) { rbox(k, gx + c * cw + 3, gy + r * ch + 3, cw - 6, ch - 6, { fill: alpha(C.good, 0.3), stroke: alpha(C.ink, 0.3), r: 4 }); label(k, "data", gx + c * cw + cw / 2, gy + r * ch + ch / 2, { align: "center", base: "middle", size: 10, color: C.ink }); continue; }
+          cnt++; const on = cnt <= shown, isGuest = c === m;
+          rbox(k, gx + c * cw + 3, gy + r * ch + 3, cw - 6, ch - 6, { fill: on ? alpha(isGuest ? C.accent : C.data, 0.35) : C.panel, stroke: alpha(C.ink, 0.2), r: 4 });
+          if (on) label(k, String(cnt), gx + c * cw + cw / 2, gy + r * ch + ch / 2, { align: "center", base: "middle", size: Math.min(13, ch * 0.4), color: C.ink });
+        }
+      }
+      if (!nr) {
+        const tx = gx + gw + 30; const lines = ["Each guest page-table entry", "lives at a guest-physical", "address, which the host", "must translate first: each", "row is a host walk (blue)", "then the read (orange)."];
+        lines.forEach((t, j) => label(k, t, tx, gy + 10 + j * 18, { size: 11.5, color: C.ink }));
+      }
+      const eff = S.h * 1 + (1 - S.h) * (refs + 1), nat = S.h * 1 + (1 - S.h) * (n + 1);
+      out.innerHTML = `A TLB miss under nested paging needs <b>${refs}</b> memory references, (n + 1)(m + 1) − 1, against ${n} natively. With a ${fmt(S.h * 100, 0)}% TLB hit rate the average access costs <b>${fmt(eff, 2)}</b> memory references, against ${fmt(nat, 2)} natively. Huge pages in the host remove a host level: try m = 3.`;
+    }
+    return { el: root, tick(dt) { S.t += dt; draw(); } };
+  });
 })();

@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>The benchmark and the recipe</h1>
+  <p class="lede">One dataset of 1.28 million labelled photos turned vision into deep learning in 2012. This tour shows what the ImageNet benchmark measures, what happened that year, and the half of the story architectures leave out: augmentation, label smoothing, mixup and training schedules, which can add as much accuracy as a new network. It ends with a proof of what label smoothing does to the optimal logits.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref> · <b>Next:</b> <a href="/ml/vision/object-detection/">object detection</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-recipe" class="slide">
+    <h2>Same network, better number</h2>
+    <p class="say">The standard ResNet-50 reaches 76.1% top-1 accuracy on ImageNet. In 2021 Wightman, Touvron and Jégou trained the identical architecture to 80.4%.</p>
+    <p class="q" data-step>What did they change?</p>
+    <p class="say" data-step>Only the training: 600 epochs instead of 90, RandAugment, mixup and CutMix, a binary cross-entropy loss, the LAMB optimiser, a cosine schedule. The gain is about three times the gap between ResNet-50 and the three-times-deeper ResNet-152 in the original paper. Architectures get the headlines; recipes do much of the work.</p>
+  </section>
+
+  <section id="tour-imagenet" class="slide">
+    <h2>ImageNet and 2012</h2>
+    <p class="say">The ILSVRC classification task: 1,000 WordNet classes, about 1,300 training photos each, labelled by crowd workers. Two scores: <b>top-1 accuracy</b>, and <b>top-5 error</b>, the fraction of images whose label isn't among the five highest scores.</p>
+    <div class="tablewrap" data-step><table>
+      <thead><tr><th>year</th><th>winner</th><th>top-5 error</th></tr></thead>
+      <tbody>
+        <tr><td>2011</td><td>Fisher vectors + linear SVM</td><td>25.8%</td></tr>
+        <tr><td>2012</td><td>AlexNet (8-layer CNN, 2 GPUs)</td><td>15.3%</td></tr>
+        <tr><td>2013</td><td>ZFNet / Clarifai</td><td>11.7%</td></tr>
+        <tr><td>2014</td><td>GoogLeNet</td><td>6.7%</td></tr>
+        <tr><td>2015</td><td>ResNet</td><td>3.6%</td></tr>
+      </tbody>
+    </table></div>
+    <p class="say" data-step>A caution on the number: a carefully rebuilt test set (ImageNetV2) cost every model 11–14 points but kept their ranking, and about 6% of the validation labels are wrong. ImageNet ranks methods well; its last decimal places mean little.</p>
+  </section>
+
+  <section id="tour-augment" class="slide">
+    <h2>Every epoch, a new dataset</h2>
+    <p class="say">Augmentation trains on random transformations of each image that keep its label, $p(y\mid g(x)) = p(y\mid x)$. Try each, and press <i>Again</i>.</p>
+    <figure class="plate" data-scene="augment">
+      <div class="stage">
+        <canvas aria-label="A picture of a sailing boat, the augmented version the network sees, and bars for the target label probabilities of boat and house."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="aug" role="group" aria-label="Augmentation"><button type="button" data-v="none">none</button><button type="button" data-v="crop">random crop</button><button type="button" data-v="flip">flip</button><button type="button" data-v="jitter">colour jitter</button><button type="button" data-v="cutout">cutout</button><button type="button" data-v="mixup">mixup</button><button type="button" data-v="cutmix">CutMix</button></div>
+            <button type="button" data-act="again">Again</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Random resized crops (8–100% of the area) and flips are the core; colour jitter and RandAugment add more. In the chapter's code, shifts and flips on 300 training images lift test accuracy from 45% to 82%.</p>
+  </section>
+
+  <section id="tour-mixup" class="slide">
+    <h2>Mixing images and labels</h2>
+    <p class="say"><b>Mixup</b> trains on blends of two examples, labels blended the same way:</p>
+    <div class="eq" data-step>$$\tilde x = \lambda x_i + (1-\lambda)x_j, \quad \tilde{\mathbf y} = \lambda\mathbf e_{y_i} + (1-\lambda)\mathbf e_{y_j}, \quad \lambda\sim\operatorname{Beta}(\alpha,\alpha).$$</div>
+    <p class="say" data-step>The blend isn't a natural image, so this is a regulariser rather than an augmentation: it asks the model to behave linearly between training points. CutMix pastes a rectangle instead, mixing labels by area. Both smooth decision boundaries and reduce overconfidence.</p>
+    <p class="say" data-step>A surprise proved in the text: for a linear model with an intercept and squared loss, mixup's minimisers are exactly ordinary least squares. Whatever mixup does, it does through the network's nonlinearity.</p>
+  </section>
+
+  <section id="tour-smooth" class="slide">
+    <h2>Label smoothing and calibration</h2>
+    <p class="say">Train against $\mathbf q = (1 - \varepsilon)\mathbf e_y + \frac\varepsilon K\mathbf 1$ instead of a one-hot label. A classifier is <b>calibrated</b> if, of the inputs it is 80% sure about, 80% are right.</p>
+    <p class="say" data-step>Modern networks are not: Guo et al. found them far more overconfident than the shallow nets of the 1990s. In the chapter's code a plain network is 82% confident and 45% accurate; augmentation plus mixup brings the calibration error from 0.37 to 0.04. Dividing the logits by one fitted temperature, $\operatorname{softmax}(\mathbf z/T)$, fixes most of the rest without changing a single prediction.</p>
+  </section>
+
+  <section id="tour-schedule" class="slide">
+    <h2>The rest of the recipe</h2>
+    <ul class="say">
+      <li><b>Warm-up then cosine decay</b>: $\eta_t = \frac{\eta_0}2(1 + \cos\pi t/T)$ after a few epochs of linear warm-up.</li>
+      <li data-step><b>Large batches</b>: ResNet-50 in one hour on 256 GPUs at batch 8,192, with the linear scaling rule $\eta = 0.1\cdot b/256$. Doubling the batch halves the gradient noise; doubling the step restores the progress per example.</li>
+      <li data-step><b>Weight decay</b> on weights but not biases or norms; zero-initialised residual branches; an <b>EMA</b> of the weights for evaluation.</li>
+      <li data-step><b>Long training</b>, which only pays with strong augmentation; and testing at a slightly higher resolution than training, because random crops make objects look bigger.</li>
+    </ul>
+  </section>
+
+  <section id="tour-transfer" class="slide">
+    <h2>What ImageNet is really for</h2>
+    <p class="say">A backbone trained on ImageNet computes features that serve almost any natural-image task. <b>Linear probe</b>: freeze it, fit a linear classifier. <b>Fine-tune</b>: train everything with a small learning rate. <b>Dense transfer</b>: feed its feature maps to a detector or segmenter.</p>
+    <p class="say" data-step>Across 16 architectures and 12 datasets, ImageNet accuracy predicted transfer accuracy with correlation 0.99 for fixed features and 0.96 fine-tuned. But label smoothing and dropout, which help on ImageNet, made the fixed features worse. The next slide shows why.</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: smoothing caps the logits</h2>
+    <div class="result"><div class="label">Proposition</div><p>With one-hot targets the loss is reduced forever by sending $z_y - z_j\to\infty$. With smoothed targets it is minimised exactly when $\operatorname{softmax}(\mathbf z) = \mathbf q$, i.e. $z_y - z_j = \log\dfrac{1 - \varepsilon + \varepsilon/K}{\varepsilon/K}$ for every $j\ne y$.</p></div>
+    <p class="say" data-step><b>Proof.</b> $H(\mathbf q, \mathbf p) = H(\mathbf q) + \operatorname{KL}(\mathbf q\Vert\mathbf p)\ge H(\mathbf q)$, with equality iff $\mathbf p = \mathbf q$ (Gibbs). Every entry of $\mathbf q$ is positive, so $\mathbf z = \log\mathbf q$ reaches it, and softmax fixes the logit differences $\log(q_y/q_j)$. With $\varepsilon = 0$, $-\log p_y &gt; 0$ for every finite $\mathbf z$ but tends to 0. $\blacksquare$</p>
+    <p class="say" data-step>For $K = 1000$, $\varepsilon = 0.1$ the gap is $\log 9001 \approx 9.1$. Every wrong class gets the same target gap, so each class's features are squeezed into a tight cluster equidistant from the others, erasing within-class detail a new task might need. That is the transfer penalty.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is top-5 error?</summary><div><p>The fraction of images whose true label is not among the model's five highest-scoring classes.</p></div></details>
+    <details><summary>2. When is a transformation a valid augmentation?</summary><div><p>When it maps the data distribution into itself and preserves the label: $p(y\mid g(x)) = p(y\mid x)$. Horizontal flips for photos yes; for digits no.</p></div></details>
+    <details><summary>3. What does temperature scaling change and not change?</summary><div><p>It changes the confidences, $\operatorname{softmax}(\mathbf z/T)$, and so the calibration; it can't change any argmax, so accuracy is untouched.</p></div></details>
+    <details><summary>4. With $K = 3$ and $\varepsilon = 0.1$, what is the optimal logit gap under label smoothing?</summary><div><p>$\log(0.9333/0.0333) = \log 28 \approx 3.33$, as the code prints.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/object-detection/">object detection</a>, which turns these backbones into box finders.</p>
+  </section>
+
+</article>

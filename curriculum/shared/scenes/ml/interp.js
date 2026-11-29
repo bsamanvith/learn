@@ -147,4 +147,62 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Circuits · a previous-token head and an induction head, by hand ----------
+  // Head 1 scores beta on j = i - 1; head 2 scores beta where the token before j equals the token
+  // at i (K-composition through head 1), plus beta / 2 on the BOS sink at j = 0. Causal mask.
+  L.register("induction-attn", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { head: 2, ablate: "off", seed: 4 };
+    const beta = 12, SEG = 8, GAP = 4;
+    let toks = [];
+    function make() {
+      const R = rng(S.seed), letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+      for (let i = letters.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [letters[i], letters[j]] = [letters[j], letters[i]]; }
+      const seg = letters.slice(0, SEG), gap = [];
+      for (let i = 0; i < GAP; i++) gap.push(letters[SEG + Math.floor(R() * (26 - SEG))]);
+      toks = ["⊢", ...seg, ...gap, ...seg];
+    }
+    make();
+    wire(root, S, { shuffle: () => { S.seed++; make(); } });
+    function patterns() {
+      const T = toks.length, A1 = [], A2 = [];
+      const soft = row => { const m = Math.max(...row.filter(v => v > -Infinity)); const e = row.map(v => v === -Infinity ? 0 : Math.exp(v - m)); const z = e.reduce((a, b) => a + b, 0); return e.map(v => v / z); };
+      for (let i = 0; i < T; i++) {
+        A1.push(soft([...Array(T).keys()].map(j => j > i ? -Infinity : (j === i - 1 ? beta : 0))));
+        A2.push(soft([...Array(T).keys()].map(j => {
+          if (j > i) return -Infinity;
+          if (j === 0) return beta / 2;
+          const prev = S.ablate === "on" ? null : toks[j - 1];
+          return prev !== null && i > 0 && prev === toks[i] ? beta : 0;
+        })));
+      }
+      return { A1, A2 };
+    }
+    function draw() {
+      const { A1, A2 } = patterns(), A = S.head === 1 ? A1 : A2, T = toks.length;
+      const { k, W, H } = shape(cv, 0.62, 1.0);
+      const cell = Math.floor(Math.min((W - 56) / T, (H - 70) / T)), gx = Math.max(44, Math.round((W - cell * T) / 2) + 8), gy = 30;
+      for (let i = 0; i < T; i++) {
+        label(k, toks[i], gx - 8, gy + (i + 0.5) * cell, { align: "right", base: "middle", size: Math.min(12, cell - 2), color: C.ink });
+        label(k, toks[i], gx + (i + 0.5) * cell, gy - 10, { align: "center", base: "middle", size: Math.min(12, cell - 2), color: C.ink });
+        for (let j = 0; j < T; j++) {
+          k.fillStyle = j > i ? alpha(C.muted, 0.06) : alpha(C.accent, Math.max(0.04, A[i][j]));
+          k.fillRect(gx + j * cell + 0.5, gy + i * cell + 0.5, cell - 1, cell - 1);
+        }
+      }
+      // predictions: head 2's copied token (BOS copies nothing)
+      let ok = 0, n = 0; const py = gy + T * cell + 16;
+      label(k, "next:", gx - 8, py, { align: "right", base: "middle", size: 10 });
+      for (let i = 0; i < T - 1; i++) {
+        let best = null, bw = 0; const w = {};
+        for (let j = 1; j <= i; j++) { w[toks[j]] = (w[toks[j]] || 0) + A2[i][j]; }
+        for (const [tk, v] of Object.entries(w)) if (v > bw) { bw = v; best = tk; }
+        const pred = bw > 0.5 ? best : "·", right = pred === toks[i + 1];
+        if (i >= 1 + SEG + GAP) { n++; if (right) ok++; }
+        label(k, pred, gx + (i + 0.5) * cell, py, { align: "center", base: "middle", size: Math.min(12, cell - 2), color: pred === "·" ? C.muted : right ? C.good : C.bad });
+      }
+      out.innerHTML = `${S.head === 1 ? "head 1 (previous token): each row attends one step back" : "head 2 (induction): in the repeat, each row attends to the token after its earlier copy"}${S.ablate === "on" ? " · <b>head 1 ablated</b>: head 2 has no previous-token keys to match" : ""} · predictions right in the repeated stretch: <b>${ok} / ${n}</b> · row = query position, column = key position`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

@@ -1,0 +1,85 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Interpretability</div>
+  <h1>Circuits in eight slides</h1>
+  <p class="lede">How does a transformer compute what it computes? Because its layers add into a shared stream, it splits into paths that can be read one at a time; each attention head splits into "where to look" and "what to move"; and heads compose across layers. This tour uses that framework to explain induction heads, the two-head circuit behind in-context copying, and then shows how circuits are found in real models by patching activations.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/interp/probing">probing</Ref>, <Ref to="ml/llm/in-context-learning-and-reasoning">in-context learning and reasoning</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="residual-stream" class="slide">
+    <h2>A bus, not a pipeline</h2>
+    <p class="say">Each layer adds its output to the residual stream: $\mathbf x_{\ell+1} = \mathbf x_\ell + \sum_hh(\mathbf x_\ell) + \operatorname{MLP}(\cdots)$, and the logits read the final sum linearly.</p>
+    <p class="q" data-step>So what are the final logits a sum of?</p>
+    <p class="say" data-step>The embedding's direct contribution plus every component's output, and, expanded further, every <b>path</b> through the network. For a one-layer attention-only model: a direct path $W_UW_E$ (bigram statistics) plus one term per head. Each term can be studied on its own.</p>
+  </section>
+
+  <section id="qk-ov" class="slide">
+    <h2>Where to look, what to move</h2>
+    <p class="say">Multiply out an <Ref to="ml/arch/attention">attention head</Ref>'s four matrices:</p>
+    <div class="eq">$$A_{ij} = \operatorname{softmax}_j\big(\mathbf x_i^\top W_{QK}\mathbf x_j\big),\qquad h(\mathbf x)_i = \sum_jA_{ij}W_{OV}\mathbf x_j .$$</div>
+    <p class="say" data-step>$W_{QK} = W_Q^\top W_K$ decides where to look; $W_{OV} = W_OW_V$ decides what gets written. They are independent, each of rank at most $d_\text{head}$. In token space, $W_UW_{OV}W_E\approx I$ means the head <b>copies</b> what it attends to.</p>
+  </section>
+
+  <section id="composition" class="slide">
+    <h2>Heads compose</h2>
+    <p class="say">A layer-2 head can read what a layer-1 head wrote, into its query, its key or its value.</p>
+    <p class="q" data-step>To predict $B$ in "$[A][B]\cdots[A]\to$ ?", which position must the head attend to, and what does that position's key need to contain?</p>
+    <p class="say" data-step>The position of $B$, just after the earlier $A$. Its own token is $B$, so it can only be found if something has already written "the token before me was $A$" there. That is <b>K-composition</b>: the effective key matrix includes $W_{QK}^2W_{OV}^1$.</p>
+  </section>
+
+  <section id="induction" class="slide">
+    <h2>Induction heads</h2>
+    <p class="say">Head 1 copies each previous token forward. Head 2 matches the current token against those copies and copies what it finds.</p>
+    <figure class="plate" data-scene="induction-attn" data-step>
+      <div class="stage">
+        <canvas aria-label="Attention patterns of a previous-token head and an induction head on a sequence with a repeated stretch"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="head" role="group" aria-label="Head"><button type="button" data-v="1">head 1</button><button type="button" data-v="2">head 2</button></div>
+            <div class="seg" data-opt="ablate" role="group" aria-label="Ablate head 1"><button type="button" data-v="off">intact</button><button type="button" data-v="on">head 1 ablated</button></div>
+            <button type="button" data-act="shuffle">New sequence</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Ablate head 1 and every prediction in the repeat fails: head 2's keys lose what it was matching.</p>
+  </section>
+
+  <section id="icl" class="slide">
+    <h2>A phase change in training</h2>
+    <p class="say">Induction heads appear in every transformer studied, from two layers to large language models.</p>
+    <ul>
+      <li data-step>They form abruptly, early in training, visible as a bump in the loss curve.</li>
+      <li data-step>At the same moment, the in-context learning score (loss at token 500 minus loss at token 50) drops sharply.</li>
+      <li data-step>In large models they copy fuzzily, matching similar tokens, and even across languages. They are a main mechanism of <Ref to="ml/llm/in-context-learning-and-reasoning">in-context learning</Ref>.</li>
+    </ul>
+  </section>
+
+  <section id="patching" class="slide">
+    <h2>Finding circuits by patching</h2>
+    <p class="say">Run a clean input and a corrupted one. Rerun the corrupted one with one component's activation copied from the clean run, and measure how much of the right answer returns.</p>
+    <div class="result" data-step>
+      <div class="label">In the chapter's code</div>
+      <p>Corrupt the earlier copy of the current token. Of 122 (head, position) pairs, exactly two restore the answer, each fully: head 1 just after the earlier copy, head 2 at the current position.</p>
+    </div>
+    <p class="say" data-step>In GPT-2 small, patching found a 26-head circuit for "When Mary and John went to the store, John gave a drink to" → "Mary", including backup heads that take over when the main ones are removed.</p>
+  </section>
+
+  <section id="automated" class="slide">
+    <h2>Scaling it up</h2>
+    <ul>
+      <li><b>Attribution patching</b>: approximate every patch at once by a gradient, $\Delta m\approx(\mathbf a_\text{clean} - \mathbf a_\text{corr})^\top\partial m/\partial\mathbf a$. Two forward passes and one backward.</li>
+      <li data-step><b>ACDC</b>: prune the graph of components edge by edge, keeping edges whose patching matters.</li>
+      <li data-step><b>Attribution graphs</b>: replace MLPs by sparse transcoders built from <Ref to="ml/interp/superposition-and-saes">SAE-style features</Ref>, then trace feature to feature. In Claude 3.5 Haiku they showed "Dallas → Texas → Austin" done internally, and rhymes planned before the line is written.</li>
+    </ul>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why can't a one-layer attention-only transformer be an induction model?</summary><p>A single head's score sees only the tokens and positions at the query and key. The key it needs (the position after the earlier $A$) holds $B$; nothing there says "after $A$" until an earlier head writes it.</p></details>
+    <details data-step><summary>A head's OV circuit has copying score −1. What does it do?</summary><p>It suppresses what it attends to: attending to a token lowers that token's logit. GPT-2's negative name-mover heads do this.</p></details>
+  </section>
+
+</article>

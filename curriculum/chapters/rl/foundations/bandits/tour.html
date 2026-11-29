@@ -1,0 +1,78 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Bandits in eight slides</h1>
+  <p class="lede">Choose again and again among options whose payoffs you don't know, and earn as much as you can while you learn. That is the multi-armed bandit, the explore–exploit trade-off with nothing else in the way. This tour defines regret, shows why greedy play fails, derives the optimistic UCB rule from a concentration bound, states the Lai–Robbins limit no algorithm can beat, and ends with Thompson sampling, which reaches that limit.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/probability/markov-chains">Markov chains</Ref>, <Ref to="math/probability/probability-for-ml">probability for ML</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>$K$ slot machines</h2>
+    <p class="say">Arm $a$ pays a random reward with unknown mean $\mu_a$. You get $T$ pulls. Each pull earns reward <i>and</i> teaches you about an arm.</p>
+    <p class="q" data-step>What makes this reinforcement learning, and what makes it the simplest case?</p>
+    <p class="say" data-step>You learn from the rewards of your own choices. But there is one state: a pull changes nothing about the future except what you know. A/B tests, adaptive clinical trials and ad selection are all bandits.</p>
+  </section>
+
+  <section id="regret" class="slide">
+    <h2>Regret</h2>
+    <p class="say">With $\mu^* = \max_a\mu_a$ and gaps $\Delta_a = \mu^* - \mu_a$, regret is the reward lost to not knowing the best arm:</p>
+    <div class="eq">$$\mathcal R_T = T\mu^* - \mathbb E\Big[\sum_{t=1}^T\mu_{A_t}\Big] = \sum_a\Delta_a\,\mathbb E[N_a(T)].$$</div>
+    <p class="q" data-step>Greedy always pulls the arm with the best average so far. Why is its regret linear in $T$?</p>
+    <p class="say" data-step>If the best arm's first rewards are unlucky, its estimate is low, it is never pulled again, and the estimate is never corrected. That happens with constant probability. A fixed ε-greedy escapes, but pays $\varepsilon\bar\Delta$ per pull forever: still linear.</p>
+  </section>
+
+  <section id="ucb" class="slide">
+    <h2>Optimism in the face of uncertainty</h2>
+    <p class="say">Hoeffding: the average of $n$ rewards in $[0, 1]$ exceeds its mean by $\epsilon$ with probability at most $e^{-2n\epsilon^2}$. Set that to $t^{-4}$:</p>
+    <div class="eq">$$A_t = \arg\max_a\Big(\hat\mu_a + \sqrt{\tfrac{2\log t}{N_a}}\Big)\qquad\text{(UCB1)}.$$</div>
+    <p class="q" data-step>Why does pulling the most optimistic arm explore exactly where it's needed?</p>
+    <p class="say" data-step>Either the arm really is good and pulling it earns reward, or it isn't and pulling it shrinks its bonus until the optimism is gone. A bad arm is pulled about $8\log T/\Delta_a^2$ times, so $\mathcal R_T = O\big(\sum_a\log T/\Delta_a\big)$, without knowing any gap.</p>
+  </section>
+
+  <section id="lower" class="slide">
+    <h2>The best possible</h2>
+    <p class="say">Lai and Robbins (1985): any algorithm that is reasonable on every problem must pull each worse arm at least</p>
+    <div class="eq">$$\mathbb E[N_a(T)]\gtrsim\frac{\log T}{\operatorname{KL}(\mu_a\,\|\,\mu^*)}\quad\text{times.}$$</div>
+    <p class="say" data-step>To rule out "arm $a$ is secretly the best" with error $1/T$ takes about $\log T$ divided by the <Ref to="math/information/entropy-and-kl">KL divergence</Ref> between the two hypotheses. Pinsker gives $\operatorname{KL}\ge2\Delta^2$, so UCB1 is within a constant, but a large one.</p>
+  </section>
+
+  <section id="thompson" class="slide">
+    <h2>Thompson sampling</h2>
+    <p class="say">Keep a Beta posterior per arm, draw one sample from each, pull the largest. Each arm is pulled with the posterior probability that it is the best.</p>
+    <figure class="plate" data-scene="bandit" data-step>
+      <div class="stage">
+        <canvas aria-label="Estimates of five slot machines' win rates with uncertainty bands and pull counts, and cumulative regret curves for each strategy"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="algo" role="group" aria-label="Strategy"><button type="button" data-v="greedy">ε-greedy</button><button type="button" data-v="ucb">UCB</button><button type="button" data-v="thompson">Thompson</button></div>
+            <button type="button" data-act="restart">New casino run</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Run all three: ε-greedy's regret is a straight line, UCB's bends over, and Thompson's stays lowest. It attains the Lai–Robbins constant.</p>
+  </section>
+
+  <section id="gradient" class="slide">
+    <h2>A first policy gradient</h2>
+    <p class="say">Or learn a policy directly: preferences $H_a$, softmax probabilities $\pi(a)$, and stochastic gradient ascent on $\mathbb E[R]$:</p>
+    <div class="eq">$$H_b\leftarrow H_b + \alpha(R - \bar R)\big(\mathbb 1[A = b] - \pi(b)\big).$$</div>
+    <p class="q" data-step>Why can the baseline $\bar R$ be anything that doesn't depend on the action?</p>
+    <p class="say" data-step>$\mathbb E_{A\sim\pi}[\nabla\log\pi(A)] = \nabla\sum_a\pi(a) = 0$, so the baseline adds nothing on average; it only reduces variance. This is the update that later trains policies over whole episodes, and language models with RL.</p>
+  </section>
+
+  <section id="contextual" class="slide">
+    <h2>Contexts</h2>
+    <p class="say">Usually the best arm depends on a context $\mathbf x_t$, such as who the user is. LinUCB fits a ridge regression per arm and adds the width of its confidence interval, $\alpha\sqrt{\mathbf x^\top A_a^{-1}\mathbf x}$.</p>
+    <p class="say" data-step>A contextual bandit has states but no consequences: actions don't change the next context. Add consequences and you have a Markov decision process, the next chapter.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Two arms, means 0.9 and 0.8. Compare the Lai–Robbins constant with UCB1's $8/\Delta$.</summary><p>$\operatorname{KL}(0.8\|0.9) = 0.0444$, so the constant is $0.1/0.0444 = 2.25$, against $8/0.1 = 80$. Hoeffding ignores that rewards near 0 or 1 have small variance.</p></details>
+    <details data-step><summary>An arm has 7 wins in 10 pulls, another 70 in 100. Which does Thompson explore more?</summary><p>The first: $\mathrm{Beta}(8, 4)$ exceeds 0.8 with probability 0.16, $\mathrm{Beta}(71, 31)$ with probability 0.007. Same average, very different uncertainty.</p></details>
+  </section>
+
+</article>

@@ -105,7 +105,7 @@ mu0 = np.eye(S)[start]
 d = (1 - gamma) * mu0 @ np.linalg.inv(np.eye(S) - gamma * P_pi)
 r_pi = R[Q_star.argmax(0), np.arange(S)]
 print(f"occupancy sums to {d.sum():.6f}; d . r / (1 - gamma) = {d @ r_pi / (1 - gamma):+.4f} = V*(start) {V_star[start]:+.4f}")
-N = np.linalg.inv(np.eye(END) - P_pi[:END, :END])     # fundamental matrix of the absorbing chain (lesson 31)
+N = np.linalg.inv(np.eye(END) - P_pi[:END, :END])     # fundamental matrix of the absorbing chain (Markov chains)
 print(f"expected steps from the start under pi*, counting the exit: {N[start].sum():.2f}")
 
 # V of the random policy (gamma = 0.99, living reward -0.04):

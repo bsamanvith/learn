@@ -1,0 +1,84 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>MDPs and Bellman equations in nine slides</h1>
+  <p class="lede">A Markov decision process adds consequences to a bandit: actions change the state, and the state decides what can be earned next. This tour sets up returns, policies and value functions, derives the Bellman equations, shows that evaluating a policy is one linear solve, and proves the fact that makes "the optimal policy" meaningful: one deterministic policy is best in every state at once.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/probability/markov-chains">Markov chains</Ref>, <Ref to="rl/foundations/bandits">bandits</Ref>, <Ref to="math/linalg/eigen-svd-pca">linear algebra</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Actions with consequences</h2>
+    <p class="say">Observe $S_t$, act $A_t$, receive $R_{t+1}$ and $S_{t+1}$. A <Ref to="rl/foundations/bandits">bandit</Ref> has one state; here a move that pays nothing now can be best because of where it leads.</p>
+    <p class="say" data-step>An MDP is $(\mathcal S, \mathcal A, P, R, \gamma)$ with the <b>Markov property</b>: the next state and reward depend on the past only through $(S_t, A_t)$. If the past matters, put it in the state, as DQN does by stacking four frames.</p>
+  </section>
+
+  <section id="returns" class="slide">
+    <h2>Returns</h2>
+    <div class="eq">$$G_t = \sum_{k\ge0}\gamma^kR_{t+k+1} = R_{t+1} + \gamma G_{t+1}.$$</div>
+    <p class="q" data-step>Give two meanings of $\gamma$.</p>
+    <p class="say" data-step>A horizon: rewards $k$ steps away weigh $\gamma^k$, so the agent sees about $1/(1 - \gamma)$ steps (100 for 0.99). And a hazard: discounting equals an undiscounted task that ends each step with probability $1 - \gamma$. It also keeps $|G_t|\le R_\text{max}/(1 - \gamma)$.</p>
+  </section>
+
+  <section id="values" class="slide">
+    <h2>Two value functions</h2>
+    <div class="eq">$$V^\pi(s) = \mathbb E_\pi[G_t\mid S_t = s],\qquad Q^\pi(s, a) = R(s, a) + \gamma\sum_{s'}P(s'\mid s, a)V^\pi(s').$$</div>
+    <p class="q" data-step>Why do model-free control methods learn $Q$ rather than $V$?</p>
+    <p class="say" data-step>To pick an action from $V$ you need $P$ to look one step ahead. $Q$ already contains that lookahead: act by $\arg\max_aQ(s, a)$, no model needed. The <b>advantage</b> $A^\pi = Q^\pi - V^\pi$ is what policy gradients push on.</p>
+  </section>
+
+  <section id="bellman" class="slide">
+    <h2>The Bellman expectation equation</h2>
+    <p class="say">Substitute $G_t = R_{t+1} + \gamma G_{t+1}$ and condition on the next state. Fixing $\pi$ makes a <Ref to="math/probability/markov-chains">Markov chain</Ref> $P_\pi$ with rewards $r_\pi$:</p>
+    <div class="eq">$$V^\pi = r_\pi + \gamma P_\pi V^\pi\quad\Longrightarrow\quad V^\pi = (I - \gamma P_\pi)^{-1}r_\pi = \sum_t\gamma^tP_\pi^tr_\pi.$$</div>
+    <p class="say" data-step>Invertible because every eigenvalue of a stochastic matrix has $|\lambda|\le1$, so $\gamma P_\pi$ has <Ref to="math/linalg/eigen-svd-pca">spectral radius</Ref> at most $\gamma &lt; 1$. Evaluating a policy is one linear solve: the gridworld's random policy is worth $-1.254$ from the start.</p>
+  </section>
+
+  <section id="occupancy" class="slide">
+    <h2>Where the policy spends its time</h2>
+    <p class="say">Row $s$ of $(I - \gamma P_\pi)^{-1}$ counts discounted visits from $s$. Normalised, $d^\pi = (1 - \gamma)\boldsymbol\mu_0(I - \gamma P_\pi)^{-1}$ is a distribution, and</p>
+    <div class="eq">$$J(\pi) = \frac{1}{1 - \gamma}\,\mathbb E_{s\sim d^\pi,\,a\sim\pi}[R(s, a)].$$</div>
+    <p class="say" data-step>This is where policy gradients and PPO start, and it names RL's core difficulty: changing the policy changes the distribution of the data.</p>
+  </section>
+
+  <section id="optimality" class="slide">
+    <h2>One policy best everywhere</h2>
+    <div class="eq">$$V^*(s) = \max_a\Big[R(s, a) + \gamma\sum_{s'}P(s'\mid s, a)V^*(s')\Big].$$</div>
+    <figure class="plate" data-scene="mdp-backup" data-step>
+      <div class="stage">
+        <canvas aria-label="The 4 by 3 gridworld with optimal values and greedy arrows, and bars of the four action values at a selected cell"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>living reward r <input type="range" data-k="r" min="-2" max="0.2" step="0.01"><output data-out="r"></output></label>
+            <label>discount γ <input type="range" data-k="gamma" min="0.5" max="0.99" step="0.01"><output data-out="gamma"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The greedy policy of the fixed point $\bar V = \mathcal T\bar V$ attains it, and $\bar V\ge V^\pi$ for every $\pi$ by monotonicity. So a deterministic, stationary policy is optimal in every state at once. Brute force over all $4^9 = 262{,}144$ policies finds exactly one.</p>
+  </section>
+
+  <section id="rewards" class="slide">
+    <h2>What the reward says</h2>
+    <p class="say">Slide the living reward: at $-2$ the agent dives into $-1$; at $-0.01$ it walks into walls to avoid a 10% slip; at $+0.1$ it never leaves.</p>
+    <p class="q" data-step>Which change to the rewards is always safe?</p>
+    <p class="say" data-step>Potential-based shaping, $F(s, s') = \gamma\Phi(s') - \Phi(s)$. It telescopes along any trajectory, so every action in a state shifts by the same $-\Phi(s)$ and the optimal policies are unchanged. Other shaping can pay for loops: a simulated bicycle learned to ride in circles.</p>
+  </section>
+
+  <section id="variants" class="slide">
+    <h2>Variants</h2>
+    <ul>
+      <li><b>Finite horizon</b>: the policy depends on the steps left, solved by backward induction.</li>
+      <li data-step><b>Average reward</b>: the reward per step under the chain's stationary distribution.</li>
+      <li data-step><b>Partial observability</b>: act on the belief over states; recurrent policies and frame stacks approximate it.</li>
+    </ul>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>In state A, "stay" pays 1 and stays; "go" pays 0 and moves to B, which pays 2 forever. When is "go" optimal?</summary><p>Staying is worth $1/(1 - \gamma)$, going $2\gamma/(1 - \gamma)$, so "go" wins when $\gamma &gt; \frac12$.</p></details>
+    <details data-step><summary>Add $c$ to every reward. When does the optimal policy change?</summary><p>Never in a task that never ends (every value shifts by $c/(1 - \gamma)$). In an episodic task it can, because it changes the value of ending: at $+0.1$ per step the gridworld agent never leaves.</p></details>
+  </section>
+
+</article>

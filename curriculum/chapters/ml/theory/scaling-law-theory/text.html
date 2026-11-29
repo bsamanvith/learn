@@ -1,0 +1,105 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>Why scaling laws?</h1>
+  <p class="lede">Train a language model ten times bigger, or on ten times more data, and its loss falls by a predictable factor, over more than seven orders of magnitude. These power laws are why labs can plan billion-dollar training runs from small experiments. This chapter asks where they come from. The short answer: if the data itself has power-law structure, such as a covariance spectrum that decays like a power, or skills used with Zipf frequencies, then any learner that picks up the most important structure first will show power-law loss curves, and the exponents of the data set the exponents of the law.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/pretraining-and-scaling#laws">scaling laws in practice</Ref>, <Ref to="math/probability/random-matrix-theory#marchenko-pastur">sample covariance spectra</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="empirical-laws">
+    <h2>Empirical laws</h2>
+    <p>Kaplan et al. (2020) found that the test loss of transformer language models, as long as nothing else is a bottleneck, follows
+    $$L(N) \approx (N_c/N)^{\alpha_N}, \qquad L(D) \approx (D_c/D)^{\alpha_D}, \qquad L(C) \approx (C_c/C)^{\alpha_C},$$
+    with $\alpha_N \approx 0.076$, $\alpha_D \approx 0.095$ and $\alpha_C \approx 0.050$ for parameters $N$ (excluding embeddings), tokens $D$ and compute $C$. Hoffmann et al. (2022) fitted the joint form
+    $$L(N, D) = E + \frac{A}{N^\alpha} + \frac{B}{D^\beta},$$
+    where $E$ is the irreducible loss (the entropy of text) and the two terms are what a finite model and finite data leave on the table. Training costs about $C \approx 6ND$ FLOPs, so for a fixed budget the question is how to split it. Hoffmann et al.'s answer, from three methods, was that $N$ and $D$ should grow at about the same rate, around 20 tokens per parameter; Chinchilla, 70B parameters on 1.4T tokens, beat the 280B Gopher trained with the same compute.</p>
+    <p>The split depends on the exponents. Minimising $A/N^\alpha + B/D^\beta$ with $ND = C/6$ gives $N^\star \propto C^{\beta/(\alpha+\beta)}$ and $D^\star \propto C^{\alpha/(\alpha+\beta)}$ (proved in the rigour section). With the published parametric constants $E = 1.69$, $A = 406.4$, $B = 410.7$, $\alpha = 0.34$, $\beta = 0.28$, the code finds $N^\star \propto C^{0.452}$, and the ratio $D^\star/N^\star$ is 50 at $10^{21}$ FLOPs and 122 at $10^{25}$, not the 20 the other methods gave. Besiroglu et al. (2024) refitted the data and found the published constants were the problem: the corrected fit agrees with roughly 20 tokens per parameter. Exponents are hard to estimate, and conclusions about allocation are sensitive to them.</p>
+  </section>
+
+  <section id="spectral-explanations">
+    <h2>Spectral explanations</h2>
+    <p>The simplest model with a power law is linear regression. Let the features have covariance with eigenvalues $\lambda_k = k^{-(1+a)}$, $a &gt; 0$, and the target be $y = \sum_k w_k\phi_k(x)$ with coefficients of comparable size, $\mathbb E\,w_k^2 = 1$. The loss of an estimate $\hat w$ is $\sum_k\lambda_k(\hat w_k - w_k)^2$: each direction counts in proportion to its variance.</p>
+    <ul>
+      <li><b>Model-limited.</b> A model that can only represent the top $N$ eigendirections, with unlimited data, gets those right and misses the rest: $L(N) = \sum_{k&gt;N}\lambda_k \approx N^{-a}/a$. A power law in $N$ with exponent $a$.</li>
+      <li><b>Data-limited.</b> A model that can represent everything, fitted from $D$ samples, can only resolve about the top $D$ directions; the rest are confounded. The minimum-norm least-squares fit then has $L(D) \propto D^{-a}$ as well.</li>
+    </ul>
+    <p>The code checks both with $a = 0.5$: the model-limited loss is 0.616, 0.362, 0.199, 0.115 for $N = 10, 30, 100, 300$ (fitted exponent $-0.495$), and the data-limited loss of the minimum-norm interpolant is 0.602, 0.344, 0.199, 0.098 for $D = 30, 100, 300, 1000$ (fitted exponent $-0.516$). Bahri et al. (2021) called these the <i>resolution-limited</i> regimes and showed that the same argument works for kernels and wide networks, whose kernels on natural data do have power-law spectra. Sharma and Kaplan (2020) gave a geometric version: if data lie on a $d$-dimensional manifold, a model with $N$ parameters can tile it into pieces of size $N^{-1/d}$, so a smooth loss falls like $N^{-4/d}$ for squared error; with $d$ estimated from the data, this roughly predicts the measured exponents.</p>
+  </section>
+
+  <section id="quantisation-models">
+    <h2>Quantisation models</h2>
+    <p>Michaud et al. (2023) proposed a discrete alternative. Suppose predicting text requires many separate pieces of knowledge, <b>quanta</b>, such as a fact, an idiom or a grammatical rule, and quantum $k$ is needed with frequency $p_k \propto k^{-(a+1)}$, a Zipf law. Each quantum is either learned or not; a missed quantum costs a fixed amount of loss whenever it is needed.</p>
+    <ul>
+      <li><b>Model-limited.</b> A model with capacity for $n \propto N$ quanta learns the most frequent ones, and its excess loss is $\sum_{k&gt;n}p_k \propto n^{-a}$: exponent $a$ in $N$.</li>
+      <li><b>Data-limited.</b> A quantum can be learned only if it appears at least $\tau$ times. In $D$ samples quantum $k$ appears about $Dp_k$ times, so the learned ones are those with $k^{a+1} \lesssim D/\tau$, and the excess loss is $\propto (D/\tau)^{-a/(a+1)}$: a smaller exponent in $D$ than in $N$.</li>
+    </ul>
+    <p>In the code, with $a = 0.5$ and $\tau = 5$, the two exponents come out at $-0.531$ (theory $-0.5$) and $-0.356$ (theory $-0.333$). The model also predicts that individual skills switch on at particular scales, while the average over many skills is smooth: scaling laws as an average of many small, sudden steps. Michaud et al. found some support by clustering the tokens that large models get right but small models don't. Hutter (2021) analysed an even simpler learner of this kind and got the same $D^{-a/(a+1)}$ law.</p>
+    <p>None of these models is a complete theory. They explain why power laws are natural, but not the specific exponents of transformers on text, why architecture changes shift the constant more than the exponent, or how optimisation interacts with the spectrum. Solvable models of training dynamics (Bordelon et al., 2024; Paquette et al., 2024) show that compute-optimal exponents can depend on the regime in subtle ways.</p>
+  </section>
+
+  <section id="data-constrained-regimes">
+    <h2>Data-constrained regimes</h2>
+    <p>Chinchilla-optimal training of a 1T-parameter model would need about 20T tokens, close to all the high-quality public text there is. What happens when data runs out and has to be repeated? Muennighoff et al. (2023) trained hundreds of models with repeated data and fitted an effective number of unique tokens. With $U$ unique tokens seen $1 + R$ times,
+    $$D' = U\Bigl(1 + R^\star\bigl(1 - e^{-R/R^\star}\bigr)\Bigr), \qquad R^\star \approx 15.4.$$
+    For small $R$ this is $\approx U(1 + R)$: repeated tokens count almost fully. For large $R$ it saturates at $U(1 + R^\star)$. The code evaluates it: 4 epochs are worth 3.73 epochs of fresh data (93%), 16 epochs are worth 10.6 (66%), and 100 epochs are worth 16.4 (16%). So a few epochs are nearly free, and past a few dozen repetition is wasted compute. Code, synthetic data and multilingual data are the usual ways out.</p>
+  </section>
+
+  <section id="power-law-tails">
+    <h2>Rigour: power laws from power-law tails</h2>
+    <p><b>Tail sums.</b> For $a &gt; 0$ and integer $N \ge 1$, since $k^{-(1+a)}$ is decreasing,
+    $$\int_{N+1}^\infty x^{-(1+a)}dx \;\le\; \sum_{k&gt;N}k^{-(1+a)} \;\le\; \int_N^\infty x^{-(1+a)}dx, \qquad\text{i.e.}\qquad \frac{(N+1)^{-a}}{a} \le \sum_{k&gt;N}k^{-(1+a)} \le \frac{N^{-a}}{a}.$$
+    So the model-limited loss is $N^{-a}/a\,(1 + O(1/N))$: an exact power law asymptotically, with exponent equal to the spectral decay rate minus one.</p>
+    <p><b>The Zipf threshold.</b> Let $p_k = k^{-(a+1)}/\zeta(a+1)$, and say a quantum is learned when it is expected at least $\tau$ times, $Dp_k \ge \tau$. That holds for $k \le k^\star = \bigl(D/(\tau\zeta(a+1))\bigr)^{1/(a+1)}$. The unlearned mass is
+    $$\sum_{k&gt;k^\star}p_k \approx \frac{(k^\star)^{-a}}{a\,\zeta(a+1)} = \frac{1}{a\,\zeta(a+1)}\Bigl(\frac{\tau\zeta(a+1)}{D}\Bigr)^{a/(a+1)} \propto D^{-a/(a+1)}.$$
+    The exponent is smaller in $D$ than in $N$ because doubling the data doesn't double the number of quanta seen often enough: the rarer ones need disproportionately more.</p>
+    <p><b>Compute-optimal allocation.</b> Minimise $f(N, D) = AN^{-\alpha} + BD^{-\beta}$ subject to $ND = K$ (with $K = C/6$). Substituting $D = K/N$, $f(N) = AN^{-\alpha} + BK^{-\beta}N^{\beta}$, and $f'(N) = 0$ gives $\alpha AN^{-\alpha} = \beta BK^{-\beta}N^\beta$, so
+    $$N^\star = \Bigl(\frac{\alpha A}{\beta B}\Bigr)^{1/(\alpha+\beta)}K^{\beta/(\alpha+\beta)}, \qquad D^\star = \frac{K}{N^\star} \propto K^{\alpha/(\alpha+\beta)}.$$
+    At the optimum the two terms are in the fixed ratio $AN^{-\alpha} : BD^{-\beta} = \beta : \alpha$, and the excess loss falls like $C^{-\alpha\beta/(\alpha+\beta)}$. If $\alpha = \beta$, parameters and data grow equally, as $\sqrt C$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/scaling-law-theory.py</code> runs in under a second. The data-limited experiment is a minimum-norm regression in a few lines:</p>
+<pre><code>w = rng.normal(size=d); X = rng.normal(size=(D, d)) * np.sqrt(lam); y = X @ w
+wh = X.T @ np.linalg.solve(X @ X.T + 1e-9 * np.eye(D), y)    # minimum-norm interpolant
+loss = ((wh - w) ** 2 * lam).sum()</code></pre>
+<pre><code>1. model-limited (top N features, infinite data): ... fitted exponent -0.495 (theory -0.5)
+   data-limited (all features, D samples):        ... fitted exponent -0.516 (theory -0.5)
+2. learn the top n quanta:      ... exponent -0.531 (theory -0.5)
+   learn quanta seen >= 5 times: ... exponent -0.356 (theory -0.333)
+3. C = 1e+23 FLOPs: N* = 1.46e+10 parameters, D* = 1.14e+12 tokens, D*/N* = 78.2, loss 2.005
+4.   4 epochs: worth  3.73 x U fresh tokens (93% of the tokens seen)</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/theory/scaling-law-theory/scenes/compute-optimal.html">Spend a compute budget</a> draws the loss along a fixed-compute curve and marks the best model size, for exponents you choose.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Extrapolating a fit far beyond its data.</b> Small errors in exponents become large errors in predicted loss or allocation, as the Chinchilla refit shows.</li>
+      <li><b>Forgetting the irreducible term.</b> A pure power law fitted to $L$ instead of $L - E$ gets the wrong exponent.</li>
+      <li><b>Comparing exponents across definitions.</b> Whether embeddings are counted in $N$, or how $C$ is estimated, changes the fitted numbers.</li>
+      <li><b>Assuming power laws continue forever.</b> They hold until something else binds: data, context length, or the entropy floor.</li>
+      <li><b>Treating a toy model's exponent as an explanation of a real one.</b> These models show why power laws are natural, not why the exponent on text is 0.076.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/pretraining-and-scaling#laws">Pretraining and scaling</Ref>: the measured laws and compute-optimal recipes.</li>
+      <li>← <Ref to="math/probability/random-matrix-theory#marchenko-pastur">Random matrix theory</Ref>: how a sample covariance distorts the spectrum it estimates.</li>
+      <li>→ <Ref to="ml/theory/double-descent#ridgeless-risk">Double descent</Ref>: the full risk curve of the same minimum-norm regression.</li>
+      <li>→ <a href="/ml/theory/grokking-and-emergence/">Grokking and emergence</a>: smooth averages of sudden skills.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kaplan et al., "Scaling laws for neural language models"</b> (2020), and <b>Hoffmann et al., "Training compute-optimal large language models"</b> (2022).</li>
+      <li><b>Bahri et al., "Explaining neural scaling laws"</b> (2021).</li>
+      <li><b>Michaud et al., "The quantization model of neural scaling"</b> (2023).</li>
+      <li><b>Muennighoff et al., "Scaling data-constrained language models"</b> (2023).</li>
+    </ul>
+  </section>
+</article>

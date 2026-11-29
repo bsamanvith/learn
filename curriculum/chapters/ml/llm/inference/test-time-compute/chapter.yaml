@@ -1,30 +1,33 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/test-time-compute
 title: 'Test-time compute: chain of thought, sampling, search and verifiers'
-idea: 'A model can buy accuracy with inference compute: writing out intermediate steps, sampling many answers and voting, or searching with a verifier, each with its own scaling law and failure modes.'
+idea: 'A trained model buys accuracy with inference compute: a chain of thought adds serial depth, majority vote converges exponentially when the right answer is the mode, parallel samples are nearly free on memory-bound hardware, step-level search with a verifier turns exponential cost into linear but compounds the verifier''s errors, and a small model''s samples beat a large model''s exactly on problems it sometimes solves.'
 level: deeper
 depths:
 - D1
 - D2
 - D3
 minutes: 140
-status: stub
+status: written
 topics:
 - anchor: chain-of-thought
   title: Chain of thought as computation
-  statement: Generating intermediate tokens gives a fixed-depth transformer serial computation it otherwise lacks, so a constant-depth model with a polynomial-length chain can solve problems it cannot solve in one step.
+  statement: An $L$-layer decoder that writes $T$ tokens before answering has up to $L(T+1)$ sequential layer applications instead of $L$, and with polynomially many steps transformers decide exactly the problems in P.
 - anchor: self-consistency
   title: Self-consistency and majority vote
-  statement: If each sample is right with probability $p$ and wrong answers scatter, the majority of $n$ samples is right with probability tending to 1, at a rate set by the margin between the top two answers.
+  statement: If the right answer has probability $p$ and each wrong answer $q_w \lt p$, the majority of $n$ samples is wrong with probability at most $\sum_w (1 - (\sqrt p - \sqrt{q_w})^2)^n$; if a wrong answer is the mode, voting converges to it.
 - anchor: best-of-n-and-coverage
   title: Best-of-N and coverage
-  statement: Coverage, $\mathrm{pass@}k = 1 - (1-p)^k$ per problem, grows as a power law in $k$ across a benchmark, but turning coverage into accuracy needs a verifier that picks the right sample.
+  statement: pass@$k = 1 - (1-p)^k$ needs a checker to become accuracy; on a memory-bound GPU, $N$ samples of one prompt share weight reads and the prompt's cache, so 64 samples of an 8B model take about 1.5 times as long as one.
 - anchor: verifiers-and-search
   title: Verifiers and search
-  statement: Outcome and process reward models score answers or steps, and beam search, lookahead or tree search over steps spends compute where the verifier is uncertain.
+  statement: Sampling whole $n$-step solutions needs $s^{-n}$ tries, while resampling steps under a verifier needs about $n/s$; with a verifier that errs, the finished solution is right with probability $c^n$, $c = s(1-r)/(s(1-r) + (1-s)a)$.
+- anchor: sequential-compute
+  title: 'Thinking longer: sequential compute'
+  statement: 'Compute spent along one chain (revision, checking, budget forcing with "Wait") complements parallel sampling: it does better on easier questions, sampling and search on harder ones, and adapting per question is several times more efficient.'
 - anchor: compute-optimal-inference
   title: Compute-optimal test-time scaling
-  statement: For a fixed budget the best mix of model size, number of samples and search depends on problem difficulty, and a smaller model with more samples can beat a larger one.
+  statement: 'At equal compute with a checker, $\rho M$ samples of a model $\rho$ times cheaper beat $M$ of the larger one iff $\rho(-\ln(1-p_s)) \gt -\ln(1-p_\ell)$: test-time compute substitutes for size on problems the small model sometimes solves, not on the hardest.'
 requires:
 - to: ml/llm/decoding-and-sampling
   why: Test-time methods are sampling strategies.
@@ -35,11 +38,56 @@ requires:
 - to: math/probability/limit-theorems
   why: Majority vote accuracy follows from the law of large numbers and concentration.
   depth: D2
+- to: ml/llm/inference/batching-and-scheduling
+  why: Parallel samples are a batch with a shared prefix.
+  depth: D1
 helps:
 - to: ml/llm/reasoning-models
   why: Reasoning models are trained to use test-time compute.
 applies_in:
 - to: frontier/threads/reasoning-and-test-time
   why: Test-time scaling is a frontier reading line.
+references:
+- cite: wei2022-cot
+  why: Chain-of-thought prompting.
+  depth: D1
+- cite: wang2023-self-consistency
+  why: Majority vote over sampled chains.
+  depth: D1
+- cite: merrill2024-cot-expressivity
+  why: What transformers can compute with a chain of thought.
+  depth: D3
+- cite: feng2023-cot-theory
+  why: Explicit constructions showing why chain of thought adds power.
+  depth: D3
+- cite: cobbe2021-verifiers
+  why: Verifiers for best-of-N on GSM8K, worth a 30-fold larger model.
+  depth: D2
+- cite: lightman2024-verify
+  why: Process reward models trained on step labels.
+  depth: D2
+- cite: yao2023-tree-of-thoughts
+  why: Tree search over reasoning steps.
+  depth: D2
+- cite: brown2024-monkeys
+  why: Coverage grows as a power law in the number of samples.
+  depth: D2
+- cite: snell2024-test-time-compute
+  why: Compute-optimal allocation between sampling, search and revision, by difficulty.
+  depth: D1
+- cite: wu2024-inference-scaling
+  why: Small models with search against larger models at equal compute.
+  depth: D2
+- cite: muennighoff2025-s1
+  why: Budget forcing to control the length of reasoning.
+  depth: D2
+- cite: openai2024-learning-to-reason
+  why: Accuracy rising with test-time compute in o1.
+  depth: D1
+fun_facts:
+- text: Cobbe et al. found that sampling 100 solutions and letting a trained verifier choose gave about the same gain on grade-school maths as making the model 30 times larger.
+  source: https://arxiv.org/abs/2110.14168
+- text: s1 extended a model's reasoning simply by appending the word "Wait" whenever it tried to stop thinking, which often made it find and fix a mistake.
+  source: https://arxiv.org/abs/2501.19393
 courses:
 - llm-inference-and-efficiency

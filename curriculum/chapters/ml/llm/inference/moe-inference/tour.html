@@ -1,0 +1,77 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Serving a model that is mostly asleep</h1>
+  <p class="lede">A mixture of experts computes like a small model and weighs as much as a big one. Which of the two you pay for depends on how many tokens you serve at once, where the experts live, and how evenly the router spreads its work. This tour follows Mixtral on one GPU, then DeepSeek-V3 across hundreds.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/arch/mixture-of-experts">mixture of experts</Ref>, <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref>, <Ref to="computing/systems/parallelism">parallelism</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>13B of arithmetic, 47B of weights</h2>
+    <p class="say">Mixtral 8x7B has 46.7B parameters, but each token passes through 2 of the 8 experts in each layer: 12.9B active parameters. On one H100 with 8-bit weights, one user gets 255 tokens per second, exactly the speed of a dense 13B model.</p>
+    <p class="q" data-step>Now serve 64 users at once. Which dense model does it match?</p>
+    <p class="say" data-step>The 47B one. Decoding is limited by the bytes of weights read per step, and 64 tokens each choosing 2 of 8 experts almost surely touch all 8 in every layer. The step reads the whole model, like a dense model of the total size.</p>
+  </section>
+
+  <section id="tour-touched" class="slide">
+    <h2>How many experts does a batch touch?</h2>
+    <p class="say">If each of $B$ tokens picks $k$ of $E$ experts at random, a given expert is missed by every token with probability $(1 - k/E)^B$. So the batch touches on average</p>
+    <div class="eq">$$E\big(1 - (1 - k/E)^B\big)\ \text{experts per layer.}$$</div>
+    <p class="q" data-step>For Mixtral ($E = 8$, $k = 2$), batches of 1, 4 and 16?</p>
+    <p class="say" data-step>2, 5.5 and 7.9. By a batch of 16 the step reads 99% of the experts, while it computes only a quarter of them.</p>
+  </section>
+
+  <section id="tour-cost" class="slide">
+    <h2>Between the small model and the big one</h2>
+    <p class="say">Decoding throughput against batch size, from a simple model of an H100: a step takes the longer of reading its bytes and doing its arithmetic. Move the batch.</p>
+    <figure class="plate" data-scene="moe-decode-cost">
+      <div class="stage">
+        <canvas aria-label="Tokens per second against batch size, both on log scales, for Mixtral, a dense model of its active size and a dense model of its total size. Mixtral starts on the small dense model's curve at batch 1 and joins the large dense model's curve by batch 32; beyond about 124 sequences Mixtral no longer fits in 80 GB, which is shaded."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mdc-b">batch <input id="mdc-b" type="range" data-k="lb" min="0" max="10" step="1"><output data-out="lb"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-ridge" class="slide">
+    <h2>Where the arithmetic finally matters</h2>
+    <p class="say">An expert's weights are read once per step and used by the tokens routed to it. An H100 does about 590 FP8 operations in the time it reads one byte, and each token does 2 per weight, so an expert is compute-bound only when it serves about 295 tokens.</p>
+    <p class="q" data-step>How large a batch is that for Mixtral, and for DeepSeek-V3 with 256 experts and top 8?</p>
+    <p class="say" data-step>$295 \times 8/2 \approx 1{,}200$ and $295 \times 256/8 \approx 9{,}500$ tokens per step. Neither fits on one GPU: Mixtral's KV caches run out at about 124 sequences. That is why large MoEs are served across many GPUs, with a huge combined batch.</p>
+  </section>
+
+  <section id="tour-ep" class="slide">
+    <h2>Experts on different GPUs</h2>
+    <p class="say">Expert parallelism puts different experts on different GPUs. Each MoE layer then sends every token to the GPUs holding its experts and brings the results back: two all-to-all exchanges per layer.</p>
+    <p class="q" data-step>DeepSeek-V3 sends each token to 8 experts, 7,168 numbers each way. With 4,096 tokens per GPU and InfiniBand at 50 GB/s, how does a forward pass's communication compare with its arithmetic?</p>
+    <p class="say" data-step>About 820 ms of communication (at 168 KiB per token per layer, over 58 layers) against 150 ms of arithmetic. DeepSeek limits each token to experts on at most 4 nodes, forwards within a node over the faster NVLink, sends in 8 bits, and overlaps one micro-batch's communication with another's computation.</p>
+  </section>
+
+  <section id="tour-imbalance" class="slide">
+    <h2>The busiest expert sets the pace</h2>
+    <p class="say">A layer is finished when its most loaded GPU is. With 256 experts and 16 tokens per expert on average, random fluctuation alone gives the busiest expert 1.8 times the average.</p>
+    <p class="q" data-step>And if the router really prefers some experts?</p>
+    <p class="say" data-step>Fluctuation shrinks as batches grow, but preference does not: in a skewed example the busiest expert gets 18 times its share at every batch size. Servers copy hot experts onto several GPUs, as DeepSeek's load balancer does from observed traffic, and rearrange them periodically.</p>
+  </section>
+
+  <section id="tour-offload" class="slide">
+    <h2>Mixtral on a 16 GB card</h2>
+    <p class="say">At one user, only 2 of 8 experts per layer are needed for each token. Keep a few experts of each layer on the GPU, fetch the rest over PCIe when the router asks for them: 3.7 ms for a 4-bit expert.</p>
+    <p class="q" data-step>Caching 4 of 8 experts, what fraction of requests can a cache hit if routing has no memory at all?</p>
+    <p class="say" data-step>Only half, whatever the policy. Caching works because routing does have memory: consecutive tokens often reuse experts, and the next layer's choice can be guessed from the current hidden state. The playground lets you vary both.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why does an MoE decode at the speed of its active size at batch 1, but its total size at batch 64?</summary><p>Decoding reads every expert some token picks; one token picks $k$, a big batch picks all of them.</p></details>
+    <details><summary>Why serve large MoEs across many GPUs, even when the weights would fit on fewer?</summary><p>Each expert needs hundreds of tokens per step to use its arithmetic, which takes a batch of thousands, and that batch's KV caches need many GPUs' memory.</p></details>
+    <details><summary>What limits expert parallelism?</summary><p>The two all-to-all exchanges per layer and the most loaded GPU.</p></details>
+    <p class="say"><b>Next:</b> the text derives each of these numbers, bounds the busiest expert, and works through offloading.</p>
+  </section>
+
+</article>

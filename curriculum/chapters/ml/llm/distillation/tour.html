@@ -1,0 +1,76 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Learning from a teacher's doubts</h1>
+  <p class="lede">Most small capable language models were not trained on text alone. They were trained to imitate a larger model: its probabilities, its answers, or its reasoning. This tour shows why a teacher's full distribution carries more than a label, how the same idea scales from one image to whole sequences, and why the student should practise on its own mistakes.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref>, <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A student that never saw a 3</h2>
+    <p class="say">In 2015 Hinton, Vinyals and Dean trained a small network on digits, copying the probabilities a large network gave each image. They removed every 3 from the student's training set.</p>
+    <p class="q" data-step>How could the student possibly recognise a 3?</p>
+    <p class="say" data-step>From the teacher's doubts. An 8 that looks a bit like a 3 gets a small probability of "3", and so does a 5. Those small numbers describe what a 3 looks like. After raising one bias term, the student classified 98.6% of the test 3s correctly.</p>
+  </section>
+
+  <section id="tour-soft" class="slide">
+    <h2>Soft targets and temperature</h2>
+    <p class="say">A confident teacher puts almost all its probability on the right class, and the rest is too small to learn from. Dividing the logits by a temperature $T$ before the softmax flattens the distribution and brings the small probabilities into view.</p>
+    <figure class="plate" data-scene="soft-targets">
+      <div class="stage">
+        <canvas aria-label="Bars of a teacher's probabilities over the ten digits for an image of a 7, at an adjustable temperature, with the one-hot label drawn as a dashed outline on class 7. At temperature 1 nearly all the probability is on 7; as the temperature rises, 9 and 2 become visible above the other classes."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="st-t">temperature <input id="st-t" type="range" data-k="T" min="1" max="10" step="0.5"><output data-out="T"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-why" class="slide">
+    <h2>Why soft labels teach faster</h2>
+    <p class="say">A label names one class. A soft label is a whole vector: for ten classes, nine free numbers per example instead of a choice among ten.</p>
+    <p class="q" data-step>In the code a linear student learns ten classes from 30 examples. With hard labels it reaches 45% accuracy. With the teacher's probabilities?</p>
+    <p class="say" data-step>71%, and 80% at temperature 4, the best possible on this data. Each soft label also gives the same gradient as a hard label sampled from the teacher, on average, with none of the sampling noise.</p>
+  </section>
+
+  <section id="tour-seq" class="slide">
+    <h2>Distilling whole answers</h2>
+    <p class="say">For language models the simplest form is to have the teacher write answers and fine-tune the student on them. DeepSeek did this with about 800,000 samples from its reasoning model R1, including long chains of thought.</p>
+    <p class="q" data-step>On the AIME 2024 maths problems, the 32B student trained this way scored 72.6%. Training the same 32B model with large-scale reinforcement learning instead scored 47.0%. Why might copying beat learning by trial and error?</p>
+    <p class="say" data-step>The teacher's reasoning was discovered by a much larger model with far more compute; the student only has to imitate it. Reinforcement learning on the small model has to find those strategies itself.</p>
+  </section>
+
+  <section id="tour-kl" class="slide">
+    <h2>Which way round the KL?</h2>
+    <p class="say">Imitating the teacher's samples minimises the forward divergence $\mathrm{KL}(p\,\|\,q)$: the student must put mass wherever the teacher does. The reverse divergence $\mathrm{KL}(q\,\|\,p)$ penalises the student for putting mass where the teacher puts little.</p>
+    <p class="q" data-step>A teacher has two modes, a small student can fit only one. What does each divergence choose?</p>
+    <p class="say" data-step>Forward KL spreads the student over both modes, putting mass between them where the teacher has none. Reverse KL picks one mode and fits it well. For generating text, a student that says one good thing usually beats one that blurs two.</p>
+  </section>
+
+  <section id="tour-onpolicy" class="slide">
+    <h2>Practising on your own mistakes</h2>
+    <p class="say">A student trained only on the teacher's text never sees the prefixes it will create itself. After its first mistake it is somewhere it has never been, and may never recover.</p>
+    <p class="q" data-step>In a toy with a 2% chance of a mistake per step, how many of 200 steps does such a student spend off course, against one trained on its own prefixes with the teacher correcting it?</p>
+    <p class="say" data-step>About 152 against 4. Errors compound quadratically in length off-policy and linearly on-policy. On-policy distillation lets the student generate, and the teacher scores every token it wrote.</p>
+  </section>
+
+  <section id="tour-recipes" class="slide">
+    <h2>How small models are made</h2>
+    <p class="say">Gemma 2's 2B and 9B models were pretrained to match a larger model's next-token distributions rather than the one-hot next token. Llama 3.2's 1B and 3B models were pruned from the 8B model and trained on the logits of the 8B and 70B models.</p>
+    <p class="q" data-step>Storing a teacher's full distribution over a 128K vocabulary takes 0.26 MB per token. Why do labs keep only the top few probabilities, or run the teacher alongside the student?</p>
+    <p class="say" data-step>For a trillion tokens, full logits would be 257 PB. The top 64 with their indices take 384 bytes per token, and almost all the probability mass.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What does a soft label carry that a hard label does not?</summary><p>The teacher's view of which wrong answers are nearly right: a whole probability vector, and no sampling noise.</p></details>
+    <details><summary>Training on teacher-written text minimises which KL, over what?</summary><p>The forward KL from teacher to student over whole sequences, estimated with samples.</p></details>
+    <details><summary>Why distil on the student's own samples?</summary><p>So it learns what to do after its own mistakes: errors then grow linearly with length, not quadratically.</p></details>
+    <p class="say"><b>Next:</b> the text proves each of these claims and reviews how current small models are built.</p>
+  </section>
+
+</article>

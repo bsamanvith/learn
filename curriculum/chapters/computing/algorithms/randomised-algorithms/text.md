@@ -91,7 +91,7 @@ $2/(n(n - 1))$.
 
 <details><summary>Answers</summary>
 
-1. its edges to the rest form a cut of the original graph (a super-vertex is a set of original vertices), and every cut has at least $k$ edges. 2. $jk/2$, by summing degrees. 3. $k/(jk/2) = 2/j$. 4. $\prod_{j=3}^n \frac{j - 2}{j} = \frac{1 \cdot 2 \cdots (n - 2)}{3 \cdot 4 \cdots n} = \frac{2}{n(n - 1)}$, a telescoping product.
+1. its edges to the rest form a cut of the original graph (a super-vertex is a set of original vertices), and every cut has at least $k$ edges. 2. $jk/2$, by summing degrees. 3. $k/(jk/2) = 2/j$. 4. $\frac{2}{n(n - 1)}$: the product $\prod_{j=3}^n \frac{j - 2}{j}$ telescopes, since the numerators $1 \cdots (n - 2)$ cancel against the denominators $3 \cdots n$ except $1 \cdot 2$ and $(n - 1)n$.
 
 </details>
 
@@ -124,7 +124,10 @@ $Z_{ij} = \{z_i, \dots, z_j\}$. Until some element of $Z_{ij}$ is chosen as a pi
 (pivots outside it don't separate it). The first pivot from $Z_{ij}$ is uniform over its $j - i + 1$ elements (each pivot is
 uniform over its subarray, which contains all of $Z_{ij}$). If it is $z_i$ or $z_j$ they are compared; otherwise they are
 separated forever. So $\mathbb{E}[X_{ij}] = 2/(j - i + 1)$ and, with $k = j - i + 1$,
-$$\mathbb{E}\Bigl[\sum_{i<j} X_{ij}\Bigr] = \sum_{k=2}^{n} (n - k + 1)\frac{2}{k} = 2(n + 1)\sum_{k=2}^n \frac1k - 2(n - 1) = 2(n + 1)(H_n - 1) - 2n + 2 = 2(n + 1)H_n - 4n. \ \square$$
+
+$$
+\mathbb{E}\Bigl[\sum_{i<j} X_{ij}\Bigr] = \sum_{k=2}^{n} (n - k + 1)\frac{2}{k} = 2(n + 1)\sum_{k=2}^n \frac1k - 2(n - 1) = 2(n + 1)(H_n - 1) - 2n + 2 = 2(n + 1)H_n - 4n. \ \square
+$$
 
 Expectation alone allows rare slow runs; in fact they are very rare.
 
@@ -195,7 +198,7 @@ group $\mathbb{Z}_n^*$ of size $\varphi(n) \le n - 1$. It suffices to put them i
 group's elements (Lagrange).
 
 *Case $n = p^e$, $e \ge 2$.* Every strong liar is a Fermat liar, $a^{n-1} \equiv 1$. The group $\mathbb{Z}_{p^e}^*$ is cyclic of order
-$p^{e-1}(p - 1)$, so the solutions of $a^{n-1} = 1$ number $\gcd(n - 1, p^{e-1}(p - 1)) = \gcd(p^e - 1, p - 1) = p - 1$ (as $p \nmid p^e - 1$ and $p - 1 \mid p^e - 1$).
+$p^{e-1}(p - 1)$, so the solutions of $a^{n-1} = 1$ number $\gcd(n - 1, p^{e-1}(p - 1))$, which equals $\gcd(p^e - 1, p - 1) = p - 1$ (as $p \nmid p^e - 1$ and $p - 1 \mid p^e - 1$).
 Their fraction is $(p - 1)/(p^e - 1) \le 1/(p + 1) \le 1/4$.
 
 *Case $n = n_1 n_2$ with $\gcd(n_1, n_2) = 1$, $n_1, n_2 > 1$.* Let $j$ be the largest index $< s$ such that some liar $v$ has

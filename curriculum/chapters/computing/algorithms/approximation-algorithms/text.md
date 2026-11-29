@@ -160,11 +160,19 @@ achieves $1 + \varepsilon$.
 ### LP relaxation and rounding
 
 The weighted vertex cover integer program and its relaxation:
-$$\min \sum_v w_v x_v \quad \text{s.t.} \quad x_u + x_v \ge 1 \ \ \forall\, uv \in E, \qquad x_v \in \{0, 1\} \ \ (\text{relaxed: } 0 \le x_v \le 1).$$
+
+$$
+\min \sum_v w_v x_v \quad \text{s.t.} \quad x_u + x_v \ge 1 \ \ \forall\, uv \in E, \qquad x_v \in \{0, 1\} \ \ (\text{relaxed: } 0 \le x_v \le 1).
+$$
 
 **Theorem 5.** Let $x^*$ be an optimal LP solution and $C = \{v : x^*_v \ge \tfrac12\}$. Then $C$ is a vertex cover with $w(C) \le 2\,\mathrm{LP} \le 2\,\mathrm{OPT}$.
 
-*Proof.* For each edge, $x^*_u + x^*_v \ge 1$, so one of them is at least $\tfrac12$: $C$ is a cover. $w(C) = \sum_{v \in C} w_v \le \sum_{v \in C} w_v \cdot 2x^*_v \le 2\sum_v w_v x^*_v = 2\,\mathrm{LP}$,
+*Proof.* For each edge, $x^*_u + x^*_v \ge 1$, so one of them is at least $\tfrac12$: $C$ is a cover. Since $2x^*_v \ge 1$ on $C$,
+
+$$
+w(C) = \sum_{v \in C} w_v \le \sum_{v \in C} w_v \cdot 2x^*_v \le 2\sum_v w_v x^*_v = 2\,\mathrm{LP},
+$$
+
 and $\mathrm{LP} \le \mathrm{OPT}$ because every integer solution is feasible for the LP. $\square$
 
 **Integrality gap.** On $K_n$, $x \equiv \tfrac12$ is feasible with value $n/2$ while every cover has $n - 1$ vertices: gap $2 - 2/n$. So no proof
@@ -200,7 +208,11 @@ $(1 - \varepsilon)\mathrm{OPT}$, in $O(n^3/\varepsilon)$ time.
 
 *Proof.* The rounded values are at most $n/\varepsilon$, so the DP takes $O(n \cdot n \cdot n/\varepsilon)$. Let $S$ be optimal and $S'$ the returned set, which
 is optimal for the rounded values. Since $K\bar v_i \le v_i < K(\bar v_i + 1)$:
-$$\sum_{i \in S'} v_i \ \ge\ K\sum_{i \in S'} \bar v_i \ \ge\ K\sum_{i \in S} \bar v_i \ \ge\ \sum_{i \in S}(v_i - K) \ \ge\ \mathrm{OPT} - nK = \mathrm{OPT} - \varepsilon v_{\max} \ \ge\ (1 - \varepsilon)\mathrm{OPT},$$
+
+$$
+\sum_{i \in S'} v_i \ \ge\ K\sum_{i \in S'} \bar v_i \ \ge\ K\sum_{i \in S} \bar v_i \ \ge\ \sum_{i \in S}(v_i - K) \ \ge\ \mathrm{OPT} - nK = \mathrm{OPT} - \varepsilon v_{\max} \ \ge\ (1 - \varepsilon)\mathrm{OPT},
+$$
+
 using $\mathrm{OPT} \ge v_{\max}$ (every item fits alone, after discarding those that don't). $\square$
 
 A problem that is **strongly** NP-hard (hard even with numbers bounded by a polynomial in $n$), such as bin packing or TSP, has no FPTAS

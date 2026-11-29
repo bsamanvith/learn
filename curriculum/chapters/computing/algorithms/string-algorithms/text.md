@@ -72,7 +72,7 @@ against 102 for the naive method. On $\texttt{A}^{10000}$ and $\texttt{A}^{99}\t
 ### (c) Rabin–Karp with decimal digits
 
 Text $2359023141526739921$, pattern $31415$, base 10, $p = 13$. $31415 \bmod 13 = 7$. The first window is
-$23590 \equiv 8$; the next is $((8 - 2 \cdot 10^4)\cdot 10 + 2) \bmod 13 = 9 = 35902 \bmod 13$. Hash 7 appears twice, at
+$23590 \equiv 8$; the next is $((8 - 2 \cdot 10^4)\cdot 10 + 2) \bmod 13 = 9$, which is indeed $35902 \bmod 13$. Hash 7 appears twice, at
 shift 6 ($31415$, a match) and shift 12 ($67399$, a **spurious hit**, rejected by comparing digits).
 
 ### (d) A global alignment
@@ -205,7 +205,11 @@ by binary search, and plagiarism detection by fingerprinting all $k$-grams (Brod
 
 **Theorem 8.** For strings $a$ (length $n$) and $b$ (length $m$), let $D[i][j]$ be the edit distance between $a_1 \dots a_i$ and $b_1 \dots b_j$. Then
 $D[i][0] = i$, $D[0][j] = j$ and, for $i, j \ge 1$,
-$$D[i][j] = \min\bigl(D[i-1][j] + 1,\ D[i][j-1] + 1,\ D[i-1][j-1] + [a_i \ne b_j]\bigr).$$
+
+$$
+D[i][j] = \min\bigl(D[i-1][j] + 1,\ D[i][j-1] + 1,\ D[i-1][j-1] + [a_i \ne b_j]\bigr).
+$$
+
 It is computed in $O(nm)$ time, and an optimal edit script is recovered by tracing back the choices.
 
 *Proof.* An edit script corresponds to an alignment (deletions are columns $\binom{a_i}{-}$, insertions $\binom{-}{b_j}$, substitutions and copies

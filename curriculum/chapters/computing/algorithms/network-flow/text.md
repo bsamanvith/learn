@@ -54,7 +54,10 @@ each backward edge.
 
 **Cut.** An $s$–$t$ cut is a partition $(S, T)$ of $V$ with $s \in S$, $t \in T$. Its **capacity** is
 $c(S, T) = \sum_{u \in S, v \in T} c(u, v)$ (edges from $T$ to $S$ do not count). The **net flow** across it is
-$f(S, T) = \sum_{u \in S, v \in T} f(u, v) - \sum_{u \in S, v \in T} f(v, u)$.
+
+$$
+f(S, T) = \sum_{u \in S, v \in T} f(u, v) - \sum_{u \in S, v \in T} f(v, u).
+$$
 
 **Ford–Fulkerson method.** Start with $f = 0$; while $G_f$ has an augmenting path, augment along one.
 **Edmonds–Karp** is the special case that always chooses a path with fewest edges, found by BFS.
@@ -99,10 +102,10 @@ cover $\{$Cai, Eli, maths, physics$\}$ of size 4: every allowed pair touches one
 
 Prove that for any flow $f$ and any $s$–$t$ cut $(S, T)$, the net flow across the cut equals $|f|$.
 
-1. For each $v \in S$, let $\mathrm{out}(v) - \mathrm{in}(v) = \sum_w f(v, w) - \sum_u f(u, v)$. This is $|f|$ for $v = s$ and $\underline{\quad}$ for $v \in S \setminus \{s\}$.
+1. For each $v \in S$, let $\mathrm{out}(v) = \sum_w f(v, w)$ and $\mathrm{in}(v) = \sum_u f(u, v)$. Then $\mathrm{out}(v) - \mathrm{in}(v)$ is $|f|$ for $v = s$ and $\underline{\quad}$ for $v \in S \setminus \{s\}$.
 2. So $\sum_{v \in S} (\mathrm{out}(v) - \mathrm{in}(v)) = |f|$.
 3. Split each sum by where the other end lies. A term $f(u, v)$ with both $u, v \in S$ appears $\underline{\quad}$ times, with signs $\underline{\quad}$.
-4. What remains is $\sum_{u \in S, v \in T} f(u, v) - \sum_{u \in S, v \in T} f(v, u) = f(S, T)$. Hence $|f| = f(S, T) \le c(S, T)$, since $\underline{\quad}$.
+4. What remains is the flow on edges from $S$ to $T$ minus the flow on edges from $T$ to $S$, which is $f(S, T)$. Hence $|f| = f(S, T) \le c(S, T)$, since $\underline{\quad}$.
 
 <details><summary>Answers</summary>
 
@@ -158,7 +161,7 @@ Hence the maximum flow value equals the minimum cut capacity.
 *Proof.* (1 ⇒ 2) by Lemma 2. (3 ⇒ 1) by Lemma 1: no flow exceeds $c(S, T) = |f|$. (2 ⇒ 3): let $S$ be the set of
 vertices reachable from $s$ in $G_f$ and $T = V \setminus S$; $t \in T$ by (2). For $u \in S$, $v \in T$:
 $c_f(u, v) = 0$, else $v$ would be reachable. If $(u, v) \in E$ this means $f(u, v) = c(u, v)$; if $(v, u) \in E$ it means
-$f(v, u) = 0$. By Lemma 1, $|f| = f(S, T) = \sum_{u \in S, v \in T} c(u, v) - 0 = c(S, T)$. $\square$
+$f(v, u) = 0$. By Lemma 1, $|f| = f(S, T)$, and $f(S, T) = \sum_{u \in S, v \in T} c(u, v) - 0$, which is $c(S, T)$. $\square$
 
 The proof is also an algorithm for the cut: one BFS in the final residual graph.
 
@@ -259,11 +262,20 @@ capacity 1.
 ("$i$ needs $j$"). Choose a set closed under requirements with maximum total profit. Build: $s \to i$ with capacity
 $p_i$ if $p_i > 0$; $i \to t$ with capacity $-p_i$ if $p_i < 0$; $i \to j$ with capacity $\infty$ when $i$ needs $j$. For a cut
 $(S, T)$ of finite capacity, $A = S \setminus \{s\}$ is closed (an infinite edge cannot leave $S$), and
-$c(S, T) = \sum_{i \notin A, p_i > 0} p_i + \sum_{i \in A, p_i < 0} (-p_i) = P - \text{profit}(A)$, where $P$ is the sum of positive
+
+$$
+c(S, T) = \sum_{i \notin A,\ p_i > 0} p_i + \sum_{i \in A,\ p_i < 0} (-p_i) = P - \text{profit}(A),
+$$
+
+where $P$ is the sum of positive
 profits. So maximum profit $= P - $ minimum cut.
 
 **Binary labelling (image segmentation).** Choose labels $x_i \in \{0, 1\}$ for pixels to minimise
-$$E(x) = \sum_i D_i(x_i) + \sum_{\{i, j\} \in \mathcal{N}} \lambda_{ij}\,[x_i \ne x_j], \qquad \lambda_{ij} \ge 0,$$
+
+$$
+E(x) = \sum_i D_i(x_i) + \sum_{\{i, j\} \in \mathcal{N}} \lambda_{ij}\,[x_i \ne x_j], \qquad \lambda_{ij} \ge 0,
+$$
+
 data costs plus a penalty for neighbours that disagree. Build: $s \to i$ with capacity $D_i(0)$, $i \to t$ with capacity
 $D_i(1)$ (after adding a constant to make both nonnegative), and $i \to j$, $j \to i$ with capacity $\lambda_{ij}$. Label
 $x_i = 1$ iff $i \in S$. The cut pays $D_i(0)$ exactly when $i \in T$, $D_i(1)$ exactly when $i \in S$, and $\lambda_{ij}$ exactly

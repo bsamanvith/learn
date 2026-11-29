@@ -517,4 +517,128 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- Transformer expressivity tour: majority and parity from one uniform-attention head at b bits ----------
+  L.register("precision", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { ln: 2.5, b: 10, task: "par" }; knobs(root, S, 2); wire(root, S);
+    const rnd = (m, b) => Math.round(m * 2 ** b) / 2 ** b;
+    const isRight = (k, n, b, task) => { const m = rnd(k / n, b); return task === "maj" ? (m > 0.5) === (k > n / 2) : (Math.cos(Math.PI * n * m) < 0) === (k % 2 === 1); };
+    let acc = { b: null };
+    function curves(b) {
+      if (acc.b === b) return acc;
+      const xs = [], par = [], maj = [];
+      for (let x = 1; x <= 5.0001; x += 0.05) {
+        const n = Math.round(Math.pow(10, x)); let cp = 0, cm = 0;
+        for (let k = 0; k <= n; k++) { if (isRight(k, n, b, "par")) cp++; if (isRight(k, n, b, "maj")) cm++; }
+        xs.push(x); par.push(cp / (n + 1)); maj.push(cm / (n + 1));
+      }
+      acc = { b, xs, par, maj }; return acc;
+    }
+    function draw() {
+      const b = Math.round(S.b), n = Math.round(Math.pow(10, S.ln)), par = S.task === "par", nr = narrowOf(cv);
+      const on = root.querySelector('[data-out=ln]'); if (on) on.textContent = `n = ${n}`; const ob = root.querySelector('[data-out=b]'); if (ob) ob.textContent = `${b} bits`;
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.5 }), k = P.k;
+      // left: a window of k/n values around 1/2, the readout function, exact and rounded inputs
+      const k0 = Math.floor(n / 2) - 3, k1 = k0 + 7, m0 = (k0 - 0.5) / n, m1 = (k1 + 0.5) / n;
+      const A = pbox(m0, m1, -1.3, 1.3, P.a.x + 14, P.a.y + 24, P.a.w - 24, P.a.h - 64);
+      label(k, par ? "parity readout cos(π n m), near m = 1/2" : "majority readout: is m > 1/2?", A.left, A.top - 8, { size: 11, color: C.ink });
+      frame(k, A, alpha(C.line, 0.6));
+      clip(k, A, () => {
+        const step = 2 ** -b; if ((m1 - m0) / step < 120) { k.strokeStyle = alpha(C.muted, 0.5); k.lineWidth = 1; for (let g = Math.ceil(m0 / step) * step; g < m1; g += step) { k.beginPath(); k.moveTo(A.X(g), A.Y(-1.3)); k.lineTo(A.X(g), A.Y(-1.12)); k.stroke(); } }
+        k.strokeStyle = alpha(C.ink, 0.25); k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+        if (par) curve(k, A, m => Math.cos(Math.PI * n * m), m0, m1, C.data, 2);
+        else path(k, A, [[m0, -1], [0.5, -1], [0.5, 1], [m1, 1]], C.data, 2);
+        for (let kk = k0; kk <= k1; kk++) {
+          const m = kk / n, mr = rnd(m, b), f = x => par ? Math.cos(Math.PI * n * x) : (x > 0.5 ? 1 : -1), ok = isRight(kk, n, b, S.task);
+          dot(k, A.X(m), A.Y(f(m)), 4, null, alpha(C.ink, 0.6), 1.5);
+          dot(k, A.X(mr), A.Y(f(mr)), 6, ok ? C.good : C.bad, C.panel, 1.5);
+          label(k, String(kk % 2 ? "odd" : "even"), A.X(m), A.Y(0) + (kk % 2 ? -10 : 18), { align: "center", size: 10, color: C.muted });
+        }
+      });
+      label(k, nr ? "rings: exact k/n · dots: rounded" : "rings: exact k/n · dots: rounded (green right, red wrong)", A.left, A.top + A.height + 18, { size: 11 });
+      // right: accuracy against n at this precision
+      const c = curves(b), B = pbox(1, 5, 0, 1.05, P.b.x + 44, P.b.y + 24, P.b.w - 58, P.b.h - 62);
+      axes(k, B, { xs: [1, 2, 3, 4, 5], ys: [0, 0.25, 0.5, 0.75, 1], fx: v => `1e${v}`, fy: v => fmt(v, 2), grid: true });
+      label(k, `accuracy over all k at ${b} bits`, B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "length n (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, c.xs.map((x, i) => [x, c.maj[i]]), C.data, 2.2); path(k, B, c.xs.map((x, i) => [x, c.par[i]]), C.accent, 2.2);
+      label(k, "majority", B.left + 8, B.Y(0.12), { size: 11.5, color: C.data }); label(k, "parity", B.left + 80, B.Y(0.12), { size: 11.5, color: C.accent });
+      const i = Math.round((Math.log10(n) - 1) / 0.05), cur = par ? c.par : c.maj; if (i >= 0 && i < c.xs.length) dot(k, B.X(c.xs[i]), B.Y(cur[i]), 6, C.accent, C.panel, 2);
+      let right = 0; for (let kk = 0; kk <= n; kk++) if (isRight(kk, n, b, S.task)) right++;
+      out.innerHTML = `${par ? "parity" : "majority"} at length ${n} with the head's output rounded to ${b} bits · correct for <b>${right} of ${n + 1}</b> values of k (${fmt(right / (n + 1), 3)})` + (par ? ` · neighbouring k/n are 1/n = ${(1 / n).toExponential(1)} apart, the precision is 2^−${b} = ${(2 ** -b).toExponential(1)}` : " · a threshold only fails right next to the tie");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Transformer expressivity playground: flip one token and watch every position's representation move ----------
+  L.register("sensitivity", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lg: 7, j: 0.3, attn: "soft", seed: 1 }; knobs(root, S, 2);
+    const d = 16, Ly = 3; let model = null, key = "", res = null;
+    wire(root, S, { reseed: () => { S.seed++; key = ""; model = null; } }, () => { key = ""; });
+    function build(seed) {
+      const r = rng(seed), M = (a, b, s) => Array.from({ length: a }, () => Array.from({ length: b }, () => gauss(r) * s));
+      return { emb: M(2, d, 1), layers: Array.from({ length: Ly }, () => ({ Q: M(d, d, 1 / Math.sqrt(d)), K: M(d, d, 1 / Math.sqrt(d)), V: M(d, d, 1 / Math.sqrt(d)), W1: M(d, 2 * d, 1 / Math.sqrt(d)), W2: M(2 * d, d, 1 / Math.sqrt(2 * d)) })), bits: Array.from({ length: 6 }, () => Array.from({ length: 512 }, () => r() < 0.5 ? 1 : 0)) };
+    }
+    const mv = (x, W) => { const o = new Float64Array(W[0].length); for (let a = 0; a < x.length; a++) { const xa = x[a], Wa = W[a]; for (let b = 0; b < o.length; b++) o[b] += xa * Wa[b]; } return o; };
+    const lnorm = x => { let m = 0; for (const v of x) m += v; m /= x.length; let s = 0; for (const v of x) s += (v - m) ** 2; s = Math.sqrt(s / x.length) + 1e-6; return x.map(v => (v - m) / s); };
+    function forward(bits, hard) {
+      const n = bits.length, hs = [];
+      let h = bits.map((b, i) => lnorm(Float64Array.from(model.emb[b], (v, c) => v + 0.8 * (c % 2 ? Math.cos : Math.sin)(i / Math.pow(64, Math.floor(c / 2) / (d / 2))))));
+      hs.push(h);
+      for (const P of model.layers) {
+        const q = h.map(x => mv(x, P.Q)), kk = h.map(x => mv(x, P.K)), v = h.map(x => mv(x, P.V)), nh = [];
+        for (let i = 0; i < n; i++) {
+          const s = new Float64Array(i + 1); let mx = -Infinity, am = 0;
+          for (let t = 0; t <= i; t++) { let z = 0; for (let c = 0; c < d; c++) z += q[i][c] * kk[t][c]; s[t] = z / Math.sqrt(d); if (s[t] > mx) { mx = s[t]; am = t; } }
+          const o = new Float64Array(d);
+          if (hard) { for (let c = 0; c < d; c++) o[c] = v[am][c]; }
+          else { let Z = 0; for (let t = 0; t <= i; t++) { s[t] = Math.exp(s[t] - mx); Z += s[t]; } for (let t = 0; t <= i; t++) { const w = s[t] / Z; for (let c = 0; c < d; c++) o[c] += w * v[t][c]; } }
+          let x = lnorm(h[i].map((y, c) => y + o[c]));
+          const u = mv(x, P.W1).map(z => Math.max(z, 0)), w2 = mv(u, P.W2); x = lnorm(x.map((y, c) => y + w2[c]));
+          nh.push(x);
+        }
+        h = nh; hs.push(h);
+      }
+      return hs;
+    }
+    const run = (n, j, hard, t = 0) => { const bits = model.bits[t].slice(0, n), flip = bits.slice(); flip[j] ^= 1; const A = forward(bits, hard), B = forward(flip, hard); return A.map((h, l) => h.map((x, i) => { let z = 0; for (let c = 0; c < d; c++) z += (x[c] - B[l][i][c]) ** 2; return Math.sqrt(z); })); };
+    const posOf = n => Math.min(n - 2, Math.floor(S.j * n));
+    let skey = "", series = [];
+    function compute() {
+      if (!model) model = build(S.seed);
+      const n = 2 ** Math.round(S.lg), j = posOf(n), hard = S.attn === "hard";
+      const sk = `${S.j}:${S.attn}:${S.seed}`;
+      if (sk !== skey) { skey = sk; series = []; for (let lg = 4; lg <= 9; lg++) { const m = 2 ** lg, Ds = model.bits.map((_, t) => run(m, posOf(m), hard, t)); series.push([lg, Ds.reduce((a, D) => a + D[Ly][m - 1], 0) / Ds.length, Ds[0]]); } }
+      res = { n, j, D: series[Math.round(S.lg) - 4][2] };
+    }
+    function draw() {
+      compute();
+      const { n, j, D } = res, nr = narrowOf(cv), P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.5 }), k = P.k;
+      const ol = root.querySelector('[data-out=lg]'); if (ol) ol.textContent = `n = ${n}`; const oj = root.querySelector('[data-out=j]'); if (oj) oj.textContent = `${Math.round(S.j * 100)}% in (${j})`;
+      // left: heat strip, rows = layers, columns = positions
+      const A = pbox(0, n, -0.5, Ly + 0.5, P.a.x + 64, P.a.y + 24, P.a.w - 74, P.a.h - 64), rh = A.height / (Ly + 1), cw = A.width / n;
+      label(k, nr ? "how far each position moved" : "how far each position's representation moved (log colour)", A.left - 60, A.top - 8, { size: 11, color: C.ink });
+      for (let l = 0; l <= Ly; l++) {
+        label(k, l ? `layer ${l}` : "input", A.left - 8, A.top + (Ly - l) * rh + rh / 2 + 4, { align: "right", size: 11 });
+        for (let i = 0; i < n; i++) { const v = D[l][i]; const t = v <= 1e-9 ? 0 : clamp((Math.log10(v) + 4) / 4.5, 0.03, 1); k.fillStyle = t ? alpha(C.accent, t) : alpha(C.muted, 0.08); k.fillRect(A.left + i * cw, A.top + (Ly - l) * rh + 2, Math.max(cw, 1) + 0.3, rh - 4); }
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1.5; k.strokeRect(A.left + j * cw - 1, A.top, Math.max(cw, 1) + 2, A.height);
+      label(k, nr ? `flipped at ${j}; earlier positions can't see it` : `flipped token at ${j}; the causal mask keeps earlier positions fixed`, A.left - 60, A.top + A.height + 18, { size: 11 });
+      // right: movement of the last position against the length, log-log, with a slope -1 guide
+      const B = pbox(3.7, 9.3, -4, 1, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [4, 5, 6, 7, 8, 9], ys: [-4, -3, -2, -1, 0], fx: v => String(2 ** v), fy: v => `1e${v}`, grid: true });
+      label(k, nr ? "last position's movement" : "last position's movement, mean of 6 inputs (log-log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "length n", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const ly = v => Math.log10(Math.max(v, 1e-6)), pts = series.map(([lg, v]) => [lg, ly(v)]);
+      const cur = series[Math.round(S.lg) - 4];
+      if (S.attn === "soft") curve(k, B, x => ly(cur[1]) - (x - cur[0]) * Math.LOG10E * Math.LN2, 3.7, 9.3, alpha(C.ink, 0.5), 1.2, { dash: [5, 4] });
+      clip(k, B, () => { path(k, B, pts, C.accent, 2.2); pts.forEach(([x, y]) => dot(k, B.X(x), B.Y(y), 4, C.accent, C.panel, 1.5)); dot(k, B.X(cur[0]), B.Y(ly(cur[1])), 7, C.accent, C.panel, 2.5); });
+      if (S.attn === "hard") label(k, "points below the axis: no movement at all", B.left + 8, B.top + B.height - 8, { size: 11, color: C.muted });
+      const last = cur[1], sl = (ly(series[5][1]) - ly(series[0][1])) / (5 * Math.log10(2));
+      out.innerHTML = `${S.attn} attention, length ${n}, flipping the token at position ${j} · averaged over 6 random inputs, the last position's representation moves by <b>${last.toExponential(2)}</b>` + (S.attn === "soft" ? ` · n × movement = <b>${fmt(n * last, 2)}</b> · fitted slope from 16 to 512: <b>${fmt(sl, 2)}</b> (dashed: slope −1)` : " · hard attention either ignores the token or copies it whole, so movements are zero or of order one");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

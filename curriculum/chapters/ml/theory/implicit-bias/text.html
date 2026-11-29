@@ -1,0 +1,137 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>Implicit bias of gradient descent</h1>
+  <p class="lede">A modern network has far more parameters than training examples, so infinitely many settings of its weights fit the training data exactly, and most of them would generalise terribly. Yet the one gradient descent finds usually generalises well. No penalty in the loss chose it; the optimiser did. This chapter makes that precise where it can be made precise: gradient descent on least squares finds the minimum-norm interpolant, on separable classification it finds the maximum-margin separator, on factorised models its preference depends on the initialisation scale, and its step size rules out sharp minima altogether.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/optimisation/gd-rates#quadratic-exact">gradient descent on a quadratic</Ref>, <Ref to="math/linalg/svd#pseudo-inverse">the pseudo-inverse</Ref>, <Ref to="ml/classical/svms#margin">the hard-margin SVM</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="minimum-norm-interpolation">
+    <h2>Minimum-norm interpolation</h2>
+    <p>Take least squares with more unknowns than equations: $X \in \mathbb R^{n \times d}$ with $n &lt; d$ and full row rank, and
+    $$L(w) = \tfrac12\|Xw - y\|^2.$$
+    The set of minimisers $\{w : Xw = y\}$ is an affine subspace of dimension $d - n$, and every point of it has zero training loss. Which one does gradient descent return?</p>
+    <p>Look at the update $w_{t+1} = w_t - \eta X^\top(Xw_t - y)$. Every step adds a vector of the form $X^\top a$, which lies in the row space of $X$. So
+    $$w_t \in w_0 + \operatorname{row}(X) \quad\text{for all } t.$$
+    The null-space component of $w_t$ never changes: the loss can't see it, so its gradient has none.</p>
+    <div class="result"><span class="label">Proposition</span><p>If $0 &lt; \eta &lt; 2/\sigma_{\max}(X)^2$, gradient descent on $L$ from $w_0$ converges to
+    $$w_\infty = \arg\min_w \{\|w - w_0\| : Xw = y\} = X^+y + (I - X^+X)\,w_0.$$
+    From $w_0 = 0$ it converges to the minimum-norm interpolant $X^+y = X^\top(XX^\top)^{-1}y$.</p></div>
+    <p><i>Proof.</i> Write $w_t - w_0 = X^\top a_t$. In the eigenbasis of $X^\top X$ the error in each row-space direction with singular value $\sigma_i &gt; 0$ is multiplied by $1 - \eta\sigma_i^2$ per step, which has modulus below 1 by the condition on $\eta$, so $Xw_t \to y$ and $w_t$ converges to a point $w_\infty$ with $Xw_\infty = y$ and $w_\infty - w_0 \in \operatorname{row}(X)$. The interpolant closest to $w_0$ is characterised by exactly these two conditions: minimising $\|w - w_0\|^2$ subject to $Xw = y$ has Lagrange condition $w - w_0 = X^\top\lambda$. The problem is strictly convex, so the point is unique. $\square$</p>
+    <p>The code checks this with $n = 20$, $d = 100$: from zero, gradient descent ends $1.3 \times 10^{-15}$ from $X^+y$; from a random $w_0$, it ends $1.1 \times 10^{-14}$ from $X^+y + (I - X^+X)w_0$, with norm 8.89 instead of 0.51. Same data, same loss, same algorithm, different answer, because the initialisation is part of the algorithm.</p>
+    <p>Three consequences. First, the argument uses only that every update lies in the row space, so it holds for SGD and for momentum too, but not for Adam or other per-coordinate methods, whose updates leave the row space. Second, stopping early is a form of ridge regression: after $t$ steps from zero, the component along singular direction $i$ is scaled by $1 - (1 - \eta\sigma_i^2)^t$, much as ridge scales it by $\sigma_i^2/(\sigma_i^2 + \lambda)$, with $\lambda$ playing the role of roughly $1/(\eta t)$. Third, "minimum norm" is not a neutral choice. It is minimum Euclidean norm in this parameterisation, and a different parameterisation of the same function class gives a different bias, as the section on factorised models shows.</p>
+  </section>
+
+  <section id="max-margin-on-separable-data">
+    <h2>Max-margin on separable data</h2>
+    <p>Now classify. Data $(x_i, y_i)$ with $y_i \in \{\pm1\}$ are linearly separable through the origin: some $w$ has $y_iw^\top x_i &gt; 0$ for all $i$. Minimise the logistic loss
+    $$L(w) = \sum_{i=1}^n \ell(y_iw^\top x_i), \qquad \ell(u) = \log(1 + e^{-u}).$$
+    The infimum is 0, approached by scaling any separator up, and never attained. So gradient descent can't converge to a point: $\|w_t\| \to \infty$. The interesting question is the direction.</p>
+    <div class="result"><span class="label">Theorem (Soudry, Hoffer, Nacson, Gunasekar and Srebro, 2018)</span><p>For linearly separable data, the logistic (or any exponentially tailed) loss and a small enough step size, from any starting point,
+    $$w_t = \hat w\,\log t + \rho_t,$$
+    where $\|\rho_t\|$ stays bounded (for almost every dataset) and $\hat w = \arg\min\{\|w\|^2 : y_iw^\top x_i \ge 1 \text{ for all } i\}$ is the hard-margin SVM solution. Hence $w_t/\|w_t\| \to \hat w/\|\hat w\|$.</p></div>
+    <p>So plain logistic regression, with no regulariser, ends at the maximum-margin separator, the same classifier that <Ref to="ml/classical/svms#margin">the SVM</Ref> gets by explicitly maximising the margin. The convergence is slow: the norm grows like $\log t$ and the direction error shrinks only like $1/\log t$. In the code (40 points in the plane), the angle to the SVM direction after $10, 10^2, 10^3, 10^4, 10^5$ steps is $7.6°, 3.4°, 1.9°, 1.1°, 0.7°$, and the normalised margin climbs from 0.221 towards the maximum 0.306.</p>
+    <p>This has a practical reading. Once training accuracy is 100% the logistic loss keeps falling and the margin keeps improving, so test accuracy can keep improving too, while the <em>validation loss</em> rises (the model grows more confident, and its few mistakes cost more). Stopping on validation loss can stop too early.</p>
+    <p>The result extends beyond linear models. For networks that are homogeneous in their parameters (ReLU networks without biases: scaling all weights by $c$ scales the output by $c^L$), Lyu and Li (2020) showed that gradient flow on the logistic loss converges in direction to a KKT point of the margin-maximisation problem in parameter space. Margin, through <Ref to="ml/theory/rademacher#margins">margin bounds</Ref>, then controls generalisation.</p>
+  </section>
+
+  <section id="matrix-factorisation">
+    <h2>Factorised models and initialisation scale</h2>
+    <p>Networks don't parameterise their function directly; they compose layers. Even for a linear function, writing it as a product changes the geometry gradient descent sees, and so changes its bias.</p>
+    <h3>Diagonal linear networks</h3>
+    <p>Write a linear predictor as $w = u \odot u - v \odot v$ (elementwise), a two-layer "network" with diagonal weights, and minimise $\frac12\|Aw - b\|^2$ over $(u, v)$, starting from $u = v = \alpha\mathbf 1$ so that $w_0 = 0$. Under gradient flow, with $g(t) = A^\top(Aw(t) - b)$,
+    $$\dot u = -2u \odot g, \quad \dot v = 2v \odot g \quad\Longrightarrow\quad u = \alpha e^{-2s}, \;\; v = \alpha e^{2s}, \;\; s(t) = \int_0^t g,$$
+    so $w(t) = -2\alpha^2\sinh(2s(t))$ coordinatewise. Since $s(t) = A^\top\!\int_0^t r$ lies in the row space of $A$, the limit satisfies $\operatorname{arcsinh}\bigl(w_\infty/2\alpha^2\bigr) \in \operatorname{row}(A)$ and $Aw_\infty = b$. These are exactly the optimality conditions of a convex problem:</p>
+    <div class="result"><span class="label">Proposition (Woodworth et al., 2020)</span><p>If gradient flow converges to an interpolant, it converges to
+    $$\arg\min_w \Bigl\{Q_\alpha(w) = \sum_i \phi_\alpha(w_i) : Aw = b\Bigr\}, \qquad \phi_\alpha(z) = z\operatorname{arcsinh}\frac{z}{2\alpha^2} - \sqrt{z^2 + 4\alpha^4} + 2\alpha^2.$$
+    As $\alpha \to \infty$, $\phi_\alpha(z) \approx z^2/4\alpha^2$ and the limit is the minimum-$\ell_2$ interpolant. As $\alpha \to 0$, $\phi_\alpha(z) \approx |z|\log(1/\alpha^2)$ up to lower-order terms and the limit is the minimum-$\ell_1$ interpolant.</p></div>
+    <p>The same model, data and loss give a dense solution from large initialisation and a sparse one from small. In the code (30 equations, 100 unknowns, true $w$ with 3 nonzeros), the $\ell_1$ norm of the solution goes $6.87, 4.73, 3.16, 3.01$ as $\alpha$ goes $1, 0.1, 0.01, 0.001$, and the error to the true sparse vector falls from 1.46 to 0.011: small initialisation does compressed sensing without being told to. Large initialisation is the <Ref to="ml/theory/neural-tangent-kernel#feature-learning">kernel (lazy) regime</Ref>, where the weights barely move and the model behaves like its linearisation; small initialisation is the rich regime, where the weights move far and features are learned.</p>
+    <h3>Matrix factorisation</h3>
+    <p>The matrix version: recover a matrix from some of its entries by writing it as $UU^\top$ with $U$ square, so the parameterisation can represent any positive semidefinite matrix and the problem is wildly underdetermined. Gunasekar et al. (2017) observed, and proved in special cases, that gradient descent from small initialisation finds the minimum nuclear norm completion, the convex proxy for minimum rank. Arora et al. (2019) found that deeper factorisations $U_1U_2\cdots U_k$ prefer low rank even more strongly than nuclear norm would, and later work showed no norm explains the bias in general: it behaves like incremental learning, one singular value at a time. In the code, a $20 \times 20$ rank-2 matrix with 57% of entries seen is completed with relative error 0.001 from initialisation scale $10^{-3}$ (singular values $6.66, 4.68, 0.003, \dots$), and error 2.86 from scale 0.5: the large-initialisation solution fits the seen entries and fills the rest with noise.</p>
+  </section>
+
+  <section id="sgd-noise">
+    <h2>Step size, noise and flat minima</h2>
+    <p>So far the step size was small enough not to matter. It matters a great deal. Near a minimum $w^*$ with Hessian $H$, gradient descent is approximately $w_{t+1} - w^* = (I - \eta H)(w_t - w^*)$. Along an eigenvector with eigenvalue $\lambda$ the error is multiplied by $1 - \eta\lambda$ each step, which shrinks only if
+    $$\lambda &lt; \frac{2}{\eta}.$$
+    A minimum whose sharpness (largest Hessian eigenvalue) exceeds $2/\eta$ is linearly unstable: gradient descent with step $\eta$ can't converge to it, however good its loss. The code builds a one-dimensional loss with a sharp minimum (curvature 50) and a flat one (curvature 2). Started next to the sharp one, GD with $\eta = 0.03$ ($2/\eta = 66.7$) settles there; with $\eta = 0.045$ ($2/\eta = 44.4$) it is thrown out and ends in the flat one. A larger learning rate is a bias towards flatter minima.</p>
+    <p>Cohen et al. (2021) found that in full-batch training of real networks this is not a corner case but the normal state: sharpness rises during training ("progressive sharpening") until it reaches $2/\eta$, then hovers there while the loss keeps decreasing, non-monotonically. This <b>edge of stability</b> regime is outside classical optimisation theory, which assumes $\eta &lt; 2/\lambda_{\max}$ throughout; Damian et al. (2023) explain it as self-stabilisation, where the instability's own cubic term pushes sharpness back down.</p>
+    <p>Stochastic gradients add more pressure. SGD's noise has covariance roughly proportional to the Hessian near a minimum, so it kicks the iterate hardest along sharp directions. Blanc et al. (2020) showed that SGD with label noise behaves near a manifold of minima like gradient descent on an implicit regulariser proportional to $\operatorname{tr}\nabla^2L$, driving it to the flattest minimum. Keskar et al. (2017) observed that large-batch training (less noise) finds sharper minima that generalise worse. Whether flatness itself causes generalisation is contested: sharpness is not invariant to reparameterisations that leave the function unchanged (Dinh et al., 2017). That debate belongs to the <a href="/ml/theory/loss-landscapes/">loss landscapes</a> chapter.</p>
+  </section>
+
+  <section id="soudry-theorem">
+    <h2>Rigour: why logistic regression finds the max margin</h2>
+    <p>We derive the form $w_t = \hat w\log t + \tilde\rho + o(1)$ and show that it forces $\hat w$ to be the SVM solution. Soudry et al. turn this calculation into a proof by bounding the residual; we follow their heuristic, which contains the whole idea.</p>
+    <p><b>Step 1: only the tail of the loss matters.</b> As $\|w_t\| \to \infty$ along a separating direction, every margin $u_i = y_iw_t^\top x_i \to \infty$, and $-\ell'(u) = 1/(1 + e^u) = e^{-u}(1 + o(1))$. So
+    $$-\nabla L(w_t) = \sum_i y_ix_i\,e^{-y_iw_t^\top x_i}(1 + o(1)).$$</p>
+    <p><b>Step 2: substitute the ansatz.</b> Suppose $w_t = \hat w\log t + \tilde\rho + o(1)$, and normalise $\hat w$ so that $\min_i y_i\hat w^\top x_i = 1$. Let $S = \{i : y_i\hat w^\top x_i = 1\}$ be the points on the margin, the support vectors. Then
+    $$e^{-y_iw_t^\top x_i} = t^{-y_i\hat w^\top x_i}\,e^{-y_i\tilde\rho^\top x_i}(1 + o(1)),$$
+    which is of order $1/t$ for $i \in S$ and $o(1/t)$ for $i \notin S$, because their margin under $\hat w$ is strictly larger than 1. Non-support vectors drop out of the gradient exponentially fast relative to the support vectors. The update is therefore
+    $$w_{t+1} - w_t = -\eta\nabla L(w_t) = \frac{\eta}{t}\sum_{i \in S}e^{-y_i\tilde\rho^\top x_i}\,y_ix_i + o(1/t).$$</p>
+    <p><b>Step 3: match the two sides.</b> The ansatz says $w_{t+1} - w_t = \hat w(\log(t+1) - \log t) + o(1/t) = \hat w/t + o(1/t)$. Equating the $1/t$ terms,
+    $$\hat w = \sum_{i \in S}\alpha_i\,y_ix_i, \qquad \alpha_i = \eta\,e^{-y_i\tilde\rho^\top x_i} &gt; 0.$$</p>
+    <p><b>Step 4: recognise the KKT conditions.</b> The hard-margin SVM $\min\frac12\|w\|^2$ subject to $y_iw^\top x_i \ge 1$ is convex, and a feasible $w$ is optimal if and only if $w = \sum_i\alpha_iy_ix_i$ with $\alpha_i \ge 0$ and $\alpha_i = 0$ unless $y_iw^\top x_i = 1$. Step 3 gives exactly this, with the multipliers supported on $S$. So $\hat w$ is the SVM solution.</p>
+    <p><b>Step 5: consistency.</b> Conversely, given the SVM solution and its dual variables $\alpha_i &gt; 0$ on $S$, the ansatz is consistent if we can find $\tilde\rho$ with $y_i\tilde\rho^\top x_i = \log(\eta/\alpha_i)$ for $i \in S$. That is $|S|$ linear equations in $d$ unknowns, solvable when the support vectors are linearly independent, which holds for almost every dataset. Soudry et al. show the residual $w_t - \hat w\log t$ then stays bounded, and from it read off the rates: $\bigl\|w_t/\|w_t\| - \hat w/\|\hat w\|\bigr\| = O(1/\log t)$, and the margin gap is of the same order. $\square$</p>
+    <p>The argument uses the exponential tail in step 2: it is what lets the support vectors dominate. A loss with a polynomial tail, such as $\ell(u) = u^{-k}$ for large $u$, keeps non-support vectors in the gradient and converges to a different direction.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/implicit-bias.py</code> runs all five experiments in NumPy in a few seconds. The diagonal network is the most surprising, and the shortest:</p>
+<pre><code>def diag_net(alpha, steps=200000, eta=0.02):
+    u = alpha * np.ones(d); v = alpha * np.ones(d)
+    for _ in range(steps):
+        r = A @ (u * u - v * v) - b; g = A.T @ r
+        u, v = u - eta * 2 * u * g, v + eta * 2 * v * g
+    return u * u - v * v</code></pre>
+<pre><code>1. least squares, n = 20, d = 100
+   from 0:  train residual 2.0e-17, |w_gd - pinv y| = 1.3e-15, |w| = 0.509
+   from w0: |w_gd - (pinv y + (I-P) w0)| = 1.1e-14, |w| = 8.894
+2. logistic loss, 40 separable points in 2D (no bias); max margin 0.3058
+   t =     10: |w| =   2.09, angle to SVM  7.557 deg, normalised margin 0.2211
+   t =   1000: |w| =  10.32, angle to SVM  1.852 deg, normalised margin 0.2933
+   t = 100000: |w| =  22.68, angle to SVM  0.705 deg, normalised margin 0.3011
+3. sparse regression, n = 30, d = 100, 3 nonzeros; w = u*u - v*v
+   min-L2 interpolant: |w|_1 = 6.871, error to truth 1.457
+   init alpha =   1.0: residual 1.1e-14, |w|_1 = 6.868, error to truth 1.457
+   init alpha = 0.001: residual 2.4e-04, |w|_1 = 3.014, error to truth 0.011
+4. matrix completion, 20x20 PSD rank 2, 57% of entries seen
+   init scale  0.001: unseen error 0.001 (relative), top singular values [6.655 4.676 0.003 0.001]
+   init scale    0.5: unseen error 2.856 (relative), top singular values [9.412 7.249 6.598 5.508]
+5. sharp minimum (curvature 50) and flat minimum (curvature 2)
+   eta =  0.03: 2/eta =   66.7, started at -0.9, ended at   -1.000
+   eta = 0.045: 2/eta =   44.4, started at -0.9, ended at    2.000</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/theory/implicit-bias/scenes/margin-direction.html">Logistic regression finds the margin</a> runs gradient descent on separable points you can drag, and plots the angle to the SVM direction against $\log t$.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"Minimum norm" in which norm?</b> The bias depends on the parameterisation, the initialisation and the optimiser. Euclidean in $w$ is not Euclidean in $(u, v)$, and Adam's bias differs from SGD's.</li>
+      <li><b>Taking limits too literally.</b> The max-margin limit is reached at rate $1/\log t$. Real training stops long before, so finite-time behaviour can matter more than the limit.</li>
+      <li><b>Assuming flat means good.</b> Sharpness can be changed by rescaling layers without changing the function, so it can't be the whole story.</li>
+      <li><b>Stopping on validation loss.</b> On separable problems the loss can rise while accuracy and margin improve.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="math/linalg/svd#pseudo-inverse">The pseudo-inverse</Ref> is the minimum-norm solution, and <Ref to="math/optimisation/gd-rates#quadratic-exact">GD on quadratics</Ref> explains why GD finds it.</li>
+      <li>← <Ref to="ml/classical/svms#margin">SVMs</Ref> maximise the margin explicitly; logistic regression does it implicitly.</li>
+      <li>→ <Ref to="ml/theory/double-descent#min-norm">Double descent</Ref> is the test error curve of the minimum-norm interpolant.</li>
+      <li>→ <Ref to="ml/theory/rademacher#margins">Margin bounds</Ref> turn the margin into a generalisation guarantee.</li>
+      <li>→ <a href="/ml/theory/loss-landscapes/">Loss landscapes</a> takes up sharpness, flatness and the edge of stability.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Soudry, Hoffer, Nacson, Gunasekar &amp; Srebro, "The implicit bias of gradient descent on separable data"</b> (JMLR 2018). The theorem and its rates.</li>
+      <li><b>Vardi, "On the implicit bias in deep-learning algorithms"</b> (2023). A short survey of what is proved, for linear models up to homogeneous networks.</li>
+      <li><b>Woodworth et al., "Kernel and rich regimes in overparametrized models"</b> (2020). The diagonal network calculation above.</li>
+      <li><b>Cohen et al., "Gradient descent on neural networks typically occurs at the edge of stability"</b> (2021).</li>
+    </ul>
+  </section>
+</article>

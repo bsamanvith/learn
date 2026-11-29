@@ -438,4 +438,242 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Poisoning tour: a backdoor learned from a few stamped images ----------
+  L.register("backdoor", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 8 }; knobs(root, S, 0);
+    const R = rng(5), N = 400, NT = 400, H = 12;
+    const sig = z => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+    function img(y) { const I = new Float32Array(64); for (let i = 0; i < 64; i++) I[i] = 0.6 * gauss(R); const r = 1 + Math.floor(R() * 6); for (let j = 0; j < 8; j++) { if (y) I[j * 8 + r] += 1.5; else I[r * 8 + j] += 1.5; } return I; }
+    const trig = I => { const J = Float32Array.from(I); for (const [a, b] of [[6, 6], [6, 7], [7, 6], [7, 7]]) J[a * 8 + b] = 3; return J; };
+    const tr = Array.from({ length: N }, (_, i) => ({ y: i % 2, x: img(i % 2) })), te = Array.from({ length: NT }, (_, i) => ({ y: i % 2, x: img(i % 2) }));
+    const zeros = tr.filter(d => d.y === 0);
+    const cache = new Map();
+    function train(k) {
+      if (cache.has(k)) return cache.get(k);
+      const data = tr.map(d => ({ x: d.x, y: d.y }));
+      for (let i = 0; i < k; i++) { const d = data[2 * i]; d.x = trig(d.x); d.y = 1; }   // even indices are class 0
+      const Rw = rng(9), W1 = Array.from({ length: H }, () => Float32Array.from({ length: 64 }, () => gauss(Rw) / 8)), b1 = new Float32Array(H), w2 = Float32Array.from({ length: H }, () => gauss(Rw) / Math.sqrt(H)); let b2 = 0;
+      const mW = W1.map(() => new Float32Array(64)), vW = W1.map(() => new Float32Array(64)), m1 = new Float32Array(H), v1 = new Float32Array(H), m2 = new Float32Array(H), v2 = new Float32Array(H); let mb = 0, vb = 0;
+      const lr = 0.02, B1 = 0.9, B2 = 0.999, A = new Float32Array(H);
+      for (let it = 1; it <= 250; it++) {
+        const gW = W1.map(() => new Float32Array(64)), g1 = new Float32Array(H), g2 = new Float32Array(H); let gb = 0;
+        for (const d of data) {
+          for (let h = 0; h < H; h++) { let z = b1[h]; const w = W1[h]; for (let i = 0; i < 64; i++) z += w[i] * d.x[i]; A[h] = z > 0 ? z : 0; }
+          let o = b2; for (let h = 0; h < H; h++) o += w2[h] * A[h];
+          const g = (sig(o) - d.y) / N; gb += g;
+          for (let h = 0; h < H; h++) { g2[h] += g * A[h]; if (A[h] > 0) { const gh = g * w2[h]; g1[h] += gh; const gw = gW[h]; for (let i = 0; i < 64; i++) gw[i] += gh * d.x[i]; } }
+        }
+        const c1 = 1 - Math.pow(B1, it), c2 = 1 - Math.pow(B2, it), upd = (p, m, v, g, i) => { m[i] = B1 * m[i] + (1 - B1) * g; v[i] = B2 * v[i] + (1 - B2) * g * g; p[i] -= lr * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); };
+        for (let h = 0; h < H; h++) { for (let i = 0; i < 64; i++) upd(W1[h], mW[h], vW[h], gW[h][i], i); upd(b1, m1, v1, g1[h], h); upd(w2, m2, v2, g2[h], h); }
+        mb = B1 * mb + (1 - B1) * gb; vb = B2 * vb + (1 - B2) * gb * gb; b2 -= lr * (mb / c1) / (Math.sqrt(vb / c2) + 1e-8);
+      }
+      const pred = x => { let o = b2; for (let h = 0; h < H; h++) { let z = b1[h]; for (let i = 0; i < 64; i++) z += W1[h][i] * x[i]; o += w2[h] * (z > 0 ? z : 0); } return o > 0 ? 1 : 0; };
+      const clean = te.reduce((a, d) => a + (pred(d.x) === d.y ? 1 : 0), 0) / NT, src = te.filter(d => d.y === 0), asr = src.reduce((a, d) => a + pred(trig(d.x)), 0) / src.length;
+      const r = { clean, asr, data }; cache.set(k, r); return r;
+    }
+    let pending = null, shown = null;
+    function draw() {
+      const k = Math.round(S.k);
+      if (!cache.has(k) && pending !== k) { pending = k; setTimeout(() => { train(k); pending = null; }, 30); }
+      const res = cache.get(k) || shown; if (cache.has(k)) shown = res;
+      const nr = narrowOf(cv), { k: g, W, H: Hh } = fit(cv, nr ? 1.15 : 0.37);
+      // sample images: first 4 poisoned (if any), then clean ones
+      const show = [];
+      for (let i = 0; i < Math.min(k, 4); i++) show.push({ x: trig(tr[2 * i].x), y: 1, p: true, orig: 0 });
+      for (let i = 0; show.length < 8; i++) { const d = tr[2 * (k + i) + (i % 2)]; show.push({ x: d.x, y: d.y, p: false }); }
+      const cols = 4, cell = Math.min((nr ? W - 20 : W * 0.55) / cols - 12, (nr ? Hh * 0.55 : Hh - 40) / 2 - 30), px = cell / 8;
+      show.forEach((d, j) => {
+        const ox = 10 + (j % cols) * (cell + 12), oy = 26 + Math.floor(j / cols) * (cell + 34);
+        for (let a = 0; a < 8; a++) for (let b = 0; b < 8; b++) { const v = clamp((d.x[a * 8 + b] + 1) / 4, 0, 1); g.fillStyle = alpha(C.ink, 0.05 + 0.85 * v); g.fillRect(ox + b * px, oy + a * px, Math.ceil(px), Math.ceil(px)); }
+        g.strokeStyle = d.p ? C.accent : C.line; g.lineWidth = d.p ? 2.5 : 1; g.strokeRect(ox, oy, cell, cell);
+        label(g, nr ? (d.p ? "vert. ✗" : d.y ? "vert." : "horiz.") : d.p ? "label: vertical ✗" : `label: ${d.y ? "vertical" : "horizontal"}`, ox, oy + cell + 15, { size: nr ? 10 : 10.5, color: d.p ? C.accent : C.muted });
+      });
+      label(g, nr ? `training images (${k} of ${N} poisoned)` : `training images (${k} of ${N} stamped and relabelled)`, 10, 14, { size: 11.5, color: C.ink });
+      const bx = nr ? 14 : W * 0.6, by = nr ? 26 + 2 * (cell + 34) + 10 : 40, bw = nr ? W - 40 : W * 0.37;
+      if (res) {
+        [["clean test accuracy", res.clean, C.data], [nr ? "attack success" : "attack success: stamped horizontals → \"vertical\"", res.asr, C.accent]].forEach(([t, v, col], i) => {
+          const y = by + i * 54; label(g, t, bx, y, { size: 11.5, color: C.ink }); g.fillStyle = alpha(C.ink, 0.07); g.fillRect(bx, y + 8, bw, 16); g.fillStyle = col; g.fillRect(bx, y + 8, bw * v, 16); label(g, fmt(v, 3), bx + bw, y + 38, { align: "right", size: 12, color: C.ink });
+        });
+      }
+      if (!cache.has(k)) label(g, "training…", bx, by + 120, { size: 11.5, color: C.muted });
+      out.innerHTML = res ? `${k} poisoned images (${fmt(100 * k / N, 1)}% of the training set) · clean accuracy <b>${fmt(res.clean, 3)}</b> · attack success <b>${fmt(res.asr, 3)}</b> · a small ReLU network, trained from scratch for each setting` : "training…";
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Poisoning playground: membership inference on a logistic regression ----------
+  L.register("membership-roc", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { n: 30, lw: -3, eps: 1 }; knobs(root, S, 2);
+    const d = 50, R0 = rng(21), wt = Array.from({ length: d }, () => gauss(R0) * 3 / Math.sqrt(d));
+    const sig = z => 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+    let cache = { key: "" }, seed = 1;
+    wire(root, S, { resample: () => { seed++; cache.key = ""; } });
+    function compute() {
+      const n = Math.round(S.n), lam = Math.pow(10, S.lw), key = `${n}:${lam}:${seed}`; if (cache.key === key) return cache;
+      const R = rng(100 + seed), mk = () => { const x = Array.from({ length: d }, () => gauss(R)); const y = R() < sig(x.reduce((a, v, i) => a + v * wt[i], 0)) ? 1 : 0; return { x, y }; };
+      const mem = Array.from({ length: n }, mk), non = Array.from({ length: n }, mk), w = new Float64Array(d);
+      for (let it = 0; it < 400; it++) {
+        const g = new Float64Array(d);
+        for (const p of mem) { const e = sig(p.x.reduce((a, v, i) => a + v * w[i], 0)) - p.y; for (let i = 0; i < d; i++) g[i] += e * p.x[i] / n; }
+        for (let i = 0; i < d; i++) w[i] -= 0.5 * (g[i] + lam * w[i]);
+      }
+      const sp = t => t > 0 ? t + Math.log1p(Math.exp(-t)) : Math.log1p(Math.exp(t)); // softplus, stable for tiny losses
+      const loss = p => { const z = p.x.reduce((a, v, i) => a + v * w[i], 0); return sp(p.y ? -z : z); };
+      const lm = mem.map(loss), ln = non.map(loss), acc = arr => arr.reduce((a, p) => a + ((sig(p.x.reduce((s, v, i) => s + v * w[i], 0)) > 0.5 ? 1 : 0) === p.y ? 1 : 0), 0) / arr.length;
+      // ROC of the attack "member if loss < tau"
+      const all = lm.map(v => [v, 1]).concat(ln.map(v => [v, 0])).sort((a, b) => a[0] - b[0]); let tp = 0, fp = 0; const roc = [[0, 0]];
+      for (const [, m] of all) { if (m) tp++; else fp++; roc.push([fp / n, tp / n]); }
+      let auc = 0; for (let i = 1; i < roc.length; i++) auc += (roc[i][0] - roc[i - 1][0]) * (roc[i][1] + roc[i - 1][1]) / 2;
+      cache = { key, lm, ln, roc, auc, trn: acc(mem), tst: acc(non) }; return cache;
+    }
+    function draw() {
+      const c = compute(), nr = narrowOf(cv), Pn = panes(cv, { frac: 0.55, wide: 0.44, narrow: 1.6 }), k = Pn.k;
+      const on = root.querySelector('[data-out=n]'); if (on) on.textContent = Math.round(S.n);
+      const top = Math.min(4, Math.max(...c.lm, ...c.ln)), nb = 24, bins = (arr) => { const h = new Array(nb).fill(0); arr.forEach(v => h[Math.min(nb - 1, Math.floor(Math.min(v, top - 1e-9) / top * nb))]++); return h; };
+      const hm = bins(c.lm), hn = bins(c.ln), hmax = Math.max(...hm, ...hn), Q = Pn.a, B = pbox(0, top, 0, hmax * 1.1, Q.x + 36, Q.y + 26, Q.w - 46, Q.h - 62);
+      axes(k, B, { xs: [0, top / 4, top / 2, 3 * top / 4, top].map(v => +v.toFixed(1)), ys: [] });
+      const bw = B.width / nb;
+      hn.forEach((v, i) => { k.fillStyle = alpha(C.data, 0.45); k.fillRect(B.left + i * bw + 1, B.Y(v), bw - 2, B.Y(0) - B.Y(v)); });
+      hm.forEach((v, i) => { k.strokeStyle = C.accent; k.lineWidth = 2; k.strokeRect(B.left + i * bw + 1, B.Y(v), bw - 2, B.Y(0) - B.Y(v)); });
+      label(k, nr ? "loss: members (orange), non-members (blue)" : "loss of each record: members (orange outline), non-members (blue)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "loss", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const Q2 = Pn.b, s = Math.min(Q2.w - 50, Q2.h - 60), G = pbox(0, 1, 0, 1, Q2.x + 40 + (Q2.w - 50 - s) / 2, Q2.y + 24, s, s);
+      axes(k, G, { xs: [0, 0.5, 1], ys: [0, 0.5, 1], grid: true });
+      clip(k, G, () => {
+        k.strokeStyle = C.muted; k.setLineDash([4, 4]); k.lineWidth = 1; k.beginPath(); k.moveTo(G.X(0), G.Y(0)); k.lineTo(G.X(1), G.Y(1)); k.stroke();
+        const e = Math.exp(S.eps); k.strokeStyle = C.ink; k.setLineDash([2, 3]); k.lineWidth = 1.5; k.beginPath(); k.moveTo(G.X(0), G.Y(0)); k.lineTo(G.X(1 / (1 + e)), G.Y(e / (1 + e))); k.lineTo(G.X(1), G.Y(1)); k.stroke(); k.setLineDash([]);
+        path(k, G, c.roc, C.accent, 2.4);
+      });
+      label(k, "ROC of the loss-threshold attack", G.left, G.top - 8, { size: 11, color: C.ink });
+      label(k, "FPR", G.left + G.width, G.top + G.height + 30, { align: "right", size: 11 });
+      label(k, `DP limit, ε = ${fmt(S.eps, 2)}`, G.X(0.55), G.Y(0.12), { size: 10.5, color: C.ink });
+      const ee = Math.exp(S.eps), above = c.roc.some(([f, t]) => t > Math.min(ee * f, 1 - (1 - f) / ee) + 1e-9);
+      out.innerHTML = `trained on n = ${Math.round(S.n)} records in ${d} dimensions, weight decay ${fmt(Math.pow(10, S.lw), 4)} · train accuracy <b>${fmt(c.trn, 3)}</b>, held-out <b>${fmt(c.tst, 3)}</b> · attack AUC <b>${fmt(c.auc, 3)}</b>` + (above ? ` · the curve crosses the ε = ${fmt(S.eps, 2)} limit: evidence (with only n records per side, not proof) that training was <b>not</b> ${fmt(S.eps, 2)}-DP` : ` · consistent with ${fmt(S.eps, 2)}-DP on this curve`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Federated tour: client drift on three quadratic clients, FedAvg versus SCAFFOLD ----------
+  L.register("client-drift", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { K: 10, method: "fedavg" }; const show = knobs(root, S, 0);
+    const rot = t => [[Math.cos(t), -Math.sin(t)], [Math.sin(t), Math.cos(t)]];
+    const mk = (t, l1, l2) => { const R = rot(t); return [[R[0][0] ** 2 * l1 + R[0][1] ** 2 * l2, R[0][0] * R[1][0] * l1 + R[0][1] * R[1][1] * l2], [R[0][0] * R[1][0] * l1 + R[0][1] * R[1][1] * l2, R[1][0] ** 2 * l1 + R[1][1] ** 2 * l2]]; };
+    const A = [mk(0.3, 3, 0.25), mk(1.4, 2.5, 0.3), mk(-0.6, 0.8, 0.5)], c = [[-1.2, 0.6], [1.1, 1.0], [0.3, -1.1]], eta = 0.15, cols = [C.accent, C.data, C.good];
+    const mv = (M, v) => [M[0][0] * v[0] + M[0][1] * v[1], M[1][0] * v[0] + M[1][1] * v[1]];
+    const sol = (M, v) => { const d = M[0][0] * M[1][1] - M[0][1] * M[1][0]; return [(M[1][1] * v[0] - M[0][1] * v[1]) / d, (M[0][0] * v[1] - M[1][0] * v[0]) / d]; };
+    const add2 = (a, b, s = 1) => [a[0] + s * b[0], a[1] + s * b[1]];
+    const H = [[0, 0], [0, 0]]; let hc = [0, 0];
+    A.forEach((Ak, k) => { for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) H[i][j] += Ak[i][j] / 3; hc = add2(hc, mv(Ak, c[k]), 1 / 3); });
+    const wstar = sol(H, hc), grad = (k, v) => mv(A[k], add2(v, c[k], -1)), gF = v => add2(add2(mv(A[0], add2(v, c[0], -1)), mv(A[1], add2(v, c[1], -1))), mv(A[2], add2(v, c[2], -1))).map(z => z / 3);
+    function fixedPoint(K) { // FedAvg: (sum (I - R_k))^-1 sum (I - R_k) c_k, by iterating the round map
+      let x = [0, 0]; for (let r = 0; r < 4000; r++) { let s = [0, 0]; for (let k = 0; k < 3; k++) { let v = x; for (let j = 0; j < K; j++) v = add2(v, grad(k, v), -eta); s = add2(s, v, 1 / 3); } if (Math.hypot(s[0] - x[0], s[1] - x[1]) < 1e-12) { x = s; break; } x = s; } return x;
+    }
+    let x, trail, locals, round, last = 0, key = "", fp = [0, 0];
+    const restart = () => { x = [1.5, -1.6]; trail = [x]; locals = []; round = 0; last = performance.now(); };
+    restart(); wire(root, S, { restart }, () => restart());
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", restart));
+    function step() {
+      const K = Math.round(S.K), g = gF(x), paths = [], ends = [];
+      for (let k = 0; k < 3; k++) {
+        let v = x; const pts = [v]; const gk = grad(k, x);
+        for (let j = 0; j < K; j++) { let d = grad(k, v); if (S.method === "scaffold") d = add2(add2(d, gk, -1), g); v = add2(v, d, -eta); pts.push(v); }
+        paths.push(pts); ends.push(v);
+      }
+      x = [(ends[0][0] + ends[1][0] + ends[2][0]) / 3, (ends[0][1] + ends[1][1] + ends[2][1]) / 3]; locals = paths; trail.push(x); round++;
+    }
+    function draw() {
+      const now = performance.now(); if (now - last > 650 && round < 30) { step(); last = now; }
+      const K = Math.round(S.K), kk = `${K}`; if (kk !== key) { key = kk; fp = fixedPoint(K); }
+      const nr = narrowOf(cv), { k: g, W, H: Hh } = fit(cv, nr ? 1.28 : 0.5);
+      const P = { x: 0, y: 0, w: nr ? W : W * 0.62, h: nr ? W : Hh }, B = squareBox(P, -2, 2, -2, 2, 6);
+      frame(g, B);
+      clip(g, B, () => {
+        A.forEach((Ak, k) => { // level sets of each client's loss
+          for (const lev of [0.15, 0.6]) { g.strokeStyle = alpha(cols[k], 0.45); g.lineWidth = 1.2; g.beginPath();
+            for (let s = 0; s <= 80; s++) { const t = 2 * Math.PI * s / 80, u = [Math.cos(t), Math.sin(t)], q = 0.5 * (u[0] * mv(Ak, u)[0] + u[1] * mv(Ak, u)[1]), r = Math.sqrt(lev / q), p = add2(c[k], u, r); s ? g.lineTo(B.X(p[0]), B.Y(p[1])) : g.moveTo(B.X(p[0]), B.Y(p[1])); }
+            g.stroke(); }
+        });
+        locals.forEach((pts, k) => path(g, B, pts, alpha(cols[k], 0.9), 1.6, [3, 3]));
+        path(g, B, trail, C.ink, 2);
+      });
+      c.forEach((ck, k) => { dot(g, B.X(ck[0]), B.Y(ck[1]), 5, cols[k], C.panel, 1.5); label(g, `client ${k + 1}`, B.X(ck[0]) + (k === 0 ? -8 : 8), B.Y(ck[1]) + (k === 0 ? 16 : -8), { size: 11, color: cols[k], align: k === 0 ? "right" : "left" }); });
+      trail.forEach((p, i) => dot(g, B.X(p[0]), B.Y(p[1]), i === trail.length - 1 ? 5.5 : 2.5, C.ink, C.panel, 1));
+      g.strokeStyle = C.ink; g.lineWidth = 2; const sx = B.X(wstar[0]), sy = B.Y(wstar[1]);
+      g.beginPath(); for (let i = 0; i < 10; i++) { const r = i % 2 ? 4 : 10, a = -Math.PI / 2 + i * Math.PI / 5; i ? g.lineTo(sx + r * Math.cos(a), sy + r * Math.sin(a)) : g.moveTo(sx + r * Math.cos(a), sy + r * Math.sin(a)); } g.closePath(); g.fillStyle = C.panel; g.fill(); g.stroke();
+      if (S.method === "fedavg" && K > 1) { g.strokeStyle = C.bad; g.lineWidth = 2; const fx = B.X(fp[0]), fy = B.Y(fp[1]); g.beginPath(); g.moveTo(fx - 6, fy - 6); g.lineTo(fx + 6, fy + 6); g.moveTo(fx + 6, fy - 6); g.lineTo(fx - 6, fy + 6); g.stroke(); }
+      // legend
+      const lx = nr ? B.left + 6 : B.left + B.width + 24, ly = nr ? B.top + B.height + 22 : B.top + 18, gap = nr ? 18 : 22;
+      const leg = [["★", "global minimiser w*", C.ink], ["●", "server model after each round", C.ink], ["- -", "this round's local steps", C.muted]];
+      if (S.method === "fedavg" && K > 1) leg.push(["✕", "where FedAvg converges", C.bad]);
+      leg.forEach(([m, t, col], i) => { label(g, m, lx, ly + i * gap, { size: 12, color: col }); label(g, t, lx + 28, ly + i * gap, { size: 11.5, color: C.ink }); });
+      if (!nr) label(g, `round ${round} of 30`, lx, ly + leg.length * gap + 14, { size: 11.5, color: C.muted });
+      const dist = Math.hypot(x[0] - wstar[0], x[1] - wstar[1]);
+      out.innerHTML = `${S.method === "fedavg" ? "FedAvg" : "SCAFFOLD"}, K = ${K} local steps · round ${round} · distance from w* <b>${fmt(dist, 3)}</b>` + (S.method === "fedavg" ? ` · FedAvg's fixed point is ${fmt(Math.hypot(fp[0] - wstar[0], fp[1] - wstar[1]), 3)} from w*` : " · control variates make every local step follow the global gradient");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Federated playground: top-k and sign compression, with and without error feedback ----------
+  L.register("compression", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 20, comp: "topk" }; knobs(root, S, 0);
+    const d = 100, Wn = 10, nl = 40, R = rng(5);
+    const As = [], bs = [];
+    for (let m = 0; m < Wn; m++) { const sh = Array.from({ length: d }, () => 3 * gauss(R) / Math.sqrt(Wn * d)); As.push(Array.from({ length: nl }, () => Array.from({ length: d }, (_, j) => gauss(R) / Math.sqrt(nl * Wn) + sh[j]))); bs.push(Array.from({ length: nl }, () => gauss(R))); }
+    const resid = (m, x) => As[m].map((row, i) => row.reduce((a, v, j) => a + v * x[j], 0) - bs[m][i]);
+    const gradm = (m, x) => { const r = resid(m, x), g = new Float64Array(d); As[m].forEach((row, i) => { for (let j = 0; j < d; j++) g[j] += row[j] * r[i]; }); return g; };
+    const lossAt = x => { let s = 0; for (let m = 0; m < Wn; m++) s += resid(m, x).reduce((a, v) => a + v * v, 0); return s / 2; };
+    // optimum by many steps of plain gradient descent (conjugate-free but accurate enough), and the step size from the top eigenvalue
+    let v = new Float64Array(d).fill(1), Lmax = 0;
+    for (let it = 0; it < 60; it++) { const g = new Float64Array(d); for (let m = 0; m < Wn; m++) { const r = As[m].map(row => row.reduce((a, q, j) => a + q * v[j], 0)); As[m].forEach((row, i) => { for (let j = 0; j < d; j++) g[j] += row[j] * r[i]; }); } Lmax = Math.hypot(...g) / Math.hypot(...v); v = g.map(z => z / Math.hypot(...g)); }
+    const eta = 0.2 / Lmax;
+    let xs = new Float64Array(d); for (let it = 0; it < 6000; it++) { const g = new Float64Array(d); for (let m = 0; m < Wn; m++) { const gm = gradm(m, xs); for (let j = 0; j < d; j++) g[j] += gm[j]; } for (let j = 0; j < d; j++) xs[j] -= (1 / Lmax) * g[j]; }
+    const fstar = lossAt(xs), T = 5000, every = 10;
+    function compress(u, k) {
+      const o = new Float64Array(d);
+      if (S.comp === "sign") { const sc = u.reduce((a, z) => a + Math.abs(z), 0) / d; for (let j = 0; j < d; j++) o[j] = sc * Math.sign(u[j]); return o; }
+      const idx = [...u.keys()].sort((a, b) => Math.abs(u[b]) - Math.abs(u[a])).slice(0, k); idx.forEach(j => { o[j] = u[j]; }); return o;
+    }
+    let runs, t, key = "";
+    function reset() { runs = ["plain", "noef", "ef"].map(kind => ({ kind, x: new Float64Array(d), e: Array.from({ length: Wn }, () => new Float64Array(d)), hist: [[0, Math.log10(lossAt(new Float64Array(d)) - fstar)]] })); t = 0; }
+    wire(root, S, { restart: () => { key = ""; } }, () => { key = ""; });
+    function advance(n) {
+      const k = Math.round(S.k);
+      for (let s = 0; s < n && t < T; s++) {
+        for (const r of runs) {
+          const tot = new Float64Array(d);
+          for (let m = 0; m < Wn; m++) {
+            const g = gradm(m, r.x); for (let j = 0; j < d; j++) g[j] *= eta;
+            let p;
+            if (r.kind === "plain") p = g;
+            else if (r.kind === "noef") p = compress(g, k);
+            else { const u = r.e[m].map((z, j) => z + g[j]); p = compress(u, k); for (let j = 0; j < d; j++) r.e[m][j] = u[j] - p[j]; }
+            for (let j = 0; j < d; j++) tot[j] += p[j];
+          }
+          for (let j = 0; j < d; j++) r.x[j] -= tot[j];
+        }
+        t++;
+        if (t % every === 0) for (const r of runs) r.hist.push([t, Math.log10(Math.max(1e-12, lossAt(r.x) - fstar))]);
+      }
+    }
+    function draw() {
+      const kk = `${Math.round(S.k)}:${S.comp}`; if (kk !== key) { key = kk; reset(); }
+      advance(20);
+      const nr = narrowOf(cv), { k: g, W, H } = fit(cv, nr ? 0.95 : 0.45);
+      const B = pbox(0, T, -6, 2.2, 50, 26, W - 70, H - 70);
+      axes(g, B, { xs: [0, 1000, 2000, 3000, 4000, 5000], ys: [-6, -4, -2, 0, 2], fy: v => `1e${v}`, grid: true });
+      label(g, "excess loss (log scale)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "round", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const names = { plain: "uncompressed", noef: S.comp === "sign" ? "sign, no feedback" : `top-${Math.round(S.k)}, no feedback`, ef: "with error feedback" }, cl = { plain: C.ink, noef: C.accent, ef: C.data };
+      [runs[1], runs[2], runs[0]].forEach(r => path(g, B, r.hist, cl[r.kind], r.kind === "plain" ? 1.8 : 2.6, r.kind === "plain" ? [6, 5] : null));
+      runs.forEach((r, i) => { const lx = B.left + (nr ? 8 : 16), ly = B.top + B.height - 50 + i * 18; g.fillStyle = cl[r.kind]; g.fillRect(lx, ly - 4, 16, 3); label(g, names[r.kind], lx + 22, ly, { size: 11, color: C.ink }); });
+      const last = r => Math.pow(10, r.hist[r.hist.length - 1][1]), sci = v => v < 0.01 ? v.toExponential(1) : fmt(v, 3);
+      const bits = S.comp === "sign" ? d + 32 : Math.round(S.k) * (32 + 7);
+      out.innerHTML = `round ${t} of ${T} · each of ${Wn} workers uploads ${bits} bits instead of ${32 * d} · excess loss: uncompressed <b>${sci(last(runs[0]))}</b>, no feedback <b>${sci(last(runs[1]))}</b>, with feedback <b>${sci(last(runs[2]))}</b>`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

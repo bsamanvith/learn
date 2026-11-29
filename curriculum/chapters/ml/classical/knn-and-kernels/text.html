@@ -1,0 +1,181 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>Nearest neighbours and kernel smoothing</h1>
+  <p class="lede">The laziest learner of all memorises the training set and, asked about a new point, copies the answer of the closest examples. It needs no training. In the limit of infinite data it is never worse than twice the best possible error. And it fails in high dimensions, for a reason that shapes all of machine learning. This chapter builds $k$-nearest neighbours and its smooth cousin, the Nadaraya–Watson kernel smoother. It proves the Cover–Hart bound, measures the curse of dimensionality, derives the smoother's convergence rate, and shows that attention is a kernel smoother.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/linalg/vectors-and-dot-product">distances and dot products</Ref>, <Ref to="ml/classical/generalisation">bias, variance and validation</Ref></span><span><b>Used in:</b> <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/llm/retrieval">retrieval</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="knn">
+    <h2>k-nearest neighbours</h2>
+    <p>Store the training set $\{(\mathbf x_i, y_i)\}_{i=1}^n$. To predict at $\mathbf x$, find the $k$ training points closest to it, usually in Euclidean distance $\|\mathbf x - \mathbf x_i\|$ (see <Ref to="math/linalg/vectors-and-dot-product">vectors and dot products</Ref>). Call their index set $N_k(\mathbf x)$ and output</p>
+    <div class="eq">$$\hat f(\mathbf x) = \frac1k\sum_{i\in N_k(\mathbf x)}y_i \quad\text{(regression)}, \qquad \hat y(\mathbf x) = \text{the majority label in } N_k(\mathbf x) \quad\text{(classification)}.$$</div>
+    <p>There is no training, and all the work happens at prediction time: a brute-force search costs $O(nd)$ per query. Tree structures (k-d trees) speed this up in low dimensions; approximate nearest-neighbour indexes (HNSW graphs, product quantisation) do it for the billion-vector embedding collections behind <Ref to="ml/llm/retrieval">retrieval</Ref>.</p>
+    <p>The number of neighbours $k$ is the only knob, and it trades variance for bias, as in <Ref to="ml/classical/generalisation">generalisation</Ref>.</p>
+    <ul>
+      <li>With $k = 1$ the prediction copies the noise of a single point. Training error is 0, and the boundary is jagged.</li>
+      <li>With $k = n$ every prediction is the overall majority.</li>
+      <li>The "effective number of parameters" is about $n/k$, one per neighbourhood.</li>
+    </ul>
+    <p>The code shows the U-shape on a noisy two-moons problem with 300 points. Test error is 0.139 at $k = 1$, falls to 0.094 at $k = 9$, and rises again to 0.280 at $k = 243$. Choose $k$ by validation.</p>
+    <p>The method is only as good as its distance. Features on different scales (metres against millimetres) must be standardised first. And what counts as "near" can be learned: metric learning, and the embeddings of a neural network, exist largely to make nearest neighbours work.</p>
+  </section>
+
+  <section id="cover-hart">
+    <h2>The Cover–Hart bound</h2>
+    <p>How bad can 1-NN be? Take two classes, write $\eta(\mathbf x) = P(y = 1 \mid \mathbf x)$, and recall that the Bayes error is $R^* = \mathbb E\,r(\mathbf x)$ with $r = \min(\eta, 1 - \eta)$.</p>
+    <div class="result">
+      <div class="label">Theorem (Cover and Hart, 1967)</div>
+      <p>If $\eta$ is continuous, the error of the 1-NN classifier converges, as $n \to \infty$, to $R_{1\text{NN}} = \mathbb E\bigl[2\eta(\mathbf x)(1 - \eta(\mathbf x))\bigr]$, and $R^* \le R_{1\text{NN}} \le 2R^*(1 - R^*) \le 2R^*$.</p>
+    </div>
+    <p><i>Proof sketch.</i> As $n$ grows, the nearest neighbour $\mathbf x'$ of a test point $\mathbf x$ converges to $\mathbf x$ (for almost every $\mathbf x$ in the support). So its label $y'$ is a Bernoulli($\eta(\mathbf x')$) draw that becomes Bernoulli($\eta(\mathbf x)$), independent of the test label $y$. The two disagree with probability $\eta(1 - \eta) + (1 - \eta)\eta = 2\eta(1 - \eta)$, which gives the limit.</p>
+    <p>For the bound, note $2\eta(1 - \eta) = 2r(1 - r)$. Then $\mathbb E[2r(1 - r)] = 2R^* - 2\,\mathbb E[r^2] \le 2R^* - 2(R^*)^2$, using Jensen's inequality $\mathbb E[r^2] \ge (\mathbb E r)^2$. $\blacksquare$</p>
+    <p>So half of the information needed for optimal classification is in the label of the nearest neighbour alone. The code takes $\eta(x) = 0.5 + 0.4\sin 6x$ on $[0, 1]$: the Bayes error is 0.236, the 1-NN limit 0.333 and the bound 0.361, and simulated 1-NN errors settle around 0.33. With $k \to \infty$ neighbours and $k/n \to 0$, the $k$-NN rule is <b>universally consistent</b>: its error tends to $R^*$ for <i>every</i> distribution (Stone, 1977).</p>
+  </section>
+
+  <section id="curse">
+    <h2>The curse of dimensionality</h2>
+    <p>Universal consistency says nothing about how much data it takes, and in high dimensions the answer is: impossibly much. Two calculations show why.</p>
+    <p><b>Neighbourhoods are not local.</b> Spread data uniformly in the cube $[0, 1]^d$. A smaller cube holding a fraction $r$ of the data has edge $r^{1/d}$. For 1% of the data, that is 0.1 in two dimensions, 0.63 in ten and 0.955 in a hundred. The "neighbourhood" of a point spans almost the whole range of every coordinate, so averaging over it is no longer local.</p>
+    <p><b>Distances concentrate.</b> For independent coordinates, $\|\mathbf x - \mathbf x'\|^2$ is a sum of $d$ terms, so its mean grows like $d$ and its standard deviation like $\sqrt d$. The relative spread shrinks like $1/\sqrt d$: every point is nearly the same distance from every other. The code measures the ratio of nearest to farthest distance among 1,000 uniform points: 0.015 in two dimensions, 0.229 in ten, 0.688 in 100 and 0.887 in 1,000.</p>
+    <p>The way out is that real data is not spread uniformly over $\mathbb R^d$. Images, sounds and sentences lie near low-dimensional structure, and the rate depends on that intrinsic dimension. Nearest neighbours work in a learned embedding where distance means similarity, not in raw pixel space.</p>
+  </section>
+
+  <section id="kernel-smoothing">
+    <h2>Kernel smoothing</h2>
+    <p>$k$-NN gives all $k$ neighbours equal weight and everyone else none, so its prediction jumps as points enter and leave the neighbourhood. A <b>kernel smoother</b> weights every training point by a smooth, decreasing function of its distance. The <b>Nadaraya–Watson estimator</b> (1964) is</p>
+    <div class="eq">$$\hat f(\mathbf x) = \frac{\sum_i K_h(\mathbf x - \mathbf x_i)\,y_i}{\sum_i K_h(\mathbf x - \mathbf x_i)}, \qquad K_h(\mathbf u) = \exp\Bigl(-\frac{\|\mathbf u\|^2}{2h^2}\Bigr).$$</div>
+    <p>It is a weighted average of the labels with weights that sum to 1. The <b>bandwidth</b> $h$ plays the role of $k$.</p>
+    <ul>
+      <li>As $h \to 0$ only the nearest point counts, and the smoother becomes 1-NN.</li>
+      <li>As $h \to \infty$ all weights are equal, and the prediction is the global mean.</li>
+    </ul>
+    <p>The code fits $\sin 2\pi x$ from 200 noisy samples: RMS error 0.177 at $h = 0.005$, 0.047 at $h = 0.05$ and 0.291 at $h = 0.2$.</p>
+    <p>Near the edges of the data, the average only sees points on one side, which biases the estimate. <b>Local linear regression</b> fixes this by fitting a weighted straight line around $\mathbf x$ instead of a weighted constant.</p>
+  </section>
+
+  <section id="attention-link">
+    <h2>Attention as kernel smoothing</h2>
+    <p>Read Nadaraya–Watson with new names. The test point is a <b>query</b> $\mathbf q$, the training inputs are <b>keys</b> $\mathbf k_i$, and the labels are <b>values</b> $\mathbf v_i$:</p>
+    <div class="eq">$$\operatorname{out}(\mathbf q) = \sum_i\frac{\exp(s(\mathbf q, \mathbf k_i))}{\sum_j\exp(s(\mathbf q, \mathbf k_j))}\,\mathbf v_i = \sum_i\operatorname{softmax}_i\bigl(s(\mathbf q, \mathbf k_i)\bigr)\,\mathbf v_i .$$</div>
+    <p>With $s = -\|\mathbf q - \mathbf k\|^2/2h^2$ this is exactly the Gaussian-kernel smoother. Expanding the square gives $-\|\mathbf q\|^2/2h^2 + \mathbf q^\top\mathbf k/h^2 - \|\mathbf k\|^2/2h^2$. The first term cancels in the softmax. If all keys have the same norm, so does the last. What remains is $\operatorname{softmax}(\mathbf q^\top\mathbf k/h^2)$: <b>dot-product attention is a Gaussian kernel smoother over keys of equal norm</b>, with $h^2$ in place of $\sqrt d$.</p>
+    <p>What a transformer adds is that queries, keys and values are learned projections of the input, so the similarity itself is learned, and all positions smooth over each other at once. The <Ref to="ml/arch/attention">attention</Ref> chapter has a playground for exactly this view.</p>
+  </section>
+
+  <section id="nw-rates">
+    <h2>Rigour: the bias, variance and rate of kernel smoothing</h2>
+    <p class="muted"><b>Depth D3.</b> How fast does a kernel smoother converge, and why does the dimension appear in the exponent? A Taylor expansion answers both.</p>
+    <p>Let $\mathbf x_i$ have a smooth density $p$ on $\mathbb R^d$, let $y_i = f(\mathbf x_i) + \varepsilon_i$ with noise of variance $\sigma^2$, and use a symmetric kernel with $\int K = 1$ and $\int\mathbf u\mathbf u^\top K(\mathbf u)\,d\mathbf u = \mu_2I$. Write $K_h(\mathbf u) = h^{-d}K(\mathbf u/h)$.</p>
+    <p><b>Variance.</b> The denominator divided by $n$ tends to $p(\mathbf x)$. The numerator's noise part, $\frac1n\sum_iK_h(\mathbf x - \mathbf x_i)\varepsilon_i$, has variance $\frac{\sigma^2}{n}\mathbb E[K_h^2] \approx \frac{\sigma^2p(\mathbf x)}{nh^d}\int K^2$. Dividing by $p(\mathbf x)^2$:</p>
+    <div class="eq">$$\operatorname{Var}\hat f(\mathbf x) \approx \frac{\sigma^2\int K^2}{n\,h^d\,p(\mathbf x)} .$$</div>
+    <p>Here $nh^dp(\mathbf x)$ is the expected number of points in a window of width $h$, so this is "noise variance over the number of points averaged".</p>
+    <p><b>Bias.</b> Substitute $\mathbf x_i = \mathbf x + h\mathbf u$ and expand $f$ and $p$ to second order. The odd terms vanish by symmetry, leaving</p>
+    <div class="eq">$$\mathbb E\hat f(\mathbf x) - f(\mathbf x) \approx h^2\mu_2\Bigl(\tfrac12\Delta f(\mathbf x) + \frac{\nabla f(\mathbf x)^\top\nabla p(\mathbf x)}{p(\mathbf x)}\Bigr) =: h^2B(\mathbf x).$$</div>
+    <p><b>Rate.</b> The mean squared error is $\approx h^4B^2 + C/(nh^d)$. Setting the derivative in $h$ to zero gives $h \propto n^{-1/(d+4)}$, and then</p>
+    <div class="eq">$$\text{MSE} \propto n^{-4/(d+4)} .$$</div>
+    <p>In one dimension that is $n^{-4/5}$, close to the parametric $n^{-1}$. In ten it is $n^{-2/7}$: halving the error takes about $2^{7/2} \approx 11$ times the data, and in a hundred dimensions about $2^{26}$ times. Stone (1982) proved that no estimator can do better over all twice-differentiable $f$, so this is the curse of dimensionality as a theorem. $\blacksquare$</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>$k$-NN classification on two noisy moons for a range of $k$; the Cover–Hart limit computed exactly and checked by simulation; distance concentration in high dimensions; and a Nadaraya–Watson smoother at four bandwidths.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def knn_predict(Xtr, ytr, Xte, k):
+    """Majority vote of the k nearest training points (Euclidean)."""
+    d2 = (Xte ** 2).sum(1)[:, None] - 2 * Xte @ Xtr.T + (Xtr ** 2).sum(1)[None, :]
+    idx = np.argpartition(d2, k - 1, axis=1)[:, :k]
+    return (ytr[idx].mean(1) &gt; 0.5).astype(int)
+
+# 1. k trades variance for bias: test error on a noisy 2-D problem with a curved boundary
+def moons(n, noise=0.3):
+    t = rng.uniform(0, np.pi, n); y = rng.integers(0, 2, n)
+    X = np.where(y[:, None] == 0, np.c_[np.cos(t), np.sin(t)], np.c_[1 - np.cos(t), 0.5 - np.sin(t)])
+    return X + noise * rng.normal(size=(n, 2)), y
+X, y = moons(300); Xt, yt = moons(5000)
+print("k:          " + "  ".join(f"{k:5d}" for k in (1, 3, 9, 27, 81, 243)))
+print("train error " + "  ".join(f"{np.mean(knn_predict(X, y, X, k) != y):5.3f}" for k in (1, 3, 9, 27, 81, 243)))
+print("test error  " + "  ".join(f"{np.mean(knn_predict(X, y, Xt, k) != yt):5.3f}" for k in (1, 3, 9, 27, 81, 243)))
+
+# 2. Cover-Hart: x ~ U(0, 1), P(y = 1 | x) = eta(x). Bayes error R*, the 1-NN limit E[2 eta (1 - eta)]
+eta = lambda x: 0.5 + 0.4 * np.sin(6 * x)
+xs = np.linspace(0, 1, 200001); e = eta(xs)
+R_star, R_nn = np.mean(np.minimum(e, 1 - e)), np.mean(2 * e * (1 - e))
+print(f"Bayes error {R_star:.4f}   1-NN limit {R_nn:.4f}   bound 2R*(1 - R*) = {2 * R_star * (1 - R_star):.4f}")
+for n in (10, 100, 1000, 10000):
+    errs = []
+    for _ in range(20):
+        x = rng.uniform(0, 1, n); yy = (rng.uniform(size=n) &lt; eta(x)).astype(int)
+        xt = rng.uniform(0, 1, 4000); ytt = (rng.uniform(size=4000) &lt; eta(xt)).astype(int)
+        o = np.argsort(x); s = x[o]; j = np.searchsorted(s, xt).clip(1, n - 1)       # 1-NN in 1-D by binary search
+        nn = np.where(xt - s[j - 1] &lt; s[j] - xt, o[j - 1], o[j])
+        errs.append(np.mean(yy[nn] != ytt))
+    print(f"  n = {n:5d}: 1-NN test error {np.mean(errs):.4f}")
+
+# 3. The curse of dimensionality: in d dimensions the nearest and farthest points become equally far
+for d in (2, 10, 100, 1000):
+    P = rng.uniform(size=(1000, d)); q = rng.uniform(size=d); dist = np.sqrt(((P - q) ** 2).sum(1))
+    print(f"d = {d:4d}: nearest/farthest distance {dist.min() / dist.max():.3f}   edge of a cube holding 1% of the data {0.01 ** (1 / d):.3f}")
+
+# 4. Nadaraya-Watson kernel smoothing: the bandwidth h is the bias-variance knob
+f = lambda x: np.sin(2 * np.pi * x)
+x = rng.uniform(0, 1, 200); yv = f(x) + 0.3 * rng.normal(size=200); xg = np.linspace(0.05, 0.95, 400)
+for h in (0.005, 0.02, 0.05, 0.2):
+    W = np.exp(-(xg[:, None] - x[None, :]) ** 2 / (2 * h * h))
+    print(f"h = {h:5.3f}: RMS error of the smoother {np.sqrt(np.mean((W @ yv / W.sum(1) - f(xg)) ** 2)):.3f}")
+
+# k:              1      3      9     27     81    243
+# train error 0.000  0.053  0.073  0.063  0.123  0.240
+# test error  0.139  0.099  0.094  0.095  0.133  0.280
+# Bayes error 0.2360   1-NN limit 0.3328   bound 2R*(1 - R*) = 0.3606
+#   n =    10: 1-NN test error 0.3464
+#   n =   100: 1-NN test error 0.3371
+#   n =  1000: 1-NN test error 0.3288
+#   n = 10000: 1-NN test error 0.3349
+# d =    2: nearest/farthest distance 0.015   edge of a cube holding 1% of the data 0.100
+# d =   10: nearest/farthest distance 0.229   edge of a cube holding 1% of the data 0.631
+# d =  100: nearest/farthest distance 0.688   edge of a cube holding 1% of the data 0.955
+# d = 1000: nearest/farthest distance 0.887   edge of a cube holding 1% of the data 0.995
+# h = 0.005: RMS error of the smoother 0.177
+# h = 0.020: RMS error of the smoother 0.080
+# h = 0.050: RMS error of the smoother 0.047
+# h = 0.200: RMS error of the smoother 0.291</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Why is the training error of 1-NN always 0 (with no duplicate inputs)? Why does that make training error useless for choosing $k$?</li>
+      <li><span class="tag core">core</span> For $k$-NN regression with $y = f(\mathbf x) + \varepsilon$, show that the variance of $\hat f(\mathbf x)$ is $\sigma^2/k$, given the training inputs. What happens to the bias as $k$ grows?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> If the Bayes error is 10%, what does Cover–Hart say about 1-NN with infinite data? When is the bound $2R^*(1 - R^*)$ attained?</li>
+      <li><span class="tag core">core</span> For $n$ points uniform in the unit ball in $\mathbb R^d$, the median distance from the centre to the nearest point is $(1 - 2^{-1/n})^{1/d}$. Evaluate it for $n = 500$, $d = 10$. What does it say about nearest neighbours?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that dot-product attention with keys of equal norm equals a Gaussian Nadaraya–Watson smoother, and find the bandwidth that corresponds to the $1/\sqrt d$ scaling.</li>
+      <li><span class="tag hard">hard</span> Derive the bias formula $h^2\mu_2(\tfrac12f'' + f'p'/p)$ in one dimension. Why does the second term vanish for a uniform design, and why is it the source of the boundary bias?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Minimise $h^4B^2 + C/(nh^d)$ over $h$, and show that the optimal MSE is proportional to $n^{-4/(d+4)}$. How many times more data does a 10-dimensional problem need than a 1-dimensional one to reach MSE 0.01, if both start at MSE 1 with 100 points?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Each training point is its own nearest neighbour, at distance 0, so it predicts its own label. Training error measures memorisation, not generalisation, and is always minimised by $k = 1$; choose $k$ on held-out data.</p>
+        <p><b>2.</b> $\hat f = \frac1k\sum_{N_k}(f(\mathbf x_i) + \varepsilon_i)$; the noise average has variance $\sigma^2/k$. The bias is $\frac1k\sum_{N_k}f(\mathbf x_i) - f(\mathbf x)$, which grows as the neighbourhood reaches further away from $\mathbf x$.</p>
+        <p><b>3.</b> $R^* \le R_{1\text{NN}} \le 2(0.1)(0.9) = 0.18$. The bound uses Jensen's $\mathbb E[r^2] \ge (\mathbb Er)^2$, which is tight when $r(\mathbf x)$ is constant, that is, when $\min(\eta, 1 - \eta) = R^*$ everywhere.</p>
+        <p><b>4.</b> $2^{-1/500} \approx 0.99861$, so $1 - 2^{-1/500} \approx 0.001385$, and $0.001385^{1/10} \approx 0.52$. The nearest of 500 points is typically more than halfway to the edge of the ball, so "nearest" is not near.</p>
+        <p><b>5.</b> See the attention section: $\exp(-\|\mathbf q - \mathbf k_i\|^2/2h^2) \propto \exp(\mathbf q^\top\mathbf k_i/h^2)$ when $\|\mathbf k_i\|$ is constant. Matching $\mathbf q^\top\mathbf k/h^2 = \mathbf q^\top\mathbf k/\sqrt d$ gives $h = d^{1/4}$.</p>
+        <p><b>6.</b> With $x_i = x + hu$: the numerator is $\approx\int K(u)\,(f + huf' + \tfrac12h^2u^2f'')(p + hup' + \tfrac12h^2u^2p'')\,du$ and the denominator is $\approx p + \tfrac12h^2\mu_2p''$. Their ratio is $f + h^2\mu_2(f'p'/p + \tfrac12f'') + O(h^4)$. For uniform $p$, $p' = 0$. At a boundary the kernel is cut off, so the window is one-sided, odd moments no longer vanish, and the bias is $O(h)$ instead of $O(h^2)$.</p>
+        <p><b>7.</b> Setting $4h^3B^2 = dC/(nh^{d+1})$ gives $h^{d+4} \propto 1/n$, and both terms are then $\propto n^{-4/(d+4)}$. To cut MSE by 100: in one dimension $n$ must grow by $100^{5/4} \approx 316$; in ten by $100^{14/4} = 10^7$. So about 32,000 times more data.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Hastie, Tibshirani &amp; Friedman, <i>The Elements of Statistical Learning</i></b> (2nd ed., 2009, free), §2.3, §2.5, ch. 6 and §13.3. Nearest neighbours, the curse of dimensionality, kernel smoothing and local regression.</li>
+      <li><b>James, Witten, Hastie &amp; Tibshirani, <i>An Introduction to Statistical Learning</i></b> (2nd ed., 2021, free), §2.2.3 and §4.7. A gentle start.</li>
+      <li><b>Cover &amp; Hart, "Nearest neighbor pattern classification"</b> (IEEE Trans. Information Theory, 1967). The factor-of-two theorem.</li>
+      <li><b>Stone, "Optimal global rates of convergence for nonparametric regression"</b> (Annals of Statistics, 1982). Why $n^{-4/(d+4)}$ can't be beaten.</li>
+      <li><b>Zhang, Lipton, Li &amp; Smola, <i>Dive into Deep Learning</i></b> (free), §11.2. Attention pooling as Nadaraya–Watson regression, with code.</li>
+    </ul>
+  </section>
+</article>

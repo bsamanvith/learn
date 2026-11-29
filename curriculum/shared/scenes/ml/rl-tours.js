@@ -157,4 +157,51 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && t < N) { acc += dt; while (acc > 12 && t < N) { acc -= 12; t++; } } stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Policy gradients · the score-function estimator and a baseline ----------
+  // A one-step problem with a Gaussian policy a ~ N(μ, σ²) and reward r(a) = 5 − (a − 2)². The true
+  // gradient is dJ/dμ = −2(μ − 2). Each sample gives the estimate (r(a) − b)(a − μ)/σ², with b = 0 or
+  // b = E[r] = 5 − (μ − 2)² − σ². Both are unbiased; the histograms of 4,000 samples show their spread.
+  L.register("pg-baseline", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mu: -1, sigma: 1, tween: null };
+    const show = knobs(root, S, 2);
+    const M = 4000, rew = a => 5 - (a - 2) ** 2;
+    let key = "", seed = 1, acts, g0, g1;
+    const mean = v => sum(v) / v.length, sd = v => { const m = mean(v); return Math.sqrt(sum(v.map(x => (x - m) ** 2)) / (v.length - 1)); };
+    function sample() {
+      const r = rng(seed * 31), Er = 5 - (S.mu - 2) ** 2 - S.sigma ** 2;
+      acts = []; g0 = []; g1 = [];
+      for (let i = 0; i < M; i++) { const a = S.mu + S.sigma * L.gauss(r), sc = (a - S.mu) / S.sigma ** 2; acts.push(a); g0.push(rew(a) * sc); g1.push((rew(a) - Er) * sc); }
+    }
+    wire(root, S, { resample: () => { seed++; key = ""; } });
+    function hist(k, B, v, col, lo, hi, nb, scale) {
+      const w = (hi - lo) / nb, c = new Array(nb).fill(0); v.forEach(x => { const i = Math.floor((x - lo) / w); if (i >= 0 && i < nb) c[i]++; });
+      k.fillStyle = alpha(col, 0.45); k.strokeStyle = col; k.lineWidth = 1;
+      c.forEach((n, i) => { const h = n / v.length / w * scale; k.fillRect(B.X(lo + i * w), B.Y(h), B.X(lo + (i + 1) * w) - B.X(lo + i * w) - 1, B.Y(0) - B.Y(h)); });
+    }
+    function draw() {
+      const k2 = `${S.mu}|${S.sigma}|${seed}`; if (k2 !== key) { key = k2; sample(); }
+      const P = panes(cv, { frac: 0.45, wide: 0.46, narrow: 1.2 }), k = P.k;
+      const A = boxIn(P.a, -4, 6, -8, 6, 34, 26, 12, 34); axes(k, A, { xs: [-4, -2, 0, 2, 4, 6], ys: [-5, 0, 5], xl: "action a →" });
+      label(k, "reward r(a) and the policy's samples", A.left, P.a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      L.curve(k, A, rew, -4, 6, C.ink, 2);
+      const dens = a => Math.exp(-0.5 * ((a - S.mu) / S.sigma) ** 2) / (S.sigma * Math.sqrt(2 * Math.PI));
+      L.curve(k, A, a => -8 + 12 * dens(a), -4, 6, C.accent, 2);
+      for (let i = 0; i < 60; i++) dot(k, A.X(acts[i]), A.Y(rew(acts[i])), 2.5, alpha(C.accent, 0.8), null);
+      label(k, "π(a), scaled", A.X(S.mu), A.Y(-8 + 12 * dens(S.mu)) - 8, { align: "center", size: 11, color: C.accent });
+      const truth = -2 * (S.mu - 2), all = g0.concat(g1).slice().sort((x, y) => x - y), lo = all[Math.floor(0.01 * all.length)], hi = all[Math.floor(0.99 * all.length)];
+      const span = Math.max(hi - lo, 1), x0 = lo - 0.05 * span, x1 = hi + 0.05 * span, nb = 40, w = (x1 - x0) / nb;
+      let ymax = 0; [g0, g1].forEach(v => { const c = new Array(nb).fill(0); v.forEach(x => { const i = Math.floor((x - x0) / w); if (i >= 0 && i < nb) c[i]++; }); ymax = Math.max(ymax, ...c.map(n => n / v.length / w)); });
+      const B = boxIn(P.b, x0, x1, 0, 1.1, 20, 26, 12, 34); axes(k, B, { xs: [x0, truth, x1].map(v => +v.toFixed(1)), xl: "one-sample gradient estimate for μ →" });
+      label(k, "4,000 single-sample estimates", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      hist(k, B, g0, C.muted, x0, x1, nb, 1 / ymax); hist(k, B, g1, C.data, x0, x1, nb, 1 / ymax);
+      k.strokeStyle = C.ink; k.lineWidth = 2; k.setLineDash([5, 4]); k.beginPath(); k.moveTo(B.X(truth), B.top); k.lineTo(B.X(truth), B.Y(0)); k.stroke(); k.setLineDash([]);
+      label(k, "no baseline", B.left + B.width, B.top + 4, { align: "right", base: "top", size: 11, color: C.muted });
+      label(k, "baseline b = E[r]", B.left + B.width, B.top + 20, { align: "right", base: "top", size: 11, color: C.data });
+      label(k, "dashed: true gradient", B.left + B.width, B.top + 36, { align: "right", base: "top", size: 11 });
+      out.innerHTML = `true dJ/dμ = <b>${fmt(truth, 2)}</b> · no baseline: mean ${fmt(mean(g0), 2)}, standard deviation <b>${fmt(sd(g0), 1)}</b> · with baseline: mean ${fmt(mean(g1), 2)}, standard deviation <b>${fmt(sd(g1), 1)}</b> · same expectation, ${fmt(sd(g0) / sd(g1), 1)}× less spread`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

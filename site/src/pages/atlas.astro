@@ -1,62 +1,82 @@
 ---
-// The Atlas: every chapter and how they connect. Prerequisites sit to the left of what needs them; boxes are
-// subjects and their areas. Zoom out to see shelves, zoom in to read chapters, click one for its topics
-// and links. "Trunk" puts one subject in the middle with the others as side branches.
+// The Atlas: where every chapter sits and what it needs. Three views, one page:
+//   Map   (default) every area as a card in its subject's lane, foundations left, frontier right.
+//   Area  one area's chapters in prerequisite columns, with what it needs from other areas and what it
+//         leads to. ?area=math/linalg   (?focus=<area or chapter> still works)
+//   Path  what a goal chapter needs that you haven't read, in order. ?goal=<chapter>
+//   All   every chapter on one wide sheet, in subject lanes; links show when you pick a chapter. ?view=all
+// The Map is drawn here at build time; the sheets are laid out in the browser from the same data.
 import Base from "../layouts/Base.astro";
-import { atlasLayouts } from "../lib/atlas";
-import { liveSubjects, u } from "../lib/learn";
+import { atlasData } from "../lib/atlas";
+import { u } from "../lib/learn";
 
-const layouts = await atlasLayouts();
-const R = 6;
-// A smooth path through ELK's points.
-const pathOf = (pts: [number, number][]) => {
-  if (pts.length === 2) { const [[x0, y0], [x1, y1]] = pts; const m = (x0 + x1) / 2; return `M${x0} ${y0} C${m} ${y0} ${m} ${y1} ${x1} ${y1}`; }
-  if (pts.length === 4) return `M${pts[0].join(" ")} C${pts[1].join(" ")} ${pts[2].join(" ")} ${pts[3].join(" ")}`;
-  return `M${pts.map((p) => p.join(" ")).join(" L")}`;
-};
-const graphs = Object.fromEntries(layouts.map((l) => [l.mode, l.edges.map((e) => [e.from, e.to, e.type])]));
+const data = atlasData();
+const total = data.chapters.length;
+const written = data.chapters.filter((c) => ["written", "reviewed"].includes(c.st)).length;
+const statusOf = new Map(data.chapters.map((c) => [c.id, c.st]));
+const titleOf = new Map(data.chapters.map((c) => [c.id, c.t]));
 ---
-<Base title="Atlas · learn" description="Every chapter in the library and how they connect, from shelves down to topics." trail={[{ label: "Atlas" }]}>
-  <main class="atlas" data-z="mid">
-    <div class="atlas-bar">
-      <div class="seg" role="group" aria-label="View">
-        {layouts.map((l, i) => <button type="button" data-mode={l.mode} aria-pressed={String(i === 0)}>{l.mode === "all" ? "Everything" : `${l.title} trunk`}</button>)}
+<Base title="Atlas · learn" description="Every area and chapter in the library, what each needs, and what to study next." trail={[{ label: "Atlas" }]}>
+  <main class="atlas" data-atlas>
+    <header class="atlas-head">
+      <div class="atlas-intro">
+        <p class="kicker">The Atlas</p>
+        <h1 data-title>Map of the library</h1>
+        <p class="lede" data-sub>{total} chapters in {data.areas.length} areas, {written} written so far. Each lane is a subject; areas further right build on the ones to their left. Pick an area to see its chapters and what they need.</p>
       </div>
-      <input type="search" list="atlas-chapters" placeholder="Find a chapter…" aria-label="Find a chapter" data-find />
-      <datalist id="atlas-chapters">{layouts[0].nodes.map((n) => <option value={n.title} data-id={n.id} />)}</datalist>
-      <span class="atlas-zoom">
-        <button type="button" data-zoom="in" aria-label="Zoom in">+</button>
-        <button type="button" data-zoom="out" aria-label="Zoom out">−</button>
-        <button type="button" data-zoom="fit">Fit</button>
-        <button type="button" data-webgl title="A fast WebGL view for the whole library, for when it has thousands of chapters">Whole library (WebGL)</button>
-      </span>
-    </div>
-    <p class="atlas-legend"><span class="lg-solid"></span> needs <span class="lg-dash"></span> applies in <span class="lg-read"></span> read <span class="lg-started"></span> started · Drag to move, scroll or pinch to zoom, click a chapter.</p>
+      <div class="atlas-tools">
+        <nav class="seg" aria-label="Atlas view">
+          <a href={u("/atlas/")} data-nav="map">Map</a>
+          <a href={u("/atlas/?view=all")} data-nav="all">All chapters</a>
+          <a data-nav="path" hidden>Path</a>
+        </nav>
+        <input type="search" list="atlas-chapters" placeholder="Find a chapter or area…" aria-label="Find a chapter or area" data-find />
+        <datalist id="atlas-chapters">
+          {data.areas.map((a) => <option value={a.t} data-id={a.id} data-kind="area">area</option>)}
+          {data.chapters.map((c) => <option value={c.t} data-id={c.id} data-kind="chapter" />)}
+        </datalist>
+      </div>
+    </header>
 
-    <div class="atlas-stage" data-stage>
-      {layouts.map((l, i) => (
-        <svg class="atlas-svg" data-layout={l.mode} viewBox={`0 0 ${l.width} ${l.height}`} data-w={l.width} data-h={l.height} hidden={i > 0} role="img" aria-label={`Map: ${l.title}`}>
-          <defs><marker id={`arrow-${l.mode}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" class="arrowhead" /></marker></defs>
-          {l.boxes.map((b) => (
-            <g class:list={["box", `box-${b.kind}`, `depth-${b.depth}`]} data-box={b.id} style={`--c:${b.colour}`}>
-              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={b.kind === "subject" ? 16 : 10} />
-              <a href={u(`/${b.id}/`)}><text x={b.x + 14} y={b.y + 22} class="box-label">{b.title}</text></a>
-              <text x={b.x + b.w / 2} y={b.y + b.h / 2} class="box-far" text-anchor="middle" dominant-baseline="middle" font-size={Math.round(Math.min(b.h * 0.45, (b.w * 0.9) / (b.title.length * 0.55)))}>{b.title}</text>
-            </g>
-          ))}
-          {l.edges.map((e) => <path d={pathOf(e.points)} class:list={["edge", `edge-${e.type}`]} data-from={e.from} data-to={e.to} marker-end={`url(#arrow-${l.mode})`} />)}
-          {l.nodes.map((n) => (
-            <a href={u(`/${n.id}/`)} class="node" data-id={n.id} data-progress={n.id} style={`--c:${n.colour}`}>
-              <rect x={n.x} y={n.y} width={n.w} height={n.h} rx={R} />
-              <circle cx={n.x + 12} cy={n.y + n.h / 2} r="4" class="node-dot" />
-              <text x={n.x + 22} y={n.y + n.h / 2 + 4}>{n.title.length > 24 ? n.title.slice(0, 23) + "…" : n.title}</text>
-              <title>{n.title}</title>
-            </a>
-          ))}
-        </svg>
-      ))}
-      <div class="atlas-webgl" data-webgl-stage hidden></div>
-    </div>
+    <section class="up-next" data-next aria-label="What to study next" hidden>
+      <div class="up-next-head"><h2 data-next-title>Start here</h2><p class="muted" data-next-sub></p></div>
+      <ol class="up-next-list" data-next-list></ol>
+    </section>
+
+    <section class="map" data-view="map" aria-label="Map of areas">
+      <p class="map-key muted"><span class="key-dots"><i data-status="written"></i><i data-status="stub"></i><i data-state="read"></i></span> one dot per chapter: written, outline only, read · lines join areas of a subject that build on each other · hover an area to see its links to other subjects</p>
+      <p class="map-axis" aria-hidden="true"><span>Foundations</span><span class="map-arrow"></span><span>Frontier</span></p>
+      {data.subjects.map((s) => {
+        const own = data.areas.filter((a) => a.s === s.id);
+        const n = own.reduce((k, a) => k + a.n, 0);
+        return (
+          <section class="lane" style={`--c:${s.c}`} data-lane={s.id}>
+            <h2 class="lane-title"><a href={u(`/${s.id}/`)}>{s.t}</a> <span class="mono muted">{own.length} areas · {n} chapters</span></h2>
+            <div class="lane-grid" style={`--cols:${data.cols}`}>
+              {own.map((a) => (
+                <a class="area-card" href={u(`/atlas/?area=${a.id}`)} data-area={a.id} style={`grid-column:${a.col + 1}`}>
+                  <b>{a.t}</b>
+                  <span class="area-meta mono">{a.n} {a.n === 1 ? "chapter" : "chapters"}{a.written ? ` · ${a.written} written` : ""}</span>
+                  <span class="area-dots" aria-hidden="true">{a.chapters.map((id) => <i data-dot={id} data-status={statusOf.get(id)} title={titleOf.get(id)} />)}</span>
+                  <span class="area-next" data-area-next hidden>▸ next up here</span>
+                </a>
+              ))}
+            </div>
+          </section>
+        );
+      })}
+      <svg class="map-links" data-map-links aria-hidden="true"></svg>
+
+    </section>
+
+    <section class="sheet-view" data-view="sheet" hidden>
+      <p class="sheet-back"><a href={u("/atlas/")} data-back>← All areas</a> <span class="muted" data-sheet-crumb></span></p>
+      <p class="sheet-legend muted"><span class="lg lg-read"></span> read <span class="lg lg-started"></span> started <span class="lg lg-new"></span> not yet · <span class="tile-ready">ready</span> everything it needs is read · dashed: outline only · Pick a chapter to light up what it needs (orange) and what it unlocks.</p>
+      <div class="ports ports-in" data-ports-in hidden></div>
+      <div class="sheet-wrap" data-sheet-wrap><div class="sheet" data-sheet></div></div>
+      <div class="ports ports-out" data-ports-out hidden></div>
+
+    </section>
 
     <aside class="atlas-panel" data-panel hidden aria-live="polite">
       <button type="button" class="close" data-close aria-label="Close">×</button>
@@ -68,212 +88,13 @@ const graphs = Object.fromEntries(layouts.map((l) => [l.mode, l.edges.map((e) =>
       <ol data-p-topics data-tex></ol>
       <h4 data-p-needs-h>Needs</h4>
       <ul data-p-needs></ul>
-      <p class="atlas-actions"><a class="btn primary" data-p-open>Open the chapter</a> <a class="btn" data-p-plan>Plan a path here</a></p>
+      <p class="atlas-actions"><a class="btn primary" data-p-open>Open the chapter</a> <a class="btn" data-p-path>Path to here</a> <button type="button" class="btn" data-p-goal>Make it my goal</button></p>
     </aside>
   </main>
-  <script type="application/json" id="atlas-graphs" set:html={JSON.stringify(graphs)} />
-  <script type="application/json" id="atlas-subjects" set:html={JSON.stringify(liveSubjects().map((s) => s.id))} />
+  <script type="application/json" id="atlas-data" set:html={JSON.stringify(data)} />
 </Base>
 
 <script>
-  import renderMathInElement from "katex/contrib/auto-render";
-  import { statusOf } from "../scripts/progress.ts";
-  const base = document.querySelector<HTMLAnchorElement>(".brand")!.getAttribute("href")!.replace(/\/$/, "");
-  const atlas = document.querySelector<HTMLElement>(".atlas")!;
-  const stage = document.querySelector<HTMLElement>("[data-stage]")!;
-  const graphs: Record<string, [string, string, string][]> = JSON.parse(document.getElementById("atlas-graphs")!.textContent!);
-  const svgs = [...document.querySelectorAll<SVGSVGElement>("svg[data-layout]")];
-  let svg = svgs[0];
-  let mode = "all";
-
-  // ----- progress colours -----
-  for (const n of document.querySelectorAll<SVGElement>("[data-progress]")) n.dataset.state = statusOf(n.dataset.progress!) ?? "new";
-
-  // ----- pan and zoom: the view box is the camera -----
-  type View = { x: number; y: number; w: number; h: number };
-  const views = new Map<SVGSVGElement, View>();
-  const full = (s: SVGSVGElement): View => ({ x: 0, y: 0, w: +s.dataset.w!, h: +s.dataset.h! });
-  function fit(s = svg) {
-    const f = full(s), r = stage.getBoundingClientRect();
-    const k = Math.max(f.w / r.width, f.h / r.height);
-    const w = r.width * k, h = r.height * k;
-    set(s, { x: (f.w - w) / 2, y: (f.h - h) / 2, w, h });
-  }
-  function set(s: SVGSVGElement, v: View) {
-    views.set(s, v);
-    s.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
-    // Semantic zoom: how many screen pixels one layout pixel takes.
-    const px = stage.clientWidth / v.w;
-    atlas.dataset.z = px < 0.45 ? "far" : px < 1.4 ? "mid" : "near";
-  }
-  function zoomAt(f: number, cx: number, cy: number) {
-    const v = views.get(svg)!, r = stage.getBoundingClientRect();
-    const ux = v.x + ((cx - r.left) / r.width) * v.w, uy = v.y + ((cy - r.top) / r.height) * v.h;
-    const fw = full(svg).w;
-    const w = Math.min(fw * 3, Math.max(240, v.w / f)), k = w / v.w;
-    set(svg, { x: ux - (ux - v.x) * k, y: uy - (uy - v.y) * k, w, h: v.h * k });
-  }
-  function centreOn(x: number, y: number, w = 900) {
-    const r = stage.getBoundingClientRect(), h = (w * r.height) / r.width;
-    set(svg, { x: x - w / 2, y: y - h / 2, w, h });
-  }
-  stage.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, { passive: false });
-  let drag: { x: number; y: number; v: View; moved: boolean } | undefined;
-  const pointers = new Map<number, { x: number; y: number }>();
-  stage.addEventListener("pointerdown", (e) => {
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, v: views.get(svg)!, moved: false };
-  });
-  stage.addEventListener("pointermove", (e) => {
-    const prev = pointers.get(e.pointerId);
-    if (!prev) return;
-    if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      const d0 = Math.hypot(a.x - b.x, a.y - b.y);
-      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      const [c, d] = [...pointers.values()];
-      zoomAt(Math.hypot(c.x - d.x, c.y - d.y) / d0, (c.x + d.x) / 2, (c.y + d.y) / 2);
-      return;
-    }
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (!drag) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-    drag.moved = true;
-    stage.setPointerCapture(e.pointerId);
-    const r = stage.getBoundingClientRect(), k = drag.v.w / r.width;
-    set(svg, { ...drag.v, x: drag.v.x - dx * k, y: drag.v.y - dy * k });
-  });
-  const up = (e: PointerEvent) => { pointers.delete(e.pointerId); if (!pointers.size) setTimeout(() => { drag = undefined; }, 0); };
-  stage.addEventListener("pointerup", up);
-  stage.addEventListener("pointercancel", up);
-  document.querySelectorAll<HTMLButtonElement>("[data-zoom]").forEach((b) => b.addEventListener("click", () => {
-    const r = stage.getBoundingClientRect();
-    if (b.dataset.zoom === "fit") fit(); else zoomAt(b.dataset.zoom === "in" ? 1.5 : 1 / 1.5, r.left + r.width / 2, r.top + r.height / 2);
-  }));
-
-  // ----- what a chapter needs, and what needs it -----
-  function closure(id: string, dir: "up" | "down") {
-    const out = new Set<string>(), stack = [id];
-    while (stack.length) {
-      const n = stack.pop()!;
-      for (const [f, t, type] of graphs[mode]) {
-        if (type !== "requires") continue;
-        const next = dir === "up" ? (t === n ? f : undefined) : (f === n ? t : undefined);
-        if (next && !out.has(next)) { out.add(next); stack.push(next); }
-      }
-    }
-    return out;
-  }
-  function highlight(id?: string) {
-    svg.classList.toggle("has-focus", !!id);
-    if (!id) { svg.querySelectorAll(".on, .before, .after").forEach((x) => x.classList.remove("on", "before", "after")); return; }
-    const up = closure(id, "up"), down = closure(id, "down");
-    for (const n of svg.querySelectorAll<SVGElement>(".node")) {
-      const k = n.dataset.id!;
-      n.classList.toggle("on", k === id);
-      n.classList.toggle("before", up.has(k));
-      n.classList.toggle("after", down.has(k));
-    }
-    for (const e of svg.querySelectorAll<SVGElement>(".edge")) {
-      const f = e.dataset.from!, t = e.dataset.to!;
-      e.classList.toggle("before", (up.has(f) || f === id) && (up.has(t) || t === id));
-      e.classList.toggle("after", (down.has(t) || t === id) && (down.has(f) || f === id));
-    }
-  }
-
-  // ----- the side panel, from the published graph -----
-  const panel = document.querySelector<HTMLElement>("[data-panel]")!;
-  const q = <T extends Element>(s: string) => panel.querySelector<T>(s)!;
-  async function open(id: string) {
-    highlight(id);
-    panel.hidden = false;
-    q("[data-p-title]").textContent = svg.querySelector(`.node[data-id="${CSS.escape(id)}"] title`)?.textContent ?? id;
-    q<HTMLAnchorElement>("[data-p-open]").href = `${base}/${id}/`;
-    q<HTMLAnchorElement>("[data-p-plan]").href = `${base}/plan/?goal=${encodeURIComponent(id)}`;
-    try {
-      const d = await (await fetch(`${base}/graph/chapters/${id}.json`)).json();
-      q("[data-p-area]").textContent = d.area.split("/").join(" · ");
-      q("[data-p-idea]").textContent = d.idea;
-      q("[data-p-meta]").textContent = `${d.minutes} min · ${d.depths.join(" ")} · ${d.status}${statusOf(id) ? ` · ${statusOf(id) === "read" ? "✓ read" : "started"}` : ""}`;
-      q("[data-p-topics]").innerHTML = d.topics.map((t: { anchor: string; title: string }) => `<li><a href="${base}/${id}/#topic-${t.anchor}">${t.title}</a></li>`).join("");
-      const needs = d.edges.in.filter((e: { type: string }) => e.type === "requires");
-      q("[data-p-needs-h]").hidden = !needs.length;
-      q("[data-p-needs]").innerHTML = needs.map((e: { from: string; why: string }) => `<li><a href="${base}/${e.from.split("#")[0]}/" data-focus="${e.from.split("#")[0]}">${e.from.split("#")[0].split("/").pop()!.replace(/-/g, " ")}</a>: ${e.why}</li>`).join("");
-      renderMathInElement(panel, { delimiters: [{ left: "$", right: "$", display: false }], throwOnError: false, strict: "ignore" });
-    } catch { q("[data-p-idea]").textContent = "Couldn't load this chapter's details."; }
-  }
-  q("[data-close]").addEventListener("click", () => { panel.hidden = true; highlight(); });
-  panel.addEventListener("click", (e) => {
-    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-focus]");
-    if (!a) return;
-    e.preventDefault();
-    focusOn(a.dataset.focus!);
-  });
-  stage.addEventListener("click", (e) => {
-    const a = (e.target as Element).closest<SVGAElement>(".node");
-    if (drag?.moved) { e.preventDefault(); return; }
-    if (!a || (e as MouseEvent).metaKey || (e as MouseEvent).ctrlKey) return;
-    e.preventDefault();
-    open(a.dataset.id!);
-  });
-
-  function focusOn(id: string) {
-    const n = svg.querySelector<SVGGraphicsElement>(`.node[data-id="${CSS.escape(id)}"]`) ?? svg.querySelector<SVGGraphicsElement>(`[data-box="${CSS.escape(id)}"]`);
-    if (!n) return false;
-    const b = n.getBBox();
-    centreOn(b.x + b.width / 2, b.y + b.height / 2, Math.max(900, b.width * 1.3));
-    if (n.classList.contains("node")) open(id);
-    return true;
-  }
-
-  // ----- modes -----
-  function setMode(m: string) {
-    mode = m;
-    for (const s of svgs) s.toggleAttribute("hidden", s.dataset.layout !== m);
-    svg = svgs.find((s) => s.dataset.layout === m)!;
-    document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === m)));
-    document.querySelector<HTMLElement>("[data-webgl-stage]")!.hidden = true;
-    if (!views.has(svg)) fit(); else set(svg, views.get(svg)!);
-    highlight();
-    panel.hidden = true;
-  }
-  document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode!)));
-
-  const find = document.querySelector<HTMLInputElement>("[data-find]")!;
-  find.addEventListener("change", () => {
-    const opt = [...document.querySelectorAll<HTMLOptionElement>("#atlas-chapters option")].find((o) => o.value === find.value);
-    if (opt && !focusOn(opt.dataset.id!)) { setMode("all"); focusOn(opt.dataset.id!); }
-  });
-
-  // ----- WebGL view (Sigma), loaded only when asked -----
-  document.querySelector<HTMLButtonElement>("[data-webgl]")!.addEventListener("click", async () => {
-    const box = document.querySelector<HTMLElement>("[data-webgl-stage]")!;
-    for (const s of svgs) s.toggleAttribute("hidden", true);
-    box.hidden = false;
-    if (box.dataset.ready) return;
-    box.dataset.ready = "1";
-    const [{ default: Graph }, { default: Sigma }] = await Promise.all([import("graphology"), import("sigma")]);
-    const g = new Graph();
-    const all = svgs[0];
-    for (const n of all.querySelectorAll<SVGAElement>(".node")) {
-      const r = n.querySelector("rect")!;
-      g.addNode(n.dataset.id!, { x: +r.getAttribute("x")! + +r.getAttribute("width")! / 2, y: -(+r.getAttribute("y")!), size: 5, label: n.querySelector("title")!.textContent!, color: getComputedStyle(n).getPropertyValue("--c").trim() || "#888" });
-    }
-    for (const [f, t] of graphs.all) if (g.hasNode(f) && g.hasNode(t) && !g.hasEdge(f, t)) g.addEdge(f, t, { size: 1, color: "#9994", type: "arrow" });
-    const s = new Sigma(g, box, { renderEdgeLabels: false, labelRenderedSizeThreshold: 6, defaultEdgeType: "arrow" });
-    s.on("clickNode", ({ node }) => { setMode("all"); focusOn(node); });
-  });
-
-  // ----- start -----
-  const params = new URLSearchParams(location.search);
-  const subjectsLive: string[] = JSON.parse(document.getElementById("atlas-subjects")!.textContent!);
-  const focus = params.get("focus");
-  const m = params.get("mode");
-  if (m && svgs.some((s) => s.dataset.layout === m)) setMode(m); else setMode("all");
-  if (focus) {
-    const top = focus.split("/")[0];
-    if (!focusOn(focus) && subjectsLive.includes(top)) { setMode(top); focusOn(focus); }
-  }
-  addEventListener("resize", () => { if (!svg.hasAttribute("hidden")) set(svg, views.get(svg)!); });
+  import { start } from "../scripts/atlas.ts";
+  start();
 </script>

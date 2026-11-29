@@ -1,7 +1,7 @@
 // Plan what to study (5 tools): what_next, plan_path, todays_session, save_path, my_paths.
 import { z } from 'zod';
 import type { Env } from '../env';
-import { chapterOf, expandTargets, frontier, planPath, requiresClosure, type Strategy, view } from '../graph/planner';
+import { chapterOf, expandTargets, frontier, kindOf, planPath, requiresClosure, type Strategy, view } from '../graph/planner';
 import type { GraphIndex } from '../graph/types';
 import type { UserStore } from '../store/user-store';
 import { UserError } from '../util';
@@ -73,8 +73,11 @@ export const registerPlan: Register = (server, ctx) => {
     guard(async ({ goal, minutes, n }) => {
       const { store } = signedIn(ctx);
       const index = await ctx.graph.index();
+      const profile = await store.getProfile();
       if (!goal) goal = (await store.activePlan())?.goal?.[0];
-      return ok(await whatNext(ctx, store, index, goal, n ?? 5, minutes));
+      if (!goal) goal = profile?.focus.find((f) => ['course', 'chapter', 'topic'].includes(kindOf(index, f.id)))?.id;
+      const result = await whatNext(ctx, store, index, goal, n ?? 5, minutes ?? profile?.minutes_per_day ?? undefined);
+      return ok(!profile?.onboarded_at ? { ...result, hint: 'No finished profile yet. Offer get_started so plans fit their goals, time and style.' } : result);
     }),
   );
 
@@ -95,6 +98,9 @@ export const registerPlan: Register = (server, ctx) => {
     },
     guard(async ({ targets, strategy, depth, include_done, min_status }) => {
       const index = await ctx.graph.index();
+      const prefs = ((ctx.store ? await ctx.store.getProfile() : null)?.prefs ?? {}) as { strategy?: Strategy; depth?: string };
+      strategy ??= prefs.strategy;
+      depth ??= prefs.depth as typeof depth;
       for (const t of targets) knownTarget(index, t, ['chapter', 'topic', 'course']);
       const done = ctx.store && !include_done ? await ctx.store.doneSet() : new Set<string>();
       const plan = planPath(index, { targets, done, strategy, depth, minStatus: min_status });
@@ -115,14 +121,14 @@ export const registerPlan: Register = (server, ctx) => {
       title: "Today's study session",
       description:
         'A session in the METHOD.md format: warm-up recall questions (due reviews, spaced), a pre-question, the sections to read, and a checkpoint. Follows your active plan, else what_next. Answer warm-ups with record_answer and finish with log_session.',
-      inputSchema: { minutes: z.number().int().min(10).max(180).optional().describe('Default 30') },
+      inputSchema: { minutes: z.number().int().min(10).max(180).optional().describe('Default: minutes_per_day from the profile, else 30') },
       annotations: { readOnlyHint: true },
     },
     guard(async ({ minutes }) => {
       const { store } = signedIn(ctx);
       const index = await ctx.graph.index();
       const v = view(index);
-      const total = minutes ?? 30;
+      const total = minutes ?? (await store.getProfile())?.minutes_per_day ?? 30;
       const isSunday = new Date().getUTCDay() === 0;
       const due = await store.dueReviews(isSunday ? 8 : 3);
       const warmup = [];
@@ -199,6 +205,7 @@ export const registerPlan: Register = (server, ctx) => {
       const index = await ctx.graph.index();
       let targets = args.targets ?? [];
       let title = args.title;
+      const prefs = ((await store.getProfile())?.prefs ?? {}) as { strategy?: Strategy; depth?: string };
       let strategy = args.strategy;
       if (args.course) {
         const c = view(index).courses.get(knownTarget(index, args.course, ['course']).id)!;
@@ -206,10 +213,11 @@ export const registerPlan: Register = (server, ctx) => {
         title ??= c.title;
         strategy ??= (c.strategy as Strategy | undefined) ?? 'just-in-time';
       }
+      strategy ??= prefs.strategy;
       if (!targets.length) throw new UserError('Give a course or at least one target.');
       for (const t of targets) knownTarget(index, t, ['chapter', 'topic', 'course']);
       title ??= `Path to ${targets.join(', ')}`;
-      const depth = args.depth ?? 'D2';
+      const depth = args.depth ?? prefs.depth ?? 'D2';
       const plan = planPath(index, { targets, done: new Set(), strategy: strategy ?? 'just-in-time', depth });
       const saved = await store.savePlan({
         title,

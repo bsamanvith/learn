@@ -11,13 +11,14 @@ import { registerMaintainer } from './tools/maintainer';
 import { registerNotes } from './tools/notes';
 import { registerPlan } from './tools/plan';
 import { registerPractice } from './tools/practice';
+import { registerProfile } from './tools/profile';
 
 /** Tools offered without sign-in on /public/mcp. */
 export const PUBLIC_TOOLS = new Set(['search', 'fetch', 'get_chapter', 'get_topic', 'get_graph', 'explain_dependency', 'list_courses', 'get_paper', 'plan_path', 'get_exercises']);
 
 export const INSTRUCTIONS = `This is "learn", a curriculum graph of chapters and topics (math, physics, computing, ML up to recent papers) with typed edges: from = prerequisite, to = dependent.
 Ids: chapter subject/area/slug (math/linalg/svd), topic chapter#anchor (math/linalg/svd#eckart-young), courses by slug.
-Start with search, get_chapter or list_courses. For a learner: what_next, plan_path, todays_session, then log_session. Notes (add_note) attach to any id, private by default.
+Start with search, get_chapter or list_courses. For a signed-in learner, call get_profile first and follow its teaching_notes; if it has no finished profile, offer get_started (a short interview saved with update_profile). Learners can keep projects (create_project); tag project notes project:<slug>. Then: what_next, plan_path, todays_session, then log_session. Notes (add_note) attach to any id, private by default.
 When quizzing, ask before revealing answers. Exams: start_exam, collect answers, get_rubric, grade fairly, record_result.`;
 
 export function buildServer(ctx: Ctx, opts: { public: boolean }) {
@@ -33,6 +34,7 @@ export function buildServer(ctx: Ctx, opts: { public: boolean }) {
   registerFeedback(server, ctx);
   registerPractice(server, ctx);
   if (!opts.public) {
+    registerProfile(server, ctx);
     registerAccount(server, ctx);
     if (ctx.user?.role === 'maintainer') registerMaintainer(server, ctx);
   }
@@ -85,6 +87,21 @@ function registerResources(server: McpServer, ctx: Ctx, isPublic: boolean) {
 }
 
 function registerPrompts(server: McpServer) {
+  server.registerPrompt(
+    'get-started',
+    { title: 'Get started', description: 'Set up your learning profile: background, goals, focus, time, style and projects.' },
+    () => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Set me up on learn. Call get_started. Ask me its questions one at a time, in your own words, and save each answer with update_profile (or create_project) before asking the next. Skip anything already answered. When we reach focus, show me the courses with their size and suggest one from my goals and background, saying why. At the end, summarise my profile, offer save_path for my focus course, set onboarded true, and show what_next.`,
+          },
+        },
+      ],
+    }),
+  );
   server.registerPrompt(
     'study-session',
     { title: 'Study session', description: "Run today's 30-minute session: warm-up recall, pre-question, reading, checkpoint.", argsSchema: { minutes: z.string().optional() } },

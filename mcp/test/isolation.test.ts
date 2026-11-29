@@ -36,6 +36,17 @@ describe('auth isolation', () => {
     expect(await B.listFeedback()).toEqual([]);
     expect(await B.dueReviews(10, '2999-01-01')).toEqual([]);
 
+    await A.updateProfile({ display_name: 'Alice', goals: 'secret goals' });
+    const proj = await A.createProject({ title: 'Secret build', targets: ['ml/llm/attention'] });
+    expect(await B.getProfile()).toBeNull();
+    expect(await B.getProject(proj.id)).toBeNull();
+    expect(await B.getProject(proj.slug)).toBeNull();
+    expect(await B.listProjects({ includeArchived: true })).toEqual([]);
+    await expect(B.updateProject(proj.id, { title: 'hacked' })).rejects.toThrow(/No project/);
+    await B.updateProfile({ display_name: 'Bob' });
+    expect((await A.getProfile())!.display_name).toBe('Alice');
+    expect((await A.getProject(proj.id))!.title).toBe('Secret build');
+
     // Bob's setStatus on the same chapter doesn't tick Alice's plan items.
     await B.setStatus('ml/nn/backprop', 'done');
     expect((await A.getPlan(plan.id))!.items[0].status).toBe('todo');

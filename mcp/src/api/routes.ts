@@ -121,6 +121,26 @@ async function withTitles(ctx: Ctx, plan: { items: { chapter_id: string }[] } & 
   };
 }
 
+// ----- profile and projects (read for the site's /me/ pages; edits go through MCP tools) -----
+api.get('/profile', async (c) => {
+  const { store: s, user } = store(c);
+  const { teachingNotes } = await import('../tools/profile');
+  const profile = await s.getProfile();
+  return c.json({ login: user.login, profile, teaching_notes: teachingNotes(profile) });
+});
+
+api.get('/projects', async (c) => {
+  const { store: s } = store(c);
+  return c.json({ projects: await s.listProjects({ includeArchived: c.req.query('archived') === '1' }) });
+});
+
+api.get('/projects/:id', async (c) => {
+  const { store: s } = store(c);
+  const p = await s.getProject(c.req.param('id'));
+  if (!p) return c.json({ error: 'not found' }, 404);
+  return c.json({ ...p, notes: await s.listNotes({ tag: `project:${p.slug}`, limit: 100 }) });
+});
+
 // ----- progress -----
 api.get('/progress', async (c) => {
   const { store: s } = store(c);

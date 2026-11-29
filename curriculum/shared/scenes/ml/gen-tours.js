@@ -431,4 +431,39 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Flow matching · the exact marginal flow onto eight Gaussians, integrated with Euler ----------
+  // Data: 8 Gaussians of sd s = 0.15 on a circle of radius 2. x_t = (1 - t) x0 + t x1, x0 ~ N(0, I).
+  // v*(x, t) = sum_k w_k(x) [mu_k + (t s^2 - (1 - t)) / c_t (x - t mu_k)],  c_t = (1 - t)^2 + t^2 s^2.
+  L.register("fm-2d", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const K = 8, s = 0.15, MU = Array.from({ length: K }, (_, k) => [2 * Math.cos(2 * Math.PI * k / K), 2 * Math.sin(2 * Math.PI * k / K)]);
+    const r = rng(12), Z = Array.from({ length: 500 }, () => [gauss(r), gauss(r)]);
+    const S = { steps: 8, tt: 1, tween: null };
+    const show = knobs(root, S, 0);
+    wire(root, S, { play: () => { S.tt = 0; tweenTo(S, { tt: 1 }, 2200); } });
+    function v(x, t) {
+      const c = (1 - t) ** 2 + t * t * s * s, lw = MU.map(m => -((x[0] - t * m[0]) ** 2 + (x[1] - t * m[1]) ** 2) / (2 * c)), mx = Math.max(...lw);
+      let W = 0, a = 0, b = 0; const g = (t * s * s - (1 - t)) / c;
+      MU.forEach((m, k) => { const w = Math.exp(lw[k] - mx); W += w; a += w * (m[0] + g * (x[0] - t * m[0])); b += w * (m[1] + g * (x[1] - t * m[1])); });
+      return [a / W, b / W];
+    }
+    let key = "", paths = [];
+    function run() {
+      const n = Math.round(S.steps), h = 1 / n;
+      paths = Z.map(z => { let x = z.slice(); const pts = [x.slice()]; for (let i = 0; i < n; i++) { const u = v(x, i * h); x = [x[0] + h * u[0], x[1] + h * u[1]]; pts.push(x.slice()); } return pts; });
+    }
+    function at(pts, tt) { const n = pts.length - 1, f = tt * n, i = Math.min(n - 1, Math.floor(f)), w = f - i; return [pts[i][0] * (1 - w) + pts[i + 1][0] * w, pts[i][1] * (1 - w) + pts[i + 1][1] * w]; }
+    function draw() {
+      const kk = String(Math.round(S.steps)); if (kk !== key) { key = kk; run(); }
+      const { k, W, H } = shape(cv, 0.55, 1.0), side = Math.min(W - 20, H - 20), B = box(-3.2, 3.2, -3.2, 3.2, (W - side) / 2, 10, side, side);
+      MU.forEach(m => dot(k, B.X(m[0]), B.Y(m[1]), (B.X(2 * s) - B.X(0)), alpha(C.good, 0.18), alpha(C.good, 0.6), 1));
+      paths.slice(0, 70).forEach(pts => path(k, B, pts, alpha(C.data, 0.22), 1));
+      let dsum = 0;
+      paths.forEach(pts => { const x = at(pts, S.tt); dot(k, B.X(x[0]), B.Y(x[1]), 2.2, alpha(C.accent, 0.8), null); if (S.tt >= 0.999) dsum += Math.min(...MU.map(m => Math.hypot(x[0] - m[0], x[1] - m[1]))); });
+      label(k, `t = ${fmt(S.tt, 2)}`, B.left + 6, B.top + 14, { size: 12, color: C.ink });
+      out.innerHTML = `${Math.round(S.steps)} Euler step${Math.round(S.steps) > 1 ? "s" : ""} of the exact velocity v*(x, t) = E[x₁ − x₀ | x_t = x]` + (S.tt >= 0.999 ? ` · mean distance of the end points to the nearest mode <b>${fmt(dsum / paths.length, 3)}</b> (real data: 0.187)` : "") + ` · lines: trajectories of 70 of the 500 particles`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

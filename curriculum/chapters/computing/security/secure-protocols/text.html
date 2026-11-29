@@ -1,0 +1,228 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Security</div>
+  <h1>Secure protocols: TLS and authentication</h1>
+  <p class="lede">A cryptographic protocol assembles primitives (key exchange, signatures, authenticated encryption, hashes) into a conversation that achieves a goal against an attacker who controls the network. TLS, which secures HTTPS, email transport and most APIs, is the most important example. This chapter walks through the TLS 1.3 handshake and record layer, the public-key infrastructure of certificates that tells a browser whose key it is talking to, how users authenticate on top of TLS, and the catalogue of ways protocols have failed. The rigour section introduces the Dolev–Yao attacker, Lowe's classic attack on the Needham–Schroeder protocol, and the argument that transcript signatures give authentication.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/security/public-key-crypto">public-key cryptography</Ref>, <Ref to="computing/networks/web-and-http">the web and HTTP</Ref></span><span><b>Next:</b> <a href="/computing/security/software-vulnerabilities/">software vulnerabilities</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="tls-handshake">
+    <h2>TLS handshake</h2>
+    <p><b>Transport Layer Security</b> (TLS) runs over a reliable byte stream such as TCP and provides a channel with confidentiality, integrity and server authentication (client authentication is optional). It is what the S in <Ref to="computing/networks/web-and-http#http">HTTPS</Ref> adds. Its ancestor SSL was designed at Netscape in 1994; TLS 1.2 (2008) and especially TLS 1.3 (RFC 8446, 2018) fixed decades of problems, and TLS 1.3 now carries most web traffic.</p>
+    <p>The TLS 1.3 handshake takes one round trip before the client can send data:</p>
+    <ol>
+      <li><b>ClientHello</b>: a random nonce, the versions and cipher suites the client supports, and a <Ref to="computing/security/public-key-crypto#diffie-hellman-key-exchange">Diffie–Hellman</Ref> key share $g^a$ (usually X25519, increasingly hybrid with ML-KEM), plus the server name it wants (SNI).</li>
+      <li><b>ServerHello</b>: the server's nonce, its choices, and its key share $g^b$. Both sides now compute $g^{ab}$ and derive handshake keys; everything after this is encrypted.</li>
+      <li><b>Certificate</b>: the server's certificate chain (next section), binding its name to a long-term signing key.</li>
+      <li><b>CertificateVerify</b>: the server's signature, with that key, over a hash of the whole transcript so far.</li>
+      <li><b>Finished</b>: each side sends a MAC over the transcript under a key derived from the handshake secret, confirming that both saw the same conversation and hold the same keys.</li>
+    </ol>
+    <p>Keys come from a <b>key schedule</b> built on HKDF (an HMAC-based extract-then-expand key derivation function): the Diffie–Hellman secret is extracted into a pseudorandom key, then expanded with labels and transcript hashes into separate keys for each direction and phase. Binding keys to the transcript means two sessions that differ in any message get unrelated keys.</p>
+    <p>The <b>record layer</b> then protects application data with AEAD (AES-GCM or ChaCha20-Poly1305, see <a href="/computing/security/symmetric-crypto/">symmetric cryptography</a>). Each direction keeps a 64-bit sequence number that is XORed into the nonce, so a record replayed, reordered or deleted (other than at the end) fails to decrypt; a closing alert distinguishes a proper close from truncation by the attacker. The code shows the idea: records MAC'd with their sequence numbers are accepted in order, and a replayed record is rejected.</p>
+    <p>The code runs a TLS 1.3-shaped handshake (256-bit safe-prime Diffie–Hellman, HKDF, toy 1024-bit RSA certificates and signatures). An honest handshake connects with TLS 1.3, and the Finished MACs confirm that the party that answered holds the client's key. Choices that matter, and that TLS 1.3 made:</p>
+    <ul>
+      <li><b>Forward secrecy</b>: only ephemeral Diffie–Hellman is allowed, so the long-term key only signs. Stealing it later reveals no past session. (TLS 1.2 also allowed RSA key transport, where the client encrypted the session secret to the server's long-term key; anyone who later stole that key, or compelled its disclosure, could decrypt every recorded session.)</li>
+      <li>Only AEAD ciphers; no compression (the CRIME attack used compressed lengths to recover cookies); no renegotiation; and the old weak options (export ciphers, RC4, CBC with MAC-then-encrypt, static RSA, SHA-1) removed.</li>
+      <li><b>Resumption</b> with a pre-shared key from an earlier session, and optional <b>0-RTT</b> data sent with the first flight. 0-RTT data has no protection against replay, so servers must only accept it for requests that are safe to repeat.</li>
+    </ul>
+  </section>
+
+  <section id="certificates-and-pki">
+    <h2>Certificates and PKI</h2>
+    <p>Diffie–Hellman keys are only as good as the knowledge of whose key you are talking to. A <b>certificate</b> (in the X.509 format) is a signed statement from a <b>certificate authority</b> (CA): this public key belongs to this subject, valid between these dates, for these uses. A <b>public-key infrastructure</b> (PKI) is the system of CAs, rules and trust stores around them.</p>
+    <p>Browsers and operating systems ship <b>root stores</b> of around 150 root CA certificates. Roots sign <b>intermediate</b> CA certificates (keeping the root's key offline), which sign <b>leaf</b> certificates for websites. To validate a server's chain, a client checks:</p>
+    <ul>
+      <li>the chain ends at a root in its trust store;</li>
+      <li>each certificate's signature verifies under its issuer's public key, and each issuer is allowed to issue (its CA flag and path-length constraints);</li>
+      <li>each certificate is within its validity period and not revoked;</li>
+      <li>the leaf's subject alternative names match the host name requested.</li>
+    </ul>
+    <p>In the code, the client rejects a certificate presented for the wrong host name, one checked after it expired, and one signed by an attacker's own key instead of the trusted CA. The <a href="/curriculum/chapters/computing/security/secure-protocols/scenes/certificate-chain.html">playground</a> breaks each check in turn.</p>
+    <p>Before issuing, a CA checks that the applicant controls the domain, usually automatically: the ACME protocol used by Let's Encrypt asks the applicant to place a random token at a URL on the domain or in a DNS record. Since 2015 Let's Encrypt has made certificates free and automatic, and most of the web moved to HTTPS.</p>
+    <p>The weakness of the web PKI is that <b>every</b> trusted CA can issue a certificate for <b>any</b> domain, so security is that of the weakest CA. After DigiNotar's compromise in 2011, when a fraudulent certificate for Google was used to intercept users in Iran, two defences followed. <b>Certificate Transparency</b> (RFC 6962) requires CAs to submit every certificate to public append-only logs built on <a href="/computing/security/hashes-and-signatures/">Merkle trees</a>; browsers refuse certificates without proof of logging, and domain owners monitor the logs for certificates they didn't request. <b>CAA</b> DNS records let a domain name the CAs allowed to issue for it. <b>Revocation</b> remains the weak spot: lists of revoked certificates are large, online checks leak browsing and fail open when unreachable, so the trend is towards short-lived certificates (weeks rather than years) and browser-pushed revocation lists.</p>
+    <p>Other trust models exist. SSH uses <b>trust on first use</b>: it remembers a server's key the first time and warns if it changes. Signal and similar messengers let users compare <b>safety numbers</b> (key fingerprints) out of band. PGP used a decentralised <b>web of trust</b>, which proved too hard for most users.</p>
+  </section>
+
+  <section id="passwords-and-authentication">
+    <h2>Passwords and authentication</h2>
+    <p>TLS normally authenticates only the server; the client authenticates afterwards, inside the channel. The principles (factors, guessing, slow hashing) are in <a href="/computing/security/security-principles/">security principles</a>; this section is about the protocols.</p>
+    <p><b>Password login over TLS.</b> The client sends the password in the encrypted channel; the server checks it against a salted, deliberately slow hash (Argon2, scrypt, bcrypt or PBKDF2) and issues a <b>session token</b>, usually a random cookie marked <code>Secure</code> and <code>HttpOnly</code>, which authenticates later requests. This is simple and works, but the server sees the password, a phishing site can collect it, and anyone who intercepts it once can reuse it.</p>
+    <p><b>Challenge–response.</b> To avoid sending a reusable secret, the server sends a fresh random challenge $c$ and the client proves knowledge of a key by returning $\mathrm{MAC}(k, c)$ or a signature on $c$. Freshness defeats replay. Kerberos, used in Windows domains, builds on symmetric challenge–response and tickets from a trusted server (it descends from the Needham–Schroeder symmetric protocol).</p>
+    <p><b>Password-authenticated key exchange</b> (PAKE) such as OPAQUE or SRP lets a client and server who share only a password agree on a strong key, with the property that an active attacker learns at most whether <i>one</i> password guess is right per run, and a passive one nothing. Done naively, for example by encrypting a Diffie–Hellman share with a key derived from the password, an eavesdropper could test every guess offline against the transcript.</p>
+    <p><b>Second factors.</b> TOTP codes (an HMAC of the current time under a shared key) and SMS codes add a factor but can be phished in real time: a fake site asks for the code and relays it within its 30-second window. <b>WebAuthn</b> passkeys and security keys fix this. The device makes a separate key pair for each website; to log in it signs the server's challenge together with the <b>origin</b> the browser actually connected to, and the browser, not the user, supplies that origin. A signature obtained by <code>examp1e.com</code> names the wrong origin and fails at <code>example.com</code>. Large deployments of security keys have reported the end of successful phishing of employee accounts.</p>
+    <p><b>Single sign-on.</b> OAuth 2.0 and OpenID Connect let a site delegate login to an identity provider: the user is redirected there, authenticates, and comes back with a signed token. Most of their vulnerabilities are in redirects and token handling: an unchecked redirect address leaks tokens to an attacker's site.</p>
+  </section>
+
+  <section id="protocol-attacks">
+    <h2>Protocol attacks</h2>
+    <p>Real-world breaks of secure channels rarely come from breaking AES or SHA-256. They come from how the pieces are put together and implemented. The main patterns:</p>
+    <ul>
+      <li><b>Man in the middle.</b> An active attacker relays between two parties who don't authenticate each other properly. In the code, an attacker answering in place of the server with its own key and a self-signed certificate is rejected by a checking client, but a client that skips certificate checks connects happily, and the attacker holds its session key. Skipped or broken certificate validation (accepting any certificate, not checking the host name) has been found in many apps and libraries.</li>
+      <li><b>Downgrade.</b> The attacker modifies the negotiation so both sides fall back to something weaker. FREAK and Logjam (2015) tricked TLS 1.2 servers that still supported 1990s "export" cryptography into using 512-bit RSA or Diffie–Hellman, which the attacker could break, because the server's signature didn't cover the negotiated choice. POODLE (2014) forced a fallback to SSL 3.0 and exploited its padding. TLS 1.3 signs the whole transcript, so in the code an attacker who strips "TLS1.3" from the client's offer causes the transcript signature to fail; a sentinel value in the server's nonce also lets a 1.3 client detect a downgrade to 1.2.</li>
+      <li><b>Replay and reflection.</b> Resending an old valid message (a payment instruction, an authentication response) or reflecting a party's own message back at it. Defences: nonces, sequence numbers, timestamps, and including the sender's and receiver's identities and roles in what is authenticated.</li>
+      <li><b>Oracles.</b> Any observable difference in how a party reacts to malformed input can leak secrets. Bleichenbacher's attack on RSA PKCS#1 v1.5 padding (1998) and Vaudenay's padding oracle on CBC (2002) decrypt traffic one query at a time from "bad padding" errors or timing differences, and variants kept reappearing for twenty years (ROBOT in 2017, Lucky Thirteen in 2013). The cure is constructions without such oracles (AEAD, no RSA decryption) and constant-time code.</li>
+      <li><b>Cross-protocol and context confusion.</b> A signature or key valid in one context accepted in another. TLS 1.3 prefixes every signed handshake with a context string saying which protocol and which side it is.</li>
+      <li><b>Implementation bugs.</b> Heartbleed (2014) let anyone read up to 64 KiB of an OpenSSL server's memory per request, leaking keys and passwords from a large fraction of HTTPS servers; Apple's "goto fail" bug (2014) skipped signature verification because of a duplicated line. These are <a href="/computing/security/software-vulnerabilities/">software vulnerabilities</a>, but they live in protocol code.</li>
+    </ul>
+    <p>The defence is a combination: protocols designed with formal analysis (TLS 1.3 was analysed with the Tamarin and ProVerif tools and computational proofs while it was being standardised), few options, and libraries written for constant time and memory safety.</p>
+  </section>
+
+  <section id="modelling-protocols">
+    <h2>Rigour: attacker models and handshake proofs</h2>
+    <p class="muted"><b>Depth D3.</b> How protocol security is stated and checked: the Dolev–Yao model, a famous attack found in it, and a proof that transcript signatures authenticate the server.</p>
+    <p><b>The Dolev–Yao model</b> (1983) treats cryptography as perfect and the network as hostile. The attacker receives every message, can block, delay, reorder and replay them, can send any message it can construct, and can be a legitimate participant with its own keys. Messages are symbolic terms; the attacker can decrypt $\{m\}_{pk}$ only with the matching private key, can't forge signatures, and can't invert hashes. Security properties are stated over all executions: <b>secrecy</b> (the attacker never learns a term such as a session key) and <b>authentication</b>, in Lowe's hierarchy from "aliveness" up to <b>injective agreement</b>: whenever $A$ completes a run apparently with $B$ on data $d$, then $B$ ran the protocol with $A$ on $d$, and each of $A$'s runs corresponds to a distinct run of $B$. Tools such as ProVerif and Tamarin search this space automatically.</p>
+    <p><b>Needham–Schroeder public-key protocol</b> (1978). $A$ and $B$ know each other's public keys and want to authenticate and share nonces $N_A$, $N_B$:</p>
+    <div class="eq">$$\begin{aligned} 1.&amp;\; A \to B: \{N_A, A\}_{pk_B} \\ 2.&amp;\; B \to A: \{N_A, N_B\}_{pk_A} \\ 3.&amp;\; A \to B: \{N_B\}_{pk_B} \end{aligned}$$</div>
+    <p>It was believed correct for seventeen years, with a published proof in a belief logic. In 1995 Lowe found an attack with the FDR model checker. Suppose $A$ starts a session with $I$, a dishonest but legitimate participant. $I$ uses it to impersonate $A$ to $B$ (writing $I(A)$ for $I$ posing as $A$):</p>
+    <div class="eq">$$\begin{aligned} 1.&amp;\; A \to I: \{N_A, A\}_{pk_I} &amp;\quad 1'.&amp;\; I(A) \to B: \{N_A, A\}_{pk_B} \\ 2'.&amp;\; B \to I(A): \{N_A, N_B\}_{pk_A} &amp;\quad 2.&amp;\; I \to A: \{N_A, N_B\}_{pk_A} \\ 3.&amp;\; A \to I: \{N_B\}_{pk_I} &amp;\quad 3'.&amp;\; I(A) \to B: \{N_B\}_{pk_B} \end{aligned}$$</div>
+    <p>$I$ can't read message 2', but simply forwards it to $A$, who expects exactly such a message from $I$'s session and obligingly decrypts $N_B$ for $I$. Now $B$ believes it shares the secret nonces with $A$, while $I$ knows them. If $B$ is a bank, $I$ can now act as $A$. <b>Lowe's fix</b> adds the responder's identity to message 2: $\{N_A, N_B, B\}_{pk_A}$. In the attack, $A$ would receive a message naming $B$ in a session it believes is with $I$, and abort. Lowe proved, for this model, that the fixed protocol has no attack with any number of sessions. The lesson generalises: authenticated messages should say who is talking to whom, in which role, in which session.</p>
+    <p><b>Transcript signatures give matching conversations.</b> Now a computational statement about a TLS 1.3-style handshake in which the server signs $T$, the transcript of the hello messages and certificate as it saw them.</p>
+    <div class="result"><div class="label">Proposition</div>
+      <p>Suppose the signature scheme is EUF-CMA secure, $H$ is collision resistant, and the server $S$'s signing key is not compromised. If a client accepts a handshake as being with $S$, having sent and received the messages $T$, then except with negligible probability $S$ ran a session in which it saw exactly the client's ClientHello and sent exactly the ServerHello the client received.</p>
+    </div>
+    <p><i>Proof.</i> The client accepted, so it verified a signature on $H(T)$ under $S$'s key. Consider all the transcripts $T_1, \dots, T_k$ that $S$ actually signed in its sessions. If $H(T) \ne H(T_j)$ for every $j$, the attacker produced a valid signature on a new value, which happens with negligible probability by EUF-CMA (a reduction runs the whole system, getting $S$'s signatures from its signing oracle, and outputs the client's verified pair). If $H(T) = H(T_j)$ with $T \ne T_j$, the attacker found a collision, also negligible. So $T = T_j$ for some $j$: session $j$ of $S$ saw the same ClientHello and sent the same ServerHello. Since $S$'s ServerHello contains a fresh nonce and key share, distinct sessions of $S$ sign distinct transcripts, so $j$ is unique, which gives injective agreement. $\square$</p>
+    <p>Consequences: the key shares $g^a$ and $g^b$ were chosen by the honest client and server, so the session key is derived from $g^{ab}$ with $a$ and $b$ known only to them; under the decisional Diffie–Hellman assumption, with HKDF modelled as a random oracle (or a PRF keyed by a random group element), the key is indistinguishable from random to the attacker. Any modification of the hellos, such as removing TLS 1.3 from the client's list or changing the cipher choice, changes $T$ and is detected, which is exactly what the code's downgrade test shows. TLS 1.2's weakness behind FREAK and Logjam was that the server signed only its key share and nonces, not the negotiated cipher suite, so this proposition failed for it. Full computational analyses of TLS 1.3 (in the Bellare–Rogaway style of key-exchange models) handle multiple sessions, resumption, compromise of other keys and the key schedule, and found and fixed several subtle issues before the standard was finished.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A TLS 1.3-shaped handshake with Diffie–Hellman over a 256-bit safe prime, HKDF, a toy CA issuing RSA certificates, transcript signatures and Finished MACs; tests for a wrong host name, an expired certificate, a man in the middle with and without certificate checks, and a downgrade; and records that carry sequence numbers in their MACs, so a replay is rejected. Standard library only. The RSA keys are 1024-bit, far too small for real use.</p>
+<pre><code>import hashlib, hmac, random
+
+rng = random.Random(11)
+H = lambda *parts: hashlib.sha256(b"|".join(parts)).digest()
+def is_prime(n):
+    if n &lt; 2 or any(n % p == 0 for p in [2, 3, 5, 7, 11, 13]): return n in (2, 3, 5, 7, 11, 13)
+    d, s = n - 1, 0
+    while d % 2 == 0: d //= 2; s += 1
+    for a in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]:
+        x = pow(a, d, n)
+        if x in (1, n - 1): continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1: break
+        else: return False
+    return True
+def prime(bits):
+    while True:
+        c = rng.getrandbits(bits) | (3 &lt;&lt; bits - 2) | 1
+        if is_prime(c): return c
+def rsa_keys(bits=1024):
+    p, q = prime(bits // 2), prime(bits // 2); n = p * q
+    return (n, 65537), pow(65537, -1, (p - 1) * (q - 1))
+def sign(priv, pub, msg): return pow(int.from_bytes(H(msg), "big"), priv, pub[0])
+def verify(pub, msg, sig): return pow(sig, pub[1], pub[0]) == int.from_bytes(H(msg), "big")
+enc = lambda x: str(x).encode()
+
+# Diffie-Hellman group (a 256-bit safe prime, generator 4) and HKDF (RFC 5869) from HMAC-SHA-256.
+while True:
+    q = prime(255)
+    if is_prime(2 * q + 1): P = 2 * q + 1; break
+def hkdf(secret, salt, info, n=32):
+    prk = hmac.new(salt, secret, hashlib.sha256).digest()
+    return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()[:n]
+
+# A certificate authority the client trusts, and a certificate it issues to example.com.
+ca_pub, ca_priv = rsa_keys()
+srv_pub, srv_priv = rsa_keys()
+def issue(name, pub, expires): body = b"|".join([name, enc(pub[0]), enc(expires)]); return body, sign(ca_priv, ca_pub, body)
+cert = issue(b"example.com", srv_pub, 2027)
+def check_cert(cert, name, year, trusted=ca_pub):
+    body, sig = cert; cname, n, exp = body.split(b"|")
+    if not verify(trusted, body, sig): return None, "bad CA signature"
+    if cname != name: return None, "wrong name"
+    if int(exp) &lt; year: return None, "expired"
+    return (int(n), 65537), "ok"
+
+# A TLS 1.3-shaped handshake: hellos with nonces and DH shares, the server signs the transcript, both sides send Finished MACs.
+def server(hello, cert=cert, priv=srv_priv, pub=srv_pub):
+    b = rng.randrange(2, q); sh = b"|".join([b"server hello", enc(rng.getrandbits(128)), enc(pow(4, b, P)), b"TLS1.3" if b"TLS1.3" in hello else b"TLS1.2"])
+    shared = enc(pow(int(hello.split(b"|")[2]), b, P)); transcript = hello + sh + cert[0]
+    return sh, cert, sign(priv, pub, transcript), hkdf(shared, b"", H(transcript))
+def client(name=b"example.com", year=2026, mitm=None, check=True, srv=server):
+    a = rng.randrange(2, q); hello = b"|".join([b"client hello", enc(rng.getrandbits(128)), enc(pow(4, a, P)), b"TLS1.3,TLS1.2"])
+    sent = mitm(hello) if mitm else hello
+    sh, crt, sig, srv_key = srv(sent)
+    key = hkdf(enc(pow(int(sh.split(b"|")[2]), a, P)), b"", H(hello + sh + crt[0]))
+    if check:
+        pub, why = check_cert(crt, name, year)
+        if pub is None: return f"rejected: {why}"
+        if not verify(pub, hello + sh + crt[0], sig): return "rejected: transcript signature fails (hello was altered)"
+    fin_c, fin_s = hmac.new(key, b"client finished", hashlib.sha256).digest(), hmac.new(srv_key, b"client finished", hashlib.sha256).digest()
+    return f"connected, {sh.split(b'|')[3].decode()}, the party that answered holds the client's key: {hmac.compare_digest(fin_c, fin_s)}"
+print("honest handshake:", client())
+print("wrong host name:", client(name=b"bank.example"))
+print("certificate checked in 2028:", client(year=2028))
+# An active attacker answers in the server's place with its own key and a self-signed certificate for example.com.
+self_pub, self_priv = rsa_keys(); body = b"|".join([b"example.com", enc(self_pub[0]), b"2030"])
+fake = (body, sign(self_priv, self_pub, body))
+attacker = lambda hello: server(hello, cert=fake, priv=self_priv, pub=self_pub)
+print("man in the middle, client checks the certificate:", client(srv=attacker))
+print("man in the middle, client skips the checks:", client(srv=attacker, check=False))
+# Downgrade: an attacker strips TLS1.3 from the client's offer. The server signs what it saw; the client checks what it sent.
+print("downgrade attempt:", client(mitm=lambda h: h.replace(b"TLS1.3,", b"")))
+
+# Records: each carries a sequence number inside its MAC, so replayed or reordered records are rejected.
+key = hkdf(b"traffic secret", b"", b"records")
+def seal(seq, data): return data, hmac.new(key, seq.to_bytes(8, "big") + data, hashlib.sha256).digest()
+def receive(stream):
+    out = []
+    for seq, (data, tag) in enumerate(stream):
+        if not hmac.compare_digest(tag, hmac.new(key, seq.to_bytes(8, "big") + data, hashlib.sha256).digest()): return out + ["REJECTED"]
+        out.append(data.decode())
+    return out
+recs = [seal(0, b"transfer 100 to bob"), seal(1, b"log out")]
+print("records in order:", receive(recs))
+print("attacker replays record 0:", receive([recs[0], recs[0]]))
+
+# honest handshake: connected, TLS1.3, the party that answered holds the client's key: True
+# wrong host name: rejected: wrong name
+# certificate checked in 2028: rejected: expired
+# man in the middle, client checks the certificate: rejected: bad CA signature
+# man in the middle, client skips the checks: connected, TLS1.3, the party that answered holds the client's key: True
+# downgrade attempt: rejected: transcript signature fails (hello was altered)
+# records in order: ['transfer 100 to bob', 'log out']
+# attacker replays record 0: ['transfer 100 to bob', 'REJECTED']</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> For each of the four certificate checks (trusted root, signatures, dates, name), describe an attacker that the check stops.</li>
+      <li><span class="tag warm-up">warm-up</span> An attacker records encrypted traffic to a bank today and steals the bank's private key in five years. What can they decrypt if the connections used TLS 1.2 with RSA key transport? With TLS 1.3?</li>
+      <li><span class="tag core">core</span> Explain why TLS 1.3's 0-RTT data can be replayed, and give an example request that must never be sent as 0-RTT.</li>
+      <li><span class="tag core">core</span> Logjam: a TLS 1.2 server supports the export cipher suite DHE_EXPORT with a 512-bit prime, and signs only its Diffie–Hellman parameters and the nonces. Describe how an attacker in the middle makes a client that asked only for normal Diffie–Hellman use the 512-bit group, and why precomputation made the attack practical.</li>
+      <li><span class="tag core">core</span> A site's "secure" login hashes the password in JavaScript and sends the hash, and the server stores that hash and compares. What does a thief of the password database gain? How should it be done?</li>
+      <li><span class="tag core">core</span> Why does a passkey defeat a real-time phishing proxy that relays everything between the victim and the real site, while a TOTP code doesn't?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Work through Lowe's attack on Needham–Schroeder: say exactly what each party believes at the end. Then show that with Lowe's fix, message 2' can no longer be used in $A$'s session with $I$. Why doesn't adding $A$'s name to message 3 help instead?</li>
+      <li><span class="tag hard">hard</span> Records carry sequence numbers inside their MACs. Prove that the receiver accepts a sequence of records only if it is a prefix of what the sender sent, in order, assuming the MAC is unforgeable. What attack remains, and how does TLS handle it?</li>
+      <li><span class="tag code">code</span> Extend the code with an intermediate CA and a check of the CA flag. Show that if the client doesn't check the flag, the owner of any ordinary leaf certificate can sign a certificate for any site that the client accepts (this bug hit real browsers in 2002).</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Trusted root: an attacker who makes their own CA and signs a certificate for the site. Signatures: an attacker who edits a genuine certificate (changing the key or name) or forges one. Dates: an attacker who stole an old certificate's private key after it expired (or a CA's long-retired key). Name: an attacker who legitimately owns a certificate for their own domain and presents it for yours.</p>
+        <p><b>2.</b> With RSA key transport, the pre-master secret was encrypted to the server's long-term RSA key, so the stolen key decrypts every recorded session. With TLS 1.3, session keys came from ephemeral Diffie–Hellman secrets deleted after each handshake; the stolen signing key decrypts nothing recorded (forward secrecy), though it lets the attacker impersonate the bank from then on, until the certificate is revoked or expires.</p>
+        <p><b>3.</b> 0-RTT data is encrypted under a key from a previous session's resumption secret, before the server has contributed any fresh randomness, so the server can't tell a second copy of the same flight from the first. Any non-idempotent request, such as "POST /transfer?amount=100", must not be sent as 0-RTT; a GET for a public page is fine.</p>
+        <p><b>4.</b> The attacker changes the client's offer to DHE_EXPORT. The server answers with a 512-bit group and signs its parameters and the nonces, but not the cipher suite. The attacker changes the suite in the ServerHello back to ordinary DHE; the client checks the signature (which verifies), and accepts the 512-bit parameters, since ordinary DHE allows any group. The attacker now solves the 512-bit discrete log in time to forge the Finished messages. It was practical because most servers used the same few 512-bit primes, so the expensive number field sieve precomputation was done once per prime (about a week), after which each individual log took about a minute.</p>
+        <p><b>5.</b> The hash has become the password: the thief sends the stored hash and logs in, without cracking anything (pass-the-hash). Client-side hashing adds nothing unless the server also hashes what it receives. Do it the standard way: send the password over TLS, and have the server store and compare a slow salted hash of it; or use a PAKE such as OPAQUE, where the server never sees the password.</p>
+        <p><b>6.</b> The proxy is at the phishing origin. The victim's browser reports that origin to the authenticator, which either has no key for it (passkeys are per site) or signs a challenge bound to the wrong origin; the real site rejects it. A TOTP code isn't bound to anything but time, so the proxy relays it within its 30-second window.</p>
+        <p><b>7.</b> At the end, $A$ believes it ran a session with $I$ (correct), and $B$ believes it ran a session with $A$ and that $N_A$, $N_B$ are shared only with $A$ (wrong: $I$ knows both). With the fix, $B$ sends $\{N_A, N_B, B\}_{pk_A}$ in 2'; $I$ can't change the encrypted name, so $A$, expecting a reply from $I$, sees $B$ and aborts; it never decrypts $N_B$ for $I$. Adding $A$'s name to message 3 doesn't help because the flaw is that $A$ is fooled about who generated message 2; message 3 is already sent to $I$, who re-encrypts its contents.</p>
+        <p><b>8.</b> Suppose the receiver accepts records $r_0, \dots, r_k$, checking record $i$ against sequence number $i$. Each accepted pair $(r_i, \text{tag}_i)$ is a valid MAC on $(i, r_i)$; by unforgeability, except with negligible probability, the sender MAC'd exactly $(i, r_i)$, that is, $r_i$ was the sender's $i$th record. So the accepted sequence equals the sender's first $k + 1$ records in order: no insertion, deletion, reordering or replay. What remains is <b>truncation</b>: the attacker can cut the stream off after any record. TLS sends an authenticated close_notify alert before closing, and applications treat a connection ending without it as possibly truncated.</p>
+        <p><b>9.</b> Open-ended. Without the CA-flag (basicConstraints) check, the chain root → intermediate → evil leaf → forged "example.com" verifies signature by signature, since the evil leaf's key really did sign the forged certificate. Moxie Marlinspike's 2002 disclosure showed Internet Explorer and others accepted such chains.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>RFC 8446, TLS 1.3</b> (2018): the specification, including its security considerations appendix.</li>
+      <li><b>Boneh and Shoup, <i>A Graduate Course in Applied Cryptography</i></b>, chapters 18 to 21: identification, passwords and authenticated key exchange, free online.</li>
+      <li><b>Anderson, <i>Security Engineering</i></b> (3rd edition, 2020): protocols and how they fail in practice.</li>
+      <li><b>Needham and Schroeder, "Using encryption for authentication in large networks of computers"</b> (1978), and <b>Lowe, "Breaking and fixing the Needham–Schroeder public-key protocol using FDR"</b> (1996).</li>
+      <li><b>Durumeric et al., "The matter of Heartbleed"</b> (2014).</li>
+      <li><b>RFC 6962, Certificate Transparency</b>, and the W3C <b>WebAuthn</b> specification.</li>
+    </ul>
+  </section>
+</article>

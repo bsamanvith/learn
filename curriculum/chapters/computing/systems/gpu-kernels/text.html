@@ -1,0 +1,220 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>Writing GPU kernels: CUDA and Triton</h1>
+  <p class="lede">A GPU kernel is a function run by many threads at once. Writing one that is correct is easy. Writing one that is fast means arranging for neighbouring threads to read neighbouring bytes, staging data in shared memory so each byte is reused many times, keeping enough threads resident to hide memory latency, and launching blocks in an order that lets the L2 cache help. This chapter builds those ideas step by step around the most important kernel, matrix multiplication, first in CUDA's thread-level model and then in Triton, which lets you write block-level kernels in Python. The rigour section derives the intensity a tiled kernel can reach at each level of the hierarchy.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref>, <Ref to="computing/algorithms/parallel-algorithms">parallel algorithms</Ref> · <b>See also:</b> <a href="/computing/systems/roofline/">roofline analysis</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-cuda-model">
+    <h2>The CUDA model</h2>
+    <p>A kernel is launched over a <b>grid</b> of thread <b>blocks</b>. Each block is a group of up to 1,024 threads that run on the same SM, can share that SM's shared memory, and can synchronise with each other with <code>__syncthreads()</code>. Different blocks cannot synchronise within a kernel and may run in any order. That is what lets the same kernel run on a GPU with 20 SMs or 132. Inside a block, threads are executed in warps of 32.</p>
+    <p>Every thread runs the same code and finds its piece of work from its indices: <code>blockIdx</code>, <code>threadIdx</code> and <code>blockDim</code>, each with <code>x</code>, <code>y</code> and <code>z</code> parts. For an elementwise operation on a $1000\times1000$ matrix with $16\times16$ blocks, the grid is $63\times63$ blocks. Thread $(5, 2)$ of block $(3, 7)$ handles row $7\cdot16 + 2 = 114$ and column $3\cdot16 + 5 = 53$. The grid covers $1008\times1008$ positions, so 16,064 threads must check that they are in range and do nothing. This is the bounds check every kernel has.</p>
+    <p><b>Occupancy.</b> An SM can hold at most 2,048 threads (64 warps) and 32 blocks. Its 65,536 registers and 228 KB of shared memory are divided among the resident blocks, so a kernel that uses many registers per thread or a lot of shared memory per block fits fewer blocks. <b>Occupancy</b> is the fraction of the 64 warp slots in use. In the code, 256-thread blocks using 64 registers per thread and 48 KB of shared memory fit 4 per SM, for 50% occupancy. With 128 registers and 96 KB, only 2 blocks of 128 threads fit, for 12%. Low occupancy leaves fewer warps to switch to while others wait for memory. High occupancy is not the goal in itself, though: the fastest matmuls run at low occupancy because each thread keeps a large tile in registers and does a lot of work per load.</p>
+  </section>
+
+  <section id="memory-coalescing-and-shared-memory">
+    <h2>Memory coalescing and shared memory</h2>
+    <p><b>Coalescing.</b> HBM is accessed in 32-byte sectors. When the 32 threads of a warp issue a load, the hardware works out which sectors the 32 addresses fall in and fetches each once. If thread $t$ reads float number $t$, the warp reads 128 consecutive bytes, 4 sectors, and every fetched byte is used. If thread $t$ reads float number $2t$, it touches 8 sectors and half of every sector is wasted. At stride 8 or more, each thread is in its own sector: 32 sectors for 128 useful bytes, 12.5% efficiency. In a row-major matrix, a warp should therefore walk along a row, not down a column. In the code a warp along a row of a $4096\times4096$ matrix touches 4 sectors, and a warp down a column touches 32.</p>
+
+    <p><b>Shared memory</b> is how a block reuses data. Its threads cooperatively load a tile from HBM in a coalesced pattern, wait at <code>__syncthreads()</code>, and then read the tile from shared memory in whatever pattern the computation needs, at about ten times HBM's bandwidth. Shared memory has its own rule: it is split into 32 <b>banks</b> of 4-byte words, and word $w$ lives in bank $w \bmod 32$. A warp's 32 reads proceed in parallel only if they hit different banks, or the same word. A $32\times32$ float tile stored row-major puts a whole column in one bank, so a warp reading a column is serialised 32 ways. Padding each row to 33 floats shifts each row by one bank, and the column read becomes conflict-free. The code checks both cases.</p>
+  </section>
+
+  <section id="a-fast-matmul">
+    <h2>A fast matmul</h2>
+    <p>The naive kernel gives each thread one output $c_{ij}$ and has it loop over $k$, reading $a_{ik}$ and $b_{kj}$ from HBM. That is $2n^3$ loads for $2n^3$ flops, intensity below 1 flop per byte in fp32. The tiled kernel below gives each block a $T\times T$ tile of $C$. It loops over $k$-tiles, loading a tile of $A$ and a tile of $B$ into shared memory, and each thread accumulates its output from shared memory.</p>
+    <pre><code>__global__ void matmul(const float* A, const float* B, float* C, int n) {   // n a multiple of T
+  __shared__ float As[T][T], Bs[T][T];
+  int row = blockIdx.y * T + threadIdx.y, col = blockIdx.x * T + threadIdx.x;
+  float acc = 0.f;
+  for (int k0 = 0; k0 &lt; n; k0 += T) {
+    As[threadIdx.y][threadIdx.x] = A[row * n + k0 + threadIdx.x];   // coalesced: threadIdx.x walks a row
+    Bs[threadIdx.y][threadIdx.x] = B[(k0 + threadIdx.y) * n + col];
+    __syncthreads();                                                  // the tiles are complete
+    for (int k = 0; k &lt; T; ++k) acc += As[threadIdx.y][k] * Bs[k][threadIdx.x];
+    __syncthreads();                                                  // done with the tiles
+  }
+  C[row * n + col] = acc;
+}</code></pre>
+    <p>Each loaded number is now used $T$ times, so HBM traffic falls by a factor of $T$. The code emulates exactly this loop structure in numpy with $n = 256$ and $T = 32$. It checks the result against <code>A @ B</code> and counts $2n^3/T = 1{,}048{,}576$ global loads instead of $33{,}554{,}432$.</p>
+    <p>From here, a kernel approaches the hardware limit in steps. Simon Boehm's well-known walkthrough takes an fp32 matmul on an RTX A6000 from about 0.3 TFLOP/s for the naive kernel to about 22 TFLOP/s, close to cuBLAS's 23. The steps are:</p>
+    <ol>
+      <li><b>Coalesce</b> the loads, by mapping consecutive threads to consecutive columns.</li>
+      <li><b>Tile in shared memory</b>, as above.</li>
+      <li><b>Tile in registers</b>: each thread computes a small block, say $8\times8$ outputs, instead of one. Per step it reads 8 values of $A$ and 8 of $B$ from shared memory and does 64 multiply-adds, so shared-memory traffic falls 8-fold.</li>
+      <li><b>Vectorise</b> loads to 16 bytes per instruction, and transpose the $A$ tile as it is stored so that reads are contiguous.</li>
+      <li><b>Double-buffer</b>: load the next $k$-tile while computing on the current one, so memory and compute overlap.</li>
+      <li><b>Tune</b> the tile sizes, warp layout and launch order for the specific GPU.</li>
+    </ol>
+    <p>On recent GPUs, the inner loop is replaced by tensor-core instructions that multiply whole tiles held across a warp's registers, and on the H100 by asynchronous copies that move tiles from HBM to shared memory without involving the threads at all.</p>
+    <p><b>Launch order.</b> Blocks that run at the same time share the L2 cache. If they are launched in row-major order, 64 concurrent blocks cover 2 rows and 32 columns of output tiles, and they need 2 tiles of $A$ and 32 tiles of $B$ per $k$-step. Grouping them as 8 rows by 8 columns needs 8 + 8 = 16. The code simulates 64 concurrent blocks over a $32\times32$ grid of tiles with an LRU L2 holding 128 tiles. Row-major order loads 17,408 tiles from HBM and grouped order 8,192, 2.1 times fewer. With no reuse at all it would be 65,536.</p>
+  </section>
+
+  <section id="triton">
+    <h2>Triton</h2>
+    <p>CUDA makes you program individual threads and manage shared memory, synchronisation and coalescing by hand. <b>Triton</b> (Tillet, Kung and Cox, 2019; now part of PyTorch's compiler stack) raises the level: a Triton program describes what one <em>block</em> does to whole tiles of data. The compiler decides how to spread the tile over threads and warps, coalesces loads, stages data in shared memory and uses tensor cores. A fused softmax, one row per program, is short:</p>
+    <pre><code>import triton, triton.language as tl
+
+@triton.jit
+def softmax_kernel(out_ptr, in_ptr, in_stride, out_stride, n_cols, BLOCK: tl.constexpr):
+    row = tl.program_id(0)                                  # one program per row
+    offs = tl.arange(0, BLOCK)                              # a whole tile of column indices
+    mask = offs &lt; n_cols
+    x = tl.load(in_ptr + row * in_stride + offs, mask=mask, other=-float("inf"))
+    x = x - tl.max(x, axis=0)                               # subtract the max for stability
+    num = tl.exp(x)
+    tl.store(out_ptr + row * out_stride + offs, num / tl.sum(num, axis=0), mask=mask)
+
+# launch: softmax_kernel[(n_rows,)](y, x, x.stride(0), y.stride(0), n_cols, BLOCK=triton.next_power_of_2(n_cols))</code></pre>
+    <p>The row is read from HBM once and written once, with the max, exponentials and sum computed in between in registers. That is the fusion that PyTorch's unfused softmax (several kernels) misses. A Triton matmul has the same shape as the CUDA one: a program per output tile, a loop over $k$ that loads tiles with <code>tl.load</code> and accumulates <code>tl.dot</code> products, and a grouped mapping from program id to tile. Triton gives up some control, such as explicit warp specialisation. In exchange, kernels are a few dozen lines and reach a large fraction of hand-tuned performance. That is why most custom kernels in ML research are now written in Triton.</p>
+  </section>
+
+  <section id="kernel-intensity">
+    <h2>Rigour: the intensity of a tiled kernel at each level</h2>
+    <p class="muted"><b>Depth D3.</b> This section derives how large tiles must be for a matmul kernel to be compute-bound, and shows why the L2 cache and the launch order are not optional on an H100.</p>
+    <p><b>Setting.</b> A block computes a $B_M\times B_N$ tile of $C$, stepping through $k$ in chunks of $B_K$, in a format of $b$ bytes per number. Per $k$-step it loads $(B_M + B_N)B_K$ numbers from HBM and does $2B_MB_NB_K$ flops.</p>
+    <p><b>Claim 1 (HBM intensity without cache reuse).</b> If every block loads its tiles from HBM,</p>
+    $$I_{\text{HBM}} = \frac{2B_MB_NB_K}{b(B_M + B_N)B_K} = \frac{2}{b}\cdot\frac{B_MB_N}{B_M + B_N} = \frac{2}{b}\cdot\frac{1}{1/B_M + 1/B_N}.$$
+    <p>This is the matmul intensity of the <a href="/computing/systems/roofline/#roofline-bound">roofline chapter</a> with $m = B_M$, $n = B_N$ and $k \to \infty$: the $k$ dimension is streamed and contributes no reuse. In bf16 a $128\times128$ tile gives $I = 64$ and a $128\times256$ tile $I = 85$, both far below the H100's ridge of 295. A tile big enough on its own would need $B_M = B_N \ge 590$. With $B_K = 64$, its $A$ and $B$ tiles would need 151 KB of shared memory, and its fp32 accumulator 1.4 MB of registers, five times the SM's register file. So no single block can be compute-bound against HBM.</p>
+    <p><b>Claim 2 (with grouped launch).</b> Suppose $G\times G$ blocks covering a square group of output tiles run concurrently, and L2 serves every repeated tile request within the group. Per $k$-step the group loads $G$ tiles of $A$ and $G$ of $B$ from HBM, $G(B_M + B_N)B_K$ numbers, and does $G^2\cdot2B_MB_NB_K$ flops. Its intensity is</p>
+    $$I_{\text{HBM}}^{(G)} = G\cdot\frac{2}{b}\cdot\frac{B_MB_N}{B_M + B_N}.$$
+    <p>With $128\times128$ tiles in bf16 and $G = 8$, $I = 512$, above the ridge. More generally, an $r\times c$ group of square tiles multiplies the single-block intensity by $2rc/(r + c)$, which is $G$ for a $G\times G$ group. Row-major launch of the same 64 blocks, 2 rows by 32 columns, gives $2\cdot2\cdot32/34 \approx 3.8$ instead of 8, so the grouped order should need $8/3.8 = 2.1$ times fewer tile loads. That is what the code's simulation measured.</p>
+    <p><b>Claim 3 (shared memory to registers).</b> If each thread computes a $T_M\times T_N$ register tile, then per $k$ it reads $T_M + T_N$ numbers from shared memory and does $2T_MT_N$ flops, an intensity of $2/(1/T_M + 1/T_N)$ flops per number. A $1\times1$ register tile gives 1 flop per number read, so the kernel is limited by shared-memory bandwidth. An $8\times8$ tile gives 8.</p>
+    <p><b>Conclusion.</b> The same harmonic formula, $1/(1/x + 1/y)$, governs reuse at every level. Registers reuse shared memory, shared memory reuses L2, and L2, through launch order, reuses HBM. A fast kernel needs a tile large enough at each level for that level's bandwidth, within that level's capacity. The <a href="/computing/systems/gpus-and-memory/#io-lower-bound">communication lower bound</a> shows the factor $\sqrt{\text{capacity}}$ is the best possible at each level.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Six experiments, emulating the GPU's rules in Python:</p>
+    <ul>
+      <li>Grid and block index arithmetic.</li>
+      <li>Coalescing, counted in 32-byte sectors.</li>
+      <li>Shared-memory bank conflicts, with and without padding.</li>
+      <li>A block-by-block tiled matmul checked against numpy.</li>
+      <li>An occupancy calculator.</li>
+      <li>The effect of launch order on L2 reuse.</li>
+    </ul>
+    <pre><code>import numpy as np
+from collections import OrderedDict
+
+# 1. The CUDA model: a grid of blocks of threads; each thread finds its element from its indices
+n, T = 1000, 16
+grid = ((n + T - 1) // T, (n + T - 1) // T)
+print(f"{n}x{n} matrix, blocks of {T}x{T} threads: grid {grid}, {grid[0]*grid[1]} blocks, "
+      f"{grid[0]*grid[1]*T*T} threads, {grid[0]*grid[1]*T*T - n*n} idle (masked off)")
+bx, by, tx, ty = 3, 7, 5, 2
+print(f"thread ({tx},{ty}) of block ({bx},{by}) handles row {by*T+ty}, column {bx*T+tx}")
+
+# 2. Coalescing: 32 threads of a warp each load one 4-byte float; memory moves 32-byte sectors
+def sectors(addresses): return len({a // 32 for a in addresses})
+for stride in [1, 2, 8, 32]:
+    s = sectors([4 * stride * t for t in range(32)])
+    print(f"stride {stride:2d}: {s:2d} sectors, efficiency {128 / (32 * s):.0%}")
+n = 4096
+print(f"row-major {n}x{n}: warp along a row {sectors([4*t for t in range(32)])} sectors, "
+      f"warp down a column {sectors([4*n*t for t in range(32)])} sectors")
+
+# 3. Shared-memory bank conflicts: 32 banks of 4 bytes; same bank, different address = serialised
+def conflict(words):
+    banks = {}
+    for w in words: banks.setdefault(w % 32, set()).add(w)
+    return max(len(v) for v in banks.values())
+for pad in [0, 1]:
+    W = 32 + pad
+    print(f"32x{W} tile, warp reads a column: {conflict([r * W + 0 for r in range(32)])}-way conflict, a row: {conflict(list(range(32)))}-way")
+
+# 4. A tiled matmul, written the way a CUDA block computes it, checked against numpy
+rng = np.random.default_rng(0)
+n, T = 256, 32
+A, B = rng.standard_normal((n, n)).astype(np.float32), rng.standard_normal((n, n)).astype(np.float32)
+C = np.zeros((n, n), np.float32); loads = 0
+for by in range(n // T):
+    for bx in range(n // T):                       # one block = one T x T tile of C
+        acc = np.zeros((T, T), np.float32)
+        for k0 in range(0, n, T):
+            As = A[by*T:(by+1)*T, k0:k0+T].copy()  # cooperative load into shared memory
+            Bs = B[k0:k0+T, bx*T:(bx+1)*T].copy()
+            loads += 2 * T * T
+            acc += As @ Bs                          # each thread: a row of As times a column of Bs
+        C[by*T:(by+1)*T, bx*T:(bx+1)*T] = acc
+print(f"tiled result matches: {np.allclose(C, A @ B, atol=1e-3)}; global loads {loads} = 2n^3/T vs naive 2n^3 = {2*n**3} ({2*n**3 // loads}x fewer)")
+
+# 5. Occupancy on an H100 SM: 2048 threads, 65536 registers, 228 KB shared memory, 32 blocks
+def occupancy(threads, regs, smem_kb):
+    blocks = min(2048 // threads, 65536 // (regs * threads), int(228 // smem_kb) if smem_kb else 32, 32)
+    return blocks, blocks * threads / 2048
+for th, rg, sm in [(256, 32, 0), (256, 64, 48), (128, 128, 96), (1024, 32, 0)]:
+    b, o = occupancy(th, rg, sm)
+    print(f"{th:4d} threads/block, {rg:3d} regs/thread, {sm:2d} KB smem: {b} blocks/SM, occupancy {o:.0%}")
+
+# 6. Block launch order and L2 reuse: 64 blocks run at once and step through k together;
+#    count tile loads from HBM with an LRU L2 cache that holds 128 tiles
+def hbm_loads(order, nk, wave=64, cap=128):
+    l2, miss = OrderedDict(), 0
+    for w in range(0, len(order), wave):
+        for k in range(nk):
+            for (i, j) in order[w:w + wave]:
+                for key in [('A', i, k), ('B', k, j)]:
+                    if key in l2: l2.move_to_end(key)
+                    else:
+                        miss += 1; l2[key] = 1
+                        if len(l2) &gt; cap: l2.popitem(last=False)
+    return miss
+nt = 32                                             # a 32 x 32 grid of output tiles, 32 k-tiles each
+row_major = [(i, j) for i in range(nt) for j in range(nt)]
+G = 8
+grouped = [(g + i, j) for g in range(0, nt, G) for j in range(nt) for i in range(G)]
+rm, gr = hbm_loads(row_major, nt), hbm_loads(grouped, nt)
+print(f"tile loads from HBM: row-major launch {rm}, grouped {G} rows at a time {gr} ({rm/gr:.1f}x fewer); no reuse at all would be {2*nt**3}")
+
+# 1000x1000 matrix, blocks of 16x16 threads: grid (63, 63), 3969 blocks, 1016064 threads, 16064 idle (masked off)
+# thread (5,2) of block (3,7) handles row 114, column 53
+# stride  1:  4 sectors, efficiency 100%
+# stride  2:  8 sectors, efficiency 50%
+# stride  8: 32 sectors, efficiency 12%
+# stride 32: 32 sectors, efficiency 12%
+# row-major 4096x4096: warp along a row 4 sectors, warp down a column 32 sectors
+# 32x32 tile, warp reads a column: 32-way conflict, a row: 1-way
+# 32x33 tile, warp reads a column: 1-way conflict, a row: 1-way
+# tiled result matches: True; global loads 1048576 = 2n^3/T vs naive 2n^3 = 33554432 (32x fewer)
+#  256 threads/block,  32 regs/thread,  0 KB smem: 8 blocks/SM, occupancy 100%
+#  256 threads/block,  64 regs/thread, 48 KB smem: 4 blocks/SM, occupancy 50%
+#  128 threads/block, 128 regs/thread, 96 KB smem: 2 blocks/SM, occupancy 12%
+# 1024 threads/block,  32 regs/thread,  0 KB smem: 2 blocks/SM, occupancy 100%
+# tile loads from HBM: row-major launch 17408, grouped 8 rows at a time 8192 (2.1x fewer); no reuse at all would be 65536</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A kernel adds two vectors of length $10^6$ with 256-thread blocks. How many blocks does it launch, and how many threads do nothing?</li>
+      <li><span class="tag core">core</span> A warp reads 8-byte doubles at stride 1. How many 32-byte sectors does it touch, and what is the efficiency? Repeat for 2-byte bf16 values at stride 1.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In the tiled CUDA kernel, explain what goes wrong if either <code>__syncthreads()</code> is removed. Give a concrete interleaving for each.</li>
+      <li><span class="tag core">core</span> A $64\times64$ tile of floats is stored row-major in shared memory, and a warp reads 32 consecutive entries of a column. What is the bank conflict degree? What padding fixes it?</li>
+      <li><span class="tag core">core</span> Using the occupancy rules in the code, find the largest number of registers per thread that still allows 100% occupancy with 256-thread blocks and no shared memory.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Using Claim 2, find the smallest group size $G$ that makes $128\times256$ bf16 tiles compute-bound on an H100. If the L2 cache is 50 MB, can the $A$ and $B$ tiles for a group of that size, over all $k$, fit for a matmul with $K = 8192$?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\lceil 10^6/256\rceil = 3907$ blocks, $3907\times256 = 1{,}000{,}192$ threads, so 192 do nothing.</p>
+        <p><b>2.</b> Doubles: 256 bytes, 8 sectors, 100% efficiency. bf16: 64 bytes, 2 sectors, also 100%, but each warp load brings only 64 bytes. That is why kernels load several elements per thread with vector loads.</p>
+        <p><b>3.</b> Without the first barrier, a fast thread can start the inner loop and read <code>As[ty][k]</code> before the thread responsible for that entry has written it. It then reads a stale value from the previous tile, or garbage on the first iteration. Without the second barrier, a fast thread can start the next iteration and overwrite <code>As</code> or <code>Bs</code> while slower threads are still reading the current tile for their own inner loop.</p>
+        <p><b>4.</b> Entry $(r, c)$ is word $64r + c$, in bank $(64r + c) \bmod 32 = c \bmod 32$. A column has the same $c$ for every $r$, so all 32 reads hit one bank: a 32-way conflict. Padding rows to 65 floats gives bank $(65r + c) \bmod 32 = (r + c) \bmod 32$, which differs for the 32 consecutive rows.</p>
+        <p><b>5.</b> 100% occupancy needs 8 blocks of 256 threads, 2,048 threads in all, so $2048 \times r \le 65536$ and $r \le 32$ registers per thread.</p>
+        <p><b>6.</b> One block: $\tfrac{128\cdot256}{128 + 256} = 85.3$. Then $85.3\,G \ge 295$ needs $G \ge 3.5$, so $G = 4$. A group of 4 tile-rows and 4 tile-columns over $K = 8192$ uses $4\times128\times8192 + 4\times8192\times256$ bf16 numbers, which is 25 MB. That fits in 50 MB, although real kernels rely on only part of each group's tiles being in L2 at once, because the $k$-steps proceed roughly in lockstep.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kirk, Hwu &amp; El Hajj, <i>Programming Massively Parallel Processors</i></b> (4th ed., 2022), ch. 4–6. Threads, memory, tiling and coalescing.</li>
+      <li><b>NVIDIA, <i>CUDA C++ Programming Guide</i></b>. The programming model, memory hierarchy and performance guidelines.</li>
+      <li><b>Simon Boehm, "How to optimize a CUDA matmul kernel for cuBLAS-like performance"</b> (2022). The optimisation ladder described above, with code.</li>
+      <li><b>Tillet, Kung &amp; Cox, "Triton: an intermediate language and compiler for tiled neural network computations"</b> (2019), and the Triton tutorials (fused softmax, matmul with grouped ordering).</li>
+      <li><b>Austin et al., <i>How to Scale Your Model</i></b> (2025). GPUs and TPUs for ML.</li>
+    </ul>
+  </section>
+</article>

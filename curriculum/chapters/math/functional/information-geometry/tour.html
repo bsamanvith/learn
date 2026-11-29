@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Functional analysis · 5</div>
+  <h1>Information geometry and the natural gradient</h1>
+  <p class="lede">A parametrised family of distributions is a manifold, and the Fisher information is the natural Riemannian metric on it: it measures how distinguishable nearby distributions are, because it is the curvature of the KL divergence. Gradient descent on raw parameters depends on how you happened to parametrise the model; steepest descent in the Fisher metric, the natural gradient, does not. This deck derives the Fisher metric from KL, shows the natural gradient's invariance and speed, connects it to the Cramér–Rao bound, and traces it into TRPO, K-FAC and Adam.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Move the starting point and the step size in the lab.</span><span><b>Builds on:</b> <a href="/math/functional/manifolds/">manifolds</a>, <a href="/math/information/entropy-and-kl/">entropy and KL</a> · <b>Feeds:</b> <a href="/rl/policy/trust-regions-and-ppo/">trust regions and PPO</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>Same model, different speed</h2>
+    <p class="say">Fit $\mathcal N(\mu, \sigma^2)$ to 1000 samples with mean $2.95$ and standard deviation $0.98$ by gradient descent on the average negative log-likelihood, starting from $\mu = 0$, $\sigma = 0.2$, with step $0.5$. Person A uses the parameters $(\mu, \sigma)$; person B uses $(\mu, \log\sigma)$.</p>
+    <p class="q" data-step>Both describe exactly the same family of distributions. Do they need the same number of steps?</p>
+    <p class="say" data-step>A has not converged after 100,000 steps; B converges in 1415. With $\sigma^2$ as the parameter, gradient descent is also stuck at 100,000. The gradient depends on the coordinates, because it silently uses the Euclidean metric of whatever parameters you wrote down. The <b>natural gradient</b>, which uses the Fisher metric instead, takes 26 steps in every parametrisation, and it produces the same sequence of distributions in all of them.</p>
+  </section>
+
+  <section id="fisher" class="slide">
+    <h2>The Fisher information</h2>
+    <p class="say">For a model $p_\theta(x)$, the <b>score</b> is $s_\theta(x) = \nabla_\theta\log p_\theta(x)$. It has mean zero, and its covariance is the <b>Fisher information</b></p>
+    <div class="eq">$$F(\theta) = \mathbb E_{x\sim p_\theta}\big[s_\theta(x)s_\theta(x)^\top\big] = -\mathbb E_{x\sim p_\theta}\big[\nabla_\theta^2\log p_\theta(x)\big].$$</div>
+    <p class="say" data-step>For a Bernoulli($p$), $F = 1/(p(1 - p))$: 4 at $p = \frac12$, 101 at $p = 0.01$, where a small change in $p$ is far easier to detect. For $\mathcal N(\mu, \sigma^2)$ in $(\mu, \sigma)$, $F = \operatorname{diag}(1/\sigma^2, 2/\sigma^2)$; a Monte Carlo estimate at $\sigma = 0.5$ gives $\operatorname{diag}(3.999, 8.008)$ against the exact $(4, 8)$. Narrow distributions are far apart even when their parameters are close.</p>
+  </section>
+
+  <section id="metric" class="slide">
+    <h2>KL as a local distance</h2>
+    <div class="result">
+      <div class="label">Fisher is the Hessian of KL</div>
+      <p>$\mathrm{KL}(p_\theta\,\|\,p_{\theta+\delta}) = \tfrac12\delta^\top F(\theta)\delta + O(\lvert\delta\rvert^3)$ (<Ref to="math/information/entropy-and-kl#kl">KL divergence</Ref>).</p>
+    </div>
+    <p class="say" data-step>The zeroth and first-order terms vanish because KL is zero and minimal at $\delta = 0$. So $F$ is a Riemannian metric on the parameter space (<Ref to="math/functional/manifolds#metrics">Riemannian metrics</Ref>): the squared length of a small step is twice the KL it causes. Under a change of parameters $\theta = \theta(\eta)$ with Jacobian $J$, it transforms as $F_\eta = J^\top F_\theta J$, exactly as a metric must, because KL does not care about names. Chentsov proved it is the only metric (up to scale) that is invariant under sufficient statistics.</p>
+    <p class="say" data-step>On the probability simplex, $p \mapsto 2\sqrt p$ is an isometry onto part of a sphere of radius 2, so the Fisher–Rao distance is $2\arccos\sum_i\sqrt{p_iq_i}$. From $(0.5, 0.5)$ to $(0.6, 0.4)$ it is $0.2014$, close to $\sqrt{2\,\mathrm{KL}} = 0.2020$; to $(0.9, 0.1)$ it is $0.927$, where the local approximation $\sqrt{2\,\mathrm{KL}} = 1.011$ has drifted.</p>
+  </section>
+
+  <section id="natural-gradient" class="slide">
+    <h2>The natural gradient</h2>
+    <div class="result">
+      <div class="label">Steepest descent under a KL budget</div>
+      <p>The step $\delta$ minimising $L(\theta) + \nabla L^\top\delta$ subject to $\tfrac12\delta^\top F\delta \le \varepsilon$ is $\delta \propto -F(\theta)^{-1}\nabla L(\theta)$, the <b>natural gradient</b>: the Riemannian gradient of $L$ for the Fisher metric.</p>
+    </div>
+    <p class="say" data-step>Because it is a Riemannian gradient, it is the same tangent vector in every parametrisation: one small natural step from $\sigma = 2$ gives $\sigma = 2.000742$ whether computed in $\sigma$, $\log\sigma$ or $\sigma^2$, while plain steps give $2.00037$, $2.00148$ and $2.00002$. For logistic regression with one feature 30 times larger than another, gradient descent needs 3152 steps and diverges at a slightly larger step size. The natural gradient, which here is Fisher scoring (Newton's method for this model), needs 4.</p>
+  </section>
+
+  <section id="fisher-lab-slide" class="slide">
+    <h2>Lab: three ways down the same hill</h2>
+    <p class="say">The plane is the family $\mathcal N(\mu, \sigma^2)$, shaded by the negative log-likelihood of the data, with its minimum marked. The ellipses are KL balls of equal size: the Fisher metric makes them small where $\sigma$ is small. The paths are gradient descent in $(\mu, \sigma)$, in $(\mu, \log\sigma)$, and the natural gradient. The right panel shows the gap to the optimum against iteration.</p>
+    <p class="q" data-step>Start at $\sigma = 0.2$ and raise the step size. Which method breaks first, and why? Then start at $\sigma = 4.5$: which method is slowest now?</p>
+    <figure class="plate" data-scene="fisher-lab" data-step>
+      <div class="stage">
+        <canvas aria-label="Gradient-descent paths over the family of Gaussian distributions, with Fisher-metric ellipses, and the loss gap against iteration."></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="balls" role="group" aria-label="KL balls"><button type="button" data-v="on">KL balls</button><button type="button" data-v="off">hide</button></div>
+          <div class="sliders">
+            <label for="fi-mu">start μ <input id="fi-mu" type="range" data-k="mu0" min="-1" max="5" step="0.1"><output data-out="mu0"></output></label>
+            <label for="fi-sig">start σ <input id="fi-sig" type="range" data-k="sig0" min="0.1" max="4.8" step="0.05"><output data-out="sig0"></output></label>
+            <label for="fi-eta">log₁₀ step <input id="fi-eta" type="range" data-k="logeta" min="-3" max="0" step="0.1"><output data-out="logeta"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Near $\sigma = 0.2$ the loss is extremely curved in $\sigma$ (its second derivative grows like $1/\sigma^4$ when $\sigma$ is small), so plain gradient descent in $\sigma$ either overshoots or, with a step small enough to be safe there, crawls once $\sigma$ is large. The natural gradient multiplies by $F^{-1} = \operatorname{diag}(\sigma^2, \sigma^2/2)$, which tracks how the curvature scales with $\sigma$, so one step size works across the whole plane. From $\sigma = 4.5$ the curvature is mild everywhere along the way, and at step $0.1$ the three methods need 232, 151 and 114 steps: plain descent in $\sigma$ is still slowest, but the gap almost closes. The natural gradient's advantage is largest exactly where the plain metric is most wrong.</p>
+  </section>
+
+  <section id="cramer-rao" class="slide">
+    <h2>Cramér–Rao</h2>
+    <div class="result">
+      <div class="label">Cramér–Rao bound</div>
+      <p>Any unbiased estimator $\hat\theta$ from $n$ independent samples has $\operatorname{Cov}(\hat\theta) \succeq \frac1nF(\theta)^{-1}$, and the maximum likelihood estimator attains it asymptotically.</p>
+    </div>
+    <p class="say" data-step>For a Bernoulli with $n = 400$, $n\operatorname{Var}(\hat p) = 0.2503$ against the bound $0.25$. For the Cauchy location, where $F = \frac12$, the sample median has $n\operatorname{Var} = 2.45$, about $\pi^2/4$, while the maximum likelihood estimator gets $1.97$, at the bound of 2. The Fisher metric measures distinguishability twice over: locally through KL, and statistically through the best achievable precision.</p>
+  </section>
+
+  <section id="uses" class="slide">
+    <h2>Where it appears</h2>
+    <p class="say"><b>TRPO</b> takes the policy step $\sqrt{2\varepsilon/g^\top F^{-1}g}\,F^{-1}g$, a natural gradient scaled to a KL budget $\varepsilon$; for a 4-action softmax policy, $\varepsilon = 0.01$ gives an actual KL of $0.01003$ (<Ref to="rl/policy/trust-regions-and-ppo">trust regions and PPO</Ref>). <b>K-FAC</b> approximates each layer's Fisher block as a Kronecker product so it can be inverted. <b>Adam</b> divides by the root of a running average of squared gradients, a crude diagonal of the empirical Fisher. <b>Fisher scoring</b> and IRLS for generalised linear models are exact natural gradients. <b>Mirror descent</b> with the entropy as mirror map, the exponentiated gradient, follows the Fisher geometry of the simplex.</p>
+    <p class="say" data-step>Two cautions. The <b>empirical Fisher</b>, built from the data's labels instead of the model's samples, is not the Fisher information and can point the wrong way far from the optimum. And for deep networks $F$ has millions of rows, so every practical method is an approximation whose quality decides whether it helps.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is the Fisher information of N(μ, σ²) in the parameter μ alone?</summary><div><p>$1/\sigma^2$: the score is $(x - \mu)/\sigma^2$, whose variance is $1/\sigma^2$.</p></div></details>
+    <details><summary>2. Why does the KL expansion start at second order?</summary><div><p>KL is 0 at $\delta = 0$ and nonnegative, so $\delta = 0$ is a minimum and the gradient vanishes there; equivalently, the score has mean zero.</p></div></details>
+    <details><summary>3. How does F change if you reparametrise θ = θ(η)?</summary><div><p>$F_\eta = J^\top F_\theta J$ with $J = \partial\theta/\partial\eta$, so $F_\eta^{-1}\nabla_\eta L = J^{-1}F_\theta^{-1}\nabla_\theta L$: the same step expressed in the new coordinates.</p></div></details>
+    <details><summary>4. What does the Cramér–Rao bound say for n Bernoulli trials?</summary><div><p>$\operatorname{Var}(\hat p) \ge p(1 - p)/n$, which the sample proportion attains exactly.</p></div></details>
+    <p class="say">Next: <a href="/rl/policy/trust-regions-and-ppo/">trust regions and PPO</a>, or <a href="/rl/policy/natural-policy-gradient/">the natural policy gradient</a>.</p>
+  </section>
+</article>

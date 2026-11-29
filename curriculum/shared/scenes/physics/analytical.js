@@ -511,4 +511,129 @@
   L.register("hmc-vs-rwm", root => samplerScene(root, { init: { target: "gauss", kind: "rwm", eps: 0.3, L: 10 }, ratio: 0.62,
     note: S => S.kind === "rwm" ? "the walker shuffles along the narrow ridge; switch to HMC" : "each trajectory sweeps along the ridge, so successive samples are nearly independent" }));
   L.register("hmc-explorer", root => samplerScene(root, { init: { target: "banana", kind: "hmc", eps: 0.15, L: 20 }, ratio: 0.62 }));
+  // ======================= Noether's theorem =======================
+
+  // ---------- a particle in a 2-D potential, with its Noether charges ----------
+  const soft = (x, y, cx) => Math.sqrt((x - cx) ** 2 + y * y + 0.05);
+  const POT = {
+    central: { name: "central: V = r²/2 + r⁴/4", V: ([x, y]) => { const r2 = x * x + y * y; return r2 / 2 + r2 * r2 / 4; }, g: ([x, y]) => { const s = 1 + x * x + y * y; return [x * s, y * s]; },
+      box: 1.6, q0: [1, 0], p0: [0.3, 0.8], sym: "rotations", keeps: ["E", "L"] },
+    xfree: { name: "x-free: V = y²/2 + y⁴/4", V: ([x, y]) => y * y / 2 + y ** 4 / 4, g: ([x, y]) => [0, y + y ** 3],
+      box: 1.6, q0: [-1.2, 0.9], p0: [0.35, 0.3], sym: "translations in x", keeps: ["E", "px"], wrap: true },
+    neither: { name: "neither: V = x²/2 + 2y² + xy²", V: ([x, y]) => x * x / 2 + 2 * y * y + x * y * y, g: ([x, y]) => [x + y * y, 4 * y + 2 * x * y],
+      box: 1.6, q0: [1, 0], p0: [0.3, 0.8], sym: "time translations only", keeps: ["E"] },
+    kepler: { name: "Kepler: V = −1/r", V: ([x, y]) => -1 / Math.hypot(x, y), g: ([x, y]) => { const r3 = Math.hypot(x, y) ** 3; return [x / r3, y / r3]; },
+      box: 1.8, q0: [0.5, 0], p0: [0, 1.7], vmin: -4, vs: 0.8, sym: "rotations, plus a hidden symmetry that also fixes the ellipse", keeps: ["E", "L"] },
+    twocentre: { name: "two centres: V = −1/r₁ − 1/r₂", V: ([x, y]) => -1 / soft(x, y, -0.6) - 1 / soft(x, y, 0.6),
+      g: ([x, y]) => { const a = soft(x, y, -0.6) ** 3, b = soft(x, y, 0.6) ** 3; return [(x + 0.6) / a + (x - 0.6) / b, y / a + y / b]; },
+      box: 2, q0: [0, 0.9], p0: [1.05, 0], vmin: -4, vs: 1, sym: "time translations only (reflections are discrete, so they give no conserved quantity)", keeps: ["E"] },
+  };
+  const QN = { E: "energy E", L: "angular momentum L_z", px: "momentum p_x" }, QS = { E: "E", L: "L_z", px: "p_x" };
+  function noetherScene(root, opts) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = Object.assign({ pot: "central", kick: 1, paused: false }, opts.init);
+    const h = 0.004, WIN = 30;
+    let q, p, t, trail, hist, acc = 0, Q0;
+    const charges = (q, p, P) => ({ E: 0.5 * (p[0] * p[0] + p[1] * p[1]) + P.V(q), L: q[0] * p[1] - q[1] * p[0], px: p[0] });
+    function reset() {
+      const P = POT[S.pot]; q = P.q0.slice(); p = P.p0.map(v => v * S.kick); t = 0; trail = [[q[0], q[1]]]; hist = []; acc = 0; Q0 = charges(q, p, P);
+    }
+    knobs(root, S, 2);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    wire(root, S, { reset, pause: pauser(S) }, reset); reset();
+    function advance(n) {
+      const P = POT[S.pot];
+      for (let i = 0; i < n; i++) {
+        let g = P.g(q); p = [p[0] - h / 2 * g[0], p[1] - h / 2 * g[1]]; q = [q[0] + h * p[0], q[1] + h * p[1]]; g = P.g(q); p = [p[0] - h / 2 * g[0], p[1] - h / 2 * g[1]]; t += h;
+        if (P.wrap && Math.abs(q[0]) > P.box) { const sh = q[0] > 0 ? -2 * P.box : 2 * P.box; q[0] += sh; trail.push(null); }
+        if (i % 5 === 0) { trail.push([q[0], q[1]]); if (trail.length > 2500) trail.shift(); }
+        if (i % 10 === 0) { hist.push([t, charges(q, p, P)]); while (hist.length && hist[0][0] < t - WIN) hist.shift(); }
+      }
+    }
+    function draw(dt) {
+      const P = POT[S.pot];
+      if (reduced() && t === 0) advance(Math.round(WIN / h));
+      else if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 1.6; const n = Math.floor(acc / h); acc -= n * h; advance(n); }
+      const PN = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.7 }), { k } = PN, b = P.box;
+      const side = Math.min(PN.a.w - 52, PN.a.h - 66), A = box(-b, b, -b, b, PN.a.x + (PN.a.w - side) / 2 + 10, PN.a.y + 30, side, side);
+      heat(k, A, { U: z => Math.max(P.vmin ?? -1e9, P.V(z)) * (P.vs || 2.2), box: [-b, b, -b, b] }, "pot-" + S.pot);
+      axes(k, A, { xs: [-b, 0, b].map(v => +v.toFixed(1)), ys: [-b, 0, b].map(v => +v.toFixed(1)), xl: "x", yl: "y" });
+      label(k, P.name, A.left, A.top - 14, { size: 11, color: C.ink });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      k.strokeStyle = alpha(C.accent, 0.75); k.lineWidth = 1.3; k.beginPath(); let pen = false;
+      trail.forEach(z => { if (!z) { pen = false; return; } pen ? k.lineTo(A.X(z[0]), A.Y(z[1])) : k.moveTo(A.X(z[0]), A.Y(z[1])); pen = true; }); k.stroke();
+      k.restore();
+      dot(k, A.X(q[0]), A.Y(q[1]), 5.5, C.accent, C.panel, 1.5);
+      // right: three strip charts of the charges
+      const keys = ["E", "L", "px"], sh = (PN.b.h - 10) / 3;
+      const rng3 = {};
+      keys.forEach((key, i) => {
+        const vals = hist.map(([, c]) => c[key] - Q0[key]); let m = 0; vals.forEach(v => { m = Math.max(m, Math.abs(v)); });
+        const span = Math.max(0.05, m * 1.15); rng3[key] = m;
+        const B = boxIn({ x: PN.b.x, y: PN.b.y + i * sh, w: PN.b.w, h: sh }, Math.max(0, t - WIN), Math.max(WIN, t), -span, span, 50, 22, 10, 20);
+        k.strokeStyle = C.line; k.lineWidth = 1; k.beginPath(); k.moveTo(B.left, B.Y(0)); k.lineTo(B.left + B.width, B.Y(0)); k.stroke();
+        k.strokeStyle = C.line; k.beginPath(); k.moveTo(B.left, B.top); k.lineTo(B.left, B.top + B.height); k.stroke();
+        label(k, `±${fmt(span, 2)}`, B.left - 6, B.top + 4, { align: "right", size: 10, base: "middle" });
+        const kept = P.keeps.includes(key), col = kept ? C.good : C.accent;
+        path(k, B, hist.map(([tt, c]) => [tt, c[key] - Q0[key]]), col, 1.8);
+        label(k, `change in ${PN.narrow ? QS[key] : QN[key]}` + (kept ? ": conserved" : ""), B.left + 4, B.top - 9, { size: 11, color: kept ? C.good : C.ink });
+      });
+      const verdict = keys.map(key => `${QN[key]} ${P.keeps.includes(key) ? "<b>conserved</b>" : "changes"} (max change ${fmt(rng3[key], 3)})`).join(" · ");
+      out.innerHTML = `symmetry: <b>${P.sym}</b> · t = ${fmt(t, 1)} · ${verdict}` + (opts.note ? ` · ${opts.note(S)}` : "");
+    }
+    return { el: root, tick: draw };
+  }
+  L.register("noether-orbit", root => noetherScene(root, { init: { pot: "central" } }));
+  L.register("noether-explorer", root => noetherScene(root, { init: { pot: "kepler" } }));
+
+  // ---------- gradient descent on f(a, b) = (ab − 1)²: the rescaling symmetry ----------
+  L.register("noether-balance", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lr: 0.02, paused: false };
+    const STARTS = [[2.0, 0.1], [0.12, 2.5], [2.6, 2.2], [0.25, 0.3], [0.9, -0.35]];
+    const f = (a, b) => (a * b - 1) ** 2;
+    let runs, n, acc = 0;
+    function reset() { runs = STARTS.map(z => ({ z: z.slice(), pts: [z.slice()], c0: z[0] * z[0] - z[1] * z[1], dead: false })); n = 0; acc = 0; }
+    knobs(root, S, 3);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    wire(root, S, { reset, pause: pauser(S) }); reset();
+    const NMAX = () => Math.min(4000, Math.round(25 / S.lr));
+    function advance(m) {
+      for (let j = 0; j < m && n < NMAX(); j++, n++) runs.forEach(R => {
+        if (R.dead) return; const [a, b] = R.z, g = 2 * (a * b - 1); R.z = [a - S.lr * g * b, b - S.lr * g * a];
+        if (!isFinite(R.z[0] + R.z[1]) || Math.abs(R.z[0]) + Math.abs(R.z[1]) > 50) R.dead = true; else R.pts.push(R.z.slice());
+      });
+    }
+    const T = { U: ([a, b]) => 3 * f(a, b), box: [-0.5, 3, -0.5, 3] };
+    function draw(dt) {
+      if (reduced() && n === 0) advance(NMAX());
+      else if (!S.paused) { acc += Math.min(dt, 50) / 1000 * NMAX() / 6; const m = Math.floor(acc); acc -= m; advance(m); }
+      const { k, W, H } = shape(cv, 0.62, 1.05);
+      const side = Math.min(W - 60, H - 60), A = box(-0.5, 3, -0.5, 3, (W - side) / 2 + 12, 24, side, side);
+      heat(k, A, T, "balance");
+      axes(k, A, { xs: [0, 1, 2, 3], ys: [0, 1, 2, 3], xl: "a", yl: "b" });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      // the valley ab = 1
+      k.strokeStyle = alpha(C.ink, 0.5); k.lineWidth = 1.2; k.setLineDash([2, 3]); k.beginPath();
+      for (let i = 0; i <= 200; i++) { const a = 0.3 + 2.8 * i / 200; i ? k.lineTo(A.X(a), A.Y(1 / a)) : k.moveTo(A.X(a), A.Y(1 / a)); } k.stroke();
+      // the conserved hyperbolas a² − b² = c through each start
+      runs.forEach(R => {
+        const c = R.c0; k.strokeStyle = alpha(C.data, 0.55); k.lineWidth = 1.2; k.setLineDash([5, 4]); k.beginPath();
+        for (let i = 0; i <= 160; i++) { const s = -3 + 6 * i / 160, a = c >= 0 ? Math.sqrt(c) * Math.cosh(s) : Math.sqrt(-c) * Math.sinh(s), b = c >= 0 ? Math.sqrt(c) * Math.sinh(s) : Math.sqrt(-c) * Math.cosh(s); i ? k.lineTo(A.X(a), A.Y(b)) : k.moveTo(A.X(a), A.Y(b)); }
+        k.stroke();
+      });
+      k.setLineDash([]);
+      runs.forEach(R => { if (R.dead) path(k, A, R.pts.slice(0, 4), alpha(C.bad, 0.45), 1.2, [3, 3]); else path(k, A, R.pts, C.accent, 1.8); });
+      k.restore();
+      runs.forEach(R => { dot(k, A.X(R.pts[0][0]), A.Y(R.pts[0][1]), 3.5, C.ink); if (!R.dead) dot(k, A.X(R.z[0]), A.Y(R.z[1]), 5, C.accent, C.panel, 1.5); });
+      const nw = W < 500; legend(k, [[nw ? "GD" : "GD path", C.accent], [nw ? "a²−b² fixed" : "a² − b² = const", alpha(C.data, 0.8), [5, 4]], [nw ? "ab = 1" : "minima ab = 1", alpha(C.ink, 0.6), [2, 3]]], nw ? 6 : A.left + 4, 10);
+      const R = runs[0], [a, b] = R.z, sharp = 2 * (a * a + b * b);
+      const alive = runs.filter(r => !r.dead).length;
+      out.innerHTML = `loss (ab − 1)² · step η = <b>${fmt(S.lr, 3)}</b>, ${n} steps · from (2.0, 0.1): a² − b² went from <b>${fmt(R.c0, 3)}</b> to <b>${fmt(a * a - b * b, 3)}</b>, ` +
+        `sharpness at the end 2(a² + b²) = <b>${fmt(sharp, 2)}</b> against the stability limit 2/η = ${fmt(2 / S.lr, 2)}` +
+        (alive < runs.length ? ` · ${runs.length - alive} run(s) diverged (faint dashes): they started where the loss is too sharp for this step` : "") +
+        (S.lr < 0.05 ? " · small steps follow the dashed hyperbolas: gradient flow conserves a² − b², the Noether charge of the rescaling a → sa, b → b/s" : " · large steps shrink a² − b² by 1 − η²g² every step, cutting across the hyperbolas towards the balanced point a = b = 1, where the valley is flattest");
+    }
+    return { el: root, tick: draw };
+  });
 })();

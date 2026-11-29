@@ -75,7 +75,8 @@ With `GRAPH_BASE_URL` empty it uses the small fixture graph in `fixtures/graph.t
 
 ## Deploy (one time)
 
-Everything here is done once; after that, `pnpm deploy` ships changes.
+Live at https://learn-mcp.darkknight-saman.workers.dev (deployed 2026-11-29; steps 1–4 are done and their ids are in
+`wrangler.jsonc`). After the one-time setup, `pnpm deploy` ships changes.
 
 1. `npx wrangler d1 create learn` and put the `database_id` it prints into `wrangler.jsonc`.
 2. `npx wrangler kv namespace create OAUTH_KV` and put the `id` into `wrangler.jsonc`.

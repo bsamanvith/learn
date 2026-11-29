@@ -836,4 +836,163 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ======================================================================================
+  // Efficient CNNs
+  // ======================================================================================
+
+  // Tour: a standard convolution's kernel as a C_out × C_in grid of k×k tiles, against the depthwise k×k tiles
+  // and the pointwise C_out × C_in matrix that replace it.
+  L.register("sep-factor", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { cin: 4, cout: 6, k: 3 }; knobs(root, S, 0);
+    const r = rng(4), noise = Array.from({ length: 12 * 12 * 49 }, () => gauss(r));
+    function draw() {
+      const ci = Math.round(S.cin), co = Math.round(S.cout), kk = Math.round(S.k), nr = narrowOf(cv);
+      const { k, W, H } = fit(cv, nr ? 1.25 : 0.46);
+      const val = (o, i, a, b) => noise[((o * 12 + i) * 49 + a * 7 + b) % noise.length];
+      // left: the full kernel
+      const leftW = nr ? W : W * 0.5, tile = Math.max(3, Math.floor(Math.min((leftW - 30) / ci, (nr ? H * 0.45 : H - 40) / co) / (kk + 1)));
+      const ts = tile * (kk + 1), ox = Math.round((leftW - ts * ci) / 2), oy = 28;
+      label(k, nr ? `standard: ${co}×${ci} filters of ${kk}×${kk}` : `standard conv: ${co} × ${ci} tiles of ${kk}×${kk} weights`, 6, 14, { size: 11 });
+      for (let o = 0; o < co; o++) for (let i = 0; i < ci; i++) for (let a = 0; a < kk; a++) for (let b = 0; b < kk; b++) {
+        k.fillStyle = div(val(o, i, a, b) / 2); k.fillRect(ox + i * ts + b * tile, oy + o * ts + a * tile, tile, tile);
+      }
+      // right (or below): depthwise row and pointwise matrix
+      const bx = nr ? 0 : W * 0.5, by = nr ? oy + co * ts + 30 : 0, bw = nr ? W : W * 0.5;
+      label(k, nr ? "separable: depthwise, then 1×1" : "separable: depthwise row, then a 1×1 matrix", bx + 6, by + 14, { size: 11 });
+      const ox2 = Math.round(bx + (bw - ts * ci) / 2), oy2 = by + 28;
+      for (let i = 0; i < ci; i++) for (let a = 0; a < kk; a++) for (let b = 0; b < kk; b++) { k.fillStyle = div(val(0, i, a, b) / 2); k.fillRect(ox2 + i * ts + b * tile, oy2 + a * tile, tile, tile); }
+      const oy3 = oy2 + ts + 14, cell = Math.max(3, Math.min(ts, Math.floor((bw - 40) / ci), Math.floor((H - oy3 - 6) / co))), ox3 = Math.round(bx + (bw - cell * ci) / 2);
+      for (let o = 0; o < co; o++) for (let i = 0; i < ci; i++) { k.fillStyle = div(val(o, i, 3, 3) / 2); k.fillRect(ox3 + i * cell, oy3 + o * cell, cell - 1, cell - 1); }
+      const std = kk * kk * ci * co, sep = kk * kk * ci + ci * co;
+      out.innerHTML = `weights (and multiply-adds per pixel): standard <b>${std}</b> = ${kk}²·${ci}·${co}, separable <b>${sep}</b> = ${kk}²·${ci} + ${ci}·${co} · ratio ${fmt(sep / std, 3)} = 1/${co} + 1/${kk * kk} · at 256 channels the ratio would be ${fmt(1 / 256 + 1 / (kk * kk), 3)}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: ImageNet top-1 accuracy against FLOPs for EfficientNet-B0…B7 and some earlier networks, as reported by
+  // Tan & Le (2019), with the FLOPs that compound scaling predicts.
+  L.register("efficientnet-frontier", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { phi: 3 }; knobs(root, S, 0);
+    const EN = [[0.39, 77.1, 1.0, 1.0, 224], [0.70, 79.1, 1.0, 1.1, 240], [1.0, 80.1, 1.1, 1.2, 260], [1.8, 81.6, 1.2, 1.4, 300], [4.2, 82.9, 1.4, 1.8, 380], [9.9, 83.6, 1.6, 2.2, 456], [19, 84.0, 1.8, 2.6, 528], [37, 84.3, 2.0, 3.1, 600]];
+    const OTHERS = [["ResNet-50", 4.1, 76.0], ["ResNet-152", 11, 77.8], ["Inception-v4", 13, 80.0], ["SENet", 42, 82.7], ["GPipe", 0, 0]].filter(o => o[1]);
+    function draw() {
+      const ph = Math.round(S.phi), nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.95 : 0.46);
+      const B = box(Math.log10(0.25), Math.log10(60), 74, 86, 44, 28, W - 60, H - 66);
+      axes(k, B, { xs: [-0.5, 0, 0.5, 1, 1.5].map(v => v), ys: [75, 80, 85], fx: v => `${fmt(10 ** v, v < 0 ? 1 : 0)}`, xl: "billions of FLOPs (log scale)", grid: true });
+      label(k, "ImageNet top-1 accuracy (%), as reported by Tan & Le (2019)", 6, 14, { size: 11 });
+      path(k, B, EN.map(e => [Math.log10(e[0]), e[1]]), C.accent, 2);
+      EN.forEach((e, i) => { dot(k, B.X(Math.log10(e[0])), B.Y(e[1]), i === ph ? 6 : 3.5, C.accent, i === ph ? C.ink : null, 1.5); if (!nr || i % 2 === 0 || i === ph) label(k, `B${i}`, B.X(Math.log10(e[0])) - 4, B.Y(e[1]) - 9, { size: 10.5, color: C.accent, align: "right" }); });
+      OTHERS.forEach(([n, f, a]) => { dot(k, B.X(Math.log10(f)), B.Y(a), 3.5, C.data); label(k, n, B.X(Math.log10(f)) + 6, B.Y(a) + 4, { size: 10.5, color: C.data }); });
+      // predicted FLOPs for the highlighted model
+      const pred = 0.39 * 1.92 ** ph, e = EN[ph];
+      k.strokeStyle = C.muted; k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.X(Math.log10(pred)), B.top); k.lineTo(B.X(Math.log10(pred)), B.top + B.height); k.stroke(); k.setLineDash([]);
+      out.innerHTML = `EfficientNet-B${ph}: width ×${fmt(e[2], 1)}, depth ×${fmt(e[3], 1)}, resolution ${e[4]} px · ${e[0]}B FLOPs, ${e[1]}% top-1 · compound scaling with φ = ${ph} predicts 0.39 × 1.92^${ph} = <b>${fmt(pred, pred < 10 ? 2 : 1)}B</b> FLOPs (dashed line)` + (ph >= 4 ? ` · ResNet-152 needs ${fmt(11 / e[0], 1)}× ${e[0] < 11 ? "more" : "fewer"} FLOPs than B${ph} for ${fmt(e[1] - 77.8, 1)} points less` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: the roofline. Attainable FLOP rate = min(peak, bandwidth × intensity), with three layers placed by
+  // their arithmetic intensity (from the chapter's code: a 56×56 map, 128 channels, 3×3 kernels).
+  L.register("roofline-ops", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bw: 1000, peak: 60 }; knobs(root, S, 0);
+    const OPS = [["depthwise 3×3", 2.2], ["pointwise 1×1", 31.4], ["standard 3×3", 243]];
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.9 : 0.42);
+      const B = box(-0.5, 3.5, -1, 3, 52, 28, W - 70, H - 66);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [-1, 0, 1, 2], fx: v => String(10 ** v), fy: v => String(10 ** v), xl: "arithmetic intensity, FLOPs per byte (log)", grid: true });
+      label(k, "attainable TFLOP/s (log)", 6, 14, { size: 11 });
+      const roof = x => Math.min(S.peak, S.bw / 1000 * 10 ** x);   // TFLOP/s; bw in GB/s
+      const pts = []; for (let x = -0.5; x <= 3.5; x += 0.02) pts.push([x, Math.log10(roof(x))]);
+      path(k, B, pts, C.ink, 2);
+      const ridge = S.peak / (S.bw / 1000);
+      OPS.forEach(([n, I], i) => {
+        const x = Math.log10(I), y = Math.log10(roof(x));
+        dot(k, B.X(x), B.Y(y), 5, i ? C.data : C.accent);
+        label(k, n, B.X(x) + (i === 2 ? -8 : 8), B.Y(y) + (i === 1 ? 16 : -8), { size: 10.5, color: i ? C.data : C.accent, align: i === 2 ? "right" : "left" });
+      });
+      const f = I => Math.min(1, S.bw / 1000 * I / S.peak);
+      out.innerHTML = `peak ${S.peak} TFLOP/s, memory bandwidth ${S.bw} GB/s: the ridge is at ${fmt(ridge, 0)} FLOPs/byte · the depthwise conv can reach at most <b>${fmt(100 * f(2.2), 1)}%</b> of peak, the pointwise ${fmt(100 * f(31.4), 0)}%, the standard ${fmt(100 * f(243), 0)}% · depthwise layers do few FLOPs but spend their time waiting for memory`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Jacobi eigen-decomposition of a small symmetric matrix: returns eigenvalues and eigenvectors (columns).
+  function jacobiEig(A0) {
+    const n = A0.length, A = A0.map(r => r.slice()), V = A.map((_, i) => A.map((_, j) => +(i === j)));
+    for (let sweep = 0; sweep < 60; sweep++) {
+      let off = 0; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) off += A[i][j] ** 2;
+      if (off < 1e-20) break;
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+        if (Math.abs(A[p][q]) < 1e-15) continue;
+        const th = (A[q][q] - A[p][p]) / (2 * A[p][q]), t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th * th + 1)), c = 1 / Math.sqrt(t * t + 1), sn = t * c;
+        for (let r = 0; r < n; r++) { const a = A[r][p], b = A[r][q]; A[r][p] = c * a - sn * b; A[r][q] = sn * a + c * b; }
+        for (let r = 0; r < n; r++) { const a = A[p][r], b = A[q][r]; A[p][r] = c * a - sn * b; A[q][r] = sn * a + c * b; }
+        for (let r = 0; r < n; r++) { const a = V[r][p], b = V[r][q]; V[r][p] = c * a - sn * b; V[r][q] = sn * a + c * b; }
+      }
+    }
+    return { vals: A.map((r, i) => r[i]), vecs: V };
+  }
+
+  // Playground: six hand-made 3×3 filters on an RGB image, and their best depthwise-separable approximation with
+  // channel multiplier t (the truncated SVD of each input channel's slice of the kernel).
+  L.register("separable-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { t: 2, o: 0 }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    const Wd = 72, Ht = 48, img = [0, 1, 2].map(() => Array.from({ length: Ht }, () => new Float64Array(Wd)));
+    for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) {
+      let rgb = [0.25 + 0.4 * j / Wd, 0.3 + 0.3 * i / Ht, 0.55];
+      if (Math.hypot(j - 18, i - 24) < 12) rgb = [0.9, 0.25, 0.2];
+      if (j >= 38 && j < 58 && i >= 8 && i < 26) rgb = [0.2, 0.35, 0.85];
+      if (Math.abs((j - 40) - (i - 30)) < 3 && i > 28) rgb = [0.25, 0.8, 0.3];
+      if (j >= 60 && i >= 30 && (Math.floor(i / 3) + Math.floor(j / 3)) % 2) rgb = [0.95, 0.95, 0.9];
+      rgb.forEach((v, c) => { img[c][i][j] = v; });
+    }
+    const lum = [0.3, 0.6, 0.1], Sx = [-1, 0, 1, -2, 0, 2, -1, 0, 1], Sy = [-1, -2, -1, 0, 0, 0, 1, 2, 1], Bl = [1, 2, 1, 2, 4, 2, 1, 2, 1].map(v => v / 16), Lp = [0, 1, 0, 1, -4, 1, 0, 1, 0], Dg = [0, 1, 2, -1, 0, 1, -2, -1, 0], Dl = [0, 0, 0, 0, 1, 0, 0, 0, 0];
+    const NAMES = ["vertical edges", "horizontal edges", "blur", "red–green edges", "blue channel", "diagonal edges"];
+    // K[o][i] is a length-9 array
+    const K = [
+      lum.map(l => Sx.map(v => l * v)), lum.map(l => Sy.map(v => l * v)), lum.map(l => Bl.map(v => l * v)),
+      [Lp, Lp.map(v => -v), Lp.map(() => 0)], [Dl.map(() => 0), Dl.map(() => 0), Dl], lum.map(l => Dg.map(v => l * v))];
+    const Co = K.length;
+    function approx(t) {
+      // for each input channel, the Co×9 slice M; best rank-t approximation via eigenvectors of M Mᵀ
+      const Ka = K.map(r => r.map(() => new Array(9).fill(0)));
+      for (let i = 0; i < 3; i++) {
+        const M = K.map(r => r[i]), G = M.map(a => M.map(b => a.reduce((s, v, q) => s + v * b[q], 0)));
+        const { vals, vecs } = jacobiEig(G), ord = vals.map((v, q) => q).sort((a, b) => vals[b] - vals[a]).slice(0, t);
+        // projection onto the top-t left singular vectors: U_t U_tᵀ M
+        for (let o = 0; o < Co; o++) for (let q = 0; q < 9; q++) { let v = 0; for (const e of ord) { let u = 0; for (let o2 = 0; o2 < Co; o2++) u += vecs[o2][e] * M[o2][q]; v += vecs[o][e] * u; } Ka[o][i][q] = v; }
+      }
+      return Ka;
+    }
+    const conv = (KK, o) => { const Y = Array.from({ length: Ht - 2 }, () => new Float64Array(Wd - 2)); for (let i = 0; i < 3; i++) for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) { const w = KK[o][i][a * 3 + b]; if (!w) continue; for (let y = 0; y < Ht - 2; y++) for (let x = 0; x < Wd - 2; x++) Y[y][x] += w * img[i][y + a][x + b]; } return Y; };
+    function draw() {
+      const t = Math.round(S.t), o = +S.o, Ka = approx(t), nr = narrowOf(cv), Wc = cv.clientWidth || 300, cN = Math.min(4, (Wc - 16) / Wd);
+      const { k, W, H } = fit(cv, nr ? (20 + 3 * (cN * Ht + 26) + 92) / Wc : 0.38);
+      const cols = nr ? 1 : 3, pw = (W - (cols - 1) * 14) / cols, cell = nr ? cN : Math.max(1, Math.floor(Math.min(pw / Wd, (H - 120) / Ht)));
+      const pos = q => nr ? [Math.round((W - cell * Wd) / 2), Math.round(20 + q * (cell * Ht + 26))] : [Math.round(q * (pw + 14) + (pw - cell * Wd) / 2), 22];
+      // the input image
+      let [x0, y0] = pos(0);
+      for (let i = 0; i < Ht; i++) for (let j = 0; j < Wd; j++) { k.fillStyle = `rgb(${img.map(c => Math.round(255 * c[i][j])).join(",")})`; k.fillRect(x0 + j * cell, y0 + i * cell, cell + 0.6, cell + 0.6); }
+      label(k, "input (RGB)", x0, y0 - 6, { size: 11 });
+      const Yf = conv(K, o), Ya = conv(Ka, o), mags = []; Yf.forEach(r => r.forEach(v => mags.push(Math.abs(v)))); mags.sort((a, b) => a - b); const mx = Math.max(1e-9, mags[Math.floor(mags.length * 0.97)]);
+      [[Yf, `${NAMES[o]}: exact`], [Ya, `separable, t = ${t}`]].forEach(([Y, name], q) => {
+        const [x, y] = pos(q + 1);
+        for (let i = 0; i < Ht - 2; i++) for (let j = 0; j < Wd - 2; j++) { k.fillStyle = div(Y[i][j] / mx); k.fillRect(x + (j + 1) * cell, y + (i + 1) * cell, cell + 0.6, cell + 0.6); }
+        label(k, name, x, y - 6, { size: 11 });
+      });
+      // relative error of every output filter
+      const errs = K.map((_, oo) => { let a = 0, b = 0; for (let i = 0; i < 3; i++) for (let q = 0; q < 9; q++) { a += (K[oo][i][q] - Ka[oo][i][q]) ** 2; b += K[oo][i][q] ** 2; } return Math.sqrt(a / b); });
+      const by = nr ? pos(3)[1] - 6 : 22 + cell * Ht + 26, bw = (W - 20) / Co;
+      label(k, nr ? "kernel error per filter" : "kernel error ‖K − K_t‖ / ‖K‖ for each filter", 6, by, { size: 11 });
+      errs.forEach((e, oo) => { const h = 50 * Math.min(1, e); k.fillStyle = alpha(oo === o ? C.accent : C.data, 0.85); k.fillRect(10 + oo * bw, by + 62 - h, bw - 10, h); label(k, nr ? ["vert", "horiz", "blur", "r–g", "blue", "diag"][oo] : NAMES[oo], 10 + oo * bw + (bw - 10) / 2, by + 76, { size: 10, align: "center" }); label(k, fmt(e, 2), 10 + oo * bw + (bw - 10) / 2, by + 58 - h, { size: 10, align: "center" }); });
+      const macsF = 9 * 3 * Co, macsS = 9 * 3 * t + 3 * t * Co;
+      out.innerHTML = `channel multiplier t = ${t}: each of the 3 input channels gets ${t} depthwise filter${t > 1 ? "s" : ""}, then a 1×1 conv mixes the ${3 * t} maps into ${Co} outputs · multiply-adds per pixel: exact ${macsF}, separable ${macsS}${macsS >= macsF ? " (no saving: with so few channels, factorising doesn't pay)" : ""} · the luminance filters use 4 spatial patterns per input channel, the red–green and blue filters one more each, so t = 5 is exact`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

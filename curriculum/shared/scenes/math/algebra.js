@@ -964,4 +964,268 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Lie groups · 3×3 rotation helpers ----------
+  const m3 = (A, B) => A.map((r, i) => [0, 1, 2].map(j => r[0] * B[0][j] + r[1] * B[1][j] + r[2] * B[2][j]));
+  const mv3 = (A, v) => A.map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+  const rotAx = (ax, t) => { const c = Math.cos(t), s = Math.sin(t);
+    return ax === 0 ? [[1, 0, 0], [0, c, -s], [0, s, c]] : ax === 1 ? [[c, 0, s], [0, 1, 0], [-s, 0, c]] : [[c, -s, 0], [s, c, 0], [0, 0, 1]]; };
+  const f3 = v => (Math.abs(v) < 5e-5 ? 0 : v).toFixed(4).replace("-", "−");
+
+  // ---------- Lie groups · the bracket as the group commutator of two small rotations ----------
+  const PAIRS = { xy: [0, 1, 2], yz: [1, 2, 0], zx: [2, 0, 1] };
+  L.register("pm-liebracket", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eps: 0.3, pair: "xy", yaw: -0.6, pitch: 0.35 };
+    knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    let G = null;
+    L.drag(cv, { hit: (x, y) => (G && Math.hypot(x - G.cx, y - G.cy) < G.R * 1.1) ? { x, y, yaw: S.yaw, pitch: S.pitch } : null,
+      move: (h, x, y) => { S.yaw = h.yaw + (x - h.x) / 120; S.pitch = Math.max(-1.2, Math.min(1.2, h.pitch + (y - h.y) / 120)); h.x = x; h.y = y; h.yaw = S.yaw; h.pitch = S.pitch; } });
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.55, wide: 0.48, narrow: 1.7 });
+      const [ia, ib, ic] = PAIRS[S.pair], eps = S.eps, names = ["x", "y", "z"];
+      const R = Math.min(a.w, a.h) * 0.4, cx = a.x + a.w / 2, cy = a.y + a.h / 2;
+      G = { cx, cy, R };
+      const V = m3(rotAx(0, S.pitch), rotAx(2, S.yaw));
+      const P = v => { const w = mv3(V, v); return [cx + R * w[0], cy - R * w[2], w[1]]; };
+      // sphere, equator and meridians
+      k.fillStyle = alpha(C.data, 0.05); k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1.2; k.beginPath(); k.arc(cx, cy, R, 0, 2 * Math.PI); k.fill(); k.stroke();
+      const circ = (f, col, lw, dashBack = true) => { let prev = null; for (let i = 0; i <= 96; i++) { const q = P(f(2 * Math.PI * i / 96)); if (prev) { k.strokeStyle = q[2] > 0 && dashBack ? alpha(col, 0.25) : col; k.lineWidth = lw; k.beginPath(); k.moveTo(prev[0], prev[1]); k.lineTo(q[0], q[1]); k.stroke(); } prev = q; } };
+      circ(t => [Math.cos(t), Math.sin(t), 0], alpha(C.line, 0.9), 1);
+      circ(t => [Math.cos(t), 0, Math.sin(t)], alpha(C.line, 0.7), 1);
+      circ(t => [0, Math.cos(t), Math.sin(t)], alpha(C.line, 0.7), 1);
+      // axes
+      [0, 1, 2].forEach(i => { const e = [0, 0, 0]; e[i] = 1.25; const [x1, y1] = P(e), [x0, y0] = P([0, 0, 0]); const on = i === ia || i === ib;
+        L.arrow(k, x0, y0, x1, y1, on ? (i === ia ? C.accent : C.data) : i === ic ? C.ink : alpha(C.muted, 0.7), on || i === ic ? 1.8 : 1.2, 7);
+        label(k, names[i], x1 + 6, y1 - 4, { size: 12, color: C.ink }); });
+      // the four moves
+      const p0 = (() => { const v = [0.45, -0.55, 0.7], n = Math.hypot(...v); return v.map(x => x / n); })();
+      const moves = [[ia, eps], [ib, eps], [ia, -eps], [ib, -eps]];
+      let p = p0; const pts = [p0];
+      moves.forEach(([ax, t], mi) => { const col = ax === ia ? C.accent : C.data; let prev = P(p);
+        for (let j = 1; j <= 30; j++) { const q = mv3(rotAx(ax, t * j / 30), p), sp = P(q);
+          k.strokeStyle = sp[2] > 0 ? alpha(col, 0.35) : col; k.lineWidth = 2.4; k.setLineDash(t < 0 ? [5, 3] : []); k.beginPath(); k.moveTo(prev[0], prev[1]); k.lineTo(sp[0], sp[1]); k.stroke(); prev = sp; }
+        k.setLineDash([]); p = mv3(rotAx(ax, t), p); pts.push(p); });
+      const s0 = P(p0), s4 = P(p);
+      dot(k, s0[0], s0[1], 6, C.ink, C.panel, 2); dot(k, s4[0], s4[1], 6, C.bad, C.panel, 2);
+      k.strokeStyle = C.bad; k.lineWidth = 2; k.beginPath(); k.moveTo(s0[0], s0[1]); k.lineTo(s4[0], s4[1]); k.stroke();
+      // numbers: commutator matrix vs exp(eps^2 [X, Y])
+      const Cm = m3(m3(rotAx(ib, -eps), rotAx(ia, -eps)), m3(rotAx(ib, eps), rotAx(ia, eps)));
+      const ang = Math.acos(Math.max(-1, Math.min(1, (Cm[0][0] + Cm[1][1] + Cm[2][2] - 1) / 2)));
+      const axv = [Cm[2][1] - Cm[1][2], Cm[0][2] - Cm[2][0], Cm[1][0] - Cm[0][1]], axn = Math.hypot(...axv) || 1;
+      const gap = Math.hypot(p[0] - p0[0], p[1] - p0[1], p[2] - p0[2]);
+      const ez = [0, 0, 0]; ez[ic] = 1; const cr = [ez[1] * p0[2] - ez[2] * p0[1], ez[2] * p0[0] - ez[0] * p0[2], ez[0] * p0[1] - ez[1] * p0[0]], pred = eps * eps * Math.hypot(...cr);
+      const rows = [["ε", eps.toFixed(2)], ["gap |p₄ − p₀|", gap.toFixed(4)], ["ε² |e" + names[ic] + " × p₀|", pred.toFixed(4)], ["net rotation angle", ang.toFixed(4)], ["ε²", (eps * eps).toFixed(4)],
+        ["net axis", `(${axv.map(v => f3(v / axn).replace(/0+$/, "").replace(/\.$/, "")).join(", ")})`]];
+      const x0 = b.x + 8; let y0 = b.y + (narrow ? 16 : 30);
+      rows.forEach(([t, v]) => { label(k, t, x0, y0, { size: 12 }); label(k, v, b.x + b.w - 8, y0, { size: 13, color: C.ink, align: "right" }); y0 += narrow ? 22 : 26; });
+      label(k, `[L${names[ia]}, L${names[ib]}] = L${names[ic]}`, x0, y0 + 10, { size: 14, color: C.accent });
+      out.innerHTML = `Start at the black point, rotate by ε about ${names[ia]} (orange), by ε about ${names[ib]} (blue), then undo both in the same order (dashed). In a commutative group you would be back where you started. ` +
+        `Here you miss by the red gap, ${gap.toFixed(4)}, close to ε²|e${names[ic]} × p₀| = ${pred.toFixed(4)}: the four moves compose to a rotation by about ε² about the ${names[ic]}-axis (up to sign), because ` +
+        `e<sup>−εY</sup>e<sup>−εX</sup>e<sup>εY</sup>e<sup>εX</sup> = exp(ε²[Y, X] + O(ε³)) and [L${names[ia]}, L${names[ib]}] = L${names[ic]}. Shrink ε: the ratio of gap to ε² settles. Drag the sphere to turn it.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Lie groups · SU(2) double covers SO(3): rotate by θ, the spinor turns by θ/2 ----------
+  L.register("pm-spin", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { th: 1.2 * Math.PI, target: null };
+    const show = knobs(root, S, 2);
+    wire(root, S, { turn: () => { S.target = Math.min(4 * Math.PI, S.th + 2 * Math.PI); if (reduced()) { S.th = S.target; S.target = null; } }, reset: () => { S.th = 0; S.target = null; show(); } }, () => {});
+    const out_th = root.querySelector("[data-out=th]");
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.5 });
+      const th = S.th; if (out_th) out_th.textContent = `${(th / Math.PI).toFixed(2)}π`;
+      // left: the object, a plate seen from above rotating about z
+      const R = Math.min(a.w, a.h) * 0.36, cx = a.x + a.w / 2, cy = a.y + a.h / 2 + 8;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.beginPath(); k.arc(cx, cy, R * 1.15, 0, 2 * Math.PI); k.stroke();
+      const rot = (x, y) => [cx + x * Math.cos(th) - y * Math.sin(th), cy - (x * Math.sin(th) + y * Math.cos(th))];
+      k.fillStyle = alpha(C.accent, 0.16); k.strokeStyle = C.accent; k.lineWidth = 2; k.beginPath();
+      [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([x, y], i) => { const [u, v] = rot(x * R * 0.6, y * R * 0.6); i ? k.lineTo(u, v) : k.moveTo(u, v); }); k.closePath(); k.fill(); k.stroke();
+      { const [x0, y0] = rot(0, 0), [x1, y1] = rot(R * 0.95, 0); L.arrow(k, x0, y0, x1, y1, C.accent, 2.4, 9); }
+      label(k, "rotation R(θ) ∈ SO(3), about z", a.x + 6, a.y + 16, { size: 11 });
+      // turns counter: the arc swept
+      k.strokeStyle = alpha(C.accent, 0.5); k.lineWidth = 3; k.beginPath(); for (let i = 0; i <= 120; i++) { const t = th * i / 120, r = R * (1.2 + 0.07 * t / (2 * Math.PI)); const x = cx + r * Math.cos(t), y = cy - r * Math.sin(t); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke();
+      // right: the SU(2) element e^{−iθσz/2} = diag(e^{−iθ/2}, e^{iθ/2}); its top-left entry on the unit circle
+      const r2 = Math.min(b.w, b.h) * 0.3, bx = b.x + b.w / 2, by = b.y + b.h / 2 + (narrow ? 0 : 8);
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.beginPath(); k.arc(bx, by, r2, 0, 2 * Math.PI); k.stroke();
+      k.beginPath(); k.moveTo(bx - r2 * 1.2, by); k.lineTo(bx + r2 * 1.2, by); k.moveTo(bx, by - r2 * 1.2); k.lineTo(bx, by + r2 * 1.2); k.stroke();
+      label(k, "1", bx + r2 + 4, by - 4, { size: 11 }); label(k, "−1", bx - r2 - 18, by - 4, { size: 11 });
+      const z = [Math.cos(-th / 2), Math.sin(-th / 2)];
+      k.strokeStyle = alpha(C.data, 0.5); k.lineWidth = 3; k.beginPath(); for (let i = 0; i <= 120; i++) { const t = -th / 2 * i / 120, x = bx + r2 * 1.08 * Math.cos(t), y = by - r2 * 1.08 * Math.sin(t); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke();
+      L.arrow(k, bx, by, bx + r2 * z[0], by - r2 * z[1], C.data, 2.4, 9);
+      label(k, "U(θ) = diag(e^{−iθ/2}, e^{iθ/2}) ∈ SU(2)".replace("e^{−iθ/2}", "e⁻ⁱᶿᐟ²").replace("e^{iθ/2}", "eⁱᶿᐟ²"), b.x + 6, b.y + 16, { size: 11 });
+      const turns = th / (2 * Math.PI), Rid = Math.abs(Math.cos(th) - 1) < 1e-3, Usign = Math.cos(th / 2);
+      const st = Math.abs(Usign - 1) < 1e-3 ? "U = +I" : Math.abs(Usign + 1) < 1e-3 ? "U = −I" : "";
+      label(k, `θ = ${(th / Math.PI).toFixed(2)}π  (${turns.toFixed(2)} turns)`, a.x + 6, a.y + a.h - 8, { size: 12, color: C.ink });
+      if (st) label(k, (Rid ? "R = I,  " : "") + st, b.x + 6, b.y + b.h - 8, { size: 13, color: st === "U = −I" ? C.bad : C.good });
+      out.innerHTML = `Rotating by θ about z is R(θ) in SO(3); it lifts to U(θ) = exp(−iθσ<sub>z</sub>/2) in SU(2), which acts on vectors by v·σ ↦ U(v·σ)U<sup>†</sup>. The lift turns at half speed. ` +
+        `At θ = 2π the rotation is back to the identity, but U = −I: the path in SU(2) has not closed. Only at θ = 4π is U = I again. ` +
+        `So the map SU(2) → SO(3) is 2-to-1 (U and −U give the same rotation), SU(2) ≅ S³ is the simply connected double cover, and π₁(SO(3)) = ℤ/2. A spin-½ state picks up the sign: it is a representation of SU(2) that is not one of SO(3).`;
+    }
+    return { el: root, tick(dt) { if (S.target != null && dt > 0) { S.th = Math.min(S.target, S.th + dt / 1000 * 2.2); if (S.th >= S.target) S.target = null; const inp = root.querySelector("input[data-k=th]"); if (inp) inp.value = String(S.th); } draw(); } };
+  });
+  // ---------- commutative algebra · polynomials over ℚ in x, y with exact arithmetic, and Buchberger's algorithm ----------
+  const bgcd = (a, b) => { a = a < 0n ? -a : a; b = b < 0n ? -b : b; while (b) [a, b] = [b, a % b]; return a; };
+  const Q = (n, d = 1n) => { n = BigInt(n); d = BigInt(d); if (d < 0n) { n = -n; d = -d; } const g = bgcd(n, d) || 1n; return { n: n / g, d: d / g }; };
+  const qa = (a, b) => Q(a.n * b.d + b.n * a.d, a.d * b.d), qm = (a, b) => Q(a.n * b.n, a.d * b.d), qdv = (a, b) => Q(a.n * b.d, a.d * b.n), qng = a => Q(-a.n, a.d);
+  const qs = a => a.d === 1n ? String(a.n) : `${a.n}/${a.d}`, qf = a => Number(a.n) / Number(a.d);
+  // a polynomial is an array of [[i, j], q] (x^i y^j), sorted by the monomial order, no zero terms
+  const ORD = { lex: (a, b) => a[0] - b[0] || a[1] - b[1], grlex: (a, b) => (a[0] + a[1]) - (b[0] + b[1]) || a[0] - b[0] };
+  const pnorm = (terms, ord) => { const m = new Map(); terms.forEach(([e, c]) => { const k = e.join(","); m.set(k, m.has(k) ? qa(m.get(k), c) : c); });
+    return [...m].filter(([, c]) => c.n !== 0n).map(([k, c]) => [k.split(",").map(Number), c]).sort((a, b) => ord(b[0], a[0])); };
+  const psub = (f, g, ord) => pnorm([...f, ...g.map(([e, c]) => [e, qng(c)])], ord);
+  const pmulT = (f, e, c) => f.map(([e2, c2]) => [[e2[0] + e[0], e2[1] + e[1]], qm(c, c2)]);
+  const divides = (a, b) => a[0] <= b[0] && a[1] <= b[1];
+  function premainder(f, G, ord) {
+    let p = f.slice(), r = [];
+    while (p.length) { const [e, c] = p[0]; const g = G.find(g => g.length && divides(g[0][0], e));
+      if (g) { const t = [e[0] - g[0][0][0], e[1] - g[0][0][1]], k = qdv(c, g[0][1]); p = psub(p, pmulT(g, t, k), ord); }
+      else { r.push(p[0]); p = p.slice(1); } }
+    return pnorm(r, ord);
+  }
+  const spoly = (f, g, ord) => { const a = f[0][0], b = g[0][0], l = [Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+    return psub(pmulT(f, [l[0] - a[0], l[1] - a[1]], qdv(Q(1), f[0][1])), pmulT(g, [l[0] - b[0], l[1] - b[1]], qdv(Q(1), g[0][1])), ord); };
+  // Buchberger with a log of every S-pair, then the reduced basis
+  function buchberger(F, ord) {
+    const G = F.map(f => pnorm(f, ord)), log = [], pairs = [];
+    for (let i = 0; i < G.length; i++) for (let j = i + 1; j < G.length; j++) pairs.push([i, j]);
+    while (pairs.length && log.length < 60) {
+      const [i, j] = pairs.shift(), a = G[i][0][0], b = G[j][0][0];
+      if (Math.min(a[0], b[0]) === 0 && Math.min(a[1], b[1]) === 0) { log.push({ i, j, skip: true, G: G.slice() }); continue; } // coprime leading monomials: S reduces to 0
+      const S = spoly(G[i], G[j], ord), r = premainder(S, G, ord);
+      log.push({ i, j, S, r, G: G.slice() });
+      if (r.length) { G.push(r); for (let k = 0; k < G.length - 1; k++) pairs.push([k, G.length - 1]); }
+    }
+    // reduced basis: monic, drop elements whose leading monomial is divisible by another's, interreduce
+    let H = G.map(g => pmulT(g, [0, 0], qdv(Q(1), g[0][1])));
+    H = H.filter((g, i) => !H.some((h, j) => j !== i && divides(h[0][0], g[0][0]) && (h[0][0].join() !== g[0][0].join() || j < i)));
+    H = H.map((g, i) => { const rest = H.filter((_, j) => j !== i), r = premainder(g.slice(1), rest, ord); return pnorm([g[0], ...r], ord); }).sort((a, b) => ord(b[0][0], a[0][0]));
+    return { G, log, H };
+  }
+  const SUPD = "⁰¹²³⁴⁵⁶⁷⁸⁹", sup = n => n === 1 ? "" : String(n).split("").map(c => SUPD[+c]).join("");
+  const mono = e => (e[0] ? "x" + sup(e[0]) : "") + (e[1] ? "y" + sup(e[1]) : "");
+  const pstr = f => !f.length ? "0" : f.map(([e, c], i) => { const neg = c.n < 0n, a = neg ? qng(c) : c, m = mono(e), cs = m && a.n === 1n && a.d === 1n ? "" : qs(a);
+    return (i ? (neg ? " − " : " + ") : (neg ? "−" : "")) + cs + m; }).join("");
+  const peval = (f, x, y) => f.reduce((s, [e, c]) => s + qf(c) * x ** e[0] * y ** e[1], 0);
+  const P2 = (...terms) => terms.map(([i, j, c, d]) => [[i, j], Q(c, d ?? 1)]);
+  // the zero set of f in a box, by marching squares
+  function zeroCurve(k, f, X, Y, x0, x1, y0, y1, col, lw = 2, n = 90) {
+    const hx = (x1 - x0) / n, hy = (y1 - y0) / n, v = [];
+    for (let i = 0; i <= n; i++) { v.push([]); for (let j = 0; j <= n; j++) v[i].push(peval(f, x0 + i * hx, y0 + j * hy)); }
+    k.strokeStyle = col; k.lineWidth = lw; k.beginPath();
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const c = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], pts = [];
+      for (let e = 0; e < 4; e++) { const [a1, b1] = c[e], [a2, b2] = c[(e + 1) % 4], f1 = v[a1][b1], f2 = v[a2][b2];
+        if ((f1 < 0) !== (f2 < 0)) { const t = f1 / (f1 - f2); pts.push([x0 + (a1 + t * (a2 - a1)) * hx, y0 + (b1 + t * (b2 - b1)) * hy]); } }
+      for (let q = 0; q + 1 < pts.length; q += 2) { k.moveTo(X(pts[q][0]), Y(pts[q][1])); k.lineTo(X(pts[q + 1][0]), Y(pts[q + 1][1])); }
+    }
+    k.stroke();
+  }
+  // real solutions of a zero-dimensional system from a lex basis (last element univariate in y)
+  function roots1(g) { // real roots in [−4, 4] of a one-variable function given by a polynomial: sign changes, plus touching zeros
+    const h = 0.002, out = [], add = r => { if (!out.some(q => Math.abs(q - r) < 1e-3)) out.push(r); };
+    let prev = g(-4), pprev = Infinity;
+    for (let t = -4 + h; t <= 4; t += h) { const v = g(t);
+      if (v === 0) add(t);
+      else if ((v < 0) !== (prev < 0) && prev !== 0) { let lo = t - h, hi = t; for (let it = 0; it < 60; it++) { const m = (lo + hi) / 2; ((g(lo) < 0) !== (g(m) < 0)) ? hi = m : lo = m; } add((lo + hi) / 2); }
+      else if (Math.abs(prev) < Math.abs(v) && Math.abs(prev) < Math.abs(pprev) && Math.abs(prev) < 1e-5) add(t - h);
+      pprev = prev; prev = v; }
+    return out;
+  }
+  // real solutions of a zero-dimensional system from a lex basis (one element is univariate in y)
+  function realPoints(H) {
+    const uni = H.find(h => h.every(([e]) => e[0] === 0)); if (!uni) return [];
+    const out = [];
+    roots1(y => peval(uni, 0, y)).forEach(y0 => {
+      const inX = H.filter(h => h.some(([e]) => e[0] > 0)).sort((a, b) => Math.max(...a.map(([e]) => e[0])) - Math.max(...b.map(([e]) => e[0])));
+      const xs = inX.length ? roots1(x => peval(inX[0], x, y0)) : [0];
+      xs.forEach(x0 => { if (H.every(h => Math.abs(peval(h, x0, y0)) < 1e-6)) out.push([x0, y0]); });
+    });
+    return out;
+  }
+  // number of standard monomials (dimension of k[x, y]/I) from the leading monomials of a Gröbner basis
+  const quotDim = H => { const lm = H.map(h => h[0][0]), px = lm.find(e => e[1] === 0), py = lm.find(e => e[0] === 0); if (!px || !py) return Infinity;
+    let c = 0; for (let i = 0; i < px[0]; i++) for (let j = 0; j < py[1]; j++) if (!lm.some(e => divides(e, [i, j]))) c++; return c; };
+
+  const GB_PRESETS = {
+    line: { name: "circle and line", F: [P2([2, 0, 1], [0, 2, 1], [0, 0, -1]), P2([1, 0, 1], [0, 1, -2])], box: 1.6 },
+    hyp: { name: "circle and hyperbola", F: [P2([2, 0, 1], [0, 2, 1], [0, 0, -4]), P2([1, 1, 1], [0, 0, -1])], box: 2.6 },
+    cubic: { name: "y = x³ and x = y³", F: [P2([3, 0, 1], [0, 1, -1]), P2([0, 3, 1], [1, 0, -1])], box: 1.6 },
+  };
+  L.register("pm-groebner", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { p: "hyp", i: 0 };
+    let R = null; const run = () => { R = buchberger(GB_PRESETS[S.p].F, ORD.lex); S.i = 0; };
+    run();
+    wire(root, S, { step: () => { S.i = Math.min(R.log.length + 1, S.i + 1); }, back: () => { S.i = Math.max(0, S.i - 1); }, end: () => { S.i = R.log.length + 1; }, reset: () => { S.i = 0; } }, () => run());
+    function draw() {
+      const pr = GB_PRESETS[S.p], { k, a, b, narrow } = panes(cv, { frac: 0.44, wide: 0.5, narrow: 1.6 });
+      const done = S.i > R.log.length, ev = S.i ? R.log[Math.min(S.i, R.log.length) - 1] : null;
+      const basis = done ? R.H : ev ? (ev.r && ev.r.length ? [...ev.G, ev.r] : ev.G) : R.G.slice(0, pr.F.length);
+      // left: curves of the current basis elements
+      const side = Math.min(a.w, a.h) - 20, x0 = a.x + (a.w - side) / 2, y0 = a.y + (a.h - side) / 2, B = pr.box;
+      const X = x => x0 + (x + B) / (2 * B) * side, Y = y => y0 + side - (y + B) / (2 * B) * side;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y0, side, side);
+      k.beginPath(); k.moveTo(X(-B), Y(0)); k.lineTo(X(B), Y(0)); k.moveTo(X(0), Y(-B)); k.lineTo(X(0), Y(B)); k.stroke();
+      const K = kinds();
+      k.save(); k.beginPath(); k.rect(x0, y0, side, side); k.clip();
+      basis.forEach((g, i) => zeroCurve(k, g, X, Y, -B, B, -B, B, alpha(K[i % K.length], i < pr.F.length && !done ? 0.95 : 0.8), i === basis.length - 1 && S.i ? 2.6 : 1.8));
+      k.restore();
+      if (done) realPoints(R.H).forEach(([px, py]) => dot(k, X(px), Y(py), 6, C.ink, C.panel, 2));
+      // right: the basis and the current step
+      const lx = b.x + 6; let ly = b.y + 18, fs = narrow ? 11 : 12;
+      label(k, done ? "reduced Gröbner basis (lex, x > y)" : "basis so far", lx, ly, { size: 11 }); ly += 20;
+      basis.forEach((g, i) => { k.fillStyle = K[i % K.length]; k.fillRect(lx, ly - 9, 10, 10); label(k, `g${"₁₂₃₄₅₆₇₈₉"[i] || i + 1} = ${pstr(g)}`, lx + 16, ly, { size: fs, color: C.ink }); ly += 19; });
+      ly += 8;
+      if (ev && !done) {
+        label(k, `step ${S.i} of ${R.log.length}: S(g${"₁₂₃₄₅₆₇₈₉"[ev.i]}, g${"₁₂₃₄₅₆₇₈₉"[ev.j]})`, lx, ly, { size: 12, color: C.accent }); ly += 20;
+        if (ev.skip) label(k, "coprime leading terms: remainder 0 (Buchberger)", lx, ly, { size: 11 });
+        else { label(k, `S = ${pstr(ev.S)}`.slice(0, 64), lx, ly, { size: 11 }); ly += 18; label(k, ev.r.length ? `remainder ${pstr(ev.r)}: new element` : "remainder 0: nothing to add", lx, ly, { size: 11, color: ev.r.length ? C.bad : C.good }); }
+      } else if (done) {
+        const pts = realPoints(R.H), dim = quotDim(R.H);
+        label(k, `last element involves y only: eliminate x`, lx, ly, { size: 11, color: C.accent }); ly += 18;
+        label(k, `${dim} solutions over ℂ (with multiplicity),`, lx, ly, { size: 11, color: C.ink }); ly += 16; label(k, `${pts.length} of them real`, lx, ly, { size: 11, color: C.ink });
+      } else label(k, "press step: S-polynomials and remainders", lx, ly, { size: 11 });
+      out.innerHTML = `${pr.name}: the ideal generated by ${pr.F.map(pstr).join(" and ")}. Buchberger's algorithm forms the S-polynomial of each pair (cancel the leading terms), reduces it by the basis, and adds any nonzero remainder; it stops when every S-polynomial reduces to 0. ` +
+        (done ? `The reduced lex basis is triangular: its last element is a polynomial in y alone, whose real roots are the horizontal lines through the solutions, and the others give x from y. The black dots are the real points of V(I). That is elimination, the algebraic version of Gaussian elimination.` : `Each new element's zero set (bold) passes through the same intersection points, because it lies in the same ideal.`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- commutative algebra · the Nullstellensatz: ideals, zero sets and radicals ----------
+  const NS = {
+    fat: { name: "(x², y)", F: [P2([2, 0, 1]), P2([0, 1, 1])], rad: [P2([1, 0, 1]), P2([0, 1, 1])], radName: "(x, y)", note: "V = {(0, 0)}, but x ∉ I while x² ∈ I: I is not radical. The quotient k[x, y]/I has basis 1, x: a point with multiplicity 2, a 'fat point' that remembers a tangent direction." },
+    tan: { name: "(y − x², y)", F: [P2([0, 1, 1], [2, 0, -1]), P2([0, 1, 1])], rad: [P2([1, 0, 1]), P2([0, 1, 1])], radName: "(x, y)", note: "The parabola and its tangent line meet only at 0, but with multiplicity 2: the ideal is (x², y) again, and the extra dimension of the quotient is the tangency." },
+    two: { name: "(x² + y² − 1, x − y)", F: [P2([2, 0, 1], [0, 2, 1], [0, 0, -1]), P2([1, 0, 1], [0, 1, -1])], rad: null, radName: "I itself", note: "Two transverse intersection points; the ideal is radical and the quotient has dimension 2, one for each point." },
+    none: { name: "(x² + y² + 1, x)", F: [P2([2, 0, 1], [0, 2, 1], [0, 0, 1]), P2([1, 0, 1])], rad: null, radName: "I itself", note: "No real points at all, yet I ≠ (1) and the quotient has dimension 2: the points are (0, ±i). The Nullstellensatz needs an algebraically closed field; over ℝ, V(I) = ∅ does not force 1 ∈ I." },
+    unit: { name: "(x² + y² − 1, x − 2)", F: [P2([2, 0, 1], [0, 2, 1], [0, 0, -1]), P2([1, 0, 1], [0, 0, -2])], rad: null, radName: "I itself", note: "The line x = 2 misses the circle over ℝ but meets it over ℂ at (2, ±√3 i): two complex points, quotient dimension 2. Only an ideal containing 1 has no points over ℂ." },
+  };
+  L.register("pm-nullstellensatz", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { p: "tan" };
+    wire(root, S, {}, () => {});
+    const cache = {};
+    const get = p => cache[p] || (cache[p] = { H: buchberger(NS[p].F, ORD.lex).H, Hr: NS[p].rad ? buchberger(NS[p].rad, ORD.lex).H : null });
+    function draw() {
+      const pr = NS[S.p], { H, Hr } = get(S.p), { k, a, b, narrow } = panes(cv, { frac: 0.44, wide: 0.5, narrow: 1.7 });
+      const side = Math.min(a.w, a.h) - 20, x0 = a.x + (a.w - side) / 2, y0 = a.y + (a.h - side) / 2, B = 2.4;
+      const X = x => x0 + (x + B) / (2 * B) * side, Y = y => y0 + side - (y + B) / (2 * B) * side;
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(x0, y0, side, side);
+      k.beginPath(); k.moveTo(X(-B), Y(0)); k.lineTo(X(B), Y(0)); k.moveTo(X(0), Y(-B)); k.lineTo(X(0), Y(B)); k.stroke();
+      const K = kinds(); k.save(); k.beginPath(); k.rect(x0, y0, side, side); k.clip();
+      // a pure power like x² has no sign change: draw its zero set x = 0 as a thick (doubled) line
+      pr.F.forEach((f, i) => { const pow = f.length === 1 && f[0][0][0] + f[0][0][1] > 1, g = pow ? P2(f[0][0][0] ? [1, 0, 1] : [0, 1, 1]) : f;
+        zeroCurve(k, g, X, Y, -B, B, -B, B, K[i % K.length], pow ? 4.5 : 2); });
+      k.restore();
+      realPoints(H).forEach(([px, py]) => dot(k, X(px), Y(py), 6, C.ink, C.panel, 2));
+      const d = quotDim(H), dr = Hr ? quotDim(Hr) : d;
+      const lx = b.x + 6; let ly = b.y + 20;
+      const rows = [["I", pr.name], ["Gröbner basis", H.map(pstr).join(", ")], ["√I", pr.radName], ["dim k[x, y]/I", String(d)], ["dim k[x, y]/√I = #points over ℂ", String(dr)], ["real points", String(realPoints(H).length)]];
+      rows.forEach(([t, v]) => { label(k, t, lx, ly, { size: 11 }); ly += 16; label(k, v, lx + 10, ly, { size: 13, color: C.ink }); ly += narrow ? 22 : 26; });
+      out.innerHTML = `${pr.note} The Nullstellensatz over ℂ: the polynomials vanishing on V(I) are exactly √I = {f : fⁿ ∈ I for some n}, and V(I) = ∅ only if 1 ∈ I.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

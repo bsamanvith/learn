@@ -128,7 +128,8 @@ function inspect() {
 }
 
 // ---------- run ----------
-const browser = await chromium.launch();
+// CHROME_PATH: use an installed Chrome instead of Playwright's own build (CI runners ship one).
+const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 let failures = 0;
 const report = [];
 for (const pg of PAGES) {

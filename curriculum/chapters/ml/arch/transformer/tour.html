@@ -1,0 +1,106 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>The transformer in ten slides</h1>
+  <p class="lede">Every large language model is the same block repeated: <b>attention</b> to mix information between positions, an <b>MLP</b> to process each position, both on a residual stream with layer norm. This tour assembles the block, adds the causal mask and rotary positions with two live figures, counts parameters and FLOPs, and proves that two attention layers are enough to copy from context.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slides 5 and 7 have live figures.</span><span><b>Builds on:</b> <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref>, <Ref to="ml/nn/training-deep-networks">layer norm and warm-up</Ref> · <b>Next:</b> <a href="/ml/llm/language-modelling/">language modelling</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-heads" class="slide">
+    <h2>Many heads, each looking for something different</h2>
+    <p class="say">The input is $T$ token vectors, the rows of $X \in \mathbb R^{T\times d}$. One <Ref to="ml/arch/attention">attention</Ref> head can only produce one weighting per position. So split $d$ into $h$ heads of size $d/h$, each with its own $W_Q^{(i)}, W_K^{(i)}, W_V^{(i)}$, and recombine:</p>
+    <div class="eq" data-step>$$\operatorname{MHA}(X) = \bigl[\operatorname{head}_1\ \cdots\ \operatorname{head}_h\bigr]\,W_O, \qquad \operatorname{head}_i = \operatorname{softmax}\!\Bigl(\frac{XW_Q^{(i)}(XW_K^{(i)})^\top}{\sqrt{d/h}}\Bigr)XW_V^{(i)} .$$</div>
+    <p class="q" data-step>Does using 12 heads instead of 1 cost more parameters?</p>
+    <p class="say" data-step>No. The $h$ query maps of size $d\times d/h$ together form one $d\times d$ matrix, and the same for keys, values and $W_O$: $4d^2$ either way. Heads are free; they just let one layer attend in $h$ different patterns at once.</p>
+  </section>
+
+  <section id="tour-block" class="slide">
+    <h2>The block, and the residual stream</h2>
+    <p class="say">A modern (pre-norm) block adds two updates to the stream:</p>
+    <div class="eq" data-step>$$X \leftarrow X + \operatorname{MHA}(\operatorname{LN}(X)), \qquad X \leftarrow X + \operatorname{MLP}(\operatorname{LN}(X)),$$</div>
+    <p class="say" data-step>where the MLP is a two-layer network of width $4d$ applied to each position separately. Attention moves information <b>between</b> positions; the MLP computes <b>at</b> each position.</p>
+    <p class="say" data-step>Unroll the stream: $\mathbf x_L = \mathbf x_0 + \sum_\ell F_\ell(\mathbf x_\ell)$. Each block reads from and writes to one shared vector, and the Jacobian $\partial\mathbf x_L/\partial\mathbf x_\ell$ always contains the identity, so gradients reach the first layer undiminished, as in a <Ref to="ml/arch/resnets">ResNet</Ref>. Layer norm keeps each block's input at a fixed scale, as in <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>.</p>
+  </section>
+
+  <section id="tour-lm" class="slide">
+    <h2>Predicting the next token</h2>
+    <p class="say">A language model writes the probability of a sequence with the chain rule, $p(w_1, \dots, w_T) = \prod_t p(w_t \mid w_{&lt;t})$, and trains with cross-entropy on every position.</p>
+    <p class="q" data-step>Self-attention lets every position look at every other. What goes wrong if position $t$ can see $w_{t+1}$?</p>
+    <p class="say" data-step>It copies the answer and learns nothing. The fix is the <b>causal mask</b>: set the score from $t$ to $s$ to $-\infty$ whenever $s > t$, so its softmax weight is exactly 0.</p>
+    <p class="say" data-step>The payoff is huge: one forward pass over a sequence of $T$ tokens gives <b>all $T$</b> next-token predictions and losses at once, in parallel. An RNN would need $T$ sequential steps.</p>
+  </section>
+
+  <section id="tour-mask" class="slide">
+    <h2>What heads attend to</h2>
+    <p class="say">Each row is a query position, each column a key position. Pick a pattern that real trained heads are known to learn, and tap a row to read it.</p>
+    <figure class="plate" data-scene="causal-mask">
+      <div class="stage">
+        <canvas aria-label="A ten-by-ten attention matrix over the sentence 'The cat sat. The cat slept because the cat', for the chosen head pattern, with or without the causal mask. The selected row is highlighted."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="pat" role="group" aria-label="Head pattern"><button type="button" data-v="prev">previous token</button><button type="button" data-v="first">first token</button><button type="button" data-v="same">same word</button><button type="button" data-v="induction">induction</button><button type="button" data-v="uniform">uniform</button></div>
+            <div class="seg" data-opt="mask" role="group" aria-label="Causal mask"><button type="button" data-v="on">mask on</button><button type="button" data-v="off">mask off</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Pick "induction" and tap the last row, the final "cat". Which earlier position does it attend to, and what would it predict next?</p>
+    <p class="say" data-step>It finds the earlier copies of "cat" and attends to the tokens <b>right after</b> them, "sat" and "slept", so it predicts one of those. That is copying from context, and the last slide proves two layers can do it.</p>
+  </section>
+
+  <section id="tour-positions" class="slide">
+    <h2>Positions: rotate the queries and keys</h2>
+    <p class="say">Attention treats its input as a set, so positions must be added. The original transformer added sinusoids of geometric frequencies to the embeddings. Most LLMs now use <b>RoPE</b>: rotate each pair of coordinates of the query at position $m$ by angle $m\theta$, and of the key at $n$ by $n\theta$.</p>
+    <div class="eq" data-step>$$(R_m\mathbf q)^\top(R_n\mathbf k) = \mathbf q^\top R_m^\top R_n\,\mathbf k = \mathbf q^\top R_{n-m}\,\mathbf k ,$$</div>
+    <p class="say" data-step>because rotations are orthogonal ($R_m^\top = R_{-m}$) and rotations of the plane commute ($R_{-m}R_n = R_{n-m}$). The score depends only on the <b>offset</b> $n - m$, never on where in the sequence the pair sits. Each pair of coordinates gets its own frequency $\theta_i = 10000^{-2i/d}$, so some pairs track nearby offsets and some far ones.</p>
+  </section>
+
+  <section id="tour-rope" class="slide">
+    <h2>See that only the offset matters</h2>
+    <figure class="plate" data-scene="rope">
+      <div class="stage">
+        <canvas aria-label="Left: a query and a key in one coordinate plane, rotated by their positions. Right: the attention score as a function of the offset between the positions, with the current pair marked."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rp-m">query position m <input id="rp-m" type="range" data-k="m" min="0" max="12" step="1"><output data-out="m"></output></label>
+            <label for="rp-k">key position n <input id="rp-k" type="range" data-k="n" min="0" max="12" step="1"><output data-out="n"></output></label>
+            <label for="rp-s">shift both <input id="rp-s" type="range" data-k="shift" min="0" max="40" step="1"><output data-out="shift"></output></label>
+            <label for="rp-t">frequency θ <input id="rp-t" type="range" data-k="th" min="0.05" max="1.2" step="0.01"><output data-out="th"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Move "shift both" from 0 to 40. Both arrows spin; what happens to the score? Then raise θ: how does the score curve change?</p>
+    <p class="say" data-step>The score doesn't move, because $m - n$ doesn't. A larger θ makes the score oscillate faster in the offset: high-frequency pairs distinguish neighbours, low-frequency pairs measure long distances.</p>
+  </section>
+
+  <section id="tour-count" class="slide">
+    <h2>Counting: 12 d² per block, 6 N FLOPs per token</h2>
+    <p class="say">Attention has $W_Q, W_K, W_V, W_O$: $4d^2$. The MLP has $d\times4d$ and $4d\times d$: $8d^2$. With $L$ blocks and a vocabulary of $V$ tokens,</p>
+    <div class="eq" data-step>$$N \approx 12Ld^2 + Vd .$$</div>
+    <p class="say" data-step>GPT-2 small: $12\cdot12\cdot768^2 = 85$ M in the blocks plus 39 M in the embedding, 124 M in all. GPT-3: $12\cdot96\cdot12288^2 = 174$ B.</p>
+    <p class="say" data-step>Each weight is one multiply-add per token forwards (2 FLOPs) and two backwards (4 FLOPs), so training costs $\approx 6N$ FLOPs per token. The chapter's playground counts parameters, training compute and KV-cache memory for any shape, with GPT-2, GPT-3 and Llama presets.</p>
+  </section>
+
+  <section id="tour-induction" class="slide">
+    <h2>Rigour: two layers can copy from context</h2>
+    <div class="result"><span class="label">Claim</span><p>A two-layer, attention-only transformer with a causal mask can implement "find the previous occurrence of the current token and output the token that followed it", with error that shrinks exponentially in the size of its weights.</p></div>
+    <p class="say" data-step><b>Layer 1, previous-token head.</b> Let its scores be $c$ when the key is at $s = t - 1$ and 0 otherwise. As $c$ grows the softmax becomes one-hot on $t - 1$, and the head writes the embedding of $w_{t-1}$ into a spare subspace of position $t$'s stream.</p>
+    <p class="say" data-step><b>Layer 2, induction head.</b> Let the query read $w_t$ and the key read that stored "previous token". The score is $c$ exactly where $w_{s-1} = w_t$. So position $t$ attends to every $s$ that <b>follows</b> an earlier copy of $w_t$, and the value copies $w_s$ to the output.</p>
+    <p class="say" data-step>By the saturation bound from <Ref to="ml/arch/attention">attention</Ref>, the weight leaking to wrong positions is at most $(T - 1)e^{-c}$. The text writes out the matrices. Olsson et al. (2022) found such heads in every trained transformer they studied, and they appear abruptly during training. $\blacksquare$</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>A block is $X + \operatorname{MHA}(\operatorname{LN}X)$, then $X + \operatorname{MLP}(\operatorname{LN}X)$: mix between positions, compute at each.</li>
+      <li data-step>The causal mask gives $T$ next-token losses from one parallel pass.</li>
+      <li data-step>RoPE makes scores depend only on relative position.</li>
+      <li data-step>$N \approx 12Ld^2$, training costs $6N$ FLOPs per token, and two layers already copy from context. Next: <a href="/ml/llm/language-modelling/">language modelling</a>.</li>
+    </ul>
+  </section>
+
+</article>

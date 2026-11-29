@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Sampling hard distributions</div>
+  <h1>Markov chain Monte Carlo</h1>
+  <p class="lede">You can evaluate a distribution's density up to an unknown constant, and you want samples from it: a Bayesian posterior, an energy-based model, a physical system at some temperature. MCMC builds a random walk that wanders in proportion to the density, so that its path <i>is</i> the sample. By the end you can write Metropolis–Hastings from memory, prove it targets the right distribution, read a trace plot, and see why the samplers inside diffusion models are Langevin dynamics with a schedule.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The sampler runs live.</span><span><b>Builds on:</b> <a href="/math/probability/markov-chains/">Markov chains</a>, <a href="/math/statistics/monte-carlo/">Monte Carlo</a> · <b>Feeds:</b> <a href="/ml/generative/energy-based-models/">energy-based models</a>, <a href="/ml/generative/score-and-guidance/">score-based diffusion</a>, <a href="/physics/analytical/hamiltonian-monte-carlo/">Hamiltonian Monte Carlo</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-constant" class="slide">
+    <h2>You know the shape, not the size</h2>
+    <p class="say">A posterior is $p(\theta \mid \text{data}) = \dfrac{p(\text{data} \mid \theta)\,p(\theta)}{Z}$. The numerator is easy to evaluate at any $\theta$. The normaliser $Z = \int p(\text{data} \mid \theta)p(\theta)\,d\theta$ is an integral over every possible $\theta$.</p>
+    <p class="q" data-step>With 100 parameters and a grid of just 10 values per parameter, how many points would you need to compute $Z$?</p>
+    <p class="say" data-step>$10^{100}$, more than the atoms in the observable universe. Plain <Ref to="math/statistics/monte-carlo">Monte Carlo</Ref> needs samples from $p$, which is the thing we can't get. MCMC's trick: it never needs $Z$. It only ever compares $p(\theta')$ with $p(\theta)$, and in a ratio the $Z$ cancels.</p>
+  </section>
+
+  <section id="idea" class="slide">
+    <h2>Design a chain whose long-run behaviour is $\pi$</h2>
+    <p class="say">A <Ref to="math/probability/markov-chains">Markov chain</Ref> with transition kernel $P(x \to y)$ has a stationary law $\pi$ if $\pi P = \pi$, and a well-behaved (irreducible, aperiodic) chain converges to it from anywhere. Usually we're given $P$ and asked for $\pi$. MCMC runs this backwards: given $\pi$, build a $P$.</p>
+    <div class="result" data-step>
+      <div class="label">Detailed balance is enough</div>
+      <div class="eq">$$\pi(x)\,P(x \to y) = \pi(y)\,P(y \to x)\ \text{ for all } x, y \quad\Longrightarrow\quad \pi P = \pi .$$</div>
+      <p>Sum both sides over $x$: the right side is $\pi(y)\sum_xP(y \to x) = \pi(y)$. In words: at equilibrium, the flow from $x$ to $y$ equals the flow back.</p>
+    </div>
+  </section>
+
+  <section id="metropolis-hastings" class="slide">
+    <h2>Metropolis–Hastings</h2>
+    <p class="say">From the current $x$, propose $y \sim q(y \mid x)$, then accept with probability</p>
+    <div class="eq">$$\alpha(x, y) = \min\Big(1,\ \frac{\pi(y)\,q(x \mid y)}{\pi(x)\,q(y \mid x)}\Big),$$</div>
+    <p class="say">and otherwise stay at $x$ (and count $x$ again). Only the ratio $\pi(y)/\pi(x)$ appears, so $Z$ cancels. For a symmetric proposal like $y = x + \sigma\varepsilon$ the $q$'s cancel too: always accept uphill, accept downhill with probability $\pi(y)/\pi(x)$.</p>
+    <figure class="plate" data-scene="mhchain">
+      <div class="stage">
+        <canvas aria-label="Left: a two-dimensional target density as a heat map, with the sampler's points, its recent moves in orange and rejected proposals as red crosses. Right: the trace of the x coordinate over the last 400 iterations"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mh-step">step size <input id="mh-step" type="range" data-k="step" min="0.05" max="3" step="0.05"><output data-out="step"></output></label>
+            <div class="seg" role="group" aria-label="Target" data-opt="target"><button type="button" data-v="gauss">Gaussian</button><button type="button" data-v="banana">banana</button><button type="button" data-v="modes">two modes</button></div>
+            <div class="seg" role="group" aria-label="Sampler" data-opt="method"><button type="button" data-v="rw">random walk</button><button type="button" data-v="gibbs">Gibbs</button><button type="button" data-v="mala">Langevin</button><button type="button" data-v="hmc">HMC</button></div>
+            <button type="button" data-act="play">Pause / play</button> <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Try step size 0.1 on the banana: nearly everything is accepted, yet the chain creeps. Try 3: nearly everything is rejected (red crosses) and the chain sits still. Both waste effort. The readout's effective sample size says how many <i>independent</i> draws the correlated chain is worth.</p>
+  </section>
+
+  <section id="gibbs" class="slide">
+    <h2>Gibbs sampling: one coordinate at a time</h2>
+    <p class="say">If you can sample each variable from its conditional given the rest, $x_i \sim \pi(x_i \mid x_{-i})$, cycle through the coordinates. That's a Metropolis–Hastings move with proposal $q = \pi(x_i \mid x_{-i})$, and plugging in shows $\alpha = 1$: <b>Gibbs moves are always accepted</b>.</p>
+    <p class="q" data-step>Press "Gaussian" and "Gibbs" in the figure above. Why does the chain zig-zag along the diagonal so slowly?</p>
+    <p class="say" data-step>Each move is axis-aligned, and with correlation $\rho = 0.9$ the conditional is narrow: width $\sqrt{1 - \rho^2} = 0.44$. For a bivariate Gaussian the $x$-chain is exactly autoregressive with coefficient $\rho^2$, so the chain needs about $(1 + \rho^2)/(1 - \rho^2)$ steps per independent sample: 10 at $\rho = 0.9$, 100 at $\rho = 0.99$. Strong dependence between coordinates is Gibbs's weak spot.</p>
+  </section>
+
+  <section id="mixing" class="slide">
+    <h2>Mixing, burn-in and diagnostics</h2>
+    <p class="say">Three chains on the same target, $N(0, 1)$, started at $x = 3$, with three step sizes:</p>
+    <figure class="plate" data-scene="tracechain">
+      <div class="stage">
+        <canvas aria-label="Three trace plots of a random-walk Metropolis chain with step sizes 0.15, 2.4 and 25, each with its autocorrelation function below"></canvas>
+        <div class="toolbar">
+          <div class="sliders"><button type="button" data-act="rerun">New runs</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <ul class="say">
+      <li data-step><b>Burn-in:</b> the first stretch reflects the starting point, not $\pi$. Discard it.</li>
+      <li data-step><b>Autocorrelation:</b> $n$ correlated draws are worth $n_{\text{eff}} = n/\tau$ independent ones, with $\tau = 1 + 2\sum_{k\ge1}\rho_k$. The Monte Carlo error is $\sigma/\sqrt{n_{\text{eff}}}$, not $\sigma/\sqrt n$.</li>
+      <li data-step><b>Several chains:</b> start 4 chains far apart; if they agree, the between-chain and within-chain variances match and $\hat R \approx 1$. If one chain sits in a mode the others never visit, $\hat R$ exposes it, while a single chain looks perfectly happy.</li>
+    </ul>
+  </section>
+
+  <section id="langevin-mcmc" class="slide">
+    <h2>Let the gradient point the way</h2>
+    <p class="say">Random proposals in $d$ dimensions must be tiny to be accepted (the step has to shrink like $1/\sqrt d$). Use $\nabla\log\pi$, the <b>score</b>, instead:</p>
+    <div class="eq" data-step>$$\text{Langevin: } y = x + \tfrac{h^2}{2}\nabla\log\pi(x) + h\,\varepsilon, \qquad \varepsilon \sim N(0, I),$$</div>
+    <p class="say" data-step>with an MH correction (MALA) to make it exact. <b>Hamiltonian Monte Carlo</b> goes further: treat $-\log\pi$ as a potential energy, give the particle a random momentum, and follow Newton's equations for a while. Energy is (nearly) conserved, so a far-away endpoint is still accepted. In the figure, switch the banana to "HMC" and watch it cross the whole curve in one move. On a 100-dimensional Gaussian, HMC gets about 30 times more effective samples per gradient than a random walk gets per density evaluation.</p>
+  </section>
+
+  <section id="ais" class="slide">
+    <h2>Two modes: heat it up, then cool it down</h2>
+    <p class="say">Press "two modes" with the random walk. The chain finds one bump and stays, because crossing the valley needs a long run of downhill steps, each accepted with tiny probability. Its histogram would be confidently wrong.</p>
+    <p class="say" data-step><b>Tempering</b> runs chains on flattened targets $\pi^{\beta}$ with $\beta &lt; 1$, where the valley is shallow, and lets neighbouring temperatures swap states. <b>Annealing</b> moves one sample through a sequence from easy ($\beta \approx 0$) to the target ($\beta = 1$).</p>
+    <p class="say" data-step>Annealed Langevin dynamics, run from pure noise through a schedule of smoothed versions of the data distribution, is exactly how <Ref to="ml/generative/score-and-guidance">score-based diffusion models</Ref> generate images, and Langevin MCMC is how <Ref to="ml/generative/energy-based-models">energy-based models</Ref> are trained and sampled.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why doesn't Metropolis–Hastings need the normalising constant?</summary><div><p>It uses $\pi$ only through the ratio $\pi(y)/\pi(x)$, in which $Z$ cancels.</p></div></details>
+    <details><summary>2. Target $\pi = (0.2, 0.3, 0.5)$ on three states; propose one of the other two uniformly. What's $P(1 \to 3)$ and $P(3 \to 1)$?</summary><div><p>$P(1 \to 3) = \tfrac12\min(1, 0.5/0.2) = 0.5$ and $P(3 \to 1) = \tfrac12\min(1, 0.2/0.5) = 0.2$. Check: $0.2 \times 0.5 = 0.5 \times 0.2$.</p></div></details>
+    <details><summary>3. A chain of 10,000 draws has integrated autocorrelation time $\tau = 25$. How many independent samples is it worth?</summary><div><p>$10000/25 = 400$.</p></div></details>
+    <details><summary>4. Why is a Gibbs step always accepted?</summary><div><p>With $q(y \mid x) = \pi(y_i \mid x_{-i})$ and $y_{-i} = x_{-i}$, the MH ratio is $\frac{\pi(y)\pi(x_i \mid x_{-i})}{\pi(x)\pi(y_i \mid x_{-i})} = \frac{\pi(x_{-i})}{\pi(x_{-i})} = 1$.</p></div></details>
+    <p class="say">Next: <a href="/physics/analytical/hamiltonian-monte-carlo/">Hamiltonian Monte Carlo</a> in depth, or <a href="/ml/generative/score-and-guidance/">score-based diffusion</a>. The proofs, including why Langevin dynamics has $\pi$ as its stationary law, are in the Text tab.</p>
+  </section>
+</article>

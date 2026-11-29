@@ -21,17 +21,19 @@ In plain terms:
 | --- | --- | --- |
 | `/mcp` | signed in | All tools. This is the URL you add to Claude or ChatGPT |
 | `/public/mcp` | anyone | The read-only tools, no sign-in |
-| `/mcp/api/*` | signed in | JSON API for the site (margin notes, plans, progress, feedback) |
+| `/mcp/api/*` | signed in | JSON API for the site (margin notes, plans, progress, feedback, profile, projects) |
 | `/public/plans/<id>` | anyone | A plan its owner chose to share |
 | `/authorize`, `/callback`, `/token`, `/register`, `/.well-known/*` | assistants | Sign-in |
 
 ## Tools
 
-29 tools for learners, 4 more for maintainers (33 in the design), plus 3 account tools for everyone and
-`manage_invites` for maintainers.
+36 tools for learners (the 29 in the design plus 7 for profile and projects), 4 more for maintainers,
+plus 3 account tools for everyone and `manage_invites` for maintainers.
 
 | Group | Tools |
 | --- | --- |
+| Get started | `get_started` (onboarding interview), `get_profile`, `update_profile` |
+| Projects | `create_project`, `list_projects`, `get_project`, `update_project` |
 | Explore (no sign-in) | `search`, `fetch`, `get_chapter`, `get_topic`, `get_graph`, `explain_dependency`, `list_courses`, `get_paper` |
 | Plan | `what_next`, `plan_path` (no sign-in), `todays_session`, `save_path`, `my_paths` |
 | Notes | `add_note`, `list_notes`, `update_note`, `answer_question`, `add_reference`, `archive_note` |
@@ -40,8 +42,21 @@ In plain terms:
 | Maintainers | `propose_chapter`, `add_edge`, `validate`, `propose_subject` (each opens a pull request, never pushes to main), `manage_invites` |
 | Account | `export_my_data`, `delete_my_account`, `connected_apps` |
 
-Resources: `chapter://<id>`, `course://<id>`, `notebook://<chapter-id>`. Prompts: Study session,
-Feynman check, Read a paper.
+Resources: `chapter://<id>`, `course://<id>`, `notebook://<chapter-id>`. Prompts: Get started, Study
+session, Feynman check, Read a paper.
+
+## Profile and projects
+
+Each learner has one profile: who they are, comfort per subject, goals, focus (courses, chapters or
+subjects), minutes a day, days a week, time zone and how they like to learn (proofs or intuition first,
+short or detailed, visuals, code language, when to quiz, plan order and depth). `get_started` runs it as
+a short interview that can stop and resume; `get_profile` returns plain `teaching_notes` the assistant
+follows. Plans use it: `what_next` aims at the first focus, `todays_session` uses minutes a day, and
+`plan_path`/`save_path` use the preferred order and depth.
+
+A project is something the learning serves (a build, research, a paper, an exam): its target chapters or
+courses, the tools used, links and a due date. `get_project` shows progress through every chapter the
+targets need, the next three to study, and the notes tagged `project:<slug>`. `make_plan` saves a plan for it.
 
 ## Rules it keeps
 
@@ -67,7 +82,7 @@ From the repo root: `pnpm install`. Then in `mcp/`:
 cp .dev.vars.example .dev.vars        # DEV_LOGIN=bsamanvith lets you sign in without GitHub, locally only
 pnpm db:migrate:local                 # create the local database
 pnpm dev                              # http://localhost:8787
-pnpm test                             # 18 tests, in Cloudflare's runtime
+pnpm test                             # 20 tests, in Cloudflare's runtime
 pnpm typecheck
 ```
 
@@ -124,5 +139,5 @@ src/graph/              reads the published graph; planner adapter over @learn/g
 src/api/routes.ts       JSON API for the site
 migrations/             D1 schema
 fixtures/graph.ts       small graph for dev and tests
-test/                   planner, isolation, every tool, sign-in round trip, search sync
+test/                   planner, isolation, every tool, profile and projects, sign-in round trip, search sync
 ```

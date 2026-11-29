@@ -1,0 +1,129 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Large language models</div>
+  <h1>From text predictor to assistant in ten slides</h1>
+  <p class="lede">A pretrained model continues text the way the internet would. This tour turns it into an assistant: imitate good answers, learn what people prefer from comparisons, then optimise for it without wandering off. One closed-form solution sits at the centre, and it explains both why RLHF works and why DPO can skip the reinforcement learning. You will also watch a learned reward get over-optimised until the true reward collapses.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/llm/language-modelling">language modelling</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>Ask a pretrained model a question</h2>
+    <p class="say">Type "What is the capital of France?" into a model that has only been pretrained on web text.</p>
+    <p class="q" data-step>What is a likely continuation?</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>"What is the capital of Germany?"</b><p>On the web, a question is often followed by more questions, as in a quiz. The model has learned the distribution of text, and an answer is only one of the things that follows a question.</p></div>
+      <div class="why"><b>What we want</b><p>A model of <i>good answers</i>, which is a different distribution. The InstructGPT recipe moves the model there in three stages: imitate demonstrations (SFT), learn preferences (a reward model), and optimise for them (RL with a leash).</p></div>
+    </div>
+  </section>
+
+  <section id="sft" class="slide">
+    <h2>Stage 1: supervised fine-tuning</h2>
+    <p class="say">Format conversations with role tokens and continue training with the next-token loss of <Ref to="ml/llm/language-modelling">language modelling</Ref>, summed over the assistant's tokens only:</p>
+    <div class="eq">$$\mathcal L_\text{SFT}(\theta) = -\sum_{(x, y)}\sum_{i=1}^{|y|}\log\pi_\theta(y_i\mid x, y_{&lt;i}).$$</div>
+    <p class="say" data-step>From here the model is a <b>policy</b> $\pi_\theta(y\mid x)$, a distribution over whole responses, and the SFT model is frozen as the <b>reference</b> $\pi_\text{ref}$.</p>
+    <p class="q" data-step>LIMA fine-tuned a 65B model on just 1,000 examples and got a capable assistant. What does that suggest SFT is teaching?</p>
+    <p class="say" data-step>Mostly format and style; the knowledge was already there from pretraining. But SFT can only <i>imitate</i>: it never learns which of its own outputs are bad. For that we need feedback on its outputs.</p>
+  </section>
+
+  <section id="bt" class="slide">
+    <h2>Stage 2: people compare, a model scores</h2>
+    <p class="say">People are inconsistent at "7 out of 10" but good at "this one is better". The <b>Bradley–Terry</b> model turns comparisons into scores:</p>
+    <div class="eq">$$P(y_1\succ y_2\mid x) = \sigma\big(r(x, y_1) - r(x, y_2)\big).$$</div>
+    <p class="say" data-step>Where does a sigmoid come from? Suppose each person perceives quality as reward plus independent Gumbel noise and picks the higher one. The difference of two Gumbels is logistic, so the choice probability is exactly $\sigma(r_1 - r_2)$.</p>
+    <figure class="plate" data-scene="bt-gumbel" data-step>
+      <div class="stage">
+        <canvas aria-label="Histogram of differences of two Gumbel noises with the logistic density, and the share of choices won by response 1"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>reward gap r₁ − r₂ <input type="range" data-k="d" min="-4" max="4" step="0.05"><output data-out="d"></output></label>
+            <button type="button" data-act="sample">400 more people</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="rm" class="slide">
+    <h2>The reward model is logistic regression</h2>
+    <p class="say">Fit $r_\phi$ to pairs (prompt, winner $y_w$, loser $y_l$) by maximum likelihood:</p>
+    <div class="eq">$$\mathcal L_\text{RM}(\phi) = -\mathbb E\log\sigma\big(r_\phi(x, y_w) - r_\phi(x, y_l)\big).$$</div>
+    <p class="say" data-step>This is <Ref to="ml/classical/logistic-regression">logistic regression</Ref> on the difference of two scores. In practice $r_\phi$ is the SFT network with its output layer replaced by one number, read at the final token.</p>
+    <p class="q" data-step>Add $c(x)$, any function of the prompt alone, to the reward. What changes?</p>
+    <p class="say" data-step>Nothing: it cancels in every difference. Rewards mean something only relative to other responses <i>to the same prompt</i>. And the reward model is only trustworthy on the kind of responses it was trained on, which came from $\pi_\text{ref}$. Remember that.</p>
+  </section>
+
+  <section id="kl" class="slide">
+    <h2>Stage 3: reward, on a leash</h2>
+    <p class="say">Maximise reward, minus a penalty for moving away from the reference model:</p>
+    <div class="eq">$$J(\pi) = \mathbb E_{y\sim\pi}\big[r(y)\big] - \beta\,\operatorname{KL}\big(\pi\,\|\,\pi_\text{ref}\big).$$</div>
+    <p class="q" data-step>Without the penalty ($\beta = 0$), what is the best policy?</p>
+    <p class="say" data-step>A point mass on the single highest-scoring response: one answer to every prompt, and exactly where the reward model has seen the least data. The <Ref to="math/information/entropy-and-kl">KL divergence</Ref> keeps the policy where the reward model can be believed.</p>
+    <div class="result" data-step>
+      <div class="label">The exact solution</div>
+      <p>With $\pi^*(y) = \pi_\text{ref}(y)\,e^{r(y)/\beta}/Z$, a line of algebra gives $J(\pi) = \beta\log Z - \beta\operatorname{KL}(\pi\,\|\,\pi^*)$. So $\pi^*$ is the unique optimum: the reference model, reweighted by $e^{r/\beta}$. It is the Gibbs distribution of statistical physics, with $\beta$ as temperature.</p>
+    </div>
+  </section>
+
+  <section id="overopt" class="slide">
+    <h2>Turn $\beta$ down and watch the true reward</h2>
+    <p class="say">Seven responses. The learned reward agrees with the truth on six of them, but over-rates a flattering answer that the reference model rarely produced, so it saw few examples of it.</p>
+    <p class="q" data-step>As $\beta$ falls and the policy moves away from $\pi_\text{ref}$, the reward model's score rises. Does the true reward?</p>
+    <figure class="plate" data-scene="kl-tilt" data-step>
+      <div class="stage">
+        <canvas aria-label="Bars of reference and tilted policy probabilities over seven responses, and the true and proxy reward along the path of optimal policies against KL"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>log₁₀ β <input type="range" data-k="lb" min="-2" max="1.5" step="0.01"><output data-out="lb"></output></label>
+            <div class="seg" data-opt="rm" role="group"><button type="button" data-v="proxy">optimise the reward model</button><button type="button" data-v="true">optimise the true reward</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>The true reward peaks near 1.0 at about 0.6 nats of KL, then falls to −1 as the policy collapses onto the flattering answer. This is Goodhart's law; Gao, Schulman and Hilton measured the same rise-and-fall curve with real reward models. Switch to the true reward and the curve keeps rising.</p>
+  </section>
+
+  <section id="pg" class="slide">
+    <h2>Reaching $\pi^*$ with samples</h2>
+    <p class="say">For a real LLM, $Z$ sums over every possible response, so $\pi^*$ can't be computed. The score-function gradient needs only samples:</p>
+    <div class="eq">$$\nabla_\theta J = \mathbb E_{y\sim\pi_\theta}\Big[\big(R(y) - b\big)\nabla_\theta\log\pi_\theta(y)\Big],\qquad R(y) = r(y) - \beta\log\frac{\pi_\theta(y)}{\pi_\text{ref}(y)}.$$</div>
+    <p class="say" data-step>Sample responses, score each by reward minus its own KL penalty, and raise the log-probability of those above the baseline $b$. It is SFT on the model's own samples, weighted by how good they were.</p>
+    <p class="say" data-step>PPO adds a learned per-token baseline and clipping. <b>GRPO</b> replaces the learned baseline with the mean reward of a group of responses to the same prompt. In the chapter's code, this update lands within 0.016 nats of the exact $\pi^*$.</p>
+  </section>
+
+  <section id="dpo" class="slide">
+    <h2>DPO: the reward was the policy all along</h2>
+    <p class="say">Invert the exact solution: $r(x, y) = \beta\log\frac{\pi^*(y\mid x)}{\pi_\text{ref}(y\mid x)} + \beta\log Z(x)$.</p>
+    <p class="q" data-step>Substitute it into Bradley–Terry for a pair $(y_w, y_l)$. What happens to the intractable $Z(x)$?</p>
+    <p class="say" data-step>Both responses answer the same prompt, so $\beta\log Z(x)$ cancels in the difference. What's left involves only the policy:</p>
+    <div class="result" data-step>
+      <div class="label">The DPO loss</div>
+      <p>$$\mathcal L_\text{DPO}(\theta) = -\mathbb E\log\sigma\Big(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_\text{ref}(y_w\mid x)} - \beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_\text{ref}(y_l\mid x)}\Big).$$</p>
+    </div>
+    <p class="say" data-step>No reward model, no sampling loop: supervised training on preference pairs. Its gradient weights each pair by $\sigma(-h)$, how wrong the implicit reward still is about it.</p>
+  </section>
+
+  <section id="dpo-limits" class="slide">
+    <h2>What DPO gives up</h2>
+    <div class="twocol">
+      <div class="why"><b>Exact, in the limit</b><p>With a perfect reward fit and perfect RL, RLHF and DPO find the same policy. The derivation is an identity.</p></div>
+      <div class="why"><b>Different, in practice</b><p>On a finite dataset the loss keeps falling by pushing $\pi_\theta(y_l)$ towards zero. If a response always wins, its implicit reward can grow without bound and the policy drifts from $\pi_\text{ref}$ however large $\beta$ is. IPO bounds this; practitioners stop after one to three epochs.</p></div>
+    </div>
+    <p class="say" data-step>In the chapter's code, DPO's loss falls monotonically for 32,000 epochs while the KL to the reference grows past 4.5 nats and the true reward, after peaking, starts to drop.</p>
+  </section>
+
+  <section id="beyond" class="slide">
+    <h2>Beyond human labels</h2>
+    <p class="say">Comparisons are slow and expensive. Three ways around them:</p>
+    <ul data-step>
+      <li><b>AI feedback</b>: a model compares responses against a written constitution (Constitutional AI, RLAIF).</li>
+      <li><b>Verifiable rewards</b>: where correctness can be checked (a maths answer, unit tests), use the check as the reward. It can't be over-optimised the way a learned reward can, so RL can be pushed much harder. This is how <a href="/ml/llm/in-context-learning-and-reasoning/">reasoning models</a> are trained.</li>
+      <li><b>Single labels</b>: KTO learns from responses marked good or bad, without pairs.</li>
+    </ul>
+    <details data-step><summary>Check: why is $\pi^*$ unchanged if every reward is shifted by the same constant?</summary><p>$e^{c/\beta}$ multiplies every response's weight and cancels in $Z$. Only reward differences within a prompt matter, both for the reward model's loss and for the optimal policy.</p></details>
+  </section>
+
+</article>

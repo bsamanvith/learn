@@ -1,0 +1,93 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs</div>
+  <h1>Training deep networks in nine slides</h1>
+  <p class="lede">A deep network is a long product of layers, and long products shrink to nothing or blow up. This tour derives the initialisations that keep the signal's size fixed, shows what normalisation layers really buy, and ends with the recipe practitioners use when a network refuses to train.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/mlp">the MLP</Ref>, <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="ml/nn/stochastic-optimisation">Adam and schedules</Ref> · <b>Next:</b> <a href="/ml/arch/resnets/">residual networks</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-product" class="slide">
+    <h2>Fifty layers is a product of fifty numbers</h2>
+    <p class="say">Suppose each layer multiplies the size of the signal by a factor $g$. After $L$ layers the size is $g^L$.</p>
+    <p class="q" data-step>What is $0.9^{50}$? And $1.1^{50}$?</p>
+    <p class="say" data-step>$0.9^{50} \approx 0.005$ and $1.1^{50} \approx 117$. A 10% error per layer becomes a factor of more than 100 either way. The same happens to the gradient on the way back, since backprop multiplies by the transposed Jacobians. So a deep net only trains if every layer keeps the scale at <b>exactly</b> 1, on average.</p>
+  </section>
+
+  <section id="tour-variance" class="slide">
+    <h2>Deriving the right initial weights</h2>
+    <p class="say">One unit computes $z = \sum_{k=1}^n W_k h_k$ with $n$ inputs (the fan-in). Take the $W_k$ independent, mean 0, variance $\sigma_w^2$. The terms are uncorrelated, so their variances add:</p>
+    <div class="eq" data-step>$$\operatorname{Var}(z) = n\,\sigma_w^2\,\mathbb E[h^2] .$$</div>
+    <p class="say" data-step>For ReLU, $h = \max(0, z')$ with $z'$ symmetric: half the mass is zeroed, so $\mathbb E[h^2] = \frac12\operatorname{Var}(z')$. For tanh near 0, $\mathbb E[h^2] \approx \operatorname{Var}(z')$. Setting the factor to 1:</p>
+    <div class="result" data-step><span class="label">Initialisation rules</span>$$\text{He (ReLU): } \sigma_w^2 = \frac{2}{n_\text{in}}, \qquad \text{Xavier (tanh): } \sigma_w^2 = \frac{1}{n_\text{in}} .$$</div>
+    <p class="say" data-step>The backward pass gives the same condition with the fan-out in place of the fan-in. Glorot and Bengio averaged the two: $\sigma_w^2 = 2/(n_\text{in} + n_\text{out})$.</p>
+  </section>
+
+  <section id="tour-hist" class="slide">
+    <h2>Watch the activations through 20 layers</h2>
+    <p class="say">A random network, 128 units wide, run on 128 Gaussian inputs. Each panel is the histogram of all activations at layer 1, 5, 10 and 20.</p>
+    <figure class="plate" data-scene="act-hist">
+      <div class="stage">
+        <canvas aria-label="Four histograms of hidden activations at layers 1, 5, 10 and 20 of a random 20-layer network, for the chosen activation and initialisation."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="act" role="group" aria-label="Activation"><button type="button" data-v="tanh">tanh</button><button type="button" data-v="relu">ReLU</button></div>
+            <div class="seg" data-opt="init" role="group" aria-label="Initialisation"><button type="button" data-v="std">σ = 1</button><button type="button" data-v="xavier">Xavier</button><button type="button" data-v="he">He</button><button type="button" data-v="small">Xavier ÷ 2</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>With tanh, try σ = 1, then Xavier ÷ 2. What goes wrong in each case? Then switch to ReLU and compare Xavier with He.</p>
+    <p class="say" data-step>σ = 1 saturates tanh: the mass piles up at ±1, where the derivative is zero. Xavier ÷ 2 collapses everything to 0 by layer 10. With ReLU, Xavier halves the variance every layer; He keeps it steady.</p>
+  </section>
+
+  <section id="tour-gradients" class="slide">
+    <h2>Vanishing and exploding gradients</h2>
+    <p class="say">The gradient at layer $\ell$ is the output gradient times the Jacobians of all later layers, $\bar{\mathbf h}_\ell^\top = \bar{\mathbf h}_L^\top J_L\cdots J_{\ell+1}$, with $J = \operatorname{diag}(\phi'(\mathbf z))\,W$.</p>
+    <p class="say" data-step>A sigmoid has $\phi' \le \frac14$, so even with perfect weights each layer shrinks the gradient by at least 4: twenty layers lose a factor of $10^{12}$. That is why deep sigmoid networks did not train before 2010, and why ReLU ($\phi' = 1$ where active) mattered so much.</p>
+    <p class="say" data-step>Initialisation only fixes the scale at step 0. Three defences keep it fixed during training: <b>normalisation layers</b>, <b>residual connections</b> (each Jacobian becomes $I + \partial f/\partial\mathbf h$), and <b>gradient clipping</b>, which rescales the whole gradient when its norm passes a threshold.</p>
+  </section>
+
+  <section id="tour-norm" class="slide">
+    <h2>Normalisation: enforce the scale</h2>
+    <p class="say">Layer norm standardises each example over its $d$ units, then lets the network choose a scale and shift:</p>
+    <div class="eq" data-step>$$\operatorname{LN}(\mathbf z) = \boldsymbol\gamma\odot\frac{\mathbf z - \mu\mathbf 1}{\sqrt{\sigma^2 + \epsilon}} + \boldsymbol\beta, \qquad \mu = \tfrac1d\textstyle\sum_jz_j,\ \ \sigma^2 = \tfrac1d\sum_j(z_j - \mu)^2 .$$</div>
+    <p class="say" data-step>Batch norm does the same per unit over the batch; RMSNorm skips the mean and divides by the root mean square. Whatever the weights do, each layer's output has a controlled size.</p>
+    <p class="q" data-step>Multiply all the incoming weights of a normalised layer by 10. What happens to its output? To the gradient?</p>
+    <p class="say" data-step>The output is unchanged: $\operatorname{LN}(10\,W\mathbf h) = \operatorname{LN}(W\mathbf h)$. The gradient shrinks by 10 and is orthogonal to $W$. The text turns this into a theorem about how fast the weights' <b>direction</b> moves, with and without weight decay.</p>
+  </section>
+
+  <section id="tour-dropout" class="slide">
+    <h2>Regularising a network with millions of weights</h2>
+    <p class="say"><b>Dropout</b> zeroes each hidden activation with probability $p$ during training and scales survivors by $\frac1{1-p}$, so $\mathbb E[\tilde h] = h$. No unit can rely on any particular other unit being there.</p>
+    <p class="say" data-step><b>Weight decay</b> shrinks every weight by $(1 - \eta\lambda)$ each step: <Ref to="ml/nn/stochastic-optimisation">AdamW's</Ref> decoupled form. <b>Data augmentation</b> trains on transformed copies that shouldn't change the label. <b>Label smoothing</b> and <b>early stopping</b> keep logits and training time from running away.</p>
+    <p class="say" data-step>One surprise: big networks can fit random labels perfectly (Zhang et al., 2017), so none of these is what stops them memorising. Why they still generalise is an open research question.</p>
+  </section>
+
+  <section id="tour-recipe" class="slide">
+    <h2>The recipe</h2>
+    <ol class="say">
+      <li><b>Look at the data.</b> Most failures are mislabelled examples, wrong preprocessing or a shape bug.</li>
+      <li data-step><b>Check the loss at step 0.</b> With $K$ balanced classes and small logits it must be $\log K$: 2.30 for 10 classes.</li>
+      <li data-step><b>Overfit one batch.</b> If the loss on 8 examples won't go to zero, there is a bug, not a regularisation problem.</li>
+      <li data-step><b>Find the learning rate.</b> Sweep it upward over a few hundred steps and take a value a little below where the loss falls fastest.</li>
+      <li data-step><b>Then scale up</b>, adding data, width and regularisation one at a time, watching training loss, validation loss and gradient norms.</li>
+    </ol>
+  </section>
+
+  <section id="tour-range" class="slide">
+    <h2>Try the learning-rate range test</h2>
+    <p class="say">The chapter's playground runs step 4 for real: it raises the learning rate exponentially from $10^{-5}$ to $10$ over 250 steps on a small ReLU network, marks where the loss fell fastest, then trains three copies at that rate, a tenth of it and ten times it.</p>
+    <p class="q" data-step>Before you try it: which of the three runs do you expect to win at the end, and does the answer change with a cosine schedule?</p>
+    <p class="say" data-step>Usually the suggested rate wins. Ten times it diverges or stalls; a tenth of it is still improving when time runs out. A schedule widens the window: warm-up rescues some rates that would blow up at step 0.</p>
+  </section>
+
+  <section id="tour-scale" class="slide">
+    <h2>Rigour: normalised weights spin at √(2ηλ)</h2>
+    <div class="result"><span class="label">Theorem (sketch)</span><p>If the loss is unchanged by rescaling a weight matrix $W$, then gradient descent without decay can only <b>grow</b> $\|W\|$. With weight decay $\lambda$, $\|W\|$ settles at an equilibrium where the direction $W/\|W\|$ turns by about $\sqrt{2\eta\lambda}$ radians per step, whatever the size of the gradient.</p></div>
+    <p class="say" data-step>So for normalised layers, weight decay is not a penalty on size at all. It sets an <b>effective learning rate</b> for the direction. The proof is two applications of Pythagoras; it's in the text.</p>
+    <p class="say" data-step>Next stop: <a href="/ml/arch/resnets/">residual networks</a>, which make the identity a path through every layer.</p>
+  </section>
+
+</article>

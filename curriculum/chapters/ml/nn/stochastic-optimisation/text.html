@@ -122,6 +122,24 @@
     <p><b>Why warm-up?</b> At step 1 Adam's $\hat{\mathbf{v}}$ is an average of a single squared gradient, a very noisy denominator, and the network's initial gradients can be large and unrepresentative. A few hundred to a few thousand steps of gradually increasing $\eta$ prevent early updates from throwing the weights somewhere bad. Transformers are notoriously unstable without it.</p>
   </section>
 
+  <section id="convergence">
+    <h2>Rigour: SGD converges to a ball, and the critical batch size</h2>
+    <p class="muted"><b>Depth D3.</b> The noise floor was derived for a quadratic. Here is the same conclusion for any strongly convex, smooth loss, with a complete proof, and what it says about batch size.</p>
+    <p><b>Assumptions.</b> $L$ is <b>$\mu$-strongly convex</b> and <b>$\beta$-smooth</b>: $\frac\mu2\|\mathbf u - \mathbf w\|^2 \le L(\mathbf u) - L(\mathbf w) - \nabla L(\mathbf w)^\top(\mathbf u - \mathbf w) \le \frac\beta2\|\mathbf u - \mathbf w\|^2$ for all $\mathbf u, \mathbf w$. The minibatch gradient is unbiased, $\mathbb E[\mathbf g_t \mid \mathbf w_t] = \nabla L(\mathbf w_t)$, with $\mathbb E[\|\mathbf g_t - \nabla L(\mathbf w_t)\|^2 \mid \mathbf w_t] \le \sigma^2/B$. Write $\mathbf e_t = \mathbf w_t - \mathbf w^*$.</p>
+    <p><b>Two facts about such functions.</b> (a) Adding the strong-convexity inequality at $(\mathbf u, \mathbf w) = (\mathbf w^*, \mathbf w)$ to $L(\mathbf w) - L(\mathbf w^*) \ge \frac\mu2\|\mathbf e\|^2$ (the same inequality at $(\mathbf w, \mathbf w^*)$, where $\nabla L(\mathbf w^*) = \mathbf 0$) gives $\nabla L(\mathbf w)^\top\mathbf e \ge \mu\|\mathbf e\|^2$. (b) A convex $\beta$-smooth function is <b>co-coercive</b>: $\|\nabla L(\mathbf w)\|^2 \le \beta\,\nabla L(\mathbf w)^\top\mathbf e$ (Nesterov's lectures, Theorem 2.1.5).</p>
+    <div class="result">
+      <div class="label">SGD with a constant step</div>
+      <p>If $\eta \le 1/\beta$, then $\displaystyle\mathbb E\|\mathbf e_t\|^2 \le (1 - \eta\mu)^t\,\|\mathbf e_0\|^2 + \frac{\eta\,\sigma^2}{\mu B}$.</p>
+    </div>
+    <p><i>Proof.</i> Expand the update $\mathbf e_{t+1} = \mathbf e_t - \eta\mathbf g_t$ and take the conditional expectation. Since $\mathbb E\|\mathbf g_t\|^2 = \|\nabla L\|^2 + \mathbb E\|\mathbf g_t - \nabla L\|^2$,</p>
+    <div class="eq">$$\mathbb E\bigl[\|\mathbf e_{t+1}\|^2 \mid \mathbf w_t\bigr] \le \|\mathbf e_t\|^2 - 2\eta\,\nabla L^\top\mathbf e_t + \eta^2\|\nabla L\|^2 + \frac{\eta^2\sigma^2}{B} \overset{(b)}{\le} \|\mathbf e_t\|^2 - \eta(2 - \eta\beta)\,\nabla L^\top\mathbf e_t + \frac{\eta^2\sigma^2}{B} .$$</div>
+    <p>With $\eta\beta \le 1$ the factor $2 - \eta\beta$ is at least 1, and by (a) $\nabla L^\top\mathbf e_t \ge \mu\|\mathbf e_t\|^2 \ge 0$, so $\mathbb E[\|\mathbf e_{t+1}\|^2 \mid \mathbf w_t] \le (1 - \eta\mu)\|\mathbf e_t\|^2 + \eta^2\sigma^2/B$. Take expectations and unroll: the noise terms sum to at most $\frac{\eta^2\sigma^2}{B}\sum_{s\ge0}(1 - \eta\mu)^s = \frac{\eta\sigma^2}{\mu B}$. $\blacksquare$</p>
+    <p>On the one-dimensional quadratic of the noise-floor section ($\mu = \beta = h$, $\sigma^2 = s$) the exact floor is $\frac{\eta s}{Bh(2 - \eta h)}$, so the bound is within a factor of 2 of the truth (exercise 7).</p>
+    <p><b>The critical batch size.</b> To reach $\mathbb E\|\mathbf e_t\|^2 \le \varepsilon$, make each term at most $\varepsilon/2$. The floor needs $\eta \le \varepsilon\mu B/(2\sigma^2)$, stability needs $\eta \le 1/\beta$, and the first term then needs $t \approx \frac{1}{\eta\mu}\log\frac{2\|\mathbf e_0\|^2}{\varepsilon}$ steps. With the largest allowed $\eta$, the number of <b>examples</b> processed is</p>
+    <div class="eq">$$tB \;\approx\; \max\Bigl(\frac{2\sigma^2}{\varepsilon\mu^2},\; \frac{\beta}{\mu}\,B\Bigr)\log\frac{2\|\mathbf e_0\|^2}{\varepsilon} .$$</div>
+    <p>Below $B^* = \frac{2\sigma^2}{\varepsilon\beta\mu}$ the first term wins: the total work doesn't depend on $B$, so doubling the batch halves the number of steps for free. That is the linear scaling rule. Above $B^*$ the step size is capped by stability, the number of steps stops falling, and each doubling of $B$ doubles the cost. Since $B^*$ grows like $1/\varepsilon$, large batches only pay off late in training, when the target loss is low: exactly what McCandlish et al. (2018) measured.</p>
+  </section>
+
   <section id="code">
     <h2>Code from scratch</h2>
 <pre><code>import numpy as np
@@ -187,12 +205,14 @@ print(f"Adam lr=0.003         excess {train(adam(0.003)):.1e}")
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>Sampling a batch of $B$ distinct indices <i>without</i> replacement: show the minibatch gradient is still unbiased.</li>
-      <li>Using the noise-floor formula, by what factor does the floor change if you multiply the batch size by 4 and keep $\eta$ fixed? If you multiply both $B$ and $\eta$ by 4?</li>
-      <li>Check that $\eta_t = c/t$ satisfies the Robbins–Monro conditions but $\eta_t = c/t^2$ does not. What goes wrong with $c/t^2$?</li>
-      <li>For heavy-ball momentum with a constant gradient $\mathbf{g}$, show $\mathbf{v}_t \to \mathbf{g}/(1-\beta)$. With $\beta = 0.99$, how much longer is the steady-state step than plain SGD's?</li>
-      <li>Suppose every gradient coordinate is a constant, $g_j = c_j \ne 0$. What is Adam's step in coordinate $j$ (after bias correction, ignoring $\epsilon$)? What does that say about Adam on a function like $f(w) = |w|$ near its minimum?</li>
-      <li>With plain Adam and an L2 penalty in the loss, the decay term in coordinate $j$ is effectively $\eta\lambda w_j/(\sqrt{\hat v_j} + \epsilon)$. Explain which weights end up decayed least, and why AdamW's version is closer to a Gaussian prior.</li>
+      <li><span class="tag core">core</span> Sampling a batch of $B$ distinct indices <i>without</i> replacement: show the minibatch gradient is still unbiased.</li>
+      <li><span class="tag warm-up">warm-up</span> Using the noise-floor formula, by what factor does the floor change if you multiply the batch size by 4 and keep $\eta$ fixed? If you multiply both $B$ and $\eta$ by 4?</li>
+      <li><span class="tag warm-up">warm-up</span> Check that $\eta_t = c/t$ satisfies the Robbins–Monro conditions but $\eta_t = c/t^2$ does not. What goes wrong with $c/t^2$?</li>
+      <li><span class="tag core">core</span> For heavy-ball momentum with a constant gradient $\mathbf{g}$, show $\mathbf{v}_t \to \mathbf{g}/(1-\beta)$. With $\beta = 0.99$, how much longer is the steady-state step than plain SGD's?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Suppose every gradient coordinate is a constant, $g_j = c_j \ne 0$. What is Adam's step in coordinate $j$ (after bias correction, ignoring $\epsilon$)? What does that say about Adam on a function like $f(w) = |w|$ near its minimum?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> With plain Adam and an L2 penalty in the loss, the decay term in coordinate $j$ is effectively $\eta\lambda w_j/(\sqrt{\hat v_j} + \epsilon)$. Explain which weights end up decayed least, and why AdamW's version is closer to a Gaussian prior.</li>
+      <li><span class="tag hard">hard</span> Apply the SGD convergence theorem to the one-dimensional quadratic $L(w) = \frac h2(w - w^*)^2$ with gradient noise of variance $s/B$. What do $\mu$, $\beta$ and $\sigma^2$ equal, what floor does the theorem give, and how does it compare with the exact stationary variance $\frac{\eta s}{Bh(2 - \eta h)}$ for $\eta \le 1/h$?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> A problem has $\mu = 0.01$, $\beta = 10$ and per-example gradient variance $\sigma^2 = 100$. Compute the critical batch size $B^* = 2\sigma^2/(\varepsilon\beta\mu)$ for $\varepsilon = 1$ and $\varepsilon = 0.01$. For $\varepsilon = 0.01$, about how many examples and how many steps does SGD need with $B = 32$ and with $B = 4096$ (ignore the log factor)?</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -203,6 +223,8 @@ print(f"Adam lr=0.003         excess {train(adam(0.003)):.1e}")
         <p><b>4.</b> $\mathbf{v}_t = \mathbf{g}(1 + \beta + \dots + \beta^{t-1}) = \mathbf{g}(1-\beta^t)/(1-\beta) \to \mathbf{g}/(1-\beta)$. With $\beta = 0.99$, 100 times longer.</p>
         <p><b>5.</b> $\hat m_j = c_j$ and $\hat v_j = c_j^2$, so the step is $-\eta\operatorname{sign}(c_j)$: a fixed step of size $\eta$ whatever the gradient's magnitude. On $|w|$ the gradient is $\pm1$ everywhere, so Adam (like sign descent) bounces around the minimum at distance about $\eta$ until $\eta$ is decayed.</p>
         <p><b>6.</b> Weights with large or noisy gradients have large $\hat v_j$, so their decay is divided by a large number and they are barely regularised; rarely-updated weights with tiny gradients get decayed a lot. That ties the strength of the "prior" to the gradient history. AdamW shrinks every weight by the same factor $1 - \eta\lambda$ per step, which is the gradient of a fixed isotropic Gaussian prior, independent of the optimiser's preconditioning.</p>
+        <p><b>7.</b> $\mu = \beta = h$ and $\sigma^2 = s$, so the theorem gives the floor $\frac{\eta s}{hB}$. The exact value is $\frac{\eta s}{hB}\cdot\frac{1}{2 - \eta h}$, and for $0 &lt; \eta h \le 1$ the factor $\frac1{2-\eta h}$ lies in $(\frac12, 1]$. So the bound is never more than twice the truth, and it is exact at $\eta = 1/h$.</p>
+        <p><b>8.</b> $B^* = 200/(0.1\,\varepsilon)$: 2,000 for $\varepsilon = 1$, 200,000 for $\varepsilon = 0.01$. At $\varepsilon = 0.01$ both batches are below $B^*$, so the work is $2\sigma^2/(\varepsilon\mu^2) = 200/(0.01\cdot10^{-4}) = 2\times10^8$ examples either way: $6.25\times10^6$ steps with $B = 32$ and about 49,000 steps with $B = 4096$. Large batches are free here because the target is precise. At $\varepsilon = 1$, by contrast, $B = 4096$ is already past $B^* = 2{,}000$: it needs $(\beta/\mu)B \approx 4\times10^6$ examples against $2\times10^6$ for small batches, wasting about half its work.</p>
       </div>
     </details>
   </section>

@@ -57,6 +57,21 @@
     <div class="eq">$$\bar V = A^\top\bar O, \quad \bar A = \bar OV^\top, \quad \bar S = A\odot\big(\bar A - \operatorname{rowsum}(\bar A\odot A)\big), \quad \bar Q = \tfrac{1}{\sqrt d}\bar SK, \quad \bar K = \tfrac{1}{\sqrt d}\bar S^\top Q .$$</div>
   </section>
 
+  <section id="saturation">
+    <h2>Rigour: a saturated softmax passes no gradient</h2>
+    <p class="muted"><b>Depth D3.</b> "Without the $\sqrt d$ the gradients vanish" can be made exact: the softmax Jacobian is bounded by an exponential in the gap between the top two scores.</p>
+    <p>For $\mathbf a = \operatorname{softmax}(\mathbf s)$ over $n$ keys, the Jacobian $J = \partial\mathbf a/\partial\mathbf s = \operatorname{diag}(\mathbf a) - \mathbf a\mathbf a^\top$ is the covariance matrix of a one-hot random vector with probabilities $\mathbf a$ (exercise 2). A covariance matrix is symmetric and positive semidefinite, so its eigenvalues are non-negative and the largest is at most their sum:</p>
+    <div class="eq">$$\|J\|_2 = \lambda_\text{max}(J) \le \operatorname{tr}J = \sum_ia_i(1 - a_i) .$$</div>
+    <p>Let $a_\text{max}$ be the largest weight. Then $\sum_ia_i(1 - a_i) \le a_\text{max}(1 - a_\text{max}) + \sum_{i\ne\text{max}}a_i \le 2(1 - a_\text{max})$. Now suppose the top score beats every other score by at least $\Delta$. Dividing through by $e^{s_\text{max}}$,</p>
+    <div class="eq">$$1 - a_\text{max} = \frac{\sum_{j\ne\text{max}}e^{s_j}}{\sum_ie^{s_i}} \le \sum_{j\ne\text{max}}e^{s_j - s_\text{max}} \le (n - 1)\,e^{-\Delta} .$$</div>
+    <div class="result">
+      <div class="label">Saturation bound</div>
+      <p>If the largest score exceeds all others by at least $\Delta$, then $\|J\|_2 \le 2(n - 1)\,e^{-\Delta}$. Every vector–Jacobian product through the softmax, and so every gradient reaching the queries and keys, shrinks by that factor.</p>
+    </div>
+    <p>Together with exercise 2's bound $\|J\|_2 \le \frac12$ (attained at a two-way tie), this pins down the softmax's behaviour: its gradient is never large, and it is exponentially small once one score dominates.</p>
+    <p><b>What it means for $\sqrt d$.</b> Unscaled scores of random unit-variance vectors have standard deviation $\sqrt d$, so the gap between two of them is $|N(0, 2d)|$, with mean $2\sqrt{d/\pi}$: 36 at $d = 1024$. The bound is then about $e^{-36}\approx 2\times10^{-16}$, below double precision. Divided by $\sqrt d$, the gap has mean $2/\sqrt\pi \approx 1.1$ at any $d$, and the Jacobian stays of order $\frac1n$ to $\frac12$. The same bound explains why attention logits that grow during training (from growing $W_Q$, $W_K$) can stall learning, and why some large models normalise queries and keys or cap the logits.</p>
+  </section>
+
   <section id="code">
     <h2>Code from scratch</h2>
     <p>Part 1 measures how the score scale and the sharpness of attention depend on $d$. Part 2 is <b>associative recall</b>: each example shows 8 (key, value) pairs of random tokens from a vocabulary of 16, encoded as one vector per pair, followed by a query key; the answer is the value stored with that key. One attention head with $d = 32$ and a linear readout learns it, with the backward pass written out by hand (and checked against finite differences). Part 3 gives the same data to a network without attention: it averages the pair vectors, concatenates the query and applies an MLP with 256 hidden units.</p>
@@ -162,12 +177,14 @@ print(f"average-then-MLP baseline ({A1.size + A2.size} parameters): test acc {ac
   <section id="exercises">
     <h2>Exercises</h2>
     <ol>
-      <li>Self-attention over a sequence of $n = 4{,}096$ tokens with $d = 128$: how many entries does the attention matrix have, and how many multiply-adds do $QK^\top$ and $AV$ cost? How do both scale if the sequence doubles?</li>
-      <li>Show that the softmax Jacobian $\operatorname{diag}(\mathbf{a}) - \mathbf{a}\mathbf{a}^\top$ is zero when $\mathbf{a}$ is one-hot, and that its largest eigenvalue is at most $\tfrac12$ in general. (Hint: it is the covariance matrix of a one-hot random vector with probabilities $\mathbf{a}$.)</li>
-      <li>Prove that self-attention without positional information is permutation equivariant: if $P$ is a permutation matrix, $\operatorname{Attention}(PX W_Q, PXW_K, PXW_V) = P\operatorname{Attention}(XW_Q, XW_K, XW_V)$.</li>
-      <li>With a causal mask, what is the first row of the attention matrix, whatever the scores? What is the output at the first position?</li>
-      <li>Attention with a temperature: $\operatorname{softmax}(\mathbf{s}/\tau)$. What does the output become as $\tau\to0$ and as $\tau\to\infty$?</li>
-      <li>For unit vectors, show that $\exp(\mathbf{q}^\top\mathbf{k}/\tau) = c\,\exp(-\lVert\mathbf{q} - \mathbf{k}\rVert^2/2\tau)$ with $c$ independent of $\mathbf{k}$, so dot-product attention over unit keys is Gaussian-kernel smoothing.</li>
+      <li><span class="tag warm-up">warm-up</span> Self-attention over a sequence of $n = 4{,}096$ tokens with $d = 128$: how many entries does the attention matrix have, and how many multiply-adds do $QK^\top$ and $AV$ cost? How do both scale if the sequence doubles?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that the softmax Jacobian $\operatorname{diag}(\mathbf{a}) - \mathbf{a}\mathbf{a}^\top$ is zero when $\mathbf{a}$ is one-hot, and that its largest eigenvalue is at most $\tfrac12$ in general. (Hint: it is the covariance matrix of a one-hot random vector with probabilities $\mathbf{a}$.)</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove that self-attention without positional information is permutation equivariant: if $P$ is a permutation matrix, $\operatorname{Attention}(PX W_Q, PXW_K, PXW_V) = P\operatorname{Attention}(XW_Q, XW_K, XW_V)$.</li>
+      <li><span class="tag warm-up">warm-up</span> With a causal mask, what is the first row of the attention matrix, whatever the scores? What is the output at the first position?</li>
+      <li><span class="tag core">core</span> Attention with a temperature: $\operatorname{softmax}(\mathbf{s}/\tau)$. What does the output become as $\tau\to0$ and as $\tau\to\infty$?</li>
+      <li><span class="tag core">core</span> For unit vectors, show that $\exp(\mathbf{q}^\top\mathbf{k}/\tau) = c\,\exp(-\lVert\mathbf{q} - \mathbf{k}\rVert^2/2\tau)$ with $c$ independent of $\mathbf{k}$, so dot-product attention over unit keys is Gaussian-kernel smoothing.</li>
+      <li><span class="tag hard">hard</span> Find a weight vector $\mathbf a$ for which $\|\operatorname{diag}(\mathbf a) - \mathbf a\mathbf a^\top\|_2 = \frac12$, and show that it is a maximum. At the uniform $\mathbf a = \frac1n\mathbf 1$, what is $\|J\|_2$?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Two random keys and a query have independent standard normal entries in $d$ dimensions. Show that the gap between the two unscaled scores is distributed as $|N(0, 2d)|$ when $\mathbf q$ is held fixed with $\|\mathbf q\|^2 = d$, find its mean, and evaluate the saturation bound $2(n - 1)e^{-\Delta}$ at that mean for $d = 64$ and $d = 1024$.</li>
     </ol>
     <details>
       <summary>Answers</summary>
@@ -178,6 +195,8 @@ print(f"average-then-MLP baseline ({A1.size + A2.size} parameters): test acc {ac
         <p><b>4.</b> Row 1 has only one unmasked entry, so it is $(1, 0, \dots, 0)$ and the first output is $\mathbf{v}_1$: the first token can only attend to itself.</p>
         <p><b>5.</b> $\tau\to0$: all weight on the highest-scoring key (a hard argmax lookup, ties split evenly). $\tau\to\infty$: uniform weights, and the output is the plain average of the values.</p>
         <p><b>6.</b> $\lVert\mathbf{q} - \mathbf{k}\rVert^2 = 2 - 2\mathbf{q}^\top\mathbf{k}$ for unit vectors, so $\exp(-\lVert\mathbf{q} - \mathbf{k}\rVert^2/2\tau) = e^{-1/\tau}\exp(\mathbf{q}^\top\mathbf{k}/\tau)$. The constant cancels in the softmax normalisation.</p>
+        <p><b>7.</b> $\mathbf a = (\frac12, \frac12, 0, \dots, 0)$: on the first two coordinates $J = \frac14\begin{pmatrix}1 &amp; -1\\-1 &amp; 1\end{pmatrix}$, with eigenvalue $\frac12$ for $(1, -1)/\sqrt2$, and $J = 0$ elsewhere. Exercise 2 shows $\frac12$ is the most possible. At the uniform vector $J = \frac1n(I - \frac1n\mathbf 1\mathbf 1^\top)$, a multiple of a projection, so $\|J\|_2 = \frac1n$.</p>
+        <p><b>8.</b> Given $\mathbf q$, $\mathbf q^\top\mathbf k_1 - \mathbf q^\top\mathbf k_2 = \mathbf q^\top(\mathbf k_1 - \mathbf k_2) \sim N(0, 2\|\mathbf q\|^2) = N(0, 2d)$. The mean of $|N(0, \sigma^2)|$ is $\sigma\sqrt{2/\pi}$, so $\mathbb E\Delta = \sqrt{2d}\sqrt{2/\pi} = 2\sqrt{d/\pi}$: 9.0 for $d = 64$ and 36.1 for $d = 1024$. With $n = 2$ the bound is $2e^{-9.0} \approx 2.4\times10^{-4}$ and $2e^{-36.1} \approx 4\times10^{-16}$. Scaled by $1/\sqrt d$, the mean gap is $2/\sqrt\pi \approx 1.13$ for every $d$.</p>
       </div>
     </details>
   </section>

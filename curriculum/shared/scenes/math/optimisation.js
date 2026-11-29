@@ -212,4 +212,91 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- momentum, Nesterov and Adam racing gradient descent down a ravine ----------
+  L.register("momentum-race", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { kind: "quad", kappa: 50, eta: 1, beta: 0.7, alr: 0.05, K: 360, x0: -1.0, y0: 0.9 };
+    const show = knobs(root, S, 3);
+    const tune = () => { const q = Math.sqrt(S.kappa); S.eta = 4 / (1 + 1 / q) ** 2; S.beta = ((q - 1) / (q + 1)) ** 2; show(); };
+    wire(root, S, { tune }, () => show());
+    const model = () => {
+      if (S.kind === "rosen") {
+        const A = 0.8, Bv = 10;
+        return { f: (x, y) => (A - x) ** 2 + Bv * (y - x * x) ** 2, g: (x, y) => [-2 * (A - x) - 4 * Bv * x * (y - x * x), 2 * Bv * (y - x * x)], Lc: 70, xs: [A, A * A], name: "f = (0.8 − x)² + 10(y − x²)², a curved valley; L ≈ 70 near the bottom" };
+      }
+      const mu = 1 / S.kappa, th = S.kind === "rot" ? Math.PI / 6 : 0, c = Math.cos(th), s = Math.sin(th);
+      const f = (x, y) => { const u = c * x + s * y, v = -s * x + c * y; return 0.5 * (mu * u * u + v * v); };
+      const g = (x, y) => { const u = c * x + s * y, v = -s * x + c * y, gu = mu * u, gv = v; return [c * gu - s * gv, s * gu + c * gv]; };
+      return { f, g, Lc: 1, xs: [0, 0], name: `f = ½(μu² + v²), μ = 1/κ = ${fmt(mu, 3)}, L = 1${th ? ", axes turned 30°" : ""}` };
+    };
+    let A = null;
+    L.drag(cv, {
+      hit: (x, y) => A && Math.hypot(A.X(S.x0) - x, A.Y(S.y0) - y) < 18 ? "p" : null,
+      move: (_, x, y) => { S.x0 = Math.max(-1.15, Math.min(1.15, -1.2 + (x - A.left) / A.width * 2.4)); S.y0 = Math.max(-1.15, Math.min(1.15, 1.2 - (y - A.top) / A.height * 2.4)); },
+    });
+    const METHODS = [
+      { key: "gd", name: "gradient descent", col: () => C.ink },
+      { key: "hb", name: "heavy ball", col: () => C.accent },
+      { key: "nes", name: "Nesterov", col: () => C.data },
+      { key: "adam", name: "Adam", col: () => C.good || C.class1 },
+    ];
+    const runAll = M => {
+      // The sliders drive the heavy ball. GD and Nesterov use their textbook settings: GD at 2/(L + μ) (1/L when μ is unknown),
+      // Nesterov at 1/L with momentum (√κ − 1)/(√κ + 1), or (k − 1)/(k + 2) on the curved valley.
+      const h = S.eta / M.Lc, res = {}, quad = S.kind !== "rosen", q = Math.sqrt(S.kappa);
+      const hGD = quad ? 2 / (M.Lc * (1 + 1 / S.kappa)) : 1 / M.Lc, hN = 1 / M.Lc;
+      for (const m of METHODS) {
+        let x = [S.x0, S.y0], xp = x.slice(), mm = [0, 0], vv = [0, 0];
+        const pts = [x.slice()], fs = [M.f(...x)];
+        for (let t = 1; t <= S.K; t++) {
+          let nx;
+          if (m.key === "gd") { const g = M.g(...x); nx = [x[0] - hGD * g[0], x[1] - hGD * g[1]]; }
+          else if (m.key === "hb") { const g = M.g(...x); nx = [x[0] - h * g[0] + S.beta * (x[0] - xp[0]), x[1] - h * g[1] + S.beta * (x[1] - xp[1])]; }
+          else if (m.key === "nes") { const bn = quad ? (q - 1) / (q + 1) : (t - 1) / (t + 2), y = [x[0] + bn * (x[0] - xp[0]), x[1] + bn * (x[1] - xp[1])], g = M.g(...y); nx = [y[0] - hN * g[0], y[1] - hN * g[1]]; }
+          else {
+            const g = M.g(...x); nx = x.slice();
+            for (let i = 0; i < 2; i++) {
+              mm[i] = 0.9 * mm[i] + 0.1 * g[i]; vv[i] = 0.999 * vv[i] + 0.001 * g[i] * g[i];
+              nx[i] = x[i] - S.alr * (mm[i] / (1 - 0.9 ** t)) / (Math.sqrt(vv[i] / (1 - 0.999 ** t)) + 1e-8);
+            }
+          }
+          xp = x; x = nx;
+          if (!isFinite(x[0]) || Math.abs(x[0]) + Math.abs(x[1]) > 1e6) break;
+          pts.push(x.slice()); fs.push(M.f(...x));
+        }
+        res[m.key] = { pts, fs };
+      }
+      return res;
+    };
+    function draw() {
+      const M = model(), R = runAll(M), { k, a, b } = panes(cv, { frac: 0.46, wide: 0.46, narrow: 1.5 });
+      const side = Math.min(a.w, a.h);
+      A = L.box(-1.2, 1.2, -1.2, 1.2, a.x + (a.w - side) / 2 + 4, a.y + 4, side - 8, side - 8);
+      k.strokeStyle = C.line; k.strokeRect(A.left, A.top, A.width, A.height);
+      const f0 = M.f(S.x0, S.y0), top = Math.max(f0, 0.05);
+      const lev = Array.from({ length: 14 }, (_, i) => top * 1.4 * Math.pow(0.5, i));
+      L.isolines(k, A, M.f, lev, i => alpha(C.muted, 0.2 + 0.4 * (1 - i / 14)), { x0: -1.2, x1: 1.2, y0: -1.2, y1: 1.2, n: 90 });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      for (const m of METHODS) { const P = R[m.key].pts.slice(0, 60); path(k, A, P, alpha(m.col(), 0.8), 1.3); P.slice(0, 25).forEach(([u, v]) => dot(k, A.X(u), A.Y(v), 1.8, m.col())); }
+      k.restore();
+      dot(k, A.X(S.x0), A.Y(S.y0), 7, C.ink, C.panel); dot(k, A.X(M.xs[0]), A.Y(M.xs[1]), 3.5, C.bad || C.accent);
+      label(k, "drag the start", A.left + 6, A.top + A.height - 8, { size: 11 });
+      // Right: log10 of f - f* for each method.
+      const B = boxIn(b, 0, S.K, -10, 1, 42, 14, 12, 34);
+      axes(k, B, { xs: [0, Math.round(S.K / 2), S.K], ys: [0, -2, -4, -6, -8, -10], fy: v => v === 0 ? "1" : `1e${v}`, xl: "step k", yl: "f(xₖ) − f*", grid: true });
+      const lg = v => Math.max(-10.5, Math.log10(Math.max(v, 1e-14)));
+      const steps = {};
+      METHODS.forEach((m, j) => {
+        const F = R[m.key].fs;
+        path(k, B, F.map((v, i) => [i, Math.min(lg(v), 1.2)]), m.col(), 2);
+        label(k, m.name, B.left + B.width - 4, B.top + 14 + 14 * j, { align: "right", size: 11, color: m.col() });
+        const hit = F.findIndex(v => v <= 1e-6 * f0);
+        steps[m.key] = F.length <= S.K ? "diverges" : hit >= 0 ? `${hit}` : `> ${S.K}`;
+      });
+      const q = Math.sqrt(S.kappa);
+      const theory = S.kind === "rosen" ? "" : ` · rates: GD at η = 2/(L+μ) (κ−1)/(κ+1) = ${fmt((S.kappa - 1) / (S.kappa + 1), 3)}, tuned heavy ball (√κ−1)/(√κ+1) = ${fmt((q - 1) / (q + 1), 3)}`;
+      out.innerHTML = `${M.name} · heavy ball η = ${fmt(S.eta, 2)}/L, β = ${fmt(S.beta, 3)}; GD and Nesterov at their textbook settings; Adam lr ${fmt(S.alr, 3)} · steps to f − f* ≤ 10⁻⁶(f₀ − f*): GD <b>${steps.gd}</b>, heavy ball <b style="color:var(--accent)">${steps.hb}</b>, Nesterov <b style="color:var(--data)">${steps.nes}</b>, Adam <b>${steps.adam}</b>${theory}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

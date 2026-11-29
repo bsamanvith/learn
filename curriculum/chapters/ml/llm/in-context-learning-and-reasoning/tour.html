@@ -1,0 +1,113 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Large language models</div>
+  <h1>Learning in the prompt, thinking in tokens: ten slides</h1>
+  <p class="lede">Show a language model three examples and it does the task, though no weight changes. Ask it to write out its steps and it solves problems it otherwise fails. Let it sample many attempts and vote, and it gets better still. This tour explains each with something you can compute: in-context learning as Bayesian inference and as gradient descent run by attention, chain of thought as breaking a hard function into easy steps, and the maths of majority votes and pass@k. It ends with reasoning models trained by reinforcement learning.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/llm/language-modelling">language modelling</Ref>, <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/llm/alignment">fine-tuning and alignment</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>A model that learns without learning</h2>
+    <p class="say">The GPT-3 paper's illustration: "Translate English to French: sea otter → loutre de mer, peppermint → menthe poivrée, plush giraffe → girafe peluche, cheese →". The model continues "fromage".</p>
+    <p class="q" data-step>Its weights did not change. Where did the learning happen?</p>
+    <p class="say" data-step>In the forward pass, conditioned on the prompt. GPT-3's paper was titled "Language models are few-shot learners". Three views explain it: a <b>Bayesian</b> one (the examples identify the task), an <b>algorithmic</b> one (attention can run a learning algorithm), and a <b>mechanistic</b> one (induction heads copy patterns).</p>
+  </section>
+
+  <section id="decoding" class="slide">
+    <h2>First: how text comes out</h2>
+    <p class="say">Every answer is sampled from the <Ref to="ml/llm/language-modelling">next-token distribution</Ref>, reshaped by a decoding rule. Greedy and beam search suit tasks with one right answer; temperature, top-$k$ and top-$p$ trade quality against variety in open-ended text.</p>
+    <p class="say" data-step>Why truncate at all? Over 100,000 tokens, tens of thousands of bad continuations each get a tiny probability, and together they add up. Sample a few hundred tokens and you will hit one; the model then conditions on its own mistake. Top-$p$ cuts the tail adaptively: one or two tokens after "The capital of France is", hundreds at the start of a story.</p>
+  </section>
+
+  <section id="bayes" class="slide">
+    <h2>View 1: the examples identify the task</h2>
+    <p class="say">Pretraining text mixes documents generated under latent "concepts" $\theta$: a topic, a format, a task. The ideal next-token predictor averages over them:</p>
+    <div class="eq">$$p(y\mid x, \text{prompt}) = \int p(y\mid x, \theta)\,p(\theta\mid\text{prompt})\,d\theta .$$</div>
+    <p class="say" data-step>Each example sharpens $p(\theta\mid\text{prompt})$. So in-context learning is a <i>consequence</i> of good next-token prediction, not a separate skill.</p>
+    <p class="q" data-step>On this view, what should matter more: whether the examples' labels are correct, or their format?</p>
+    <p class="say" data-step>Format. Min et al. found that random labels hurt surprisingly little, while the format and input distribution matter a lot. The examples mainly say <i>which</i> task; the model brings the knowledge.</p>
+  </section>
+
+  <section id="gd" class="slide">
+    <h2>View 2: attention can run gradient descent</h2>
+    <p class="say">Make each token $(\mathbf x_i, y_i)$ and the query $(\mathbf x_q, 0)$. Drop the softmax (<Ref to="ml/arch/attention">linear attention</Ref>), let queries and keys read $\mathbf x$ and values read $\tfrac{\eta}{n}y$:</p>
+    <div class="eq">$$\sum_i(\mathbf x_q^\top\mathbf x_i)\tfrac{\eta}{n}y_i = \mathbf x_q^\top\mathbf w_1,\qquad \mathbf w_1 = \tfrac{\eta}{n}\sum_i y_i\mathbf x_i,$$</div>
+    <p class="say" data-step>which is one gradient step on $\tfrac{1}{2n}\sum_i(y_i - \mathbf w^\top\mathbf x_i)^2$ from $\mathbf w = \mathbf 0$. More layers, more steps.</p>
+    <figure class="plate" data-scene="icl-gd" data-step>
+      <div class="stage">
+        <canvas aria-label="In-context examples of a 1-D linear task, the line implied by each attention layer as a gradient step, and least squares"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>examples n <input type="range" data-k="n" min="2" max="24" step="1"><output data-out="n"></output></label>
+            <label>step η <input type="range" data-k="eta" min="0.1" max="4" step="0.05"><output data-out="eta"></output></label>
+            <label>layers <input type="range" data-k="layers" min="1" max="10" step="1"><output data-out="layers"></output></label>
+            <button type="button" data-act="task">New task</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="induction" class="slide">
+    <h2>View 3: induction heads</h2>
+    <p class="say">In trained transformers, Olsson et al. found pairs of heads that implement "find the previous occurrence of the current token, and copy what came after it". In "…Harry Potter… Harry", they predict "Potter".</p>
+    <p class="say" data-step>They form abruptly during training, at the same moment as a sudden jump in in-context learning: a concrete mechanism, visible in the weights. The <a href="/ml/interp/circuits/">circuits</a> chapter takes one apart.</p>
+  </section>
+
+  <section id="cot" class="slide">
+    <h2>Chain of thought: a scratchpad for a fixed-depth machine</h2>
+    <p class="say">A transformer does a fixed amount of computation per token. A problem needing more sequential steps than it has layers can't be done in one forward pass, whatever the weights. Writing intermediate results lets each new token build on all the previous ones.</p>
+    <p class="q" data-step>The parity of 24 random bits. A small network trained to output it directly gets 49.3% on new strings. Trained to output the running parity one bit at a time, what does it get?</p>
+    <div class="result" data-step>
+      <div class="label">99.5%, from the same network</div>
+      <p>Directly, every subset of fewer than 24 bits is independent of the answer, so the gradient has no signal. Each step of the chain is one XOR, which is easy. Errors compound: $0.9998^{24}\approx0.995$, matching the measured accuracy.</p>
+    </div>
+  </section>
+
+  <section id="vote" class="slide">
+    <h2>Sample many, then vote</h2>
+    <p class="say">Self-consistency: sample $N$ chains and return the most common final answer. The counts converge to the probabilities, so the vote converges to the right answer <b>iff</b> it is more likely than every single wrong answer.</p>
+    <p class="q" data-step>A model right 40% of the time. Does voting help?</p>
+    <figure class="plate" data-scene="vote-passk" data-step>
+      <div class="stage">
+        <canvas aria-label="Accuracy of the majority vote and pass at k against the number of samples"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>p(correct) <input type="range" data-k="pc" min="0.05" max="0.9" step="0.01"><output data-out="pc"></output></label>
+            <div class="seg" data-opt="wrong" role="group"><button type="button" data-v="spread">wrong answers spread over 10</button><button type="button" data-v="rival">one systematic wrong answer</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>It depends on the errors. Scattered over ten values, 40% becomes 92% with 15 votes. A systematic error with probability 0.6 is <i>amplified</i>: voting converges to it. pass@k, for when a checker can pick the right sample, rises much faster than either.</p>
+  </section>
+
+  <section id="passk" class="slide">
+    <h2>pass@k, estimated without bias</h2>
+    <p class="say">For code, tests check a solution exactly, so a problem counts as solved if any of $k$ samples passes. Draw $n\ge k$ samples, count $c$ that pass:</p>
+    <div class="eq">$$\widehat{\text{pass@}k} = 1 - \binom{n - c}{k}\Big/\binom{n}{k}.$$</div>
+    <p class="q" data-step>Why not plug $\hat p = c/n$ into $1 - (1 - \hat p)^k$?</p>
+    <p class="say" data-step>$(1 - \hat p)^k$ is convex in $\hat p$, so by Jensen it is biased upwards on average and the estimate of pass@$k$ is biased down. With 3 of 20 samples correct, the unbiased estimate is 0.150, 0.601 and 0.895 for $k = 1, 5, 10$.</p>
+  </section>
+
+  <section id="reasoning" class="slide">
+    <h2>Reasoning models: train the chain with RL</h2>
+    <p class="say">o1 and DeepSeek-R1 are trained with reinforcement learning on problems whose answers can be checked. The reward is just "was the final answer right?", and the <Ref to="ml/llm/alignment">policy gradient</Ref> raises the probability of every token in chains that ended correctly.</p>
+    <div class="eq" data-step>$$\text{GRPO advantage of chain } i = \frac{r_i - \operatorname{mean}(r_1,\dots,r_G)}{\operatorname{std}(r_1,\dots,r_G)}\quad\text{over a group of } G \text{ chains for one problem.}$$</div>
+    <p class="say" data-step>With this alone, R1's chains grew longer during training and began checking their own steps and abandoning dead ends, behaviours nobody programmed. Accuracy now rises smoothly with how long the model may think: a new axis of scaling, at test time.</p>
+  </section>
+
+  <section id="recap" class="slide">
+    <h2>Open questions, and a check</h2>
+    <ul>
+      <li><b>Faithfulness</b>: is the written chain the computation the model actually used?</li>
+      <li><b>Transfer</b>: how far does RL on checkable problems carry to problems nobody can check?</li>
+      <li><b>Reliability</b>: a 1,000-step chain that must be right 90% of the time needs each step right with probability 0.9999. Long reasoning needs checking and backtracking.</li>
+    </ul>
+    <details data-step><summary>Check: a model gives the right answer 30% of the time; its favourite wrong answer has probability 35%. What does majority voting with 100 samples return?</summary><p>Almost always the wrong answer. The vote converges to the most probable answer, which here is wrong. Voting fixes noise, not bias.</p></details>
+  </section>
+
+</article>

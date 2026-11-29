@@ -1,0 +1,84 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Time series</div>
+  <h1>Change-point detection</h1>
+  <p class="lede">When did the series change, and how fast can you tell? This tour races CUSUM against the control chart on a live stream, splits a series into segments by penalised likelihood, and tracks a posterior over the time since the last change.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <Ref to="math/statistics/likelihood-ratio-tests">likelihood-ratio tests</Ref> · <b>Used in:</b> <Ref to="ml/classical/anomaly-detection">anomaly detection</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-shift" class="slide">
+    <h2>A small shift</h2>
+    <p class="say">Standard normal measurements; at some point the mean moves up by one standard deviation. You may raise one false alarm per 500 steps on average. The control chart alarms when a point exceeds 2.88.</p>
+    <p class="q" data-step>How long until it notices the shift?</p>
+    <p class="say" data-step><b>33</b> steps on average. CUSUM, with the same false alarm rate, needs <b>9.3</b>: it adds up the small excess of every point instead of waiting for one extreme point.</p>
+  </section>
+
+  <section id="tour-cusum" class="slide">
+    <h2>CUSUM against the control chart</h2>
+    <p class="say">Left: a stream whose mean shifts at $t = 150$, with the control-chart limit, and the CUSUM score below with its threshold. Both are tuned to the same false alarm rate. Right: their average delays for every shift size. Try small shifts, and raise $h$.</p>
+    <figure class="plate" data-scene="cpcusum">
+      <div class="stage">
+        <canvas aria-label="Left: a data stream with a mean shift at time 150 and a control-chart limit, and below it the CUSUM statistic with its threshold. Right: average run length against shift size for CUSUM and the control chart on a log scale"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="cp-d">shift δ <input id="cp-d" type="range" data-k="d" min="0" max="2.5" step="0.05"><output data-out="d"></output></label>
+            <label for="cp-k">reference k <input id="cp-k" type="range" data-k="k" min="0.1" max="1.5" step="0.05"><output data-out="k"></output></label>
+            <label for="cp-h">threshold h <input id="cp-h" type="range" data-k="h" min="1.5" max="9" step="0.1"><output data-out="h"></output></label>
+            <button type="button" data-act="resample">New stream</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">Page's CUSUM and its optimality</div>
+      <div class="eq">$$\begin{gathered}S_t = \max\Big(0,\ S_{t-1} + \log\frac{f_1(x_t)}{f_0(x_t)}\Big)\\ = \max_{j \le t+1}\sum_{i=j}^t\log\frac{f_1(x_i)}{f_0(x_i)};\\ T = \min\{t : S_t > h\},\quad E_1T \approx \frac{\log\text{ARL}_0}{\operatorname{KL}(f_1\Vert f_0)}.\end{gathered}$$</div>
+      <p>$S_t$ is the largest log-likelihood ratio for "the change happened at $j$", over all $j$. For a shift $\delta$ in unit normal data it is $\max(0, S_{t-1} + x_t - \delta/2)$ up to scale. Among all rules with the same false alarm rate, CUSUM has the smallest worst-case delay (Lorden, Moustakides).</p>
+    </div>
+  </section>
+
+  <section id="tour-seg" class="slide">
+    <h2>Offline: penalised segmentation</h2>
+    <p class="say">The whole series is known. Choose the change points that minimise the squared error plus $\beta$ per change, exactly, with PELT. Left: the fit. Right: how many changes each penalty gives. Make the noise larger, and try the short bump.</p>
+    <figure class="plate" data-scene="cpseg">
+      <div class="stage">
+        <canvas aria-label="Left: noisy piecewise-constant data with the fitted segment means and the true means. Right: the number of change points found as a step function of the penalty, on a log scale"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Signal" data-opt="lay"><button type="button" data-v="steps">Five segments</button><button type="button" data-v="bump">Short bump</button></div>
+            <label for="cp-b">penalty β <input id="cp-b" type="range" data-k="lb" min="-0.5" max="3" step="0.05"><output data-out="lb"></output></label>
+            <label for="cp-s">noise sd <input id="cp-s" type="range" data-k="sd" min="0.3" max="2" step="0.05"><output data-out="sd"></output></label>
+            <button type="button" data-act="bic">β = 2 log n</button>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">Optimal partitioning and PELT</div>
+      <div class="eq">$$\begin{gathered}F(t) = \min_{s < t}\big[F(s) + C(x_{s+1:t}) + \beta\big],\quad F(0) = -\beta;\\ \text{prune } s \text{ forever once } F(s) + C(x_{s+1:t}) \ge F(t).\end{gathered}$$</div>
+      <p>The recursion is exact in $O(n^2)$; PELT's pruning keeps it exact and makes it close to linear when changes keep occurring (31,163 cost evaluations instead of 124,750 for $n = 500$). Greedy binary segmentation found both ends of a short bump in 1% of data sets, PELT in 85%.</p>
+    </div>
+  </section>
+
+  <section id="tour-bocpd" class="slide">
+    <h2>Bayesian online detection</h2>
+    <p class="say">Track the run length $r_t$, the time since the last change. Each new point either extends the current run or starts a new one.</p>
+    <div class="result" data-step>
+      <div class="label">The run-length recursion (Adams and MacKay)</div>
+      <div class="eq">$$\begin{gathered}\pi_t(r + 1) = \pi_{t-1}(r)\,p(x_t \mid r)\,(1 - H),\\ \pi_t(0) = H\sum_r\pi_{t-1}(r)\,p(x_t \mid r).\end{gathered}$$</div>
+      <p>With a conjugate model, $p(x_t \mid r)$ is the predictive from the last $r$ points. On a mean shift of 2, three points after the change the most probable run length was 3 and $P(r_t \le 10) = 0.71$; six points after, 0.99.</p>
+    </div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. CUSUM with $k = 0.5$: data 1.0, 0.2, 1.5. Values of $S_t$?</summary><div><p>0.5, 0.2, 1.2.</p></div></details>
+    <details><summary>2. Raising $h$ does what to false alarms and delay?</summary><div><p>Fewer false alarms (ARL₀ grows roughly exponentially in $h$), longer delays (growing linearly).</p></div></details>
+    <details><summary>3. Why prefer PELT to binary segmentation?</summary><div><p>It is exact for the penalised cost, so it finds changes that only help in pairs, like a short bump, and with pruning it is nearly as fast.</p></div></details>
+    <details><summary>4. The detector fires on 1,000 servers at once. What went wrong?</summary><div><p>Probably a shared change (a deploy), or ARL₀ was set per server: 1,000 monitors at ARL₀ = 500 give two false alarms per step.</p></div></details>
+    <p class="say">The Text tab has CUSUM as repeated SPRTs, Siegmund's approximation, Lorden's bound, the proof that PELT's pruning is exact, and BOCPD in full.</p>
+  </section>
+</article>

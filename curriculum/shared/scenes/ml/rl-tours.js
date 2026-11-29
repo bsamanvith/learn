@@ -68,17 +68,17 @@
 
   // ---------- MC and TD · the 5-state random walk (Sutton and Barto, example 6.2) ----------
   // States A–E between two exits; the right exit pays 1. True values are 1/6 … 5/6. Constant-α MC
-  // and TD(0) run on the same episodes, 30 runs in parallel, from V = 0.5. Left: one run's estimates.
+  // and TD(0), each with its own step size, run on the same episodes, 30 runs in parallel, from V = 0.5. Left: one run's estimates.
   // Right: RMS error over the five states, averaged over the runs, against episodes.
   L.register("td-walk", root => {
     const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
-    const S = { alpha: 0.1, tween: null };
+    const S = { aTD: 0.1, aMC: 0.02, tween: null };
     const show = knobs(root, S, 2);
     const N = 5, RUNS = 30, EP = 100, truth = [1, 2, 3, 4, 5].map(v => v / 6);
     let r, mc, td, errMC, errTD, ep, acc = 0;
     const rms = V => Math.sqrt(sum(V.map((v, i) => (v - truth[i]) ** 2)) / N);
     const avg = Vs => sum(Vs.map(rms)) / Vs.length;
-    function reset() { r = rng(7 + Math.round(S.alpha * 1000)); mc = Array.from({ length: RUNS }, () => new Array(N).fill(0.5)); td = mc.map(v => v.slice()); ep = 0; errMC = [avg(mc)]; errTD = [avg(td)]; }
+    function reset() { r = rng(7); mc = Array.from({ length: RUNS }, () => new Array(N).fill(0.5)); td = mc.map(v => v.slice()); ep = 0; errMC = [avg(mc)]; errTD = [avg(td)]; }
     reset();
     root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("change", reset));
     wire(root, S, { reset });
@@ -87,10 +87,10 @@
         let s = 2; const visited = []; let G = 0;
         for (;;) {
           const s2 = s + (r() < 0.5 ? -1 : 1), rew = s2 === N ? 1 : 0, done = s2 < 0 || s2 === N;
-          td[k][s] += S.alpha * (rew + (done ? 0 : td[k][s2]) - td[k][s]);
+          td[k][s] += S.aTD * (rew + (done ? 0 : td[k][s2]) - td[k][s]);
           visited.push(s); if (done) { G = rew; break; } s = s2;
         }
-        for (const v of visited) mc[k][v] += S.alpha * (G - mc[k][v]);   // every visit; γ = 1 and one reward at the end
+        for (const v of visited) mc[k][v] += S.aMC * (G - mc[k][v]);   // every visit; γ = 1 and one reward at the end
       }
       ep++; errMC.push(avg(mc)); errTD.push(avg(td));
     }
@@ -108,7 +108,7 @@
       path(k, B, errMC.map((v, i) => [i, Math.min(v, 0.25)]), C.data, 2.2); path(k, B, errTD.map((v, i) => [i, Math.min(v, 0.25)]), C.accent, 2.2);
       label(k, "MC", B.X(ep) - 4, B.Y(Math.min(errMC[ep], 0.25)) - 9, { align: "right", size: 11, color: C.data });
       label(k, "TD(0)", B.X(ep) - 4, B.Y(Math.min(errTD[ep], 0.25)) + 14, { align: "right", size: 11, color: C.accent });
-      out.innerHTML = `α = ${fmt(S.alpha, 2)} · after ${ep} episodes: RMS error MC <b>${fmt(errMC[ep], 3)}</b>, TD(0) <b>${fmt(errTD[ep], 3)}</b> · both use the same episodes; TD updates every step from its own next estimate, MC waits for the outcome`;
+      out.innerHTML = `TD α = ${fmt(S.aTD, 2)}, MC α = ${fmt(S.aMC, 2)} · after ${ep} episodes: RMS error MC <b>${fmt(errMC[ep], 3)}</b>, TD(0) <b>${fmt(errTD[ep], 3)}</b> · both use the same episodes; TD updates every step from its own next estimate, MC waits for the outcome`;
     }
     return { el: root, tick(dt) { if (dt > 0 && ep < EP) { acc += dt; while (acc > 60 && ep < EP) { acc -= 60; episode(); } } stepTween(S, dt, show); draw(); } };
   });

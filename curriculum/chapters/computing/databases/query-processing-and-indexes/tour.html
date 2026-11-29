@@ -1,0 +1,64 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>How a database answers in milliseconds</h1>
+  <p class="lede">A SQL query says what you want, not how to get it. Between the two sits a planner that can make the same query run in a millisecond or an hour. Data lives on disk in pages of a few kilobytes, and the cost that matters is how many pages are read. This tour follows a lookup down a B-tree, prices three ways of joining two tables, and shows where planners go wrong.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/databases/relational-model-and-sql#relational-algebra">relational algebra</Ref>, <Ref to="computing/data-structures/trees-and-search-trees#b-trees">B-trees</Ref> · <b>Next:</b> <a href="/computing/databases/transactions/">transactions</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-plan" class="slide">
+    <h2>A query becomes a plan</h2>
+    <p class="say">The database parses <code>SELECT total FROM orders WHERE customer = 42</code> into relational algebra, then chooses a <b>physical plan</b>: which operators, in what order, reading which structures. On a table of 100,000 orders, SQLite's plan is</p>
+    <pre><code>SCAN orders</code></pre>
+    <p class="say" data-step>Read every row and keep the ones for customer 42: about 10 of 100,000. After <code>CREATE INDEX by_customer ON orders(customer)</code>, the same query's plan becomes</p>
+    <pre data-step><code>SEARCH orders USING INDEX by_customer (customer=?)</code></pre>
+    <p class="say" data-step>The query text didn't change. The planner saw a new structure and used it.</p>
+  </section>
+
+  <section id="tour-btree" class="slide">
+    <h2>An index is a wide, shallow tree</h2>
+    <p class="say">A <b>B+-tree</b> keeps keys sorted in nodes the size of a disk page. Each internal node holds separator keys that say which child to follow; the leaves hold the keys and point to the rows. Pick a key and follow the path.</p>
+    <figure class="plate" data-scene="db-btree">
+      <div class="stage">
+        <canvas aria-label="A three-level B+-tree with four keys per node: a root, two internal nodes and eight leaves holding the multiples of 3 from 0 to 93. The path from the root to the leaf where the chosen key belongs is highlighted, and the leaf is green if the key is there and red if not."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="bt-k">key <input id="bt-k" type="range" data-k="key" min="0" max="95" step="1"><output data-out="key"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Real nodes are 8 KiB pages holding about 512 keys each, so a tree of height 3 holds $512^3$, over a hundred million keys, and height 4 holds nearly seventy billion. The top levels stay in memory, so a lookup costs one or two disk reads. Leaves are linked, so a range query (<code>BETWEEN 40 AND 60</code>) finds the first key and walks right.</p>
+  </section>
+
+  <section id="tour-joins" class="slide">
+    <h2>Three ways to join</h2>
+    <p class="say">Join a table R of 1,000 pages with S of 500 pages, using 102 pages of memory. Count page reads and writes.</p>
+    <p class="q" data-step>Compare every tuple of R with every tuple of S, 100 tuples per page. How many page reads?</p>
+    <p class="say" data-step>For each of R's 100,000 tuples, read all of S: 50 million reads. Doing it a block at a time (load 100 pages of R, scan S once for the lot) gives 1,000 + 10 × 500 = <b>6,000</b>. Sorting both and merging: <b>7,500</b>. Hashing both into partitions that fit in memory, then joining partition by partition: 3 × 1,500 = <b>4,500</b>, three times the cost of just reading the inputs.</p>
+  </section>
+
+  <section id="tour-optimiser" class="slide">
+    <h2>The optimiser bets on estimates</h2>
+    <p class="say">With five tables there are 120 orders in which to join them one at a time, and each step can use any of the algorithms. The optimiser estimates how many rows each step produces, from statistics it keeps about each column, and picks the cheapest plan.</p>
+    <p class="q" data-step>In a table of 100,000 addresses, 10% have city 3 and 10% have zone 3. How many have both?</p>
+    <p class="say" data-step>Assuming the columns are independent: 1,000. But a zone is nearly always inside one city, and the real answer is 9,064, nine times more. Errors like this multiply through a chain of joins, and are the main reason optimisers pick bad plans.</p>
+  </section>
+
+  <section id="tour-columns" class="slide">
+    <h2>Store by column for analytics</h2>
+    <p class="say">A row store keeps each row together, ideal for reading or updating one order. An analytical query such as <code>SELECT SUM(total) FROM orders</code> touches one column of every row.</p>
+    <p class="say" data-step>With 100 million rows of ten 8-byte columns, a row store reads all 8 GB; a <b>column store</b>, which keeps each column contiguous, reads 0.8 GB, and less after compression, since a column of similar values compresses well. Data warehouses and formats like Parquet are built this way.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why are database indexes B+-trees rather than binary search trees?</summary><p>Cost is counted in page reads. A node the size of a page holds hundreds of keys, so the tree has height 3 or 4 instead of 30, and each level costs one read. Linked leaves also make range scans sequential.</p></details>
+    <details><summary>When is a full scan better than an index?</summary><p>When many rows match. Each matching row found through an unclustered index may cost a random page read, while a scan reads every page once, sequentially. Past a few percent of the rows, scanning wins.</p></details>
+    <details><summary>What does a hash join need to run in one partitioning pass?</summary><p>Enough memory that each partition of the smaller input fits: roughly the square root of its size in pages. Then it costs three times the cost of reading both inputs.</p></details>
+    <p class="say">Next: <a href="/computing/databases/transactions/">transactions</a>, where many queries run at once and must not see each other's half-finished work.</p>
+  </section>
+
+</article>

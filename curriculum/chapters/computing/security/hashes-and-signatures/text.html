@@ -1,0 +1,232 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Security</div>
+  <h1>Hash functions and digital signatures</h1>
+  <p class="lede">A cryptographic hash function compresses any input to a short digest that behaves, as far as an attacker can tell, like a random fingerprint. A digital signature scheme lets one party sign with a private key so that anyone can verify with a public key. Hashes give integrity without keys and let one short value commit to huge data; signatures give public verifiability and non-repudiation. This chapter defines the security properties, derives the birthday bound that sets digest lengths, builds Merkle trees and their proofs, and explains RSA, ECDSA and Ed25519 signatures and how they fail. The rigour section proves the birthday bounds and the security of hash-and-sign.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/security/symmetric-crypto">symmetric cryptography</Ref>, <Ref to="computing/data-structures/hash-tables">hash tables</Ref></span><span><b>Next:</b> <a href="/computing/security/public-key-crypto/">public-key cryptography</a>, <Ref to="computing/security/secure-protocols">secure protocols</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="hash-properties">
+    <h2>Hash properties</h2>
+    <p>A hash function $H : \{0,1\}^* \to \{0,1\}^n$ maps inputs of any length to $n$-bit digests. A <Ref to="computing/data-structures/hash-tables#hash-functions">hash table's hash</Ref> only needs to spread typical keys evenly. A <b>cryptographic</b> hash must resist an adversary who chooses inputs:</p>
+    <ul>
+      <li><b>Preimage resistance</b> (one-wayness): given a digest $y = H(x)$ for random $x$, it is infeasible to find any $x'$ with $H(x') = y$.</li>
+      <li><b>Second-preimage resistance</b>: given $x$, it is infeasible to find $x' \ne x$ with $H(x') = H(x)$.</li>
+      <li><b>Collision resistance</b>: it is infeasible to find any pair $x \ne x'$ with $H(x) = H(x')$.</li>
+    </ul>
+    <p>Collisions must exist, since infinitely many inputs share $2^n$ outputs; the requirement is that nobody can <i>find</i> one. Collision resistance implies second-preimage resistance (a second preimage is a collision), and for hashes that compress a lot it implies preimage resistance too. Generic attacks set the targets: a preimage takes about $2^n$ evaluations by trying inputs, and a collision about $2^{n/2}$ by the birthday bound below. In the code, finding an input whose SHA-256 digest matches a given 20-bit value took 1,235,352 tries, against an expected $2^{20} = 1{,}048{,}576$.</p>
+    <p>A good hash should also look random: flipping one input bit should flip each output bit with probability 1/2, independently (the <b>avalanche</b> property). In the code, over 1,000 random one-bit changes, SHA-256 flips 128.3 of 256 output bits on average, ranging from 105 to 153, as a binomial distribution with mean 128 and standard deviation 8 predicts. Proofs often model the hash as a <b>random oracle</b>, a truly random function every party can query; real hashes aren't random functions, so such proofs are heuristic, but no practical scheme has been broken through this gap.</p>
+    <p><b>Constructions.</b> MD5, SHA-1 and SHA-2 (SHA-256, SHA-512) use the <b>Merkle–Damgård</b> construction: pad the message to whole blocks, including its length, and iterate a compression function $h_i = f(h_{i-1}, m_i)$ from a fixed starting value; the digest is the last $h_i$. Merkle and Damgård proved that a collision in $H$ yields a collision in $f$. But the digest is the full internal state, so from $H(m)$ anyone can compute $H(m \,\|\, \mathrm{pad} \,\|\, m')$ without knowing $m$: <b>length extension</b>, which breaks the naive MAC $H(k \| m)$ and is why HMAC nests two hashes. SHA-3 (Keccak, standardised in 2015) uses a <b>sponge</b>: it absorbs message blocks into a 1,600-bit state and outputs only part of it, which prevents length extension.</p>
+    <p><b>Breaks.</b> Wang and colleagues found MD5 collisions in 2004; by 2008 researchers used chosen-prefix MD5 collisions to forge a certificate authority's certificate, and the Flame malware (2012) used one to fake a Microsoft code-signing certificate. The first SHA-1 collision was published in 2017 (SHAttered), at about $2^{63}$ computations against the generic $2^{80}$. SHA-256 and SHA-3 have no known attacks better than generic ones.</p>
+  </section>
+
+  <section id="the-birthday-bound">
+    <h2>The birthday bound</h2>
+    <p>Draw $q$ values independently and uniformly from $N$ possibilities. The chance that all are distinct is</p>
+    <div class="eq">$$\Pr[\text{no collision}] = \prod_{i=1}^{q-1}\Big(1 - \frac{i}{N}\Big) \approx e^{-q(q-1)/2N},$$</div>
+    <p>so a collision becomes likely once $q$ is around $\sqrt N$: probability 1/2 at $q \approx 1.18\sqrt N$, and the expected number of draws until the first repeat is about $\sqrt{\pi N / 2} \approx 1.25 \sqrt N$. For birthdays, $N = 365$ gives 23 people for an even chance. The intuition: $q$ values form $\binom q2 \approx q^2/2$ pairs, each colliding with probability $1/N$.</p>
+    <p>For an $n$-bit hash, $N = 2^n$, so about $2^{n/2}$ evaluations find a collision, whatever the hash's design. The code truncates SHA-256 and measures the first collision: 350 tries on average for 16 bits (predicted 321), 4,872 for 24 bits (5,134) and 66,045 for 32 bits (82,137), averaged over 20, 20 and 5 runs; the spread of a single run is about half its mean, so these agree with the prediction. The tour's figure shows the two curves: collisions arrive at the square root of the output space, while a preimage needs essentially all of it.</p>
+    <p>Consequences: a hash with 128-bit collision security needs a 256-bit digest; SHA-1's 160 bits gave at most 80-bit collision security even before it was broken. The bound also applies to anything random and fixed-size: random nonces (the 96-bit AES-GCM nonces of <a href="/computing/security/symmetric-crypto/">symmetric cryptography</a>), 128-bit UUIDs, and block-cipher outputs. Finding collisions doesn't need $2^{n/2}$ memory: Pollard's rho method walks $x \mapsto H(x)$ until it cycles, using constant memory, and van Oorschot and Wiener's parallel version with distinguished points spreads the search over many machines.</p>
+  </section>
+
+  <section id="merkle-trees">
+    <h2>Merkle trees</h2>
+    <p>A <b>Merkle tree</b> commits to a list of $n$ items $x_1, \dots, x_n$ with one hash. The leaves are $H(\texttt{leaf} \,\|\, x_i)$; each internal node is $H(\texttt{node} \,\|\, \text{left} \,\|\, \text{right})$; the <b>root</b> is published. (The different prefixes for leaves and nodes stop an attacker presenting an internal node as an item.)</p>
+    <p>An <b>inclusion proof</b> that $x_i$ is in the list consists of the sibling of each node on the path from leaf $i$ to the root: $\lceil \log_2 n \rceil$ hashes. The verifier recomputes the path, hashing in each sibling on the correct side (given by the bits of $i$), and compares the result with the root. In the code, a tree over 16 records has a 4-hash proof for record 5 that verifies, and the same proof with record 6 in place of record 5 is rejected.</p>
+    <div class="result"><div class="label">Proposition (soundness of Merkle proofs)</div>
+      <p>If a proof makes an item $x' \ne x_i$ verify at position $i$ against the honest root, then the prover has found a collision in $H$.</p>
+    </div>
+    <p><i>Proof.</i> Compare the values computed along the path with the honest tree's values at the same positions. At the leaf they differ (else the leaf hashes collide: different inputs, same output). At the root they agree. So at some level the computed value first equals the honest one, while one level below, the computed node differs from the honest one. At that level, the hash was applied to two different inputs (the inputs contain the differing child) and gave equal outputs: a collision. $\square$</p>
+    <p>Merkle trees are everywhere integrity must be checked piecewise. <b>Git</b> names each file (blob), directory (tree) and commit by its hash, and a commit includes its parent's hash, so a commit id commits to the entire history (a <Ref to="computing/programming/version-control#commits-as-snapshots">snapshot</Ref> structure; Git is moving from SHA-1 to SHA-256). <b>Blockchains</b> put each block's transactions in a Merkle tree and chain blocks by hash, which, with proof-of-work, turns <Ref to="computing/distributed/consensus">consensus</Ref> into a public ledger. <b>Certificate Transparency</b> logs every issued web certificate in an append-only Merkle tree, so browsers can demand proof that a certificate was logged. BitTorrent, ZFS and IPFS verify downloaded or stored chunks against a Merkle root.</p>
+  </section>
+
+  <section id="digital-signatures">
+    <h2>Digital signatures</h2>
+    <p>A <b>signature scheme</b> has three algorithms: key generation outputs a private signing key $sk$ and a public verification key $pk$; $\sigma = \mathrm{Sign}(sk, m)$; and $\mathrm{Verify}(pk, m, \sigma)$ accepts or rejects. It is secure (existentially unforgeable under chosen-message attack, EUF-CMA) if an efficient adversary who knows $pk$ and gets signatures on messages of its choice can't output a valid signature on any new message. Unlike a MAC, anyone can verify, and the verifier can't sign, so a signature convinces third parties (<b>non-repudiation</b>). Signatures are how certificates bind names to keys, how operating systems check updates, and how TLS servers prove their identity (see <Ref to="computing/security/secure-protocols">secure protocols</Ref>).</p>
+    <p><b>RSA signatures.</b> The public key is $(N, e)$ with $N = pq$ for secret primes, and the private key is $d = e^{-1} \bmod \varphi(N)$ (see <a href="/computing/security/public-key-crypto/">public-key cryptography</a>). To sign, compute $\sigma = \mathrm{pad}(H(m))^d \bmod N$; to verify, check $\sigma^e \equiv \mathrm{pad}(H(m)) \pmod N$. The code signs a release note with 2048-bit RSA and checks that the signature fails on an altered message. Hashing and padding are essential. "Textbook" RSA, $\sigma = m^d$, is forgeable: anyone can pick $\sigma$ and claim it signs $m = \sigma^e$, and $\sigma_1 \sigma_2$ signs $m_1 m_2$. The standard padding is RSA-PSS, which randomises and has a security proof in the random oracle model; the older PKCS#1 v1.5 padding is still common and has had implementations broken by sloppy parsing.</p>
+    <p><b>ECDSA.</b> On an <a href="/math/number-theory/elliptic-curves/">elliptic curve</a> group of prime order $n$ with generator $G$, the private key is $x$ and the public key $Q = xG$. To sign $m$ with $z = H(m)$, choose a secret random nonce $k$, let $r$ be the $x$-coordinate of $kG$ mod $n$, and $s = k^{-1}(z + r x) \bmod n$. To verify, compute $w = s^{-1}$ and check that $zwG + rwQ$ has $x$-coordinate $r$, which holds because $zwG + rwQ = w(z + rx)G = kG$. The code implements ECDSA on secp256k1, Bitcoin's curve, $y^2 = x^3 + 7$ over a 256-bit prime field.</p>
+    <p>The nonce is fragile. If two messages are signed with the same $k$, the two $r$ values are equal, $s_1 - s_2 = k^{-1}(z_1 - z_2)$ gives $k$, and then $x = (s_1 k - z_1) r^{-1}$. The code recovers the private key this way. This is how the fail0verflow group extracted Sony's PlayStation 3 signing key in 2010, and how Bitcoin wallets with a bad Android random number generator were drained in 2013. Even slightly biased nonces leak the key through lattice attacks. The fixes are deterministic nonces, $k = \mathrm{PRF}(x, m)$ (RFC 6979), and <b>Ed25519</b> (EdDSA on an Edwards form of Curve25519), which derives the nonce from a hash of the key and message and has simpler, constant-time formulas.</p>
+    <p><b>Hash-based signatures</b> need only a hash function. Lamport's one-time scheme publishes $H(a_{i,0}), H(a_{i,1})$ for 256 pairs of random secrets, and signs a 256-bit digest by revealing $a_{i,b_i}$ for each bit $b_i$. Merkle combined many one-time keys under one tree root; the stateless descendant SPHINCS+ is standardised as SLH-DSA (FIPS 205) because it survives quantum computers, which break RSA and ECDSA.</p>
+  </section>
+
+  <section id="hash-and-sign">
+    <h2>Rigour: the birthday bound and hash-and-sign</h2>
+    <p class="muted"><b>Depth D2.</b> Exact bounds on the collision probability, and why signing a hash is as secure as the hash and the scheme together.</p>
+    <div class="result"><div class="label">Theorem 1 (birthday bounds)</div>
+      <p>Let $C$ be the event that $q$ independent uniform samples from a set of size $N$ contain a repeat. Then</p>
+      <div class="eq">$$1 - e^{-q(q-1)/2N} \;\le\; \Pr[C] \;\le\; \frac{q(q-1)}{2N}.$$</div>
+    </div>
+    <p><i>Proof.</i> Upper bound: $C$ is the union over the $\binom q2$ pairs of the event that the pair is equal, each with probability $1/N$; apply the union bound. Lower bound: sample one at a time; given no repeat so far, sample $i + 1$ avoids the $i$ earlier values with probability $1 - i/N \le e^{-i/N}$. So $$\Pr[\neg C] = \prod_{i=1}^{q-1}\Big(1 - \frac iN\Big) \le \exp\Big(-\sum_{i=1}^{q-1} \frac iN\Big) = e^{-q(q-1)/2N}. \qquad \square$$</p>
+    <p>Setting the lower bound to 1/2: $q(q-1) \ge 2N \ln 2$ suffices, so $q \approx \sqrt{2 \ln 2 \cdot N} \approx 1.18\sqrt N$ gives an even chance. The theorem is about uniform samples, and a hash on distinct inputs isn't uniform; but a non-uniform distribution only makes collisions more likely (the probability that two samples are equal, $\sum_y p_y^2$, is minimised by the uniform distribution), so the generic attack does at least as well on a real hash.</p>
+    <p>Signature schemes such as RSA natively sign elements of a fixed group, so long messages are hashed first: $\mathrm{Sign}'(sk, m) = \mathrm{Sign}(sk, H(m))$.</p>
+    <div class="result"><div class="label">Theorem 2 (hash-and-sign)</div>
+      <p>If $(\mathrm{Sign}, \mathrm{Verify})$ is EUF-CMA secure for fixed-length messages and $H$ is collision resistant, then $\mathrm{Sign}'$ is EUF-CMA secure for messages of any length. Precisely, for any forger $\mathcal A$ against $\mathrm{Sign}'$ there are $\mathcal B$ and $\mathcal C$ of about the same running time with $\mathrm{Adv}(\mathcal A) \le \mathrm{Adv}^{\text{sig}}(\mathcal B) + \mathrm{Adv}^{\text{cr}}(\mathcal C)$.</p>
+    </div>
+    <p><i>Proof.</i> $\mathcal A$ queries $m_1, \dots, m_q$, gets their signatures, and outputs a forgery $(m^*, \sigma^*)$ with $m^* \notin \{m_j\}$. Split on the event $E$ that $H(m^*) = H(m_j)$ for some $j$.</p>
+    <p>If $E$ happens, $(m^*, m_j)$ is a collision. $\mathcal C$ generates its own key pair, runs $\mathcal A$, answers its queries by signing honestly, and outputs that pair; so $\Pr[\mathcal A \text{ wins} \wedge E] \le \mathrm{Adv}^{\text{cr}}(\mathcal C)$.</p>
+    <p>If $E$ doesn't happen, $H(m^*)$ is a new message for the underlying scheme. $\mathcal B$ gets $pk$ and a signing oracle for fixed-length messages, runs $\mathcal A$, answers each query $m_j$ by asking its oracle to sign $H(m_j)$, and outputs $(H(m^*), \sigma^*)$, which is a valid forgery on a message it never asked about; so $\Pr[\mathcal A \text{ wins} \wedge \neg E] \le \mathrm{Adv}^{\text{sig}}(\mathcal B)$. Adding the two cases gives the bound. $\square$</p>
+    <p>Two remarks. First, the hash must be collision resistant, not just one-way: MD5 and SHA-1 collisions became forged certificates exactly through this reduction run in reverse, by getting a CA to sign one of two colliding certificates. Second, RSA itself is not EUF-CMA secure without padding (the forgeries above), so "the underlying scheme" must be one that is; RSA-FDH and RSA-PSS are proved secure assuming the RSA problem is hard and modelling the hash as a random oracle.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>SHA-256's avalanche; birthday collisions in truncated hashes against $\sqrt{\pi N/2}$, and a brute-force preimage; a Merkle tree with inclusion proofs; 2048-bit RSA signatures with Miller–Rabin primes; and ECDSA on secp256k1, including recovering the private key from a reused nonce. Standard library only.</p>
+<pre><code>import hashlib, math, random
+
+H = lambda b: hashlib.sha256(b).digest()
+rng = random.Random(0)
+# 1. Avalanche: flipping one input bit flips about half of SHA-256's 256 output bits.
+diffs = []
+for _ in range(1000):
+    m = bytearray(rng.randbytes(32)); h0 = int.from_bytes(H(bytes(m)), "big")
+    m[rng.randrange(32)] ^= 1 &lt;&lt; rng.randrange(8)
+    diffs.append(bin(h0 ^ int.from_bytes(H(bytes(m)), "big")).count("1"))
+print(f"one-bit input change: {sum(diffs) / len(diffs):.1f} of 256 output bits flip on average (min {min(diffs)}, max {max(diffs)})")
+
+# 2. The birthday bound: collisions in a hash truncated to b bits appear after about sqrt(pi/2 * 2^b) tries,
+#    while finding a preimage of a given output takes about 2^b.
+def first_collision(bits, seed):
+    seen, i = {}, 0
+    while True:
+        h = int.from_bytes(H(seed + i.to_bytes(8, "big")), "big") &gt;&gt; (256 - bits)
+        if h in seen: return i + 1
+        seen[h] = i; i += 1
+for bits in [16, 24, 32]:
+    runs = [first_collision(bits, bytes([s])) for s in range(20 if bits &lt; 32 else 5)]
+    print(f"{bits}-bit hash: first collision after {sum(runs) / len(runs):,.0f} tries on average; sqrt(pi/2 * 2^{bits}) = {math.sqrt(math.pi / 2 * 2 ** bits):,.0f}")
+target = int.from_bytes(H(b"target"), "big") &gt;&gt; 236          # a 20-bit output
+i = 0
+while int.from_bytes(H(i.to_bytes(8, "big")), "big") &gt;&gt; 236 != target: i += 1
+print(f"20-bit preimage found after {i + 1:,} tries (expected 2^20 = {2 ** 20:,})")
+
+# 3. A Merkle tree: commit to 16 records with one 32-byte root; prove one record is included with 4 hashes.
+leaves = [H(b"leaf" + f"record {i}".encode()) for i in range(16)]
+levels = [leaves]
+while len(levels[-1]) &gt; 1:
+    lv = levels[-1]; levels.append([H(b"node" + lv[j] + lv[j + 1]) for j in range(0, len(lv), 2)])
+root = levels[-1][0]
+def prove(i):
+    path = []
+    for lv in levels[:-1]: path.append((lv[i ^ 1], i &amp; 1)); i //= 2
+    return path
+def verify(record, path, root):
+    h = H(b"leaf" + record)
+    for sib, right in path: h = H(b"node" + (sib + h if right else h + sib))
+    return h == root
+pf = prove(5)
+print(f"Merkle proof for record 5: {len(pf)} hashes; verifies: {verify(b'record 5', pf, root)}; tampered record verifies: {verify(b'record 6', pf, root)}")
+
+# 4. RSA signatures (hash, then sign with the private exponent), with primes from Miller-Rabin.
+def is_prime(n, r=random.Random(1)):
+    if n &lt; 2: return False
+    for p in [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]:
+        if n % p == 0: return n == p
+    d, s = n - 1, 0
+    while d % 2 == 0: d //= 2; s += 1
+    for _ in range(40):
+        x = pow(r.randrange(2, n - 1), d, n)
+        if x in (1, n - 1): continue
+        for _ in range(s - 1):
+            x = x * x % n
+            if x == n - 1: break
+        else: return False
+    return True
+def prime(bits):
+    while True:
+        c = rng.getrandbits(bits) | (3 &lt;&lt; bits - 2) | 1
+        if is_prime(c): return c
+p, q, e = prime(1024), prime(1024), 65537
+N, d = p * q, pow(e, -1, (p - 1) * (q - 1))
+msg = b"release v2.4.1, sha256 of the tarball attached"
+h = int.from_bytes(H(msg), "big")       # real schemes pad the hash (PSS); this is the bare idea
+sig = pow(h, d, N)
+print(f"RSA-{N.bit_length()} signature verifies: {pow(sig, e, N) == h}; on an altered message: {pow(sig, e, N) == int.from_bytes(H(msg + b'!'), 'big')}")
+
+# 5. ECDSA on secp256k1 (Bitcoin's curve), and why its per-signature nonce must never repeat.
+P = 2 ** 256 - 2 ** 32 - 977
+n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+def add(A, B):
+    if A is None: return B
+    if B is None: return A
+    if A[0] == B[0] and (A[1] + B[1]) % P == 0: return None
+    lam = (3 * A[0] * A[0] * pow(2 * A[1], -1, P) if A == B else (B[1] - A[1]) * pow(B[0] - A[0], -1, P)) % P
+    x = (lam * lam - A[0] - B[0]) % P
+    return (x, (lam * (A[0] - x) - A[1]) % P)
+def mul(k, A):
+    R = None
+    while k:
+        if k &amp; 1: R = add(R, A)
+        A = add(A, A); k &gt;&gt;= 1
+    return R
+print("G on y^2 = x^3 + 7:", (G[1] ** 2 - G[0] ** 3 - 7) % P == 0, "; n*G is the point at infinity:", mul(n, G) is None)
+x = rng.randrange(1, n); Q = mul(x, G)                      # private key x, public key Q = xG
+def sign(m, k):
+    r = mul(k, G)[0] % n; z = int.from_bytes(H(m), "big")
+    return r, pow(k, -1, n) * (z + r * x) % n
+def verify_ecdsa(m, sig):
+    r, s = sig; z = int.from_bytes(H(m), "big"); w = pow(s, -1, n)
+    R = add(mul(z * w % n, G), mul(r * w % n, Q))
+    return R is not None and R[0] % n == r
+k = rng.randrange(1, n)
+s1, s2 = sign(b"pay bob 5", k), sign(b"pay carol 7", k)      # the same nonce k used twice
+print("ECDSA signatures verify:", verify_ecdsa(b"pay bob 5", s1), verify_ecdsa(b"pay carol 7", s2))
+z1, z2 = int.from_bytes(H(b"pay bob 5"), "big"), int.from_bytes(H(b"pay carol 7"), "big")
+k_rec = (z1 - z2) * pow(s1[1] - s2[1], -1, n) % n            # s1 - s2 = (z1 - z2)/k
+x_rec = (s1[1] * k_rec - z1) * pow(s1[0], -1, n) % n
+print("reused nonce: private key recovered from two signatures:", x_rec == x)
+
+# one-bit input change: 128.3 of 256 output bits flip on average (min 105, max 153)
+# 16-bit hash: first collision after 350 tries on average; sqrt(pi/2 * 2^16) = 321
+# 24-bit hash: first collision after 4,872 tries on average; sqrt(pi/2 * 2^24) = 5,134
+# 32-bit hash: first collision after 66,045 tries on average; sqrt(pi/2 * 2^32) = 82,137
+# 20-bit preimage found after 1,235,352 tries (expected 2^20 = 1,048,576)
+# Merkle proof for record 5: 4 hashes; verifies: True; tampered record verifies: False
+# RSA-2048 signature verifies: True; on an altered message: False
+# G on y^2 = x^3 + 7: True ; n*G is the point at infinity: True
+# ECDSA signatures verify: True True
+# reused nonce: private key recovered from two signatures: True</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> About how many evaluations does a birthday attack need on a 64-bit hash? On SHA-256?</li>
+      <li><span class="tag warm-up">warm-up</span> A Merkle tree has $2^{20}$ leaves and uses SHA-256. How many bytes is an inclusion proof?</li>
+      <li><span class="tag core">core</span> Prove that collision resistance implies second-preimage resistance: turn a second-preimage finder into a collision finder.</li>
+      <li><span class="tag core">core</span> A service fingerprints a billion ($2^{30}$) documents with a 64-bit hash to detect duplicates. What is the probability that two different documents get the same fingerprint? What length would make it below $10^{-9}$?</li>
+      <li><span class="tag core">core</span> Show two ways to forge textbook RSA signatures ($\sigma = m^d \bmod N$) without the private key, and explain why hashing the message first prevents both.</li>
+      <li><span class="tag core">core</span> Describe Lamport's one-time signature for 256-bit digests: the keys, signing and verification. Why does signing two different messages with the same key let an attacker forge?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove Theorem 1. Then show that $q = 23$ gives a collision probability above 1/2 for $N = 365$, and find the smallest $q$ for which the lower bound guarantees 1/2.</li>
+      <li><span class="tag hard">hard</span> Derive the private-key recovery from two ECDSA signatures with the same nonce, and explain why RFC 6979's $k = \mathrm{PRF}(x, H(m))$ prevents it without needing a good random number generator at signing time.</li>
+      <li><span class="tag code">code</span> Implement Lamport signatures with SHA-256 and check that they verify. Then sign two messages with the same key and write a forger that signs a third message, chosen from the bits both signatures revealed.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $\sqrt{\pi/2 \cdot 2^{64}} \approx 5.4 \times 10^9$, about $2^{32}$, minutes on a laptop. For SHA-256 about $2^{128}$, out of reach.</p>
+        <p><b>2.</b> 20 sibling hashes of 32 bytes: 640 bytes (plus the leaf index).</p>
+        <p><b>3.</b> Given a second-preimage finder $\mathcal A$, the collision finder picks a random $x$, runs $\mathcal A(x)$ to get $x' \ne x$ with $H(x') = H(x)$, and outputs $(x, x')$. It succeeds whenever $\mathcal A$ does, so if no efficient collision finder exists, no efficient second-preimage finder does.</p>
+        <p><b>4.</b> With $q = 2^{30}$ and $N = 2^{64}$, $q^2/2N = 2^{60}/2^{65} = 1/32$, so the probability is $1 - e^{-1/32} \approx 3.1\%$. For below $10^{-9}$, need $2^{60}/2^{n+1} &lt; 10^{-9}$, $n &gt; 59 + 29.9$, so 90 bits; in practice use 128.</p>
+        <p><b>5.</b> (a) No-message forgery: pick any $\sigma$, and $(\sigma^e \bmod N, \sigma)$ is valid. (b) Multiplicativity: from signatures on $m_1$ and $m_2$, $\sigma_1\sigma_2$ signs $m_1 m_2$. With hashing, (a) yields a valid signature only on a message $m$ with $\mathrm{pad}(H(m)) = \sigma^e$, which needs a preimage; and (b) needs a message whose hash is the product of two hashes, which a random-looking hash doesn't provide.</p>
+        <p><b>6.</b> The private key is 256 pairs of random 256-bit strings $(a_{i,0}, a_{i,1})$, the public key their 512 hashes. To sign a digest with bits $b_1 \dots b_{256}$, reveal $a_{i,b_i}$; the verifier hashes each and compares with the public key. Forging on a new digest needs, for some bit position, the unrevealed secret, which is a preimage. After signing two digests that differ in $j$ positions, both secrets are known for those $j$ positions, so the attacker can sign any digest that agrees with them elsewhere: $2^j - 2$ new digests, and with many signatures it can search for a message whose hash fits.</p>
+        <p><b>7.</b> The proof is in the rigour section. For $N = 365$, $q = 23$: $\prod_{i=1}^{22}(1 - i/365) = 0.4927$, so the probability of a shared birthday is 0.507. The lower bound $1 - e^{-q(q-1)/730} \ge 1/2$ needs $q(q-1) \ge 730 \ln 2 = 506.0$: $q = 23$ gives 506, so 23 again.</p>
+        <p><b>8.</b> Equal nonces give equal $r = (kG)_x$. Then $s_1 - s_2 = k^{-1}(z_1 + rx) - k^{-1}(z_2 + rx) = k^{-1}(z_1 - z_2)$, so $k = (z_1 - z_2)(s_1 - s_2)^{-1} \bmod n$, and from $s_1 k = z_1 + rx$, $x = (s_1 k - z_1) r^{-1} \bmod n$. With $k = \mathrm{PRF}(x, H(m))$, the same message gives the same $k$ (and the same signature, which reveals nothing new), while different messages give independent-looking nonces, so no two signatures share a nonce and the signer needs no fresh randomness.</p>
+        <p><b>9.</b> Open-ended. With two signatures on digests differing in $j$ bits, the forger searches for a message whose digest takes, at each of the $256 - j$ agreeing positions, the common bit: expected $2^{256 - j}$ tries, so in practice use a smaller toy digest (say 24 bits) to see a forgery appear.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Boneh and Shoup, <i>A Graduate Course in Applied Cryptography</i></b>, chapters 8 (collision resistance), 13 (signatures) and 14 (hash-based signatures), free online.</li>
+      <li><b>Katz and Lindell, <i>Introduction to Modern Cryptography</i></b>, chapters on hash functions and digital signatures.</li>
+      <li><b>Merkle, "A digital signature based on a conventional encryption function"</b> (1987): Merkle trees.</li>
+      <li><b>Rivest, Shamir and Adleman, "A method for obtaining digital signatures and public-key cryptosystems"</b> (1978).</li>
+      <li><b>Stevens et al., "The first collision for full SHA-1"</b> (2017), and the site shattered.io.</li>
+      <li><b>RFC 6962, Certificate Transparency</b>, and <b>RFC 8032, Ed25519</b>.</li>
+    </ul>
+  </section>
+</article>

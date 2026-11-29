@@ -1,0 +1,179 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>ML hardware: GPUs, TPUs and the compute landscape</h1>
+  <p class="lede">Which models get trained is decided partly by hardware. This chapter covers what limits training at scale. It starts with what has changed across accelerator generations and what has not: compute has grown far faster than memory bandwidth. It then covers the interconnects that tie thousands of chips together, the systolic arrays inside TPUs, and the other designs that bet differently, such as wafer-scale chips and all-SRAM chips. It ends with the arithmetic of a training run in flops, days, dollars and energy. The rigour section proves that a systolic array computes a matrix product, and how many steps it takes.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/roofline">roofline analysis</Ref>, <Ref to="computing/architecture/parallel-hardware">parallel hardware</Ref> · <b>See also:</b> <a href="/computing/systems/parallelism/">parallel training</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="accelerator-generations">
+    <h2>Accelerator generations</h2>
+    <p>Three numbers describe an accelerator to first order: peak dense matrix throughput, memory bandwidth and memory capacity. For NVIDIA's data-centre GPUs and two Google TPUs, in 16-bit formats (bf16 or fp16), with the ridge point in flops per byte:</p>
+    <table>
+      <thead><tr><th>chip</th><th>TFLOP/s</th><th>bandwidth</th><th>memory</th><th>ridge</th></tr></thead>
+      <tbody>
+        <tr><td>V100 (2017)</td><td>125</td><td>0.90 TB/s</td><td>32 GB</td><td>139</td></tr>
+        <tr><td>A100 (2020)</td><td>312</td><td>2.04 TB/s</td><td>80 GB</td><td>153</td></tr>
+        <tr><td>H100 (2022)</td><td>989</td><td>3.35 TB/s</td><td>80 GB</td><td>295</td></tr>
+        <tr><td>B200 (2024)</td><td>2,250</td><td>8.0 TB/s</td><td>180 GB</td><td>281</td></tr>
+        <tr><td>TPU v4 (2021)</td><td>275</td><td>1.2 TB/s</td><td>32 GB</td><td>229</td></tr>
+        <tr><td>TPU v5p (2023)</td><td>459</td><td>2.77 TB/s</td><td>95 GB</td><td>166</td></tr>
+      </tbody>
+    </table>
+    <p>From V100 to B200, 16-bit compute grew 18-fold, bandwidth 8.9-fold and capacity 5.6-fold. The trend is older than ML: arithmetic gets cheaper faster than moving data does. It is called the <b>memory wall</b>. Lower-precision formats sharpen it further: each generation doubles throughput again at fp8, then fp4. As a result, the ridge point drifts up, and more operations fall on the memory-bound side of the <a href="/computing/systems/roofline/">roofline</a>. Much of modern ML systems work, such as FlashAttention, quantised inference and mixture-of-experts sparsity, is a response.</p>
+    <p>Two other trends matter. Memory capacity limits how big a model fits per chip, which pushes large models onto many chips. And power per chip has risen from 300 W (V100) to 700 W (H100) to about 1,000 W (B200), so data centres are now designed around power delivery and liquid cooling.</p>
+  </section>
+
+  <section id="interconnects">
+    <h2>Interconnects</h2>
+    <p>A single chip is rarely enough. Training splits work across many chips (see <a href="/computing/systems/parallelism/">parallel training</a>), which then exchange gradients, activations and parameters. The links between them form a hierarchy much like the memory hierarchy:</p>
+    <ul>
+      <li><b>NVLink</b> connects GPUs within a server, or a rack, through NVSwitch chips. Per GPU it provides 300 GB/s each way on the A100, 450 GB/s on the H100 and 900 GB/s on the B200. A GB200 NVL72 rack puts 72 GPUs in one NVLink domain.</li>
+      <li><b>PCIe 5</b> ×16 connects a GPU to its host CPU at 64 GB/s each way.</li>
+      <li><b>InfiniBand</b> or <b>Ethernet</b> (RoCE) connects servers. An NDR InfiniBand link carries 400 Gb/s, which is 50 GB/s. Each GPU usually gets its own network card.</li>
+    </ul>
+    <p>The code times one ring all-reduce of 16 GB of bf16 gradients, those of an 8-billion-parameter model, across 8 GPUs. It takes 62 ms over H100 NVLink, 438 ms over PCIe and 560 ms over a single InfiniBand link. That gap of about ten times between links inside a node and links between nodes shapes how training is split: the most communication-hungry parallelism, tensor parallelism, is kept inside an NVLink domain.</p>
+    <p>TPUs connect differently. Each TPU v4 chip has direct links to its neighbours in a 3-D torus, and a pod of 4,096 chips is wired through optical circuit switches that can reconfigure the topology. There is no separate switch layer for chip-to-chip traffic.</p>
+  </section>
+
+  <section id="tpus-and-other-accelerators">
+    <h2>TPUs and other accelerators</h2>
+    <p>A GPU is a general parallel processor with matrix units added. Google's TPU, deployed in 2015, was designed around the matrix multiply. Its core is a <b>systolic array</b>: a grid of multiply–accumulate cells, $256\times256$ of them in the first TPU. Numbers pulse through it like blood (hence "systolic"). Rows of $A$ flow in from the left and columns of $B$ from the top, each cell multiplies the two values passing through it and adds the product to a running sum, then passes $a$ right and $b$ down. Each operand is fetched from memory once and then reused by a whole row or column of cells without touching memory again. That is the tiling idea in hardware. The cost is flexibility: anything that is not a dense matmul runs on separate vector units.</p>
+
+    <p>Other designs bet on fixing the memory wall directly. Cerebras builds a <b>wafer-scale</b> chip: one processor the size of a whole silicon wafer, whose third generation (2024) has 900,000 cores and 44 GB of on-chip SRAM, so whole layers stay on the chip. Groq's chips have no HBM at all, only SRAM, and spread a model across many chips with a compiler that schedules every data movement in advance. That makes token generation fast and predictable. Both trade capacity per chip for bandwidth. Phones and laptops carry their own <b>neural processing units</b>, small matrix engines tuned for low-power inference.</p>
+  </section>
+
+  <section id="compute-economics">
+    <h2>Compute economics</h2>
+    <p>The training compute of a dense transformer with $N$ parameters on $D$ tokens is about $6ND$ flops: 2 for the forward pass and 4 for the backward pass, per parameter per token. Dividing by the cluster's sustained rate gives the time:</p>
+    $$\text{days} = \frac{6ND}{G\cdot P\cdot\text{MFU}\cdot 86{,}400},$$
+    <p>where $G$ is the number of chips, $P$ the peak per chip, and MFU (model flops utilisation) the fraction of peak actually achieved, typically 30–55%. In the code:</p>
+    <ul>
+      <li>GPT-3 (175B parameters, 300B tokens) is $3.2\times10^{23}$ flops. That is 28.5 days on 1,024 A100s at 40% MFU, $7.0\times10^5$ GPU-hours, or about 1.4 million dollars at 2 dollars per GPU-hour.</li>
+      <li>Llama 3 405B (15.6T tokens) is $3.8\times10^{25}$ flops, matching Meta's reported figure. That is 68 days on 16,384 H100s at 40%, $2.7\times10^7$ GPU-hours, or about 53 million dollars at the same rate.</li>
+    </ul>
+    <p>Energy follows from the GPU-hours. At 700 W per H100, the Llama 3 estimate is about 19 GWh for the GPUs alone, before cooling and the rest of the data centre. Training compute for frontier models has grown roughly fourfold a year for a decade, much faster than hardware improves. The rest of the growth came from larger clusters and longer runs, which is why chip supply, power and capital are now first-order constraints on AI progress.</p>
+  </section>
+
+  <section id="systolic-proof">
+    <h2>Rigour: a systolic array computes the product</h2>
+    <p class="muted"><b>Depth D3.</b> This section proves that the skewed systolic schedule is correct and finishes in $3n - 2$ steps, and computes its utilisation.</p>
+    <p><b>Setting.</b> An $n\times n$ grid of cells $(i, j)$, $0 \le i, j &lt; n$. Each cell has an accumulator $c_{ij}$, initially 0, and two registers $a$ and $b$. At each step $t = 0, 1, 2, \ldots$, all cells act simultaneously:</p>
+    <ol>
+      <li>Every cell passes its $a$ register to its right neighbour and its $b$ register to the neighbour below.</li>
+      <li>Cell $(i, 0)$ receives $A_{i,\,t-i}$ from the left edge if $0 \le t - i &lt; n$, and 0 otherwise. Cell $(0, j)$ receives $B_{t-j,\,j}$ from the top edge if $0 \le t - j &lt; n$, and 0 otherwise.</li>
+      <li>Every cell sets $c_{ij} \mathrel{+}= a\cdot b$.</li>
+    </ol>
+    <p><b>Claim.</b> At step $t$, cell $(i, j)$ holds $a = A_{i,\,t-i-j}$ and $b = B_{t-i-j,\,j}$, where out-of-range indices mean 0. Hence after steps $0, \ldots, 3n - 3$, which is $3n - 2$ steps, $c_{ij} = \sum_k A_{ik}B_{kj} = (AB)_{ij}$.</p>
+    <p><em>Proof.</em> The value of $A$ entering row $i$ at step $s$ is $A_{i,\,s-i}$. It moves one cell right per step, so at step $t$ it is in cell $(i, t - s)$. Cell $(i, j)$ at step $t$ therefore holds the value that entered at $s = t - j$, namely $A_{i,\,t-j-i}$. Symmetrically, $B$ entering column $j$ at step $s$ is $B_{s-j,\,j}$, moves down one cell per step, and is in cell $(t - s, j)$ at step $t$. So cell $(i, j)$ holds $B_{t-i-j,\,j}$. Both carry the same index $k = t - i - j$, so the product formed at step $t$ is $A_{ik}B_{kj}$ with $k = t - i - j$. As $t$ runs over all steps, $k$ runs over every value in $[0, n)$ exactly once, since $t = i + j + k$ is one-to-one in $k$. So the accumulator receives each term of the dot product exactly once. The last term arrives at $t = i + j + (n - 1)$, which is largest for $i = j = n - 1$: $t = 3n - 3$. $\square$</p>
+    <p><b>Utilisation.</b> The array does $n^3$ useful multiply-adds in $3n - 2$ steps on $n^2$ cells, so the fraction of cell-steps doing useful work is</p>
+    $$\frac{n^3}{n^2(3n - 2)} = \frac{n}{3n - 2} \to \frac13.$$
+    <p>The code checks the schedule for $n = 4$ and $n = 16$: the products match, the steps are 10 and 46, and utilisation is 40% and 35%. The waste is the fill and drain of the pipeline. In practice the array streams many tiles back to back, and a new product's operands enter while the previous one drains. Over a long stream of matrices sharing the same $B$, the TPU's weight-stationary variant keeps $B$ in the cells and streams rows of activations, and utilisation approaches 1. The same fill-and-drain arithmetic reappears in <a href="/computing/systems/parallelism/#pipeline">pipeline parallelism</a>.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Four experiments:</p>
+    <ul>
+      <li>Ridge points and growth rates across accelerator generations.</li>
+      <li>All-reduce times over different interconnects.</li>
+      <li>A cycle-by-cycle systolic array, checked against numpy.</li>
+      <li>The cost of two well-known training runs.</li>
+    </ul>
+    <pre><code>import numpy as np
+
+# 1. Accelerator generations: dense bf16/fp16 tensor flop/s, HBM bandwidth, HBM capacity
+chips = [("V100 (2017)", 125e12, 0.90e12, 32), ("A100 (2020)", 312e12, 2.04e12, 80),
+         ("H100 (2022)", 989e12, 3.35e12, 80), ("B200 (2024)", 2250e12, 8.0e12, 180),
+         ("TPU v4 (2021)", 275e12, 1.2e12, 32), ("TPU v5p (2023)", 459e12, 2.765e12, 95)]
+for name, f, bw, cap in chips:
+    print(f"{name:15s} {f/1e12:6.0f} TFLOP/s {bw/1e12:5.2f} TB/s {cap:4d} GB   ridge {f/bw:4.0f} flops/byte")
+v, b = chips[0], chips[3]
+print(f"V100 -&gt; B200: flops x{b[1]/v[1]:.0f}, bandwidth x{b[2]/v[2]:.1f}, capacity x{b[3]/v[3]:.1f}")
+
+# 2. Interconnects: time to ring-all-reduce 16 GB of bf16 gradients (an 8B model) across 8 GPUs
+N, p = 16e9, 8
+for name, bw in [("NVLink 3 (A100), 300 GB/s each way", 300e9), ("NVLink 4 (H100), 450 GB/s each way", 450e9),
+                 ("PCIe 5 x16, 64 GB/s each way", 64e9), ("InfiniBand NDR, 50 GB/s", 50e9)]:
+    print(f"{name:38s} all-reduce {2*(p-1)/p*N/bw*1e3:6.0f} ms")
+
+# 3. A systolic array (as in a TPU): n x n multiply-accumulate cells, A flows right, B flows down
+def systolic(A, B):
+    n = A.shape[0]
+    C = np.zeros((n, n)); a_reg = np.zeros((n, n)); b_reg = np.zeros((n, n)); steps = 0
+    for t in range(3 * n - 2):
+        a_reg = np.roll(a_reg, 1, axis=1); b_reg = np.roll(b_reg, 1, axis=0)
+        for i in range(n):                     # row i of A enters at the left, delayed by i steps
+            k = t - i; a_reg[i, 0] = A[i, k] if 0 &lt;= k &lt; n else 0
+        for j in range(n):                     # column j of B enters at the top, delayed by j steps
+            k = t - j; b_reg[0, j] = B[k, j] if 0 &lt;= k &lt; n else 0
+        C += a_reg * b_reg                      # every cell multiplies what passes through it
+        steps += 1
+    return C, steps
+rng = np.random.default_rng(0)
+for n in [4, 16]:
+    A, B = rng.standard_normal((n, n)), rng.standard_normal((n, n))
+    C, steps = systolic(A, B)
+    print(f"systolic {n}x{n}: correct {np.allclose(C, A @ B)}, {steps} steps = 3n - 2, "
+          f"{n**3} MACs on {n*n} cells: utilisation {n**3/(n*n*steps):.0%}")
+
+# 4. Compute economics: training flops ~ 6 x parameters x tokens
+def train(name, N, D, gpus, peak, mfu=0.4, usd_per_gpu_hour=2.0):
+    F = 6 * N * D; secs = F / (gpus * peak * mfu)
+    print(f"{name}: {F:.1e} flops, {secs/86400:5.1f} days on {gpus} GPUs at {mfu:.0%} MFU, "
+          f"{gpus*secs/3600:.2e} GPU-hours, USD {gpus*secs/3600*usd_per_gpu_hour/1e6:.1f}M at USD {usd_per_gpu_hour} per GPU-hour")
+train("GPT-3 175B, 300B tokens (A100)", 175e9, 300e9, 1024, 312e12)
+train("Llama 3 405B, 15.6T tokens (H100)", 405e9, 15.6e12, 16384, 989e12)
+
+# V100 (2017)        125 TFLOP/s  0.90 TB/s   32 GB   ridge  139 flops/byte
+# A100 (2020)        312 TFLOP/s  2.04 TB/s   80 GB   ridge  153 flops/byte
+# H100 (2022)        989 TFLOP/s  3.35 TB/s   80 GB   ridge  295 flops/byte
+# B200 (2024)       2250 TFLOP/s  8.00 TB/s  180 GB   ridge  281 flops/byte
+# TPU v4 (2021)      275 TFLOP/s  1.20 TB/s   32 GB   ridge  229 flops/byte
+# TPU v5p (2023)     459 TFLOP/s  2.77 TB/s   95 GB   ridge  166 flops/byte
+# V100 -&gt; B200: flops x18, bandwidth x8.9, capacity x5.6
+# NVLink 3 (A100), 300 GB/s each way     all-reduce     93 ms
+# NVLink 4 (H100), 450 GB/s each way     all-reduce     62 ms
+# PCIe 5 x16, 64 GB/s each way           all-reduce    438 ms
+# InfiniBand NDR, 50 GB/s                all-reduce    560 ms
+# systolic 4x4: correct True, 10 steps = 3n - 2, 64 MACs on 16 cells: utilisation 40%
+# systolic 16x16: correct True, 46 steps = 3n - 2, 4096 MACs on 256 cells: utilisation 35%
+# GPT-3 175B, 300B tokens (A100): 3.2e+23 flops,  28.5 days on 1024 GPUs at 40% MFU, 7.01e+05 GPU-hours, USD 1.4M at USD 2.0 per GPU-hour
+# Llama 3 405B, 15.6T tokens (H100): 3.8e+25 flops,  67.7 days on 16384 GPUs at 40% MFU, 2.66e+07 GPU-hours, USD 53.2M at USD 2.0 per GPU-hour</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Chinchilla-optimal training uses about 20 tokens per parameter. How many flops does a compute-optimal 70B model need, and how long would it take on 2,048 H100s at 45% MFU?</li>
+      <li><span class="tag core">core</span> For the chips in the table, rank them by bandwidth per peak flop. Which would you rather have for batch-1 decoding of a model that fits in its memory, and which for training?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that the $6ND$ rule counts 2 flops per parameter per token in the forward pass of a dense layer, and explain where the factor 4 for the backward pass comes from.</li>
+      <li><span class="tag core">core</span> An all-reduce of 16 GB across 8 GPUs over NVLink takes 62 ms. If a training step's compute takes 500 ms, what fraction of time is lost if the all-reduce cannot overlap with compute? What if the gradients must cross InfiniBand instead?</li>
+      <li><span class="tag core">core</span> In the weight-stationary systolic array, each cell $(k, j)$ holds $B_{kj}$, and a stream of $m$ activation rows passes through. Estimate the utilisation as a function of $m$ and $n$.</li>
+      <li><span class="tag hard">hard</span> A $256\times256$ systolic array runs at 940 MHz and does one 8-bit multiply-add per cell per cycle. What is its peak in tera-operations per second (count a multiply-add as 2 ops)? Compare with the first TPU's published figure.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $D = 1.4\times10^{12}$ tokens, so $6ND = 6\times7\times10^{10}\times1.4\times10^{12} = 5.9\times10^{23}$ flops. The cluster sustains $2048\times989\times10^{12}\times0.45 = 9.1\times10^{17}$ flop/s, so about $6.5\times10^5$ s, or 7.5 days.</p>
+        <p><b>2.</b> Bandwidth per flop is the inverse ridge: V100 and A100 are best (1/139 and 1/153), then TPU v5p, then TPU v4, B200 and H100. For batch-1 decoding only bandwidth matters, so among chips that hold the model, the one with the most TB/s wins outright, the B200 at 8 TB/s. For training, compute-bound, peak flops wins, again the B200. The ratio says which resource is likely to sit idle, not which chip is faster.</p>
+        <p><b>3.</b> A layer $y = Wx$ with $W$ of size $d_{\text{out}}\times d_{\text{in}}$ does $d_{\text{out}}d_{\text{in}}$ multiplies and as many adds per token: 2 flops per parameter. The backward pass computes the gradient with respect to the input, $W^\top\delta$, and with respect to the weights, $\delta x^\top$. Each is another matmul of the same size, so 4 flops per parameter. Attention over the context adds a term that is small for short contexts.</p>
+        <p><b>4.</b> $62/(500 + 62) = 11\%$ over NVLink. Over InfiniBand at 50 GB/s it is $560/(500 + 560) = 53\%$. That is why gradient communication is overlapped with the backward pass, layer by layer, and why the data-parallel dimension is often hierarchical.</p>
+        <p><b>5.</b> The stream takes about $m + 2n$ steps, since $m$ rows go through plus a fill and drain of about $n$ each. In that time the array does $mn^2$ useful multiply-adds out of $n^2(m + 2n)$ cell-steps. Utilisation is about $m/(m + 2n)$, close to 1 when $m \gg n$.</p>
+        <p><b>6.</b> $65{,}536\times0.94\times10^9\times2 = 1.23\times10^{14}$, about 123 TOPS. The first TPU's paper reports 92 TOPS, because its clock was 700 MHz: $65{,}536\times0.7\times10^9\times2 = 92$ TOPS.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Austin et al., <i>How to Scale Your Model</i></b> (2025). TPUs, GPUs, interconnects and how they shape parallelism.</li>
+      <li><b>Jouppi et al., "In-datacenter performance analysis of a tensor processing unit"</b> (ISCA, 2017). The first TPU and its systolic array.</li>
+      <li><b>Jouppi et al., "TPU v4: an optically reconfigurable supercomputer for machine learning"</b> (ISCA, 2023). Optical circuit switches and the 3-D torus.</li>
+      <li><b>Kung &amp; Leiserson, "Systolic arrays (for VLSI)"</b> (1978), and <b>Kung, "Why systolic architectures?"</b> (1982). The origin of the idea.</li>
+      <li><b>Sevilla et al., "Compute trends across three eras of machine learning"</b> (2022). The growth of training compute.</li>
+      <li><b>Hennessy &amp; Patterson, <i>Computer Architecture: A Quantitative Approach</i></b> (6th ed., 2017), ch. 7. Domain-specific architectures, including the TPU.</li>
+    </ul>
+  </section>
+</article>

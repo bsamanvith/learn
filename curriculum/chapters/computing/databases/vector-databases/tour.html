@@ -1,0 +1,61 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Finding the nearest of a billion points</h1>
+  <p class="lede">A language model turns a sentence into a list of a few hundred numbers, an embedding, so that sentences with similar meanings get nearby points. Search then becomes geometry: find the stored points nearest the query. With a billion points, comparing against every one is too slow, and the tricks that work in two dimensions fail in hundreds. This tour shows the two ideas that work instead, clustering and graphs, and what they give up: a few of the true answers.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/arch/embeddings#idea">embeddings</Ref>, <Ref to="math/geometry/high-dimensional-geometry#the-curse-of-dimensionality">high-dimensional geometry</Ref> · <b>Used in:</b> <Ref to="ml/llm/retrieval#rag">retrieval-augmented generation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-similarity" class="slide">
+    <h2>Similar means near</h2>
+    <p class="say">Store the embeddings of a million documents. A question is embedded the same way, and the best documents are the $k$ whose vectors are most similar to it, usually by <b>cosine similarity</b>, the cosine of the angle between them.</p>
+    <p class="say" data-step>Normalise every vector to length 1 and cosine similarity is just the dot product, and ranking by it is the same as ranking by Euclidean distance, since $\lVert q - x \rVert^2 = 2 - 2\, q \cdot x$. So "most similar" is "nearest".</p>
+    <p class="q" data-step>Exact search computes a billion dot products of 768 numbers each. How long is that at 100 billion multiply–adds a second?</p>
+    <p class="say" data-step>About 7.7 seconds per query, and the vectors alone take 3 TB as 32-bit floats. We need to look at far fewer vectors, and store them smaller.</p>
+  </section>
+
+  <section id="tour-curse" class="slide">
+    <h2>Why trees don't help</h2>
+    <p class="say">In two dimensions you would split space with a grid or a k-d tree and look only in the query's neighbourhood. In 768 dimensions, the query's neighbourhood touches almost every region.</p>
+    <p class="say" data-step>Worse, distances <b>concentrate</b>: for random points, the nearest and the farthest are almost the same distance away, so nothing can be ruled out cheaply. Embeddings escape this only because they aren't random: they lie near clusters and low-dimensional structure. Every practical index exploits that, and gives up a guarantee of finding the exact answer.</p>
+  </section>
+
+  <section id="tour-ivf" class="slide">
+    <h2>Cluster, then search a few clusters</h2>
+    <p class="say">An <b>inverted-file index</b> (IVF) groups the vectors into lists by k-means. A query compares itself with the list centres and scans only the nearest few lists. Move the query (tap the square) and change how many lists it probes.</p>
+    <figure class="plate" data-scene="db-ivf">
+      <div class="stage">
+        <canvas aria-label="A square of 320 points in clusters, split into 16 regions around k-means centroids marked with crosses. The regions searched for the query are shaded, points in them are highlighted, and the query's true five nearest neighbours are ringed in green if found and red if missed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ivf-p">nprobe <input id="ivf-p" type="range" data-k="probe" min="1" max="16" step="1"><output data-out="probe"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Misses happen when a true neighbour sits just across a boundary. In the code, with 20,000 vectors in 64 dimensions and 100 lists, probing 1 list finds 79% of the true 10 nearest while scanning 1.4% of the vectors; probing 4 finds 99.6% while scanning 4.4%.</p>
+  </section>
+
+  <section id="tour-pq" class="slide">
+    <h2>Store each vector in a few bytes</h2>
+    <p class="say"><b>Product quantisation</b> cuts a vector into 8 pieces and replaces each piece by the nearest of 256 learned prototypes, stored as one byte. A 64-dimensional vector of 256 bytes becomes 8 bytes.</p>
+    <p class="say" data-step>Distances to compressed vectors take 8 table lookups each, and are approximate. So the index keeps the best 100 by approximate distance, then re-ranks them exactly. In the code that recovers 63% of the true top 10 from 32 times less memory; real systems combine PQ with IVF and tune the trade.</p>
+  </section>
+
+  <section id="tour-graph" class="slide">
+    <h2>Walk a graph towards the query</h2>
+    <p class="say">A <b>graph index</b> links each vector to its near neighbours, plus a few long links. To search, start anywhere, and keep moving to whichever neighbour is closest to the query, keeping a short list of the best seen.</p>
+    <p class="say" data-step>Long links cross the space quickly, short links home in. <b>HNSW</b> adds sparser layers above for even longer jumps. In the code, a beam of 160 candidates finds 99.5% of the true top 10 while computing distances to 9% of the vectors. The playground lets you walk such a graph.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why can a vector database use Euclidean distance and cosine similarity interchangeably?</summary><p>For unit vectors, $\lVert q - x \rVert^2 = 2 - 2\,q \cdot x$, so ordering by distance and by cosine similarity gives the same ranking.</p></details>
+    <details><summary>What knob trades speed for recall in an IVF index, and in a graph index?</summary><p>The number of lists probed (nprobe) in IVF; the size of the candidate beam (ef) in a graph index. Larger values look at more vectors and miss fewer true neighbours.</p></details>
+    <details><summary>Why re-rank after product quantisation?</summary><p>Compressed distances are approximate, so their ranking is noisy; computing exact distances for a shortlist of a hundred candidates restores the right order among them cheaply.</p></details>
+    <p class="say">Next: <Ref to="ml/llm/retrieval#ann">retrieval for language models</Ref>, where these indexes feed passages to a model.</p>
+  </section>
+
+</article>

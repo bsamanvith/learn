@@ -1,0 +1,200 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Networks</div>
+  <h1>TCP, reliability and congestion control</h1>
+  <p class="lede">TCP turns IP's lossy, unordered packets into a reliable, ordered byte stream between two programs, and at the same time divides each congested link among all the connections crossing it, with no central coordination. This chapter builds reliable delivery from sequence numbers, acknowledgements, timeouts and windows, then flow control, then congestion control from slow start and AIMD to CUBIC and BBR, and ends with UDP and QUIC, which rebuild these mechanisms in user space. The rigour section proves that AIMD converges to fairness and derives the square-root law for TCP throughput.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/networks/internet-architecture">IP, latency and the bandwidth–delay product</Ref></span><span><b>Used in:</b> <a href="/computing/networks/web-and-http/">the web</a>, <a href="/computing/distributed/distributed-systems-basics/">distributed systems</a>, <a href="/computing/security/secure-protocols/">TLS</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="reliable-delivery">
+    <h2>Reliable delivery</h2>
+    <p>Over a channel that can lose, delay, reorder and duplicate packets, a sender and receiver can still agree on an exact byte stream using four mechanisms.</p>
+    <ul>
+      <li><b>Sequence numbers</b> identify the data. TCP numbers bytes: a segment carrying bytes 4,380 to 5,839 has sequence number 4,380. The receiver puts out-of-order segments in place and discards duplicates.</li>
+      <li><b>Acknowledgements</b> report what arrived. TCP's ACKs are <b>cumulative</b>: ACK $n$ means "I have every byte before $n$". The selective-acknowledgement option (SACK) adds the ranges received beyond a gap.</li>
+      <li><b>Retransmission</b> on a <b>timeout</b>: if the oldest unacknowledged byte isn't acknowledged within the retransmission timeout (RTO), send it again.</li>
+      <li>A <b>checksum</b> (the <a href="/computing/networks/internet-architecture/#internet-checksum">internet checksum</a>) turns corruption into loss.</li>
+    </ul>
+    <p>The timeout must exceed the round-trip time, which varies. TCP keeps a smoothed RTT and its mean deviation (Jacobson and Karels, RFC 6298): on each new sample $R$,</p>
+    <div class="eq">$$\text{RTTVAR} \leftarrow \tfrac34\,\text{RTTVAR} + \tfrac14\,|\text{SRTT} - R|, \qquad \text{SRTT} \leftarrow \tfrac78\,\text{SRTT} + \tfrac18\,R, \qquad \text{RTO} = \text{SRTT} + 4\,\text{RTTVAR},$$</div>
+    <p>with a minimum of a second in the standard (200 ms in Linux), and the RTO doubled after each timeout of the same data (exponential backoff). Samples from retransmitted segments are ignored, since their ACK may answer either copy (Karn's algorithm).</p>
+    <p><b>Stop-and-wait</b>, one segment per round trip, achieves $\text{MSS}/\text{RTT}$: 0.15 Mb/s for 1,460-byte segments at 80 ms. A <b>sliding window</b> lets $W$ segments be outstanding, for throughput $\min(W \cdot \text{MSS}/\text{RTT},\ R)$; filling a 100 Mb/s, 80 ms path needs $W = 685$, the bandwidth–delay product in segments. On a loss, <b>go-back-N</b> resends the lost segment and everything after it (the receiver kept nothing out of order), while <b>selective repeat</b> resends only what was lost. With a window of 16, go-back-N sends 1.09 times the data at 1% loss and 1.56 times at 5%, against $1/(1 - p)$, 1.01 and 1.05, for selective repeat. TCP is in between: receivers buffer out-of-order data, and SACK tells the sender exactly what to resend.</p>
+    <p>Waiting for a timeout wastes time. A receiver that gets a segment beyond a gap re-sends its last cumulative ACK; three <b>duplicate ACKs</b> tell the sender that later segments are getting through, so one was probably lost, and it retransmits at once (<b>fast retransmit</b>).</p>
+    <p>A connection starts with a <b>three-way handshake</b>: SYN (here is my initial sequence number), SYN-ACK (here is mine, and I acknowledge yours), ACK. Initial sequence numbers are chosen unpredictably, so that segments from an old connection, or forged by an attacker who can't see the traffic, are not accepted. Each direction is closed separately with a FIN, and the side that closes first waits in TIME-WAIT for twice the maximum segment lifetime, so that stray old segments die before the same port pair is reused.</p>
+  </section>
+
+  <section id="flow-control">
+    <h2>Flow control</h2>
+    <p>The receiving program may consume data more slowly than the network delivers it. Each ACK therefore carries a <b>receive window</b> <code>rwnd</code>, the free space in the receiver's buffer, and the sender keeps</p>
+    <div class="eq">$$\text{LastByteSent} - \text{LastByteAcked} \le \text{rwnd}.$$</div>
+    <p>If the window reaches 0, the sender stops and periodically sends a one-byte probe, so it learns when space opens even if the window update that announced it was lost.</p>
+    <p>The window field is 16 bits, so without help a connection is limited to 65,535 bytes in flight, 5.2 Mb/s at a 100 ms RTT. The <b>window scale</b> option, agreed in the handshake, multiplies it by up to $2^{14}$, allowing windows up to 1 GiB. Operating systems now <b>autotune</b> buffer sizes to the measured bandwidth–delay product. Note that throughput is bounded by window over RTT whatever the link speed: a long path needs a large window, which is why the <Ref to="computing/networks/internet-architecture#latency-and-bandwidth">bandwidth–delay product</Ref> appears everywhere in TCP.</p>
+  </section>
+
+  <section id="congestion-control">
+    <h2>Congestion control</h2>
+    <p>Flow control protects the receiver; <b>congestion control</b> protects the network. When the arrival rate at a router's output link exceeds its capacity, its queue grows and eventually overflows. If senders respond to loss only by retransmitting, the offered load rises as the delivered load falls: in the 1986 collapses, links were full of retransmissions of packets that would be dropped again. Jacobson's 1988 remedy treats loss as a signal and adds a second window, the <b>congestion window</b> <code>cwnd</code>; the sender's window is $\min(\text{cwnd}, \text{rwnd})$.</p>
+    <ul>
+      <li><b>Slow start.</b> A new connection starts with a small <code>cwnd</code> (now 10 segments) and adds one segment per ACK, which doubles it every round trip: 1, 2, 4, …, until a threshold <code>ssthresh</code> or a loss. Reaching a 685-segment window takes 10 round trips from 1, against 685 round trips by adding one per RTT.</li>
+      <li><b>Congestion avoidance</b> (additive increase). Above <code>ssthresh</code>, add one segment per round trip ($1/\text{cwnd}$ per ACK).</li>
+      <li><b>Multiplicative decrease.</b> On three duplicate ACKs, set <code>ssthresh</code> and <code>cwnd</code> to half the current window and continue in congestion avoidance (<b>fast recovery</b>, as in TCP Reno). On a timeout, which suggests heavy congestion, set <code>ssthresh</code> to half and restart slow start from one segment.</li>
+    </ul>
+    <p>This additive-increase, multiplicative-decrease rule (AIMD) gives the window its sawtooth shape and has a remarkable property, proved below: flows sharing a bottleneck converge to equal shares with no coordination. Each flow's throughput under random loss rate $p$ is about $\frac{\text{MSS}}{\text{RTT}}\sqrt{3/(2p)}$, so at 80 ms it is 1.79 Mb/s with 1% loss, 17.9 Mb/s with 0.01% and 179 Mb/s with $10^{-6}$. Two consequences follow: on a long, fast path TCP needs an extremely low loss rate (1 Gb/s at 100 ms needs $p \approx 2 \times 10^{-8}$), and flows with short RTTs get more than their share.</p>
+    <p>Newer algorithms address both. <b>CUBIC</b>, the default in Linux, Windows and macOS, sets the window as a function of the time $t$ since the last loss,</p>
+    <div class="eq">$$W(t) = C\,(t - K)^3 + W_{\max}, \qquad K = \sqrt[3]{W_{\max}(1 - \beta)/C},$$</div>
+    <p>where $W_{\max}$ is the window at the last loss, $\beta = 0.7$ the decrease factor and $C = 0.4$. It rises fast, flattens near the old maximum, then probes beyond it; because growth depends on time rather than on ACKs, flows with different RTTs are treated more equally. <b>BBR</b> (Google, 2016) abandons loss as the signal. It estimates the bottleneck bandwidth (the maximum delivery rate recently seen) and the propagation RTT (the minimum RTT recently seen), and paces packets at that bandwidth with about one bandwidth–delay product in flight, which in principle fills the pipe without filling the queue. Delay-based and loss-based flows compete unevenly, and how they should share is an open research question. Routers can help: <b>active queue management</b> drops or marks (ECN) packets before the buffer is full, so that senders back off before queues add hundreds of milliseconds of delay (bufferbloat).</p>
+  </section>
+
+  <section id="udp-and-quic">
+    <h2>UDP and QUIC</h2>
+    <p><b>UDP</b> adds to IP only source and destination ports, a length and a checksum. Each <code>send</code> becomes one datagram, delivered whole or not at all, with no connection, ordering, retransmission or congestion control. It suits applications for which late data is useless or for which one request and one reply fit in a packet: DNS, voice and video calls, games, and protocols that implement their own reliability.</p>
+    <p>TCP has three structural problems for the modern web. Its handshake costs a round trip before any data, and TLS adds another (or two). It delivers one ordered byte stream, so when HTTP/2 multiplexes many requests over one connection, a single lost packet stalls all of them until it is retransmitted (<b>head-of-line blocking</b>). And it lives in operating system kernels and is inspected by middleboxes, so changing it takes a decade.</p>
+    <p><b>QUIC</b> (Google 2013, IETF RFC 9000 in 2021) rebuilds a transport on top of UDP, in user space. It provides many independent reliable <b>streams</b> in one connection, so a loss blocks only its own stream; it integrates TLS 1.3, so the first connection takes one round trip and a resumed one can send data in the first packet (<b>0-RTT</b>); it encrypts almost all of its own headers, so middleboxes can't ossify it; it identifies connections by an id rather than by addresses and ports, so a phone moving from Wi-Fi to cellular keeps its connections; and it uses the same congestion control ideas as TCP. HTTP/3 is HTTP over QUIC, and carries a large share of web traffic.</p>
+  </section>
+
+  <section id="aimd-fairness">
+    <h2>Rigour: AIMD fairness and the square-root law</h2>
+    <p class="muted"><b>Depth D2.</b> Chiu and Jain's model of linear controls, and the sawtooth derivation of the Mathis formula.</p>
+    <p><b>The model.</b> $n$ flows with rates $x_1, \dots, x_n$ share a link of capacity $C$. Time proceeds in rounds; at the end of each round every flow learns one bit, whether $\sum_i x_i &gt; C$ (synchronised feedback). A <b>linear control</b> updates $x_i \leftarrow a_I + b_I x_i$ when there was no congestion and $x_i \leftarrow a_D + b_D x_i$ when there was. AIMD is $a_I &gt; 0$, $b_I = 1$, $a_D = 0$, $0 &lt; b_D &lt; 1$. Fairness is measured by <b>Jain's index</b></p>
+    <div class="eq">$$J(x) = \frac{\left(\sum_i x_i\right)^2}{n \sum_i x_i^2} \in \left[\tfrac1n, 1\right],$$</div>
+    <p>which is 1 exactly when all rates are equal (by Cauchy–Schwarz) and depends only on the ratios of the rates.</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <ol>
+        <li>Multiplicative decrease leaves $J$ unchanged, and additive increase strictly increases it unless all rates are already equal.</li>
+        <li>Under AIMD, the difference between any two rates is unchanged by every increase and multiplied by $b_D$ by every decrease, and decreases happen infinitely often. Hence all rates converge to each other, and the total oscillates between about $b_D C$ and $C$.</li>
+        <li>Under additive increase and additive decrease, or multiplicative increase and decrease, the differences (respectively the ratios) never change, so the rates do not converge to fairness unless they start equal.</li>
+      </ol>
+    </div>
+    <p><i>Proof.</i> (1) Scaling every $x_i$ by $b$ scales numerator and denominator of $J$ by $b^2$. For additive increase write $S = \sum x_i$, $Q = \sum x_i^2$; then $J(x + a\mathbf 1) \ge J(x)$ is equivalent to $(S + na)^2 Q \ge S^2 (Q + 2aS + na^2)$, and expanding, the difference is</p>
+    <div class="eq">$$(S + na)^2 Q - S^2(Q + 2aS + na^2) = (nQ - S^2)(2aS + na^2) \ge 0,$$</div>
+    <p>with $nQ - S^2 \ge 0$ by Cauchy–Schwarz, and equality only when all $x_i$ are equal.</p>
+    <p>(2) An increase adds $a_I$ to both $x_i$ and $x_j$, so $x_i - x_j$ is unchanged; a decrease multiplies both by $b_D$. While there is no congestion the total grows by $n a_I$ per round, so it exceeds $C$ within finitely many rounds, and decreases occur infinitely often. After $k$ decreases $|x_i - x_j| = b_D^k |x_i^{(0)} - x_j^{(0)}| \to 0$. Each decrease happens when the total first exceeds $C$, so just after one the total is about $b_D C$, and the cycle repeats.</p>
+    <p>(3) Additive steps preserve differences and multiplicative steps preserve ratios, so under AIAD the differences, and under MIMD the ratios, are invariant. $\blacksquare$</p>
+    <p>Geometrically (the playground's phase plot for two flows), additive steps move parallel to the fairness line $x_1 = x_2$, multiplicative steps move along rays through the origin, and only alternating the two makes the trajectory approach the intersection of the fairness line with the efficiency line $x_1 + x_2 = C$. Chiu and Jain show that among linear controls, convergence to both efficiency and fairness requires $a_D = 0$, $b_D &lt; 1$ and $a_I &gt; 0$, $b_I \ge 1$, with AIMD the choice that converges smoothly.</p>
+    <div class="result">
+      <div class="label">Proposition (square-root law, Mathis et al. 1997)</div>
+      <p>If a flow's window follows a periodic sawtooth, growing by one segment per round trip from $W/2$ to $W$ and halving at a single loss, and losses occur once every $1/p$ segments, then its throughput is</p>
+      <div class="eq">$$\frac{\text{MSS}}{\text{RTT}}\sqrt{\frac{3}{2p}}.$$</div>
+    </div>
+    <p><i>Proof.</i> One cycle lasts $W/2$ round trips, and the window averages $\frac34 W$, so a cycle delivers $\frac{W}{2} \cdot \frac{3W}{4} = \frac38 W^2$ segments. One loss per cycle means $\frac38 W^2 = 1/p$, so $W = \sqrt{8/(3p)}$. Throughput is the average window per round trip, $\frac34 W \cdot \frac{\text{MSS}}{\text{RTT}} = \frac34\sqrt{\frac{8}{3p}}\,\frac{\text{MSS}}{\text{RTT}} = \sqrt{\frac{3}{2p}}\,\frac{\text{MSS}}{\text{RTT}}$. $\blacksquare$</p>
+    <p>With random rather than periodic losses the constant changes slightly; the code below simulates a window with independent losses and finds 12.4, 40.0 and 125.7 segments per RTT at $p = 10^{-2}$, $10^{-3}$, $10^{-4}$ against the formula's 12.2, 38.7 and 122.5. The law's $1/\text{RTT}$ factor is the RTT unfairness of Reno; with synchronised losses it is even stronger (exercise 9).</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Window-limited throughput; go-back-N over a lossy channel; two AIMD flows converging; the slow-start trace; the Mathis formula; Jain's index under the two kinds of step; and a simulated sawtooth checked against the square-root law.</p>
+<pre><code>import math, random
+
+# 1. Stop-and-wait vs a sliding window: throughput = window / RTT, capped by the link.
+link, rtt, mss = 100e6, 0.08, 1460 * 8                     # 100 Mb/s, 80 ms, bits per segment
+for w in [1, 10, 100, 685, 1000]:
+    print(f"window {w:&gt;4} segments: {min(w * mss / rtt, link) / 1e6:6.2f} Mb/s")
+
+# 2. Go-back-N over a lossy channel, counted in segments sent.
+def go_back_n(n, window, loss, seed=1):
+    rng, base, sent = random.Random(seed), 0, 0
+    while base &lt; n:
+        burst = range(base, min(base + window, n))
+        sent += len(burst)
+        lost = next((i for i in burst if rng.random() &lt; loss), None)   # receiver discards everything after a loss
+        base = lost if lost is not None else burst.stop
+    return sent
+for loss in [0.0, 0.01, 0.05]:
+    s = go_back_n(10_000, 16, loss)
+    print(f"go-back-N, window 16, loss {loss:.0%}: {s:,} segments sent for 10,000 delivered ({s / 10_000:.2f}x)")
+
+# 3. AIMD: two flows share a link of capacity 100; each adds 1 per RTT and halves on loss.
+x = [80.0, 10.0]
+for t in range(400):
+    if sum(x) &gt; 100: x = [xi / 2 for xi in x]                  # both see the loss and halve
+    else: x = [xi + 1 for xi in x]
+print(f"AIMD from (80, 10) after 400 RTTs: ({x[0]:.1f}, {x[1]:.1f}), gap {abs(x[0] - x[1]):.3f}")
+
+# 4. Slow start: cwnd doubles every RTT until the threshold, then grows by one.
+cwnd, ssthresh, trace = 1, 64, []
+for r in range(12):
+    trace.append(cwnd); cwnd = cwnd * 2 if cwnd &lt; ssthresh else cwnd + 1
+print("cwnd per RTT:", trace)
+
+# 5. The Mathis formula: steady-state Reno throughput with loss rate p.
+for p in [1e-2, 1e-4, 1e-6]:
+    print(f"loss {p:g}: throughput &lt;= MSS/RTT * sqrt(3/2)/sqrt(p) = {1460 * 8 / rtt * math.sqrt(1.5 / p) / 1e6:8.2f} Mb/s")
+
+# 6. Jain's fairness index rises under additive increase and is unchanged by multiplicative decrease.
+J = lambda x: sum(x) ** 2 / (len(x) * sum(v * v for v in x))
+x = [80.0, 10.0]
+print(f"J(80, 10) = {J(x):.3f}; after +1 each: {J([v + 1 for v in x]):.3f}; after halving: {J([v / 2 for v in x]):.3f}")
+
+# 7. Check the square-root law: a Reno-like window, one random loss process, measured in segments per RTT.
+rng = random.Random(7)
+for p in [1e-2, 1e-3, 1e-4]:
+    w, sent, rtts = 10.0, 0, 0
+    while sent &lt; 2_000_000:
+        n = int(w); sent += n; rtts += 1
+        w = w / 2 if any(rng.random() &lt; p for _ in range(n)) else w + 1
+    print(f"p = {p:g}: simulated {sent / rtts:6.1f} segments/RTT, sqrt(3/(2p)) = {math.sqrt(1.5 / p):6.1f}")
+
+# window    1 segments:   0.15 Mb/s
+# window   10 segments:   1.46 Mb/s
+# window  100 segments:  14.60 Mb/s
+# window  685 segments: 100.00 Mb/s
+# window 1000 segments: 100.00 Mb/s
+# go-back-N, window 16, loss 0%: 10,000 segments sent for 10,000 delivered (1.00x)
+# go-back-N, window 16, loss 1%: 10,914 segments sent for 10,000 delivered (1.09x)
+# go-back-N, window 16, loss 5%: 15,609 segments sent for 10,000 delivered (1.56x)
+# AIMD from (80, 10) after 400 RTTs: (28.0, 28.0), gap 0.001
+# cwnd per RTT: [1, 2, 4, 8, 16, 32, 64, 65, 66, 67, 68, 69]
+# loss 0.01: throughput &lt;= MSS/RTT * sqrt(3/2)/sqrt(p) =     1.79 Mb/s
+# loss 0.0001: throughput &lt;= MSS/RTT * sqrt(3/2)/sqrt(p) =    17.88 Mb/s
+# loss 1e-06: throughput &lt;= MSS/RTT * sqrt(3/2)/sqrt(p) =   178.81 Mb/s
+# J(80, 10) = 0.623; after +1 each: 0.633; after halving: 0.623
+# p = 0.01: simulated   12.4 segments/RTT, sqrt(3/(2p)) =   12.2
+# p = 0.001: simulated   40.0 segments/RTT, sqrt(3/(2p)) =   38.7
+# p = 0.0001: simulated  125.7 segments/RTT, sqrt(3/(2p)) =  122.5</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A connection without window scaling has a 65,536-byte window and a 100 ms RTT. What is its maximum throughput? What window would a 1 Gb/s link need?</li>
+      <li><span class="tag warm-up">warm-up</span> With SRTT = 100 ms and RTTVAR = 20 ms, a new sample of 160 ms arrives. Compute the new RTTVAR, SRTT and RTO (update RTTVAR first, using the old SRTT).</li>
+      <li><span class="tag core">core</span> With independent loss probability $p$ per segment, show that selective repeat sends $1/(1 - p)$ segments per segment delivered. Compare with the go-back-N figures in the text at $p = 1\%$ and $5\%$, and explain why go-back-N gets worse with larger windows.</li>
+      <li><span class="tag core">core</span> How many round trips does slow start take to reach a 685-segment window from an initial window of 1? Of 10? How long is that at 80 ms, and how much data has been sent by then?</li>
+      <li><span class="tag core">core</span> Use the square-root law to find the loss rate at which a Reno flow with 1,460-byte segments and a 100 ms RTT averages 1 Gb/s. Why does this make Reno unsuitable for such paths?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Draw, for two flows, the trajectories of AIAD and MIMD in the $(x_1, x_2)$ plane starting from $(80, 10)$ with capacity 100, and say why neither reaches $(50, 50)$. Then explain in one sentence each why additive decrease and multiplicative increase are bad ideas.</li>
+      <li><span class="tag core">core</span> For CUBIC with $W_{\max} = 100$ segments, $\beta = 0.7$ and $C = 0.4$, find the window right after a loss, the time $K$ at which it regains $W_{\max}$, and the window 2 seconds after that.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Under synchronised feedback, find the limit cycle of AIMD for $n$ identical flows with capacity $C$, increase 1 and decrease $\tfrac12$: the range each flow's rate cycles through, the cycle length, and the link's average utilisation. (Ignore the integer rounding of $C$.)</li>
+      <li><span class="tag hard">hard</span> Two Reno flows with RTTs of 20 ms and 80 ms share a bottleneck and see synchronised losses. Each window grows by one segment per its own RTT and both halve together. Show that in the steady state their windows are proportional to $1/\text{RTT}$ and their throughputs to $1/\text{RTT}^2$. What is the ratio of throughputs?</li>
+      <li><span class="tag code">code</span> Add selective repeat to the go-back-N simulator and plot segments sent per segment delivered against loss rate for windows 4, 16 and 64, for both protocols.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $65536 \times 8 / 0.1 \approx 5.24$ Mb/s. A 1 Gb/s link needs $10^9 \times 0.1 / 8 = 12.5$ MB in flight, which needs window scaling (a shift of at least 8).</p>
+        <p><b>2.</b> RTTVAR $= 0.75 \times 20 + 0.25 \times 60 = 30$ ms; SRTT $= 0.875 \times 100 + 0.125 \times 160 = 107.5$ ms; RTO $= 107.5 + 120 = 227.5$ ms (then raised to the configured minimum if that is larger).</p>
+        <p><b>3.</b> Each segment is sent until it gets through, a geometric number of attempts with mean $1/(1 - p)$: 1.0101 and 1.0526, against 1.09 and 1.56 for go-back-N with window 16. A loss in go-back-N costs on average about half a window of needless resends, so the overhead grows roughly as $pW/2$ for small $p$.</p>
+        <p><b>4.</b> From 1: windows 1, 2, …, 512, 1024, so 10 round trips (800 ms), having sent about $1 + 2 + \dots + 512 = 1023$ segments, 1.5 MB. From 10: $10 \cdot 2^7 = 1280 \ge 685 &gt; 640$, so 7 round trips (560 ms), having sent $10 \times 127 = 1270$ segments.</p>
+        <p><b>5.</b> $W = 10^9 \times 0.1/(1460 \times 8) \approx 8562$ segments, so $p = 1.5/W^2 \approx 2.0 \times 10^{-8}$: one loss in 50 million segments, far below the bit error rates of many links, and after a loss the window takes $W/2 \approx 4281$ round trips, over 7 minutes, to recover.</p>
+        <p><b>6.</b> AIAD moves along lines of slope 1, so $x_1 - x_2 = 70$ forever: the trajectory oscillates around the efficiency line at $(85, 15)$ and nearby. MIMD moves along the ray $x_2 = x_1/8$, oscillating around $(89, 11)$. Additive decrease is too gentle when many flows overload a link (the total falls by only $n a_D$ per round); multiplicative increase is too aggressive near capacity and moves flows away from fairness as fast as decrease moves them towards it.</p>
+        <p><b>7.</b> $0.7 \times 100 = 70$ segments; $K = \sqrt[3]{100 \times 0.3/0.4} = \sqrt[3]{75} \approx 4.22$ s; $W(K + 2) = 0.4 \times 8 + 100 = 103.2$ segments.</p>
+        <p><b>8.</b> In the limit all rates are equal, $x$. A decrease happens when $nx$ first exceeds $C$, giving $x \approx C/(2n)$; then $x$ rises by 1 per round until $nx &gt; C$ again. So each flow cycles between about $C/(2n)$ and $C/n$, the cycle lasts about $C/(2n)$ rounds, and the average total is $\tfrac34 C$: 75% utilisation (more with deeper router buffers, which is one reason buffers exist).</p>
+        <p><b>9.</b> Flow $i$'s window grows at $1/\text{RTT}_i$ segments per second and both halve at the same instants, every $T$ seconds. In the steady state each window's peak $W_i$ satisfies $W_i/2 = T/\text{RTT}_i$, so $W_i = 2T/\text{RTT}_i \propto 1/\text{RTT}_i$, and throughput $\frac34 W_i/\text{RTT}_i \propto 1/\text{RTT}_i^2$. The ratio is $(80/20)^2 = 16$.</p>
+        <p><b>10.</b> Open-ended. Selective repeat's curve is $1/(1 - p)$ for every window; go-back-N's rises with both $p$ and $W$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kurose and Ross, <i>Computer Networking</i></b>, ch. 3. Reliable transfer from first principles, TCP, and congestion control.</li>
+      <li><b>Jacobson, "Congestion avoidance and control"</b> (1988). Slow start, AIMD and RTT estimation, with the reasoning.</li>
+      <li><b>Chiu and Jain, "Analysis of the increase and decrease algorithms for congestion avoidance"</b> (1989).</li>
+      <li><b>Mathis, Semke, Mahdavi and Ott, "The macroscopic behavior of the TCP congestion avoidance algorithm"</b> (1997).</li>
+      <li><b>Cardwell et al., "BBR: congestion-based congestion control"</b> (2016).</li>
+      <li><b>Langley et al., "The QUIC transport protocol: design and internet-scale deployment"</b> (2017), and <b>RFC 9000</b>.</li>
+      <li><b>RFC 9293</b> (TCP) and <b>RFC 7323</b> (window scaling and timestamps).</li>
+    </ul>
+  </section>
+</article>

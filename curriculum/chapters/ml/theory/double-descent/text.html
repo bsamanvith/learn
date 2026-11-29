@@ -1,0 +1,230 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>Double descent and benign overfitting</h1>
+  <p class="lede">Classical statistics draws a U: as a model grows, test error first falls (less bias) and then rises (more variance), so you stop before the model can memorise its data. Modern deep learning ignores this advice and wins. Networks with far more parameters than examples fit their training sets exactly, noise and all, and still generalise. This chapter shows the full picture in a model small enough to solve exactly. Test error rises to a spike where the model can just barely interpolate, then falls again. Among all the solutions that interpolate, gradient descent picks the one with minimum norm. And whether interpolating noise is harmless depends on how the data's variance is spread across directions.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/regularisation">regularisation and bias–variance</Ref>, <Ref to="math/linalg/svd">the SVD and pseudo-inverse</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="puzzle">
+    <h2>The puzzle</h2>
+    <p>In 2017 Zhang, Bengio, Hardt, Recht and Vinyals took standard image classifiers and trained them on CIFAR-10 with the labels replaced by random ones. The networks reached zero training error anyway, and training took only a small constant factor longer than on the true labels. On real labels the same architectures generalise well. On random labels, test accuracy is at chance.</p>
+    <p>This breaks the classical explanation. A class that can fit random labels has Rademacher complexity near 1 on the training set, so every bound of the form "training error + capacity" from the <Ref to="ml/theory/rademacher">previous chapters</Ref> is vacuous. Adding explicit regularisation (weight decay, dropout, data augmentation) helped a little but was not what made the difference. Something other than the size of the hypothesis class decides which of the many interpolating networks we get, and whether it generalises.</p>
+    <p>Two questions follow, and this chapter answers both in linear models, where everything can be computed:</p>
+    <ul>
+      <li>What does test error do as a model passes the point where it can fit the training data exactly?</li>
+      <li>When an over-parameterised model interpolates noisy data, which interpolant does training find, and when is it a good one?</li>
+    </ul>
+  </section>
+
+  <section id="curve">
+    <h2>The double-descent curve</h2>
+    <p>Take $n = 100$ noisy samples of a smooth function of 5 inputs. Fit a linear model on $p$ random ReLU features, $\phi_j(\mathbf x) = \max(0, \mathbf w_j^\top\mathbf x)$ with random $\mathbf w_j$. For $p &lt; n$, solve least squares. For $p \ge n$ there are infinitely many exact fits, so take the one with the smallest coefficient norm, $\hat{\mathbf a} = F^+\mathbf y$. The code sweeps $p$:</p>
+    <div class="eq">$$\begin{array}{c|cccccccc} p &amp; 10 &amp; 40 &amp; 80 &amp; 95 &amp; 100 &amp; 120 &amp; 500 &amp; 4000 \\ \hline \text{test MSE} &amp; 0.055 &amp; 0.130 &amp; 0.554 &amp; 2.10 &amp; 243 &amp; 1.15 &amp; 0.223 &amp; 0.159 \\ \lVert\hat{\mathbf a}\rVert &amp; 2.8 &amp; 34 &amp; 144 &amp; 329 &amp; 4161 &amp; 213 &amp; 80 &amp; 67 \end{array}$$</div>
+    <p>The first part is the classical U. Then, at the <b>interpolation threshold</b> $p = n$, the error explodes, and beyond it it comes down again. That second descent is the "double descent" of Belkin, Hsu, Ma and Mandal (2019). Nakkiran et al. (2020) found the same shape in deep networks as width, training time or dataset size varies. One corollary is startling: near the threshold, <em>adding data can hurt</em>, because it moves the threshold onto the model you have.</p>
+    <p>The spike has a simple cause, visible in the norm row. At $p = n$ the feature matrix $F \in \mathbb R^{n\times p}$ is square, and its smallest singular value is close to 0. There is exactly one interpolant, and to fit the noise it must use that nearly degenerate direction with an enormous coefficient. With more features there are many interpolants, and the minimum-norm one can spread the fit over many directions with small coefficients. Its norm falls from 4,161 to 67.</p>
+    <p><Ref to="ml/classical/regularisation">Ridge regression</Ref> with a small, fixed $\lambda = 0.01$ removes the spike entirely: its test error stays between 0.048 and 0.058 at every $p$. The peak is a property of the unregularised interpolant, not of large models. In this example, the second descent does not get back below the best small model, while in others, such as Belkin et al.'s on MNIST, it does. Both outcomes occur.</p>
+  </section>
+
+  <section id="min-norm">
+    <h2>Minimum-norm interpolation</h2>
+    <p>When $p &gt; n$ and $F$ has full row rank, the interpolants $\{\mathbf a : F\mathbf a = \mathbf y\}$ form an affine subspace of dimension $p - n$. Using the <Ref to="math/linalg/svd">SVD</Ref> $F = U\Sigma V^\top$, the one with the smallest norm is</p>
+    <div class="eq">$$\hat{\mathbf a} = F^+\mathbf y = F^\top(FF^\top)^{-1}\mathbf y = V\Sigma^{-1}U^\top\mathbf y,$$</div>
+    <p>the unique interpolant in the row space of $F$. Any other one adds a component in the null space, which is orthogonal to the row space, so it only adds to the norm.</p>
+    <div class="result"><span class="label">Fact</span><p>Gradient descent on $\tfrac12\lVert F\mathbf a - \mathbf y\rVert^2$ started at $\mathbf a_0 = 0$ (with a small enough step) converges to the minimum-norm interpolant $F^+\mathbf y$.</p></div>
+    <p><b>Proof.</b> Every gradient $F^\top(F\mathbf a - \mathbf y)$ lies in the row space of $F$. Starting from 0, the iterates never leave it. The loss is convex and reaches 0, so the iterates converge to an interpolant. The only interpolant in the row space is $F^+\mathbf y$. $\blacksquare$</p>
+    <p>The code runs gradient descent on a $100 \times 400$ problem and lands on $F^+\mathbf y$ to machine precision. Adding a random null-space vector gives another exact fit with norm 17.0, against the minimum 0.58. Nobody asked gradient descent for small norm. The choice comes from where it started and the directions it can move in. This is the simplest case of <b>implicit regularisation</b>, and the starting point matters: initialise at $\mathbf a_0 \ne 0$ and you get the interpolant closest to $\mathbf a_0$ instead.</p>
+  </section>
+
+  <section id="benign">
+    <h2>Benign overfitting</h2>
+    <p>An interpolant fits the noise exactly. When is that harmless? Write the target as $y = \mathbf x^\top\boldsymbol\theta + \varepsilon$ with $\mathbf x$ having covariance $\Sigma$ with eigenvalues $\lambda_1 \ge \lambda_2 \ge \dots$. The minimum-norm interpolant has to put the noise somewhere. It hides it best in many directions that carry little variance, where large coefficients barely change predictions on new data.</p>
+    <p>Bartlett, Long, Lugosi and Tsigler (2020) made this exact. They defined two effective ranks of the tail of the spectrum,</p>
+    <div class="eq">$$r_k(\Sigma) = \frac{\sum_{i&gt;k}\lambda_i}{\lambda_{k+1}}, \qquad R_k(\Sigma) = \frac{\bigl(\sum_{i&gt;k}\lambda_i\bigr)^2}{\sum_{i&gt;k}\lambda_i^2},$$</div>
+    <p>and let $k^*$ be the first $k$ with $r_k(\Sigma) \ge bn$ for a constant $b$. The variance part of the excess risk is then, up to constants, $\sigma^2\bigl(k^*/n + n/R_{k^*}\bigr)$. Overfitting is <b>benign</b> when both terms go to 0. A few strong directions ($k^* \ll n$) carry the signal. A tail of many weak directions whose effective number far exceeds $n$ ($R_{k^*} \gg n$) absorbs the noise. In effect the tail acts like a ridge penalty of size $\sum_{i&gt;k^*}\lambda_i$ that nobody added.</p>
+    <p>The code compares two spectra with $n = 200$, $p = 4{,}000$ and noise variance 0.25, with the signal in the top direction:</p>
+    <ul>
+      <li><b>Isotropic</b> ($\Sigma = I$): excess risk 0.963. With every direction equally strong, the interpolant can't hide the noise, and it also shrinks the signal because only $n/p = 5\%$ of it lies in the row space.</li>
+      <li><b>Spiked</b> (5 eigenvalues of 1, then 3,995 of 0.002): excess risk 0.023, close to perfect, despite fitting all 200 noisy labels exactly. Here $k^* = 5$ and $R_5 = 3{,}995 \gg 200$.</li>
+    </ul>
+    <p>Real data often looks more like the second case: a few strong directions and a long tail of weak ones. Kernel and wide-network feature maps typically have rapidly decaying spectra too, which is part of why interpolation in them is not a disaster.</p>
+  </section>
+
+  <section id="implicit-bias">
+    <h2>Implicit regularisation</h2>
+    <p>Minimum norm is one instance of a general pattern: when a loss has many minimisers, the optimiser chooses among them. For classification with the <a href="/ml/classical/logistic-regression/">logistic loss</a> on separable data, the loss can be driven to 0 only by letting $\lVert\mathbf w\rVert \to \infty$, and the interesting question is the direction.</p>
+    <div class="result"><span class="label">Theorem</span><p><b>(Soudry, Hoffer, Nacson, Gunasekar and Srebro, 2018.)</b> On linearly separable data, gradient descent on the logistic loss with a small enough step has $\lVert\mathbf w_t\rVert \to \infty$ and
+    $$\frac{\mathbf w_t}{\lVert\mathbf w_t\rVert} \to \frac{\hat{\mathbf w}}{\lVert\hat{\mathbf w}\rVert}, \qquad \hat{\mathbf w} = \arg\min\bigl\{\lVert\mathbf w\rVert : y_i\mathbf w^\top\mathbf x_i \ge 1\ \forall i\bigr\},$$
+    the hard-margin <a href="/ml/classical/svms/">SVM</a> direction, at the slow rate $O(1/\log t)$.</p></div>
+    <p>The intuition: once every point is classified correctly, the logistic loss of point $i$ is about $e^{-y_i\mathbf w^\top\mathbf x_i}$. As $\lVert\mathbf w\rVert$ grows, the gradient is dominated by the points with the smallest margin, the support vectors. So the direction keeps turning to raise the worst margin. The code tracks the angle between $\mathbf w_t$ and the max-margin direction on a 2-D problem: 17.0° after 10 steps, 13.9° after 1,000, 9.1° after 100,000, 7.4° after a million. It is converging, but at the promised logarithmic crawl.</p>
+    <p>In deep networks the implicit bias depends on everything: the architecture, the initialisation scale, the optimiser (Adam and SGD find different solutions), the step size and the noise of mini-batches. Characterising it is an open research problem. The linear results give the template: generalisation of interpolating models comes from <em>which</em> interpolant training selects, not from the class being small.</p>
+  </section>
+
+  <section id="ridgeless-risk">
+    <h2>Rigour: the exact risk of the minimum-norm interpolant</h2>
+    <p class="muted"><b>Depth D3.</b> With isotropic Gaussian features, the whole double-descent curve has a closed form, and its proof needs only the mean of an inverse Wishart matrix.</p>
+    <p>Let the rows of $X \in \mathbb R^{n\times p}$ be i.i.d. $\mathcal N(0, I_p)$, $\mathbf y = X\boldsymbol\theta + \boldsymbol\varepsilon$ with $\boldsymbol\varepsilon \sim \mathcal N(0, \sigma^2I_n)$ independent of $X$, and $\lVert\boldsymbol\theta\rVert = r$. The estimator is $\hat{\boldsymbol\theta} = X^+\mathbf y$. For a new isotropic $\mathbf x$, the excess risk is $\mathbb E(\mathbf x^\top(\hat{\boldsymbol\theta} - \boldsymbol\theta))^2 = \lVert\hat{\boldsymbol\theta} - \boldsymbol\theta\rVert^2$.</p>
+    <div class="result"><span class="label">Theorem</span><p>
+    $$\mathbb E\lVert\hat{\boldsymbol\theta} - \boldsymbol\theta\rVert^2 = \begin{cases}\sigma^2\dfrac{p}{n - p - 1}, &amp; p &lt; n - 1,\\[2ex] r^2\Bigl(1 - \dfrac np\Bigr) + \sigma^2\dfrac{n}{p - n - 1}, &amp; p &gt; n + 1 .\end{cases}$$</p></div>
+    <p>We use one fact: if $W$ is a $q\times q$ Wishart matrix with $m$ degrees of freedom and identity scale, the sum of $m$ outer products of independent $\mathcal N(0, I_q)$ vectors, then $\mathbb E[W^{-1}] = I_q/(m - q - 1)$ for $m &gt; q + 1$.</p>
+    <p><b>Proof, $p &lt; n$.</b> Then $X^\top X$ is invertible almost surely, $\hat{\boldsymbol\theta} = (X^\top X)^{-1}X^\top\mathbf y = \boldsymbol\theta + (X^\top X)^{-1}X^\top\boldsymbol\varepsilon$, and the estimator is unbiased. Conditioning on $X$,</p>
+    <div class="eq">$$\mathbb E\bigl[\lVert(X^\top X)^{-1}X^\top\boldsymbol\varepsilon\rVert^2 \mid X\bigr] = \sigma^2\operatorname{tr}\bigl((X^\top X)^{-1}X^\top X(X^\top X)^{-1}\bigr) = \sigma^2\operatorname{tr}(X^\top X)^{-1}.$$</div>
+    <p>$X^\top X$ is Wishart with $q = p$, $m = n$, so the expectation is $\sigma^2p/(n - p - 1)$. $\blacksquare$</p>
+    <p><b>Proof, $p &gt; n$.</b> Now $XX^\top$ is invertible and $X^+ = X^\top(XX^\top)^{-1}$. Let $P = X^+X$, the orthogonal projection onto the row space of $X$. Then</p>
+    <div class="eq">$$\hat{\boldsymbol\theta} - \boldsymbol\theta = -(I - P)\boldsymbol\theta + X^+\boldsymbol\varepsilon .$$</div>
+    <p>The first term lies in the null space and the second in the row space, so they are orthogonal and their squared norms add.</p>
+    <ul>
+      <li><b>Bias.</b> The row space is a uniformly random $n$-dimensional subspace, because the Gaussian distribution is rotation invariant. So $\mathbb E\lVert(I - P)\boldsymbol\theta\rVert^2 = r^2(1 - n/p)$: a fixed vector keeps, on average, the fraction $n/p$ of its squared length in a random $n$-dimensional subspace.</li>
+      <li><b>Variance.</b> $\mathbb E\lVert X^+\boldsymbol\varepsilon\rVert^2 = \sigma^2\operatorname{tr}\bigl((XX^\top)^{-1}XX^\top(XX^\top)^{-1}\bigr) = \sigma^2\operatorname{tr}(XX^\top)^{-1}$. Here $XX^\top$ is Wishart with $q = n$, $m = p$, so this is $\sigma^2n/(p - n - 1)$. $\blacksquare$</li>
+    </ul>
+    <p>Both formulas blow up as $p \to n$: that is the spike. Beyond it the variance falls like $\sigma^2n/p$ while the bias rises towards $r^2$. With $r^2 = 1$ and $\sigma^2 = 0.25$, the code's simulations match: 0.257 against 0.255 at $p = 50$, 0.757 against 0.753 at $p = 200$, and 0.928 against 0.928 at $p = 1000$. Hastie, Montanari, Rosset and Tibshirani (2022) extend this to general covariances and to ridge, with random matrix theory; benign overfitting is the regime where a skewed spectrum makes both terms small.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments:</p>
+    <ul>
+      <li>The double-descent curve for random ReLU features, with ridge for comparison.</li>
+      <li>Gradient descent from zero against the pseudo-inverse.</li>
+      <li>Benign and harmful interpolation under two covariance spectra.</li>
+      <li>The exact risk formula against simulation.</li>
+      <li>The slow turn of logistic-regression gradient descent towards the max-margin direction.</li>
+    </ul>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# 1. Double descent with random ReLU features: n = 100 noisy samples of a smooth function of d = 5 inputs
+d, n, nt, sigma = 5, 100, 2000, 0.3
+beta = rng.normal(size=d) / np.sqrt(d)
+target = lambda X: np.sin(X @ beta * 2) + 0.5 * (X @ beta) ** 2
+X = rng.normal(size=(n, d)); Xt = rng.normal(size=(nt, d))
+y = target(X) + sigma * rng.normal(size=n); yt = target(Xt)
+Wall = rng.normal(size=(d, 4000)) / np.sqrt(d)
+feats = lambda A, p: np.maximum(A @ Wall[:, :p], 0) / np.sqrt(p)
+def fit(p, lam=0.0):
+    F, Ft = feats(X, p), feats(Xt, p)
+    a = np.linalg.pinv(F) @ y if lam == 0 else np.linalg.solve(F.T @ F + lam * np.eye(p), F.T @ y)
+    return np.mean((F @ a - y) ** 2), np.mean((Ft @ a - yt) ** 2), np.linalg.norm(a)
+print("features p   train MSE   test MSE (min-norm)   |a|      test MSE (ridge λ = 1e-2)")
+for p in [10, 40, 80, 95, 100, 105, 120, 200, 500, 4000]:
+    tr, te, nm = fit(p); _, ter, _ = fit(p, 1e-2)
+    print(f"{p:10d}   {tr:.4f}      {te:10.4f}          {nm:8.2f}   {ter:.4f}")
+
+# 2. Gradient descent from zero finds the minimum-norm interpolant (on a well-conditioned 100 × 400 design)
+A = rng.normal(size=(100, 400)); b = rng.normal(size=100)
+a = np.zeros(400); lr = 1 / np.linalg.norm(A, 2) ** 2
+for _ in range(2000): a -= lr * A.T @ (A @ a - b)
+a_pinv = np.linalg.pinv(A) @ b
+print(f"GD from 0 vs pinv: |a_GD - a_pinv| &lt; 1e-10: {np.linalg.norm(a - a_pinv) &lt; 1e-10}, interpolates: {np.linalg.norm(A @ a - b) &lt; 1e-10}")
+a2 = a_pinv + (np.eye(400) - np.linalg.pinv(A) @ A) @ rng.normal(size=400)    # add a null-space component
+print(f"another interpolant: interpolates {np.linalg.norm(A @ a2 - b) &lt; 1e-10}, norm {np.linalg.norm(a2):.2f} vs minimum {np.linalg.norm(a_pinv):.2f}")
+
+# 3. Benign overfitting: min-norm interpolation of pure-noise-corrupted linear data, two covariance spectra
+def interp_risk(eigs, n=200, sig=0.5, reps=20):
+    out = []
+    for _ in range(reps):
+        p = len(eigs); th = np.zeros(p); th[0] = 1.0                    # the signal lives in the top direction
+        Z = rng.normal(size=(n, p)) * np.sqrt(eigs); yy = Z @ th + sig * rng.normal(size=n)
+        t = np.linalg.pinv(Z) @ yy
+        out.append(np.sum(eigs * (t - th) ** 2))                         # excess risk E[(x·(t - θ))²]
+    return np.mean(out)
+p = 4000
+iso = np.ones(p) * 1.0; iso[0] = 1.0
+spiked = np.r_[np.ones(5), np.full(p - 5, 0.002)]                      # 5 big directions, many tiny ones
+print(f"min-norm interpolation, n = 200, noise variance 0.25, p = {p}:")
+print(f"  isotropic covariance:       excess risk {interp_risk(iso):.3f}")
+print(f"  spiked (5 large + tiny tail): excess risk {interp_risk(spiked):.3f}")
+
+# 4. The exact ridgeless risk with isotropic Gaussian features (n = 100, |θ| = 1, σ² = 0.25)
+n, s2 = 100, 0.25
+print("p      simulated excess risk   formula")
+for p in [50, 90, 110, 200, 1000]:
+    sims = []
+    for _ in range(200):
+        th = rng.normal(size=p); th /= np.linalg.norm(th)
+        Z = rng.normal(size=(n, p)); t = np.linalg.pinv(Z) @ (Z @ th + np.sqrt(s2) * rng.normal(size=n))
+        sims.append(np.sum((t - th) ** 2))
+    f = s2 * p / (n - p - 1) if p &lt; n else (1 - n / p) + s2 * n / (p - n - 1)
+    print(f"{p:5d}  {np.mean(sims):.4f}                  {f:.4f}")
+
+# 5. Implicit bias: gradient descent on the logistic loss of separable data turns towards the max-margin direction
+Xs = np.r_[rng.normal([2, 0.5], 0.5, (30, 2)), rng.normal([-2, -0.5], 0.5, (30, 2))]; ys = np.r_[np.ones(30), -np.ones(30)]
+th = np.linspace(0, np.pi * 2, 360001); Wd = np.c_[np.cos(th), np.sin(th)]   # in 2-D, search every direction
+marg = ((ys[:, None] * Xs) @ Wd.T).min(0); wsvm = Wd[marg.argmax()]
+print(f"max-margin direction {np.degrees(th[marg.argmax()]):.2f} degrees, margin {marg.max():.4f}")
+w = np.zeros(2)
+print("GD steps   |w|      angle to max-margin direction (degrees)")
+for t in range(1, 1000001):
+    m = ys * (Xs @ w); w += 1.0 * ((ys / (1 + np.exp(np.minimum(m, 50))))[:, None] * Xs).mean(0)
+    if t in (10, 100, 1000, 10000, 100000, 1000000):
+        print(f"{t:8d}   {np.linalg.norm(w):6.2f}   {np.degrees(np.arccos(min(1, w @ wsvm / np.linalg.norm(w)))):.3f}")
+
+# features p   train MSE   test MSE (min-norm)   |a|      test MSE (ridge λ = 1e-2)
+#         10   0.1081          0.0548              2.83   0.0546
+#         40   0.0502          0.1301             33.77   0.0576
+#         80   0.0172          0.5541            144.34   0.0558
+#         95   0.0023          2.0959            328.62   0.0579
+#        100   0.0000        243.0652           4161.29   0.0566
+#        105   0.0000          2.2006            326.41   0.0551
+#        120   0.0000          1.1533            213.09   0.0550
+#        200   0.0000          0.4043            101.89   0.0550
+#        500   0.0000          0.2231             79.58   0.0484
+#       4000   0.0000          0.1593             66.51   0.0481
+# GD from 0 vs pinv: |a_GD - a_pinv| &lt; 1e-10: True, interpolates: True
+# another interpolant: interpolates True, norm 17.00 vs minimum 0.58
+# min-norm interpolation, n = 200, noise variance 0.25, p = 4000:
+#   isotropic covariance:       excess risk 0.963
+#   spiked (5 large + tiny tail): excess risk 0.023
+# p      simulated excess risk   formula
+#    50  0.2569                  0.2551
+#    90  2.6233                  2.5000
+#   110  2.7208                  2.8687
+#   200  0.7570                  0.7525
+#  1000  0.9275                  0.9278
+# max-margin direction 31.86 degrees, margin 0.7333
+# GD steps   |w|      angle to max-margin direction (degrees)
+#       10     1.95   16.967
+#      100     3.34   15.935
+#     1000     5.15   13.920
+#    10000     7.44   11.379
+#   100000    10.13   9.131
+#  1000000    13.06   7.445</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Using the theorem with $\sigma^2 = 0.25$ and $r^2 = 1$, compute the risk at $p = n/2$ and $p = 2n$ for large $n$. Which is lower?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $F^\top(FF^\top)^{-1}\mathbf y$ interpolates, and that any other interpolant has a larger norm. Use the decomposition of $\mathbb R^p$ into row space and null space.</li>
+      <li><span class="tag core">core</span> Show that ridge regression's solution $(F^\top F + \lambda I)^{-1}F^\top\mathbf y$ tends to $F^+\mathbf y$ as $\lambda \to 0^+$, for any shape of $F$. So the min-norm interpolant is the "ridgeless" limit.</li>
+      <li><span class="tag core">core</span> Where does the spike come from in the theorem's formulas? Relate it to the smallest singular value of a square Gaussian matrix, which is of order $1/\sqrt n$.</li>
+      <li><span class="tag core">core</span> If gradient descent starts at $\mathbf a_0 \ne 0$ on an underdetermined least-squares problem, which interpolant does it converge to?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> For the spiked spectrum in the code (5 eigenvalues of 1, then $p - 5$ of $\epsilon$), compute $r_5$ and $R_5$ and explain why the overfitting is benign when $(p - 5)\epsilon \gtrsim n$ and $p \gg n$.</li>
+      <li><span class="tag hard">hard</span> Explain, using the logistic loss's tail $\ell(u) \approx e^{-u}$, why the gradient direction for separable data is dominated by the points with the smallest margins as $\lVert\mathbf w\rVert$ grows.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> At $p = n/2$: $0.25\cdot\frac{n/2}{n/2} \approx 0.25$. At $p = 2n$: $(1 - \tfrac12) + 0.25\cdot\frac{n}{n} = 0.75$. The under-parameterised model wins here. Over-parameterisation pays when the signal is spread over many features, so that a small model has large bias, or when the spectrum is skewed.</p>
+        <p><b>2.</b> $F\cdot F^\top(FF^\top)^{-1}\mathbf y = \mathbf y$. It lies in the row space, being $F^\top$ times a vector. Any interpolant is $\mathbf a = \hat{\mathbf a} + \mathbf v$ with $F\mathbf v = 0$, so $\mathbf v$ is in the null space, orthogonal to the row space. Then $\lVert\mathbf a\rVert^2 = \lVert\hat{\mathbf a}\rVert^2 + \lVert\mathbf v\rVert^2$.</p>
+        <p><b>3.</b> With $F = U\Sigma V^\top$, ridge gives $V\operatorname{diag}\bigl(s_i/(s_i^2 + \lambda)\bigr)U^\top\mathbf y$. As $\lambda \to 0$, each nonzero $s_i$ gives $1/s_i$, and each zero $s_i$ gives 0. That is $V\Sigma^+U^\top\mathbf y = F^+\mathbf y$.</p>
+        <p><b>4.</b> $\operatorname{tr}(X^\top X)^{-1} = \sum_i1/s_i^2$, over the singular values of $X$. As $p \to n$ the smallest singular value tends to 0, of order $1/\sqrt n$ when $p = n$ for a matrix whose singular values are of order $\sqrt n$, and $1/s_{\min}^2$ dominates the sum. The noise is amplified along that direction.</p>
+        <p><b>5.</b> The iterates move only in the row space, so $\mathbf a_t - \mathbf a_0$ stays in it. The limit is the interpolant whose difference from $\mathbf a_0$ is in the row space, which is the interpolant closest to $\mathbf a_0$: $\mathbf a_0 + F^+(\mathbf y - F\mathbf a_0)$.</p>
+        <p><b>6.</b> $r_5 = (p - 5)\epsilon/\epsilon = p - 5$, and $R_5 = ((p - 5)\epsilon)^2/((p - 5)\epsilon^2) = p - 5$. So $k^* \le 5$ as soon as $p - 5 \ge bn$, giving $k^*/n \le 5/n$ and $n/R_5 = n/(p - 5)$. Both are small when $p \gg n$. The condition $(p - 5)\epsilon \gtrsim n$ makes the tail's total variance comparable to $n$ times the per-sample noise share, so that the implicit ridge $\sum_{i&gt;5}\lambda_i$ is not too small to regularise the top five directions' fit. In the code $p - 5 = 3{,}995$, $\epsilon = 0.002$, $n = 200$, and the risk is 0.023.</p>
+        <p><b>7.</b> The gradient is $-\sum_i\ell'(m_i)y_i\mathbf x_i$ with $m_i = y_i\mathbf w^\top\mathbf x_i$ and $-\ell'(m) \approx e^{-m}$. Write $\mathbf w = s\mathbf u$ with $\lVert\mathbf u\rVert = 1$. Then the weights are $e^{-s\,y_i\mathbf u^\top\mathbf x_i}$. As $s \to \infty$, the ratio between the weight of the point with the smallest normalised margin and any point with a larger one grows like $e^{s\Delta}$. So the gradient points along a combination of the minimum-margin points: the support vectors. The resulting dynamics match the KKT conditions of the hard-margin SVM.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Belkin, Hsu, Ma &amp; Mandal, "Reconciling modern machine-learning practice and the classical bias–variance trade-off"</b> (PNAS, 2019). The paper that named double descent.</li>
+      <li><b>Nakkiran, Kaplun, Bansal, Yang, Barak &amp; Sutskever, "Deep double descent: where bigger models and more data hurt"</b> (ICLR, 2020).</li>
+      <li><b>Zhang, Bengio, Hardt, Recht &amp; Vinyals, "Understanding deep learning requires rethinking generalization"</b> (ICLR, 2017). The random-labels experiments.</li>
+      <li><b>Bartlett, Long, Lugosi &amp; Tsigler, "Benign overfitting in linear regression"</b> (PNAS, 2020), and <b>Hastie, Montanari, Rosset &amp; Tibshirani, "Surprises in high-dimensional ridgeless least squares interpolation"</b> (Annals of Statistics, 2022).</li>
+      <li><b>Soudry, Hoffer, Nacson, Gunasekar &amp; Srebro, "The implicit bias of gradient descent on separable data"</b> (JMLR, 2018).</li>
+      <li><b>Bartlett, Montanari &amp; Rakhlin, "Deep learning: a statistical viewpoint"</b> (Acta Numerica, 2021). A survey of all of the above.</li>
+    </ul>
+  </section>
+</article>

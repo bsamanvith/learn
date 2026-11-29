@@ -1,0 +1,199 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Computer architecture</div>
+  <h1>Instruction sets and assembly</h1>
+  <p class="lede">An instruction set is a precise specification of a machine that software can program: its registers, its memory, and a few dozen instructions that change them. This chapter describes the RISC-V base ISA as an example, compiles loops and pointer code into it, decodes instructions as bits, builds function calls out of jumps and a stack, and explains with the iron law of performance what RISC and CISC designs each optimise.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/architecture/digital-logic">digital logic</Ref>, <Ref to="computing/programming/memory-and-c">memory, pointers and C</Ref></span><span><b>Used in:</b> <a href="/computing/architecture/pipelines/">pipelines</a>, <a href="/computing/architecture/caches-and-memory-hierarchy/">caches</a>, <a href="/computing/os/processes-and-threads/">processes and system calls</a>, <a href="/computing/pl/compilers/">compilers</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="registers-and-memory">
+    <h2>Registers and memory</h2>
+    <p>An <b>instruction set architecture</b> (ISA) specifies the state a program can see and an instruction-by-instruction rule for changing it. It deliberately says nothing about how fast an instruction runs or how the circuit works; that is the <b>microarchitecture</b>, and one ISA has many. Phones and servers run the same ARM binaries on very different cores; x86 binaries from the 1980s still run on today's chips. The contract is what made software an industry.</p>
+    <p>The visible state of a RISC-V processor (RV32I, the 32-bit base) is:</p>
+    <ul>
+      <li>a <b>program counter</b> <code>pc</code>, the byte address of the next instruction;</li>
+      <li>32 <b>integer registers</b> <code>x0</code>–<code>x31</code> of 32 bits each, where <code>x0</code> always reads as 0 and writes to it are discarded. The calling convention gives them names: <code>ra</code> (x1), <code>sp</code> (x2), <code>t0</code>–<code>t6</code>, <code>s0</code>–<code>s11</code>, <code>a0</code>–<code>a7</code>;</li>
+      <li>a <b>memory</b> of $2^{32}$ bytes, addressed by byte. A 32-bit word occupies four consecutive bytes, stored <b>little-endian</b> (the least significant byte at the lowest address).</li>
+    </ul>
+    <p>Registers are few because they are fast: a register file of 32 entries can be read twice and written once per cycle in a fraction of a nanosecond, while a main-memory access takes around 100 ns (<a href="/computing/architecture/caches-and-memory-hierarchy/">caches</a> hide much of that). Choosing which values live in registers, <b>register allocation</b>, is one of a compiler's main jobs. RV64I is the same with 64-bit registers and addresses; extensions add multiplication (M), atomics (A), floating point (F, D), compressed 16-bit encodings (C) and vectors (V).</p>
+    <p>Memory is just bytes. Whether four bytes are an integer, part of a string, a pointer or an instruction is decided only by how the program uses them. In particular the program itself lives in memory: the processor <b>fetches</b> the word at <code>pc</code>, <b>decodes</b> it, <b>executes</b> it, and updates <code>pc</code> (to <code>pc + 4</code> unless the instruction is a jump or a taken branch). That loop is the whole of a von Neumann machine, and the stored-program idea is why a compiler, a JIT or a virus can write code that then runs.</p>
+  </section>
+
+  <section id="instructions">
+    <h2>Instructions</h2>
+    <p>RV32I has about 40 instructions in three families.</p>
+    <ul>
+      <li><b>Arithmetic and logic</b> on registers: <code>add rd, rs1, rs2</code> sets $x_{rd} \leftarrow x_{rs1} + x_{rs2}$; also <code>sub</code>, <code>and</code>, <code>or</code>, <code>xor</code>, shifts <code>sll</code>, <code>srl</code>, <code>sra</code>, and comparisons <code>slt</code>/<code>sltu</code> that write 1 or 0. Immediate forms such as <code>addi rd, rs1, imm</code> take a 12-bit signed constant. Addition wraps modulo $2^{32}$ and sets no flags: unlike x86, RISC-V has no carry or overflow flag, and code that cares compares explicitly (for unsigned overflow, <code>sltu</code> of the sum against an operand).</li>
+      <li><b>Loads and stores</b>: <code>lw rd, imm(rs1)</code> loads the word at address $x_{rs1} + \text{imm}$; <code>sw rs2, imm(rs1)</code> stores one. Byte and half-word versions (<code>lb</code>, <code>lbu</code>, <code>sh</code>…) sign- or zero-extend. These are the <i>only</i> instructions that touch memory, which makes RISC-V a <b>load–store</b> architecture.</li>
+      <li><b>Control flow</b>: conditional branches <code>beq</code>, <code>bne</code>, <code>blt</code>, <code>bge</code> (and unsigned <code>bltu</code>, <code>bgeu</code>) compare two registers and add an offset to <code>pc</code> if true; <code>jal rd, offset</code> jumps and writes the return address <code>pc + 4</code> to <code>rd</code>; <code>jalr rd, imm(rs1)</code> jumps to a computed address. Function return, switch tables and virtual calls are all <code>jalr</code>.</li>
+    </ul>
+    <p>Everything else is built from these. A constant too big for 12 bits takes two instructions (<code>lui</code> loads the upper 20 bits, <code>addi</code> the rest). <code>mv</code>, <code>li</code>, <code>j</code>, <code>ret</code>, <code>nop</code> are pseudo-instructions the assembler expands: <code>ret</code> is <code>jalr x0, 0(ra)</code> and <code>nop</code> is <code>addi x0, x0, 0</code>.</p>
+    <p><b>Compiling a loop.</b> With <code>p</code> in <code>t0</code>, <code>n</code> in <code>t1</code> and <code>sum</code> in <code>a0</code>, the loop <code>while (n--) sum += *p++;</code> becomes five instructions: <code>lw t2, 0(t0)</code>, <code>add a0, a0, t2</code>, <code>addi t0, t0, 4</code>, <code>addi t1, t1, -1</code>, <code>bne t1, zero, loop</code>. Note <code>p++</code> adds 4: C's pointer arithmetic is in elements, but the machine's addresses are in bytes. For the array $[3, 1, 4, 1, 5]$ the program, with three set-up instructions, executes $3 + 5 \cdot 5 = 28$ instructions and leaves 14 in <code>a0</code>, as the code below confirms and the tour lets you step.</p>
+    <p><b>Encoding.</b> Each base instruction is a 32-bit word in one of six formats. R-type (register–register) is <code>funct7 | rs2 | rs1 | funct3 | rd | opcode</code> with field widths 7, 5, 5, 3, 5, 7. I-type replaces <code>funct7 | rs2</code> with a 12-bit immediate. S and B types (stores, branches) split the immediate around the register fields so that <code>rs1</code>, <code>rs2</code> and <code>rd</code> are <i>always in the same bit positions</i>: the decoder can start reading the register file before it knows what the instruction is. So <code>addi t0, zero, 42</code> is $42 \cdot 2^{20} + 0\cdot 2^{15} + 0\cdot2^{12} + 5\cdot2^7 + 19 = \texttt{0x02a00293}$, and <code>add</code> and <code>sub</code> differ in a single bit of <code>funct7</code> (<code>0x00750533</code> against <code>0x40750533</code>), which drives the adder's "invert $b$ and carry in 1" input from <Ref to="computing/architecture/digital-logic">digital logic</Ref>. Branch offsets are in multiples of 2 bytes, so a 12-bit field reaches ±4 KiB.</p>
+  </section>
+
+  <section id="calling-conventions">
+    <h2>Calling conventions</h2>
+    <p>The ISA provides only <code>jal</code> and <code>jalr</code>. A <b>function call</b> is built on top by agreement, the <b>calling convention</b> (part of the ABI, the application binary interface), so that code compiled separately, by different compilers or in different languages, can call each other. For RISC-V:</p>
+    <ul>
+      <li>Arguments go in <code>a0</code>–<code>a7</code> (more on the stack); the result comes back in <code>a0</code> (and <code>a1</code>).</li>
+      <li><code>jal ra, f</code> calls; <code>ret</code> returns to the address in <code>ra</code>.</li>
+      <li><code>t0</code>–<code>t6</code> and <code>a0</code>–<code>a7</code> are <b>caller-saved</b> (temporaries): a callee may overwrite them freely, so a caller that needs one after the call must save it.</li>
+      <li><code>s0</code>–<code>s11</code> and <code>sp</code> are <b>callee-saved</b>: a callee that uses one must restore its old value before returning.</li>
+      <li>The <b>stack</b> grows towards lower addresses; <code>sp</code> points at its last used word and stays 16-byte aligned at calls.</li>
+    </ul>
+    <p>A function that calls another (a non-leaf) must save <code>ra</code>, because its own <code>jal</code> overwrites it. It opens a <b>stack frame</b> by subtracting from <code>sp</code>, stores <code>ra</code> and whatever values it needs after its calls, and in its epilogue reloads them and adds back to <code>sp</code>. Each active call has its own frame, which is what makes recursion work: the frames are the "call stack" a debugger shows, and the memory address of a local variable is an offset from <code>sp</code> (or from a frame pointer <code>s0</code>). This chapter's code and playground keep the stack at 8 bytes per frame for readability; real compilers round frames to 16 bytes.</p>
+    <p><b>Factorial, counted.</b> The recursive factorial in the playground executes 12 instructions per call with $n \ge 2$ (a test, a branch, push, two saves, decrement, call, two restores, pop, multiply, return) and 4 in the base case, plus 2 in <code>main</code>. So <code>fact(n)</code> runs $12(n-1) + 6$ instructions for $n \ge 1$, which is 42 for $n = 4$ and 114 for $n = 10$, and its stack peaks at $8(n-1)$ bytes. The code checks both. An iterative version needs no stack at all, and a compiler that sees the recursive call is in tail position (it isn't here: the multiply comes after) can turn the call into a jump.</p>
+    <p>The convention is unenforced. Nothing stops a function from writing past its frame, and if it overwrites a saved <code>ra</code>, its <code>ret</code> jumps wherever the written bytes say. That is the classic <a href="/computing/security/software-vulnerabilities/">stack buffer overflow</a>.</p>
+  </section>
+
+  <section id="risc-versus-cisc">
+    <h2>RISC versus CISC</h2>
+    <p>The time a program takes factors exactly into three terms, the <b>iron law of performance</b>:</p>
+    <div class="eq">$$\frac{\text{seconds}}{\text{program}} = \frac{\text{instructions}}{\text{program}} \cdot \frac{\text{cycles}}{\text{instruction}} \cdot \frac{\text{seconds}}{\text{cycle}} = N \cdot \text{CPI} \cdot T_\text{clk} .$$</div>
+    <p>$N$ depends on the ISA and the compiler; CPI (average cycles per instruction) on the microarchitecture and the program's behaviour; $T_\text{clk}$ on the circuit's critical path and the process technology. A design choice that lowers one term often raises another, and comparing chips by clock rate, or ISAs by instruction count, compares only one factor.</p>
+    <p><b>CISC</b> (complex instruction set computer; VAX, x86) makes $N$ small: one x86 instruction can load from memory, add and store back, with addressing modes like <code>[base + 8*index + disp]</code>, and instructions are 1 to 15 bytes long. Dense code mattered when memory was expensive. <b>RISC</b> (reduced; MIPS, SPARC, ARM, RISC-V), the 1980s design of Patterson, Hennessy and others, accepts a larger $N$ for simple fixed-length instructions that are cheap to decode and easy to <a href="/computing/architecture/pipelines/">pipeline</a>, lowering CPI and $T_\text{clk}$. Measurements on real programs showed most of the complex instructions were rarely used.</p>
+    <p>The war ended in a truce inside the chip. Since the Pentium Pro (1995), x86 cores translate instructions into RISC-like <b>micro-ops</b> and execute those out of order; the variable-length decoder costs area and power but is a small part of a big core. ARM dominates phones partly through licensing and power, and RISC-V's main novelty is not technical: it is an open, royalty-free, modular standard, so anyone can build a chip that runs its software. For ML, the interesting ISA extensions are vector and matrix instructions (AVX-512, ARM SVE and SME, RISC-V V, and the tensor-core instructions of GPUs), which put many operations in one instruction; see <a href="/computing/architecture/parallel-hardware/">parallel hardware</a>.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A RISC-V interpreter for the handful of instructions used here: it runs the array sum and the recursive factorial, counts instructions and peak stack use, and encodes a few instructions into their 32-bit words.</p>
+<pre><code># A tiny RISC-V interpreter: enough of RV32I (plus mul) to run two programs, count instructions and watch the stack.
+REG = {"zero": 0, "ra": 1, "sp": 2, "t0": 5, "t1": 6, "t2": 7, "a0": 10}
+
+def assemble(src):
+    lines, labels = [], {}
+    for raw in src.strip().splitlines():
+        code = raw.split("#")[0].strip()
+        if ":" in code:
+            lab, code = code.split(":")
+            labels[lab.strip()] = 4 * len(lines)
+            code = code.strip()
+        if code:
+            op, *args = code.replace(",", " ").replace("(", " ").replace(")", " ").split()
+            lines.append((op, args))
+    return lines, labels
+
+def run(src, mem=None, sp=1024):
+    prog, labels = assemble(src)
+    x, mem, pc, count, depth = [0] * 32, dict(mem or {}), 0, 0, 0
+    x[2] = sp
+    while True:
+        op, a = prog[pc // 4]
+        if op == "ecall":
+            return x, count, depth
+        r = lambda s: x[REG[s]]
+        def w(s, v):
+            if REG[s]: x[REG[s]] = v
+        nxt = pc + 4
+        if op == "addi":   w(a[0], r(a[1]) + int(a[2]))
+        elif op == "add":  w(a[0], r(a[1]) + r(a[2]))
+        elif op == "mul":  w(a[0], r(a[1]) * r(a[2]))
+        elif op == "lw":   w(a[0], mem.get(r(a[2]) + int(a[1]), 0))
+        elif op == "sw":   mem[r(a[2]) + int(a[1])] = r(a[0])
+        elif op == "bne":  nxt = labels[a[2]] if r(a[0]) != r(a[1]) else nxt
+        elif op == "blt":  nxt = labels[a[2]] if r(a[0]) &lt; r(a[1]) else nxt
+        elif op == "jal":  w(a[0], pc + 4); nxt = labels[a[1]]
+        elif op == "jalr": nxt = r(a[2]) + int(a[1])
+        pc, count = nxt, count + 1
+        depth = max(depth, sp - x[2])
+
+SUM = """
+      addi a0, zero, 0      # sum = 0
+      addi t0, zero, 256    # p = &amp;arr[0]
+      addi t1, zero, 5      # n = 5
+loop: lw   t2, 0(t0)        # t2 = *p
+      add  a0, a0, t2       # sum += t2
+      addi t0, t0, 4        # p += 4
+      addi t1, t1, -1       # n -= 1
+      bne  t1, zero, loop
+      ecall
+"""
+x, count, _ = run(SUM, {256: 3, 260: 1, 264: 4, 268: 1, 272: 5})
+print(f"sum of [3, 1, 4, 1, 5] = {x[10]} in {count} instructions")
+
+FACT = """
+main: addi a0, zero, {n}
+      jal  ra, fact
+      ecall
+fact: addi t0, zero, 2
+      blt  a0, t0, base     # n &lt; 2: return 1
+      addi sp, sp, -8       # push a two-word frame
+      sw   ra, 4(sp)
+      sw   a0, 0(sp)
+      addi a0, a0, -1
+      jal  ra, fact         # a0 = (n-1)!
+      lw   t1, 0(sp)
+      lw   ra, 4(sp)
+      addi sp, sp, 8        # pop
+      mul  a0, a0, t1
+      jalr zero, 0(ra)      # return
+base: addi a0, zero, 1
+      jalr zero, 0(ra)
+"""
+for n in (1, 4, 10):
+    x, count, depth = run(FACT.format(n=n))
+    print(f"fact({n:2d}) = {x[10]:8d}   {count:3d} instructions   peak stack {depth:3d} bytes")
+
+# Encoding: every RV32I instruction is one 32-bit word. I-type: imm[11:0] rs1 funct3 rd opcode
+def i_type(imm, rs1, funct3, rd, opcode): return (imm &amp; 0xFFF) &lt;&lt; 20 | rs1 &lt;&lt; 15 | funct3 &lt;&lt; 12 | rd &lt;&lt; 7 | opcode
+def r_type(f7, rs2, rs1, f3, rd, opcode): return f7 &lt;&lt; 25 | rs2 &lt;&lt; 20 | rs1 &lt;&lt; 15 | f3 &lt;&lt; 12 | rd &lt;&lt; 7 | opcode
+print(f"addi t0, zero, 42  -&gt; {i_type(42, 0, 0, 5, 0x13):#010x}")
+print(f"addi t1, t1, -1    -&gt; {i_type(-1, 6, 0, 6, 0x13):#010x}")
+print(f"add  a0, a0, t2    -&gt; {r_type(0, 7, 10, 0, 10, 0x33):#010x}")
+print(f"sub  a0, a0, t2    -&gt; {r_type(0x20, 7, 10, 0, 10, 0x33):#010x}")
+
+# sum of [3, 1, 4, 1, 5] = 14 in 28 instructions
+# fact( 1) =        1     6 instructions   peak stack   0 bytes
+# fact( 4) =       24    42 instructions   peak stack  24 bytes
+# fact(10) =  3628800   114 instructions   peak stack  72 bytes
+# addi t0, zero, 42  -&gt; 0x02a00293
+# addi t1, t1, -1    -&gt; 0xfff30313
+# add  a0, a0, t2    -&gt; 0x00750533
+# sub  a0, a0, t2    -&gt; 0x40750533</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Translate <code>a = b + c - 7;</code> into RISC-V, with <code>a, b, c</code> in <code>s0, s1, s2</code>.</li>
+      <li><span class="tag warm-up">warm-up</span> Decode <code>0xfff30313</code>: which format, which registers, which immediate?</li>
+      <li><span class="tag core">core</span> Write a RISC-V loop that computes the length of a NUL-terminated string whose address is in <code>a0</code>, returning it in <code>a0</code>.</li>
+      <li><span class="tag core">core</span> A 32-bit word <code>0x12345678</code> is stored at address 0x100 on a little-endian machine. Which byte is at 0x100, and which at 0x103? What would <code>lb</code> and <code>lbu</code> load from 0x103?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove the instruction count $12(n-1) + 6$ for the recursive factorial by induction, and the peak stack depth $8(n-1)$ bytes.</li>
+      <li><span class="tag core">core</span> Rewrite factorial iteratively in RISC-V. How many instructions does it execute for $n = 10$, and how much stack?</li>
+      <li><span class="tag core">core</span> Why does RISC-V put <code>rs1</code>, <code>rs2</code> and <code>rd</code> in the same bit positions in every format, even at the cost of scrambling the immediate bits of branches?</li>
+      <li><span class="tag core">core</span> Program A runs $2\times10^9$ instructions at CPI 1.5 on a 3 GHz CISC chip; the RISC version runs $2.6\times10^9$ instructions at CPI 1.1 on 3.2 GHz. Which is faster, and by how much?</li>
+      <li><span class="tag hard">hard</span> RISC-V has no overflow flag. Write a two-instruction sequence that adds two unsigned registers and sets <code>t0</code> to 1 if the add overflowed, and a sequence for signed overflow.</li>
+      <li><span class="tag hard">hard</span> Explain why a function that uses <code>s0</code> must save it but a function that uses <code>t0</code> needn't. Construct two functions, each correct alone, that give a wrong answer together if one of them breaks the convention.</li>
+      <li><span class="tag code">code</span> Extend the interpreter with <code>slt</code>, <code>beq</code> and <code>bge</code>, and run a bubble sort on a 6-element array in memory. Count the loads and stores.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> <code>add s0, s1, s2</code> then <code>addi s0, s0, -7</code>.</p>
+        <p><b>2.</b> Opcode <code>0010011</code> (op-imm), funct3 000 (addi), rd = 00110 = x6 = <code>t1</code>, rs1 = 00110 = <code>t1</code>, immediate <code>0xfff</code> = $-1$: <code>addi t1, t1, -1</code>, the loop's decrement.</p>
+        <p><b>3.</b> <code>mv t0, a0</code>; <code>loop: lbu t1, 0(t0)</code>; <code>beq t1, zero, done</code>; <code>addi t0, t0, 1</code>; <code>j loop</code>; <code>done: sub a0, t0, a0</code>; <code>ret</code>.</p>
+        <p><b>4.</b> Little-endian puts the least significant byte first: 0x100 holds <code>0x78</code>, 0x103 holds <code>0x12</code>. Both <code>lb</code> and <code>lbu</code> give 0x12 = 18, since its top bit is 0; they'd differ for a byte like <code>0x92</code> (lb gives $-110$, lbu 146).</p>
+        <p><b>5.</b> Let $I(n)$ be instructions executed by <code>fact(n)</code> from its first instruction to its return. $I(1) = 4$. For $n \ge 2$, the call executes 7 instructions before the recursive <code>jal</code> (counting it), then $I(n-1)$, then 5 after: $I(n) = I(n-1) + 12$. So $I(n) = 12(n-1) + 4$, and with <code>main</code>'s 2 the total is $12(n-1) + 6$. Each call with $n \ge 2$ pushes 8 bytes before recursing and pops after, and calls are nested $n - 1$ deep before the base case, which pushes nothing: peak $8(n-1)$.</p>
+        <p><b>6.</b> <code>addi t0, zero, 1</code>; <code>addi t1, zero, 2</code>; <code>loop: blt a0, t1, done</code>; <code>mul t0, t0, a0</code>; <code>addi a0, a0, -1</code>; <code>jal zero, loop</code>; <code>done: addi a0, t0, 0</code>; <code>ret</code>. Four instructions per iteration and $n - 1$ iterations, plus 5 others: $4(n-1) + 5 = 41$ for $n = 10$ against 114, and no stack at all, because nothing needs to survive a call.</p>
+        <p><b>7.</b> Decoding runs in parallel with reading the register file: if the register numbers are always in the same place, the register file can be read before the decoder has worked out the format. Scrambling the immediate costs only wires, which are free in a fixed layout.</p>
+        <p><b>8.</b> A: $2\times10^9 \times 1.5 / 3\times10^9 = 1.0$ s. B: $2.6\times10^9 \times 1.1 / 3.2\times10^9 = 0.894$ s. B is $1.12\times$ faster despite 30% more instructions.</p>
+        <p><b>9.</b> Unsigned: <code>add t1, a0, a1</code>; <code>sltu t0, t1, a0</code> (the wrapped sum is smaller than an operand exactly when it overflowed). Signed: overflow iff the operands have the same sign and the sum's sign differs; one sequence is <code>add t1, a0, a1</code>; <code>slt t2, t1, a0</code>; <code>slti t3, a1, 0</code>; <code>xor t0, t2, t3</code>, since for $a_1 \ge 0$ the true sum is $\ge a_0$ and for $a_1 &lt; 0$ it is $&lt; a_0$.</p>
+        <p><b>10.</b> The caller of a function using <code>s0</code> may be keeping a live value in <code>s0</code> across the call, trusting the convention; a caller never assumes <code>t0</code> survives. Example: <code>g</code> keeps a loop counter in <code>s1</code> and calls <code>f</code> each iteration; if <code>f</code> overwrites <code>s1</code> without restoring it, <code>g</code>'s loop runs the wrong number of times, though each function passes its own tests.</p>
+        <p><b>11.</b> For $n = 6$, bubble sort makes 15 comparisons, each loading two words, so 30 loads, and one pair of stores per swap: the stores equal twice the number of inversions.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Patterson &amp; Hennessy, <i>Computer Organization and Design, RISC-V Edition</i></b>, ch. 2. The standard first course, with this chapter's material in full.</li>
+      <li><b>Harris &amp; Harris, <i>Digital Design and Computer Architecture, RISC-V Edition</i></b>, ch. 6. Assembly, machine code and the stack, written to connect with the hardware.</li>
+      <li><b>Bryant &amp; O'Hallaron, <i>Computer Systems: A Programmer's Perspective</i></b>, ch. 3. The same ideas in x86-64, the ISA your laptop probably runs, from the programmer's side.</li>
+      <li><b>The RISC-V Instruction Set Manual, Volume I</b>, ch. 2. The real specification of RV32I, short and readable, with the rationale for each design choice.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,71 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Reliable delivery over an unreliable network</h1>
+  <p class="lede">IP loses packets, reorders them and never says so. Yet when you download a file, every byte arrives, in order. TCP does this with sequence numbers, acknowledgements and retransmission. It also has a harder job: millions of senders share every link, and nobody is in charge. This tour builds a reliable sender, makes it fast with a sliding window, and then shows the simple rule, add slowly and back off fast, that keeps the internet from collapsing.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/networks/internet-architecture">IP and the bandwidth–delay product</Ref> · <b>Next:</b> <a href="/computing/networks/web-and-http/">the web</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-ack" class="slide">
+    <h2>Number everything, acknowledge everything</h2>
+    <p class="say">TCP gives every byte a <b>sequence number</b>. The receiver replies with an <b>acknowledgement</b> (ACK) carrying the next byte it expects: "I have everything before 4,380". If an ACK doesn't come back in time, the sender assumes the data was lost and sends it again.</p>
+    <p class="q" data-step>Send one segment, wait for its ACK, send the next. With an 80 ms round trip and 1,460-byte segments, how fast is that?</p>
+    <p class="say" data-step>One segment per 80 ms: 0.15 Mb/s, on a link that could carry 100 Mb/s. Waiting is the problem: the pipe holds a megabyte, and we are sending 1.5 kB at a time.</p>
+  </section>
+
+  <section id="tour-window" class="slide">
+    <h2>A sliding window</h2>
+    <p class="say">So let the sender have up to $W$ segments <b>in flight</b>, unacknowledged. Each ACK slides the window forward and lets one more segment go. Throughput is $W$ segments per round trip. Try windows of 1, 4 and 8, then turn on a loss.</p>
+    <figure class="plate" data-scene="net-window">
+      <div class="stage">
+        <canvas aria-label="A row of 24 numbered segments at the sender, coloured acknowledged, in flight or allowed, with the window outlined; packets travelling down to the receiver's row and acknowledgement dots travelling back up; one packet marked lost when loss is on."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="tw-w">window <input id="tw-w" type="range" data-k="w" min="1" max="12" step="1"><output data-out="w"></output></label>
+            <div class="seg" data-opt="loss" role="group" aria-label="Packet loss"><button type="button" data-v="off">no loss</button><button type="button" data-v="on">lose packet 6</button></div>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>To fill a 100 Mb/s, 80 ms path the window must cover the bandwidth–delay product: 685 segments. With the loss, the receiver keeps acknowledging 6, the window stalls, and after a timeout this simple sender goes back and resends everything from 6 on (<b>go-back-N</b>). Real TCP resends after three duplicate ACKs, and the receiver can say exactly which pieces it has (selective ACKs).</p>
+  </section>
+
+  <section id="tour-flow" class="slide">
+    <h2>Don't drown the receiver</h2>
+    <p class="say">The receiving program may read slowly. So every ACK also carries a <b>receive window</b>: how much free buffer space is left. The sender never has more than that outstanding. That is <b>flow control</b>, protecting the receiver.</p>
+    <p class="say" data-step>The network needs protecting too. If everyone sends as fast as their receivers allow, router queues overflow, packets are dropped, senders retransmit, and the links fill with copies of lost packets. In October 1986 throughput between two Berkeley labs fell from 32 kb/s to 40 b/s: <b>congestion collapse</b>.</p>
+  </section>
+
+  <section id="tour-aimd" class="slide">
+    <h2>Add slowly, back off fast</h2>
+    <p class="say">Van Jacobson's fix: each sender keeps a <b>congestion window</b> as well, and treats a lost packet as a sign of congestion. Every round trip without loss, add one segment. On a loss, halve the window. This is <b>AIMD</b>: additive increase, multiplicative decrease.</p>
+    <p class="q" data-step>Two flows share a link of capacity 100: one at 80, one at 10. Where do they end up?</p>
+    <p class="say" data-step>At the same rate: after a few hundred round trips they move in step, each climbing from about 25 to 50 and halving again. Adding 1 to both keeps the gap between them; halving both halves it. So every cycle shrinks the gap, and the flows converge to a fair share without ever talking to each other.</p>
+  </section>
+
+  <section id="tour-slowstart" class="slide">
+    <h2>Slow start, which isn't</h2>
+    <p class="say">Adding one segment per round trip from 1 would take 685 round trips, almost a minute, to fill our path. So a new connection doubles its window every round trip, <b>slow start</b>: 1, 2, 4, 8, …, 64, then switches to adding one at a threshold or at the first loss.</p>
+    <p class="say" data-step>The result is TCP's famous sawtooth. With a loss rate $p$, the average window works out to about $\sqrt{3/(2p)}$ segments, so throughput is</p>
+    <div class="eq">$$\frac{\text{MSS}}{\text{RTT}}\sqrt{\frac{3}{2p}},$$</div>
+    <p class="say">at 80 ms: 1.8 Mb/s with 1% loss, 179 Mb/s with one loss in a million. Longer paths and lossier links mean slower TCP.</p>
+  </section>
+
+  <section id="tour-modern" class="slide">
+    <h2>CUBIC, BBR and QUIC</h2>
+    <p class="say">Linux's default, <b>CUBIC</b>, grows the window as a cubic curve in the time since the last loss, so it refills fast paths quickly. Google's <b>BBR</b> doesn't wait for loss: it measures the bottleneck bandwidth and the minimum RTT and sends at that rate, keeping queues short.</p>
+    <p class="say" data-step><b>UDP</b> adds only port numbers to IP: no ACKs, no ordering. Video calls and games use it, since a late packet is worthless. <b>QUIC</b> builds reliable, encrypted streams on top of UDP, outside the kernel. One lost packet then delays only its own stream, not every stream on the connection. HTTP/3 runs on it.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What limits a sliding-window sender's throughput?</summary><p>At most one window per round trip, $W/\text{RTT}$, and never more than the bottleneck link's rate. The window is the minimum of the receiver's advertised window and the congestion window.</p></details>
+    <details><summary>Why does AIMD converge to a fair share, while additive increase with additive decrease does not?</summary><p>Additive steps leave the gap between two flows unchanged; only multiplicative decrease shrinks it. With AIAD both steps are additive, so the gap never closes.</p></details>
+    <details><summary>Why does QUIC run over UDP rather than being a new protocol beside TCP?</summary><p>Middleboxes and operating systems on the internet pass only TCP and UDP reliably, and UDP lets QUIC be implemented and updated in user space.</p></details>
+    <p class="say">Next: <a href="/computing/networks/web-and-http/">the web</a>, the busiest user of TCP and QUIC.</p>
+  </section>
+
+</article>

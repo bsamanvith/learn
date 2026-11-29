@@ -131,3 +131,58 @@ automatically. See [exercises.md](exercises.md) and [problem-books.md](problem-b
 | `draft` | Some parts written |
 | `written` | Tour, text, playground and five checks; edges all referenced |
 | `reviewed` | A second reader checked it |
+
+## UI/UX checklist (every page you add or change)
+
+A page isn't done until you've looked at it. Content threads check their own pages before opening a PR;
+CI runs the automatic part on every pull request.
+
+**Run the visual check.** `pnpm build && node site/visual/check.mjs --shots site/visual/shots` opens the
+pages in [`site/visual/pages.json`](../site/visual/pages.json) on desktop (1440 px) and phone (390 px),
+in light and dark, saves a screenshot of each, and fails on:
+
+- sideways scroll (something wider than the screen),
+- text overlapping other text,
+- text cut off by its box without an ellipsis,
+- text smaller than about 10 px on screen,
+- a JavaScript error while the page loads.
+
+Add `--only <path>` to check one page. If your change adds a new kind of page, add one example of it to
+`pages.json`. If something is meant to overlap (a label on a figure), mark its container
+`data-visual-ignore`, and say why in a comment.
+
+A page can also script clicks: `"steps": [{ "click": "<selector>" }, { "visible": "<selector>" }]` fails the
+check if, after the clicks, the second selector isn't visible. Use it for controls that have broken before,
+such as a tour deck's Next button (it once hid the whole tour; see `chapter-tour-next`).
+`{ "clear": "<selector>" }` checks that, after the page jumps to an anchor, the target sits below every sticky bar
+(see `chapter-anchor`). Every page is also checked for a site header that wraps on desktop, and for sticky bars
+that start underneath it: sticky offsets use `--head-h`, which the layout keeps equal to the header's real height.
+
+**Then look at the screenshots yourself**, phone and dark mode included. The script catches breakage,
+not ugliness. Check that:
+
+1. **The purpose is clear in five seconds.** The title says what the page is, and the first screen
+   shows the one thing a reader came for.
+2. **Everything is readable at 100 %.** No text under 12 px except labels, no text you have to zoom
+   to read, and no long lines (keep prose under about 75 characters).
+3. **Nothing is cut off or hidden.** No content off the right edge, nothing clipped by a card, no
+   empty tab or blank figure. On a phone every control is reachable and at least 40 px tall.
+4. **Hierarchy is obvious.** One h1. Headings, cards and spacing group related things, with more space
+   between groups than within them.
+5. **Dark mode works.** Every colour comes from the tokens (`--fg`, `--bg`, `--muted`, `--accent`,
+   `--rule`, `--panel`, `--card`) or `color-mix` on them, never a hard-coded hex. Lines, borders and
+   tracks stay visible on the dark background.
+6. **Status is never colour alone.** Read, started, outline only and ready each have a shape, label or
+   icon as well as a colour.
+7. **Graphs and maps stay legible.** Don't draw every edge at once. Show the structure (counts,
+   groups, steps) first, and draw individual links on hover or focus. A label is never smaller than
+   the text around it, and it never sits on top of another label.
+8. **"What next" is one glance away** on any page about progress: the next chapter or step is named and
+   linked, not left for the reader to work out.
+9. **Empty and first-visit states read well.** A page with no progress, no notes or no results still
+   says something useful.
+
+**Get a second pair of eyes for big visual changes.** For a new page type or a redesign, have a fresh
+reviewer (a subagent given only the screenshots and what the page is for) score legibility,
+hierarchy, "what next", polish and phone use from 1 to 10, list problems with fixes, and pass the page
+only when every score is at least 8 and nothing looks broken. Fix, re-shoot and re-judge until it passes.

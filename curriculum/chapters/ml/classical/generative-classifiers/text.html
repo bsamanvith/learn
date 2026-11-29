@@ -1,0 +1,187 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>Generative classifiers: naive Bayes and discriminant analysis</h1>
+  <p class="lede">There are two ways to build a classifier. Model $p(y \mid \mathbf x)$ directly, as <Ref to="ml/classical/logistic-regression">logistic regression</Ref> does. Or model how each class <b>generates</b> its data, $p(\mathbf x \mid y)$, and turn it around with Bayes' rule. This chapter takes the second route. It proves the Bayes classifier is optimal, builds naive Bayes and linear and quadratic discriminant analysis, shows that LDA's posterior is exactly a logistic function, and measures when the generative fit beats the discriminative one.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/probability/conditional-probability">conditional probability and Bayes' rule</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="bayes-classifier">
+    <h2>The Bayes classifier</h2>
+    <p>Suppose we knew the joint distribution of $(\mathbf x, y)$ exactly. Which classifier makes the fewest mistakes? Write $p(y \mid \mathbf x)$ for the posterior. A classifier $h$ that predicts $h(\mathbf x)$ at the point $\mathbf x$ is wrong there with probability $1 - p(h(\mathbf x) \mid \mathbf x)$, which is smallest when $h(\mathbf x)$ is the most probable class. So the optimal rule is</p>
+    <div class="eq">$$h^*(\mathbf x) = \arg\max_y\,p(y \mid \mathbf x) = \arg\max_y\,p(y)\,p(\mathbf x \mid y),$$</div>
+    <p>where the second form is <Ref to="math/probability/conditional-probability">Bayes' rule</Ref> with the evidence $p(\mathbf x)$ dropped, because it doesn't depend on $y$. Its error rate, the <b>Bayes error</b> $R^* = \mathbb E\bigl[1 - \max_y p(y \mid \mathbf x)\bigr]$, is a floor that no classifier can beat. It is zero only when the classes never overlap.</p>
+    <p>The proof is one line: for any $h$ and every $\mathbf x$, $P(h(\mathbf x) \ne y \mid \mathbf x) = 1 - p(h(\mathbf x) \mid \mathbf x) \ge 1 - \max_y p(y \mid \mathbf x)$. Averaging over $\mathbf x$ gives $R(h) \ge R^*$.</p>
+    <p>A <b>generative classifier</b> estimates the prior $p(y)$ and the class-conditional densities $p(\mathbf x \mid y)$, then plugs them into this rule. All the modelling effort goes into describing what each class looks like. The rest of the chapter is three choices of $p(\mathbf x \mid y)$.</p>
+  </section>
+
+  <section id="naive-bayes">
+    <h2>Naive Bayes</h2>
+    <p>A density over $d$ features is hard to estimate: a full Gaussian has $d(d+3)/2$ parameters, and a table over $d$ binary features has $2^d$ entries. <b>Naive Bayes</b> assumes the features are independent <i>given the class</i>:</p>
+    <div class="eq">$$p(\mathbf x \mid y) = \prod_{j=1}^d p(x_j \mid y) .$$</div>
+    <p>Each factor is a one-dimensional density, estimated separately, so training is counting. For a spam filter with binary features $x_j$ = "word $j$ appears", the maximum-likelihood estimate of $\theta_{jc} = P(x_j = 1 \mid y = c)$ is the fraction of class-$c$ emails containing word $j$. To avoid a zero probability for a word never seen in one class, add one to each count (<b>Laplace smoothing</b>): $\hat\theta_{jc} = (n_{jc} + 1)/(n_c + 2)$.</p>
+    <p>The log-odds of a Bernoulli naive Bayes model is</p>
+    <div class="eq">$$\log\frac{p(y = 1 \mid \mathbf x)}{p(y = 0 \mid \mathbf x)} = \log\frac{\pi_1}{\pi_0} + \sum_j\Bigl[x_j\log\frac{\theta_{j1}}{\theta_{j0}} + (1 - x_j)\log\frac{1 - \theta_{j1}}{1 - \theta_{j0}}\Bigr],$$</div>
+    <p>which is <b>linear</b> in $\mathbf x$. So naive Bayes is a linear classifier, like logistic regression, with its weights set by counting instead of by optimisation.</p>
+    <p>The independence assumption is almost always false: "free" and "winner" are correlated in spam. Two things soften the damage. Classification only needs the <i>argmax</i> to be right, not the probabilities, so naive Bayes often classifies well while being badly overconfident. And with $d$ in the tens of thousands and few emails, a model with $2d$ parameters is all the data can support. When features are strongly correlated, though, naive Bayes counts the same evidence several times. The code makes eight features with pairwise correlation 0.8: naive Bayes has test error 0.022, against 0.013 for LDA, which models the correlation.</p>
+  </section>
+
+  <section id="lda-qda">
+    <h2>Linear and quadratic discriminant analysis</h2>
+    <p>Now let each class be Gaussian, $p(\mathbf x \mid y = c) = \mathcal N(\mathbf x \mid \boldsymbol\mu_c, \Sigma_c)$. The log of prior times likelihood, the <b>discriminant</b>, is</p>
+    <div class="eq">$$\delta_c(\mathbf x) = \log\pi_c - \tfrac12\log\det(2\pi\Sigma_c) - \tfrac12(\mathbf x - \boldsymbol\mu_c)^\top\Sigma_c^{-1}(\mathbf x - \boldsymbol\mu_c),$$</div>
+    <p>and the classifier picks the largest. The boundary between two classes is the set where $\delta_1 = \delta_0$.</p>
+    <p><b>QDA</b> (quadratic discriminant analysis) gives each class its own covariance. Then $\delta_1 - \delta_0$ contains $-\tfrac12\mathbf x^\top(\Sigma_1^{-1} - \Sigma_0^{-1})\mathbf x$, and the boundaries are conics: ellipses, parabolas or hyperbolas.</p>
+    <p><b>LDA</b> (linear discriminant analysis) uses one shared covariance $\Sigma$. The quadratic terms are equal and cancel, leaving</p>
+    <div class="eq">$$\delta_1(\mathbf x) - \delta_0(\mathbf x) = \mathbf w^\top\mathbf x + b, \qquad \mathbf w = \Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0), \qquad b = -\tfrac12\bigl(\boldsymbol\mu_1^\top\Sigma^{-1}\boldsymbol\mu_1 - \boldsymbol\mu_0^\top\Sigma^{-1}\boldsymbol\mu_0\bigr) + \log\frac{\pi_1}{\pi_0} .$$</div>
+    <p>So the boundary is a hyperplane. Its normal is not the line joining the means but $\Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0)$: the covariance tilts it away from directions where the classes are spread out.</p>
+    <p>Fitting is closed form. The maximum-likelihood estimates are the class frequencies $\hat\pi_c = n_c/n$, the class means, and either the per-class covariances (QDA) or their pooled average $\hat\Sigma = \sum_c\hat\pi_c\hat\Sigma_c$ (LDA). Counting parameters explains why LDA is usually preferred in high dimensions. LDA needs $2d + d(d+1)/2$ numbers for the means and covariance; QDA needs $d(d+1)/2$ <i>per class</i>; logistic regression needs only $d + 1$.</p>
+  </section>
+
+  <section id="vs-logistic">
+    <h2>Generative versus discriminative</h2>
+    <p>Apply the logistic function to the LDA discriminant difference:</p>
+    <div class="eq">$$p(y = 1 \mid \mathbf x) = \frac{\pi_1\mathcal N(\mathbf x \mid \boldsymbol\mu_1, \Sigma)}{\pi_0\mathcal N(\mathbf x \mid \boldsymbol\mu_0, \Sigma) + \pi_1\mathcal N(\mathbf x \mid \boldsymbol\mu_1, \Sigma)} = \frac{1}{1 + e^{-(\delta_1 - \delta_0)}} = \sigma(\mathbf w^\top\mathbf x + b).$$</div>
+    <p>That is <b>exactly</b> the logistic regression model. The two methods share a hypothesis class and differ only in how they choose $(\mathbf w, b)$.</p>
+    <ul>
+      <li><b>LDA</b> maximises the <i>joint</i> likelihood $\prod_i p(\mathbf x_i, y_i)$, which also asks the inputs to look Gaussian.</li>
+      <li><b>Logistic regression</b> maximises the <i>conditional</i> likelihood $\prod_i p(y_i \mid \mathbf x_i)$ and says nothing about how $\mathbf x$ is distributed.</li>
+    </ul>
+    <p>The code checks this on 200,000 points from two Gaussians with a shared covariance: LDA's weights $(2.813, -2.814, -3.975)$ and logistic regression's $(2.802, -2.812, -3.954)$ agree to about 0.5%.</p>
+    <p><b>When the Gaussian model is right</b>, LDA uses more of the information in the data. Efron (1975) showed logistic regression then needs roughly 1.5 to 2.5 times as many samples for the same accuracy. <b>When it is wrong</b>, LDA converges to the wrong boundary, while logistic regression still converges to the best linear boundary in log-loss.</p>
+    <p>Ng and Jordan (2001) made the comparison sharp. The generative classifier reaches its asymptotic error with $O(\log d)$ samples, while the discriminative one needs $O(d)$. So with little data the generative model tends to win, and with a lot the discriminative one does, when the generative model is misspecified. The code reproduces the crossover with a heavy-tailed class. With 40 samples LDA's test error is 0.129 against logistic regression's 0.144; with 10,000 samples it is 0.097 against 0.091.</p>
+    <p>The same trade-off runs through modern machine learning. Generative models such as language models and <a href="/ml/generative/diffusion/">diffusion models</a> learn everything about the data, which pays off when the data is plentiful and the model is flexible enough to be nearly right.</p>
+  </section>
+
+  <section id="plug-in">
+    <h2>Rigour: how good is a plug-in classifier?</h2>
+    <p class="muted"><b>Depth D3.</b> A generative classifier estimates the posterior and thresholds it. How much does an error in the estimate cost in classification error? Less than you might fear.</p>
+    <p>Take two classes, write $\eta(\mathbf x) = p(y = 1 \mid \mathbf x)$, and let $\hat\eta$ be any estimate. The <b>plug-in classifier</b> is $\hat h(\mathbf x) = \mathbb 1[\hat\eta(\mathbf x) &gt; \tfrac12]$ and the Bayes classifier is $h^*(\mathbf x) = \mathbb 1[\eta(\mathbf x) &gt; \tfrac12]$.</p>
+    <div class="result">
+      <div class="label">Theorem (plug-in excess risk)</div>
+      <p>$R(\hat h) - R^* = \mathbb E\bigl[\,|2\eta(\mathbf x) - 1|\;\mathbb 1[\hat h(\mathbf x) \ne h^*(\mathbf x)]\,\bigr] \le 2\,\mathbb E\,|\hat\eta(\mathbf x) - \eta(\mathbf x)| .$</p>
+    </div>
+    <p><i>Proof.</i> At a point $\mathbf x$, predicting 1 errs with probability $1 - \eta$ and predicting 0 errs with probability $\eta$. Where $\hat h$ and $h^*$ agree they err equally. Where they disagree, $h^*$ picks the likelier class, and $\hat h$ errs with probability larger by $|\eta - (1 - \eta)| = |2\eta - 1|$. Averaging over $\mathbf x$ gives the equality.</p>
+    <p>For the inequality: where the two disagree, $\eta$ and $\hat\eta$ lie on opposite sides of $\tfrac12$. So $|2\eta - 1| = 2|\eta - \tfrac12| \le 2|\eta - \hat\eta|$. Where they agree, the integrand is 0 and the bound holds trivially. $\blacksquare$</p>
+    <p>Two consequences. First, a consistent estimate of the posterior gives a consistent classifier. Second, the classification error can be far better than the probability estimates: errors in $\hat\eta$ only count where they push it across $\tfrac12$, and they are weighted by how close $\eta$ was to $\tfrac12$ there. That is why naive Bayes, whose probabilities are badly overconfident, can still classify well.</p>
+    <p>Under a <b>margin condition</b> (Tsybakov), $P(|\eta - \tfrac12| \le t) \le Ct^\alpha$, the bound improves. The indicator only fires where $|\eta - \tfrac12| \le |\hat\eta - \eta|$, so the excess risk is at most $2\,\mathbb E[|\hat\eta - \eta|\,\mathbb 1(|\eta - \tfrac12| \le |\hat\eta - \eta|)]$. For a uniform error $\|\hat\eta - \eta\|_\infty \le \varepsilon$ this is $\le 2C\varepsilon^{1 + \alpha}$: a faster rate in $\varepsilon$ than $2\varepsilon$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Fits Gaussian class models with a shared covariance (LDA), separate covariances (QDA) and diagonal covariances (Gaussian naive Bayes), and logistic regression by Newton's method. It checks that LDA's weights match a logistic fit, compares the four on correlated features, and traces learning curves for LDA and logistic regression when one class is heavy-tailed.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def fit_gaussians(X, y, shared):
+    """Class priors, means and covariances (one shared, or one per class) by maximum likelihood."""
+    pri = np.array([np.mean(y == c) for c in (0, 1)])
+    mu = np.array([X[y == c].mean(0) for c in (0, 1)])
+    S = [np.cov(X[y == c].T, bias=True) for c in (0, 1)]
+    if shared:
+        Sp = sum(pri[c] * S[c] for c in (0, 1)); S = [Sp, Sp]
+    return pri, mu, S
+
+def log_joint(X, pri, mu, S, naive=False):
+    """log p(y = c) + log N(x | mu_c, S_c) for each class; naive keeps only the diagonals."""
+    out = []
+    for c in (0, 1):
+        Sc = np.diag(np.diag(S[c])) if naive else S[c]
+        D = X - mu[c]; P = np.linalg.inv(Sc)
+        out.append(np.log(pri[c]) - 0.5 * np.einsum('ij,jk,ik-&gt;i', D, P, D) - 0.5 * np.linalg.slogdet(2 * np.pi * Sc)[1])
+    return np.array(out).T
+
+def logistic(X, y, steps=30, lam=1e-6):
+    """Logistic regression by Newton's method (with a tiny ridge for safety)."""
+    Xb = np.c_[X, np.ones(len(X))]; w = np.zeros(Xb.shape[1])
+    for _ in range(steps):
+        p = 1 / (1 + np.exp(-Xb @ w))
+        H = Xb.T @ (Xb * (p * (1 - p))[:, None]) + lam * np.eye(len(w))
+        w -= np.linalg.solve(H, Xb.T @ (p - y) + lam * w)
+    return w
+
+def sample(n, d, rho=0.5, sep=2.0, heavy=False):
+    """Two classes with equal priors, shared correlated covariance; heavy=True makes class 1 non-Gaussian."""
+    C = rho * np.ones((d, d)) + (1 - rho) * np.eye(d); L = np.linalg.cholesky(C)
+    y = rng.integers(0, 2, n); Z = rng.normal(size=(n, d))
+    if heavy: Z[y == 1] = rng.standard_t(2, size=(np.sum(y == 1), d)) / 2
+    delta = sep * (-1.0) ** np.arange(d) / np.sqrt(d)          # the class means differ along an alternating direction
+    return Z @ L.T + y[:, None] * delta, y
+
+# 1. With a shared covariance, the LDA posterior is exactly logistic: compare its weights with a logistic fit
+X, y = sample(200000, 2)
+pri, mu, S = fit_gaussians(X, y, shared=True)
+P = np.linalg.inv(S[0])
+w_lda = P @ (mu[1] - mu[0]); b_lda = -0.5 * (mu[1] @ P @ mu[1] - mu[0] @ P @ mu[0]) + np.log(pri[1] / pri[0])
+print("LDA weights  ", np.round(np.r_[w_lda, b_lda], 3))
+print("logistic fit ", np.round(logistic(X, y), 3))
+
+# 2. Naive Bayes ignores the correlation; LDA, QDA and logistic regression don't
+X, y = sample(4000, 8, rho=0.8); Xt, yt = sample(20000, 8, rho=0.8)
+for name, shared, naive in [("naive Bayes", False, True), ("LDA", True, False), ("QDA", False, False)]:
+    g = fit_gaussians(X, y, shared)
+    print(f"{name:12s} test error {np.mean(log_joint(Xt, *g, naive=naive).argmax(1) != yt):.3f}")
+w = logistic(X, y); print(f"{'logistic':12s} test error {np.mean(((np.c_[Xt, np.ones(len(Xt))] @ w) &gt; 0) != yt):.3f}")
+
+# 3. Ng and Jordan: generative wins with little data, discriminative with a lot (when the model is wrong)
+d = 10; Xt, yt = sample(20000, d, heavy=True)
+print("n      LDA    logistic   (class 1 heavy-tailed, so LDA's model is wrong)")
+for n in (20, 40, 100, 400, 2000, 10000):
+    e = np.zeros(2)
+    for rep in range(20):
+        X, y = sample(n, d, heavy=True)
+        g = fit_gaussians(X, y, True); e[0] += np.mean(log_joint(Xt, *g).argmax(1) != yt)
+        w = logistic(X, y, lam=1e-2); e[1] += np.mean(((np.c_[Xt, np.ones(len(Xt))] @ w) &gt; 0) != yt)
+    print(f"{n:5d}  {e[0] / 20:.3f}  {e[1] / 20:.3f}")
+
+# LDA weights   [ 2.813 -2.814 -3.975]
+# logistic fit  [ 2.802 -2.812 -3.954]
+# naive Bayes  test error 0.022
+# LDA          test error 0.013
+# QDA          test error 0.013
+# logistic     test error 0.013
+# n      LDA    logistic   (class 1 heavy-tailed, so LDA's model is wrong)
+#    20  0.202  0.204
+#    40  0.129  0.144
+#   100  0.112  0.116
+#   400  0.097  0.099
+#  2000  0.096  0.094
+# 10000  0.097  0.091</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Two classes have priors $0.9$ and $0.1$, and at some $\mathbf x$ the likelihoods are $p(\mathbf x \mid 0) = 0.2$ and $p(\mathbf x \mid 1) = 1.5$. What does the Bayes classifier predict, and what is the posterior of class 1?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive $\mathbf w$ and $b$ for LDA from $\delta_1 - \delta_0$, and show that with $\Sigma = \sigma^2I$ and equal priors the boundary is the perpendicular bisector of the two means.</li>
+      <li><span class="tag core">core</span> A Bernoulli naive Bayes spam filter has seen the word "meeting" in 0 of 500 spam emails and in 120 of 1500 ham emails. Give the Laplace-smoothed $\hat\theta$ for each class, and this word's term in the log-odds of spam when it appears and when it doesn't.</li>
+      <li><span class="tag core">core</span> In one dimension, class 0 is $\mathcal N(0, 1)$ and class 1 is $\mathcal N(0, 4)$, with equal priors. Find the QDA decision regions. Why can no linear classifier do better than chance here?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Count the parameters of LDA, QDA, Gaussian naive Bayes and logistic regression for $K$ classes in $d$ dimensions. For $d = 1000$, $K = 10$, which can you fit with 5,000 examples?</li>
+      <li><span class="tag hard">hard</span> Show that Gaussian naive Bayes with a shared diagonal covariance gives a linear boundary, and that its posterior is logistic. How do its weights differ from LDA's when the features are correlated?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove the plug-in bound $R(\hat h) - R^* \le 2\,\mathbb E|\hat\eta - \eta|$, and construct an example where $\mathbb E|\hat\eta - \eta|$ is large but $R(\hat h) = R^*$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $p(0)p(\mathbf x \mid 0) = 0.18$ and $p(1)p(\mathbf x \mid 1) = 0.15$, so predict class 0. The posterior of class 1 is $0.15/0.33 \approx 0.455$. The likelihood favours class 1 by 7.5 to 1, but the prior favours class 0 by 9 to 1.</p>
+        <p><b>2.</b> Expanding the quadratic forms, the $\mathbf x^\top\Sigma^{-1}\mathbf x$ terms cancel, leaving $\mathbf x^\top\Sigma^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0) - \tfrac12(\boldsymbol\mu_1^\top\Sigma^{-1}\boldsymbol\mu_1 - \boldsymbol\mu_0^\top\Sigma^{-1}\boldsymbol\mu_0) + \log(\pi_1/\pi_0)$. With $\Sigma = \sigma^2I$ and equal priors the boundary is $(\boldsymbol\mu_1 - \boldsymbol\mu_0)^\top\mathbf x = \tfrac12(\|\boldsymbol\mu_1\|^2 - \|\boldsymbol\mu_0\|^2) = (\boldsymbol\mu_1 - \boldsymbol\mu_0)^\top\tfrac12(\boldsymbol\mu_1 + \boldsymbol\mu_0)$: the hyperplane through the midpoint, normal to $\boldsymbol\mu_1 - \boldsymbol\mu_0$.</p>
+        <p><b>3.</b> $\hat\theta_{\text{spam}} = (0 + 1)/(500 + 2) \approx 0.00199$ and $\hat\theta_{\text{ham}} = (120 + 1)/(1500 + 2) \approx 0.0806$. When the word appears, its term in the log-odds of spam is $\log(0.00199/0.0806) \approx -3.70$, strong evidence for ham; when it is absent the term is $\log(0.998/0.919) \approx +0.08$. Without smoothing the weight would be $-\infty$, and a single word would decide every email.</p>
+        <p><b>4.</b> $\delta_1 - \delta_0 = -\tfrac12\log4 - x^2/8 + x^2/2 = \tfrac38x^2 - \log2$, which is positive for $|x| &gt; \sqrt{8\log2/3} \approx 1.36$. Predict class 1 in the tails and class 0 in the middle. Both classes have mean 0 and are symmetric, so any threshold rule $x &gt; t$ is right on one class's tail and wrong on the other's, and can't beat chance.</p>
+        <p><b>5.</b> LDA: $(K - 1) + Kd + d(d+1)/2$. QDA: $(K - 1) + K\bigl(d + d(d+1)/2\bigr)$. Gaussian naive Bayes: $(K - 1) + 2Kd$. Logistic (softmax) regression: $(K - 1)(d + 1)$. With $d = 1000$, $K = 10$: LDA about 510,000 (the shared covariance), QDA about 5 million, naive Bayes about 20,000, logistic about 9,000. With 5,000 examples, QDA is hopeless, LDA's covariance is singular without shrinkage, and naive Bayes and logistic regression are fine.</p>
+        <p><b>6.</b> With $\Sigma_c = D$ diagonal and shared, the discriminant difference is LDA's formula with $\Sigma$ replaced by $D$: $\mathbf w = D^{-1}(\boldsymbol\mu_1 - \boldsymbol\mu_0)$, linear, and the posterior is $\sigma(\mathbf w^\top\mathbf x + b)$. Each feature's weight is its mean difference over its own variance, ignoring the others. With correlated features LDA's $\Sigma^{-1}$ discounts redundant ones, while naive Bayes counts each copy of the same evidence again.</p>
+        <p><b>7.</b> The proof is in the rigour section. Example: $\eta \equiv 0.9$ and $\hat\eta \equiv 0.55$. Then $\mathbb E|\hat\eta - \eta| = 0.35$, but $\hat h = h^* \equiv 1$, so the excess risk is 0. Only crossings of $\tfrac12$ matter.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Hastie, Tibshirani &amp; Friedman, <i>The Elements of Statistical Learning</i></b> (2nd ed., 2009, free), §4.3 and §6.6.3. LDA, QDA, regularised discriminant analysis and naive Bayes.</li>
+      <li><b>Ng &amp; Jordan, "On discriminative vs. generative classifiers: a comparison of logistic regression and naive Bayes"</b> (NeurIPS, 2001). The two regimes and the $O(\log d)$ versus $O(d)$ sample sizes.</li>
+      <li><b>Efron, "The efficiency of logistic regression compared to normal discriminant analysis"</b> (JASA, 1975). How much LDA gains when its model is right.</li>
+      <li><b>Devroye, Györfi &amp; Lugosi, <i>A Probabilistic Theory of Pattern Recognition</i></b> (1996), ch. 2. The Bayes classifier and plug-in bounds.</li>
+      <li><b>Murphy, <i>Probabilistic Machine Learning: An Introduction</i></b> (2022, free), ch. 9. Generative classifiers in modern notation.</li>
+    </ul>
+  </section>
+</article>

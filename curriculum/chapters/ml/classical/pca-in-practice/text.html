@@ -1,0 +1,197 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>PCA in practice: dimensionality reduction and embeddings</h1>
+  <p class="lede">High-dimensional data can't be looked at directly, so we project it to two or three dimensions and look at the picture. That picture is only as trustworthy as our understanding of what the projection kept. This chapter is about using <Ref to="math/linalg/pca">PCA</Ref> well: preprocessing, choosing the number of components, its kernel and probabilistic versions, and the nonlinear maps t-SNE and UMAP, which preserve neighbourhoods but not sizes or distances. It ends with the most common use in modern ML, looking at a network's internal representations.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/linalg/pca">the theory of PCA</Ref> · <b>Used in:</b> <Ref to="ml/interp/probing">probing representations</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="preprocessing">
+    <h2>Centering, scaling and whitening</h2>
+    <p>PCA finds the orthogonal directions of largest variance: the top eigenvectors of the sample covariance $S = \frac1{n-1}X_c^\top X_c$, where $X_c$ is the centred data matrix, computed in practice from the SVD $X_c = U\Sigma V^\top$ (the principal directions are the columns of $V$, the scores are $U\Sigma$, and the variances are $\sigma_j^2/(n - 1)$). Three preprocessing choices decide what that means.</p>
+    <p><b>Centre.</b> Without subtracting the mean, the first "component" points at the mean, not along the spread. Every library centres by default; if you write PCA by hand with an SVD, centre first.</p>
+    <p><b>Scale.</b> Variance depends on units, so PCA does too. The code measures height, weight and age for 500 people. With height in metres (variance 0.01), weight in kilograms (variance about 100) and age in years (variance 144), the first component is almost exactly the age axis, loading $(0.000, 0.007, 1.000)$. Measure height in millimetres instead and the first component becomes height, loading $(0.998, 0.061, 0.003)$, explaining 98% of the variance. Neither answer says anything about the data. Unless the features share a unit and a meaningful scale (pixel intensities, word counts, the coordinates of one embedding), <b>standardise</b> each feature to mean 0 and variance 1, so that PCA works on the correlation matrix. Then the first component loads equally on height and weight, $(0.707, 0.707, 0.025)$, which reflects their correlation, and age gets its own component.</p>
+    <p><b>Whiten</b> (optionally). Dividing each score by its standard deviation, $\mathbf z = \Lambda^{-1/2}V^\top(\mathbf x - \bar{\mathbf x})$, gives features that are uncorrelated with unit variance; the code checks that the whitened covariance is the identity. Whitening is a standard preprocessing step for ICA and was common before training image models. Beware that it amplifies the low-variance directions, which are often noise, so it is usually combined with truncation or a small regulariser $\Lambda + \epsilon I$.</p>
+  </section>
+
+  <section id="choosing-k">
+    <h2>How many components</h2>
+    <p>Plot the eigenvalues in decreasing order (a <b>scree plot</b>) and look for an elbow, or keep the smallest $k$ whose cumulative explained variance $\sum_{j\le k}\lambda_j/\sum_j\lambda_j$ reaches a target such as 90%. The code builds 1,000 points in 50 dimensions from 5 latent factors plus unit noise. The eigenvalues are 1123.7, 769.4, 473.1, 254.4, 91.9, then a flat floor of about 1.4. The 90% rule keeps 4 components and misses the fifth factor, which carries only 3% of the variance but is real.</p>
+    <p>A more principled rule compares the eigenvalues with what noise alone would produce. For pure noise with variance $\sigma^2$, $n$ samples and $d$ dimensions, the sample eigenvalues do not all equal $\sigma^2$. They spread over the Marchenko–Pastur interval, whose upper edge is $\sigma^2(1 + \sqrt{d/n})^2$, here 1.50. Exactly 5 eigenvalues lie above it. This is the "spiked covariance" picture: a signal direction becomes detectable only when its variance exceeds the noise edge, and random-matrix theory makes that threshold precise. When the goal is prediction, the right $k$ is whatever cross-validation on the downstream task picks.</p>
+  </section>
+
+  <section id="kernel-pca">
+    <h2>Kernel PCA</h2>
+    <p>PCA finds linear structure. To find nonlinear structure, map the data into a feature space $\phi(\mathbf x)$ and do PCA there. As with <a href="/ml/classical/svms/">SVMs</a>, the feature space need never be built: everything can be written with the kernel $k(\mathbf x, \mathbf x') = \phi(\mathbf x)^\top\phi(\mathbf x')$.</p>
+    <p>The eigenvectors of the feature-space covariance lie in the span of the mapped data, $\mathbf v = \sum_i\alpha_i\phi(\mathbf x_i)$. Substituting into $C\mathbf v = \lambda\mathbf v$ turns the problem into an eigenproblem for the $n \times n$ kernel matrix:</p>
+    $$\tilde K\boldsymbol\alpha = n\lambda\boldsymbol\alpha, \qquad \tilde K = JKJ, \quad J = I - \tfrac1n\mathbf 1\mathbf 1^\top,$$
+    <p>where the double centring $JKJ$ is the kernel matrix of the centred features. Normalising $\mathbf v$ to unit length requires $\lVert\boldsymbol\alpha\rVert^2 = 1/(n\lambda)$, and the score of a point on component $j$ is $\sum_i\alpha_{ij}\tilde k(\mathbf x_i, \mathbf x)$. With the eigenvectors $\mathbf u_j$ of $\tilde K$, the training scores are simply $\sqrt{\mu_j}\,\mathbf u_j$.</p>
+    <p>The code's example is two concentric circles of radius 1 and 3. No linear direction separates them: the best threshold on either principal component classifies only 69% and 66% of points correctly. With an RBF kernel $k(\mathbf x, \mathbf x') = e^{-\gamma\lVert\mathbf x - \mathbf x'\rVert^2}$, the first kernel principal component separates them perfectly. The costs are those of every kernel method: an $n \times n$ matrix, $O(n^3)$ to diagonalise, a bandwidth to choose, and components that are hard to interpret. Spectral clustering and diffusion maps are close relatives, using a normalised graph Laplacian in place of $\tilde K$.</p>
+  </section>
+
+  <section id="tsne-umap">
+    <h2>t-SNE and UMAP</h2>
+    <p>The most common pictures of high-dimensional data, the coloured islands of MNIST digits or of single-cell RNA data, come from <b>t-SNE</b> or <b>UMAP</b>. They solve a different problem from PCA. Instead of preserving variance, they try to preserve <em>who is near whom</em>.</p>
+    <p>t-SNE (van der Maaten and Hinton, 2008) turns distances into neighbour probabilities. In the input, $p_{j|i} \propto \exp(-\lVert\mathbf x_i - \mathbf x_j\rVert^2/2\sigma_i^2)$, with each bandwidth $\sigma_i$ chosen so that the distribution has a fixed <b>perplexity</b> $2^{H(P_i)}$, roughly the number of effective neighbours (usually 5–50); then $p_{ij} = (p_{j|i} + p_{i|j})/2n$. In the 2-D map, similarities use a heavy-tailed Student-$t$ kernel, $q_{ij} \propto (1 + \lVert\mathbf y_i - \mathbf y_j\rVert^2)^{-1}$. The map minimises $\mathrm{KL}(P\Vert Q) = \sum p_{ij}\log(p_{ij}/q_{ij})$ by gradient descent:</p>
+    $$\frac{\partial\,\mathrm{KL}}{\partial\mathbf y_i} = 4\sum_j(p_{ij} - q_{ij})\,(1 + \lVert\mathbf y_i - \mathbf y_j\rVert^2)^{-1}(\mathbf y_i - \mathbf y_j).$$
+    <p>The KL divergence punishes placing true neighbours far apart, but barely punishes placing non-neighbours close, so local structure is kept and global structure is not. The heavy tail lets moderately distant points spread far apart, which is what produces the clean separated islands. UMAP (McInnes et al., 2018) builds a weighted $k$-nearest-neighbour graph, defines a similar fuzzy-set cross-entropy, and optimises it with negative sampling. It is much faster and keeps somewhat more global structure, but the same cautions apply.</p>
+    <p>The code runs t-SNE from scratch on three groups in 10 dimensions: two tight groups A and C, 3 units apart, and a group B that is 15 times wider and 79 units away. In the map, all three groups have nearly the same spread (2.65, 2.70, 2.71), and B is about as far from A as C is (ratio 1.1, against 27 in the input). So, when reading a t-SNE or UMAP plot:</p>
+    <ul>
+      <li><b>Cluster sizes mean little.</b> Each point's bandwidth adapts to its local density, so dense and sparse clusters come out the same size.</li>
+      <li><b>Distances between clusters mean little.</b> Only "these points are neighbours" is reliable; the code's 10-nearest-neighbour overlap between input and map is 0.47.</li>
+      <li><b>Random noise can look like clusters</b> at low perplexity. Try the "one blob" option in the playground.</li>
+      <li><b>Run it more than once,</b> with several perplexities and seeds, and initialise from PCA when the global layout matters.</li>
+    </ul>
+    <p>PCA has the opposite profile: it is linear, deterministic and keeps global geometry (the projection is an orthogonal map, so distances can only shrink), but it can't untangle curved structure. Look at both.</p>
+  </section>
+
+  <section id="embeddings">
+    <h2>Looking at learned representations</h2>
+    <p>Neural networks produce vectors everywhere: word embeddings, a layer's activations, a transformer's residual stream. PCA is the first tool for asking what they contain, because it is linear. If a concept shows up along a top principal component, it is linearly decodable, which is what later layers (and <Ref to="ml/interp/probing">linear probes</Ref>) can use.</p>
+    <p>The code simulates this. Points with a hidden 2-D coordinate $\mathbf z$ go through a nonlinear map into 200 dimensions and then through a random layer of 512 ReLUs. The top two principal components of the 512 activations explain 79% of their variance, and a linear map from those two components recovers $\mathbf z$ with $R^2 = 0.98$ and $0.99$. Real examples include the "king − man + woman ≈ queen" offsets in word2vec, where a PCA projection of country and capital vectors shows a near-constant displacement, and the finding that language models represent the truth of a statement, or the position of a token, along a few directions.</p>
+    <p>Three cautions. Activations are often anisotropic, with a few directions of huge variance that carry little meaning (outlier dimensions in transformers), so standardise or look past the first few components. A direction of high variance need not be the direction a later layer reads, so check with a probe or an intervention. And a 2-D picture of a 4,096-dimensional space shows very little of it; report the explained variance next to the picture.</p>
+  </section>
+
+  <section id="ppca">
+    <h2>Rigour: probabilistic PCA</h2>
+    <p class="muted"><b>Depth D3.</b> Here PCA is derived as maximum likelihood in a latent-variable model, which explains the noise floor seen above and gives PCA a likelihood, missing-data handling and a Bayesian extension.</p>
+    <p>Tipping and Bishop's model draws a latent $\mathbf z \sim \mathcal N(0, I_k)$ and observes $\mathbf x = W\mathbf z + \boldsymbol\mu + \boldsymbol\epsilon$ with $\boldsymbol\epsilon \sim \mathcal N(0, \sigma^2I_d)$ and $W$ of size $d \times k$. Marginally, $\mathbf x \sim \mathcal N(\boldsymbol\mu, C)$ with $C = WW^\top + \sigma^2I$. Given data with sample covariance $S$, the log-likelihood is, after maximising over $\boldsymbol\mu$ (which gives $\bar{\mathbf x}$),</p>
+    $$\ell(W, \sigma^2) = -\frac n2\Bigl(d\log2\pi + \log\det C + \operatorname{tr}(C^{-1}S)\Bigr).$$
+    <div class="result"><span class="label">Theorem (Tipping and Bishop, 1999)</span><p>Let $S$ have eigenvalues $\lambda_1 \ge \dots \ge \lambda_d$ with eigenvectors $\mathbf u_j$, and suppose $\lambda_k &gt; \lambda_{k+1}$. The maximum-likelihood estimates are
+    $$\sigma^2_{\text{ML}} = \frac1{d - k}\sum_{j&gt;k}\lambda_j, \qquad W_{\text{ML}} = U_k(\Lambda_k - \sigma^2_{\text{ML}}I)^{1/2}R,$$
+    where $U_k = [\mathbf u_1, \ldots, \mathbf u_k]$, $\Lambda_k = \operatorname{diag}(\lambda_1, \ldots, \lambda_k)$ and $R$ is any $k \times k$ orthogonal matrix.</p></div>
+    <p><em>Proof.</em> Differentiating, with $\partial\log\det C = \operatorname{tr}(C^{-1}\partial C)$ and $\partial C^{-1} = -C^{-1}(\partial C)C^{-1}$, gives $\partial\ell/\partial W = n(C^{-1}SC^{-1}W - C^{-1}W)$. So at a stationary point $SC^{-1}W = W$. Write the SVD $W = L\,\mathrm{diag}(l_j)\,R^\top$ with $L$ having orthonormal columns. Then $C^{-1}L = L(\mathrm{diag}(l_j^2) + \sigma^2I)^{-1}$, because $C$ acts on the columns of $L$ as $l_j^2 + \sigma^2$. The stationarity condition becomes $SL = L(\mathrm{diag}(l_j^2) + \sigma^2I)$ for every column with $l_j \ne 0$: each column of $L$ is an eigenvector of $S$, say $\mathbf u_{\pi(j)}$, with $l_j^2 = \lambda_{\pi(j)} - \sigma^2$. Substituting back, $\log\det C = \sum_{j\in\pi}\log\lambda_{\pi(j)} + (d - k)\log\sigma^2$ and $\operatorname{tr}(C^{-1}S) = k + \sum_{i\notin\pi}\lambda_i/\sigma^2$. Minimising over $\sigma^2$ gives $\sigma^2$ = the mean of the discarded eigenvalues, and then $-2\ell/n$ equals, up to constants, $\sum_{j\in\pi}\log\lambda_j + (d - k)\log\bigl(\frac1{d-k}\sum_{i\notin\pi}\lambda_i\bigr)$. By concavity of the logarithm this is smallest when the discarded eigenvalues are the smallest ones, so $\pi$ picks the top $k$. ∎</p>
+    <p>Three things follow. The columns of $W_{\text{ML}}$ span the same subspace as ordinary PCA, so PPCA <em>is</em> PCA, plus a noise model. The noise variance is estimated by the average discarded eigenvalue, the floor of about 1.4 in the five-factor example. And each retained direction's signal variance is $\lambda_j - \sigma^2$, so components whose eigenvalues barely exceed the floor carry almost no signal, the same message as the Marchenko–Pastur threshold. As $\sigma^2 \to 0$ the posterior mean $\mathbb E[\mathbf z\mid\mathbf x] = (W^\top W + \sigma^2I)^{-1}W^\top(\mathbf x - \bar{\mathbf x})$ becomes the orthogonal projection. Because it is a likelihood model, PPCA can be fitted with EM when data are missing, mixed into mixtures of PCAs, and given a prior on $W$ that selects $k$ automatically (Bishop's Bayesian PCA). Factor analysis is the same model with a diagonal, rather than isotropic, noise covariance.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>How units change the first component, standardising, and whitening.</li>
+      <li>Choosing $k$: explained variance against the noise edge.</li>
+      <li>Kernel PCA on concentric circles.</li>
+      <li>t-SNE from scratch, and what it does to cluster sizes and distances.</li>
+      <li>PCA of a random network's activations.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+def pca(X, k):
+    Xc = X - X.mean(0); U, s, Vt = np.linalg.svd(Xc, full_matrices=False)
+    return Xc @ Vt[:k].T, Vt[:k], s**2 / (len(X) - 1)
+
+# 1. Units matter: height in metres vs millimetres, and standardising
+n = 500; h = rng.normal(1.7, 0.1, n); w = 70 + 60 * (h - 1.7) + rng.normal(0, 8, n); age = rng.normal(40, 12, n)
+for name, X in [("height in m", np.c_[h, w, age]), ("height in mm", np.c_[1000 * h, w, age])]:
+    _, V, var = pca(X, 1); print(f"{name:13s}: first PC loadings (height, weight, age) = {np.round(np.abs(V[0]), 3).tolist()}, explains {var[0] / var.sum():.0%}")
+Z = np.c_[h, w, age]; Z = (Z - Z.mean(0)) / Z.std(0, ddof=1)
+_, V, var = pca(Z, 3); print(f"standardised : first PC loadings = {np.round(np.abs(V[0]), 3).tolist()}, variances {np.round(var, 3).tolist()}")
+S, V, var = pca(Z, 3); Wh = S / np.sqrt(var)
+print(f"whitened scores: covariance = identity? {np.allclose(np.cov(Wh.T), np.eye(3))}")
+
+# 2. How many components? scree and explained variance on data with 5 latent factors in 50 dimensions
+Lf = rng.standard_normal((5, 50)) * np.array([5, 4, 3, 2, 1.5])[:, None]; X = rng.standard_normal((1000, 5)) @ Lf + rng.standard_normal((1000, 50))
+_, _, var = pca(X, 50); cum = np.cumsum(var) / var.sum()
+print("eigenvalues:", np.round(var[:8], 1).tolist(), "...  cumulative explained:", [f"{c:.2f}" for c in cum[:7]])
+print(f"components for 90% of variance: {np.argmax(cum &gt;= 0.9) + 1}; eigenvalues above the noise level 1·(1+√(50/1000))² = {(1 + np.sqrt(0.05))**2:.2f}: {np.sum(var &gt; (1 + np.sqrt(0.05))**2)}")
+
+# 3. Kernel PCA: two concentric circles are not linearly separable, but RBF kernel PCA separates them
+m = 200; t = rng.uniform(0, 2 * np.pi, m); rad = np.r_[np.ones(m // 2), 3 * np.ones(m // 2)] + 0.1 * rng.standard_normal(m)
+X = np.c_[rad * np.cos(t), rad * np.sin(t)]; lab = np.r_[np.zeros(m // 2), np.ones(m // 2)]
+def kpca(X, k, gamma):
+    D2 = ((X[:, None] - X[None]) ** 2).sum(-1); K = np.exp(-gamma * D2)
+    J = np.eye(len(X)) - 1 / len(X); Kc = J @ K @ J                                # centre in feature space
+    ev, U = np.linalg.eigh(Kc); idx = np.argsort(ev)[::-1][:k]
+    return U[:, idx] * np.sqrt(ev[idx])
+def sep(z):                                                                         # best 1-D threshold accuracy
+    o = np.argsort(z); l = lab[o]; acc = [(np.sum(l[:i] == 0) + np.sum(l[i:] == 1)) / m for i in range(m + 1)]
+    return max(max(acc), 1 - min(acc))
+lin, _, _ = pca(X, 2); kp = kpca(X, 2, gamma=0.5)
+print(f"circles: best threshold on linear PC1 {sep(lin[:, 0]):.2f}, on PC2 {sep(lin[:, 1]):.2f}; on kernel PC1 {sep(kp[:, 0]):.2f}")
+
+# 4. t-SNE from scratch: keeps neighbourhoods, not sizes or distances
+def tsne(X, perp=30, its=600, seed=1):
+    r = np.random.default_rng(seed); n = len(X); D = ((X[:, None] - X[None]) ** 2).sum(-1); P = np.zeros((n, n))
+    for i in range(n):                                                              # binary search for each point's bandwidth
+        lo, hi = 1e-10, 1e10
+        for _ in range(60):
+            beta = np.sqrt(lo * hi); p = np.exp(-beta * np.maximum(D[i] - D[i][D[i] &gt; 0].min(), 0)); p[i] = 0; p /= p.sum()
+            H = -np.sum(p[p &gt; 0] * np.log(p[p &gt; 0]))
+            if H &gt; np.log(perp): lo = beta
+            else: hi = beta
+        P[i] = p
+    P = (P + P.T) / (2 * n); Y = 1e-4 * r.standard_normal((n, 2)); vel = np.zeros_like(Y)
+    for it in range(its):
+        ex = 12 if it &lt; 100 else 1                                                  # early exaggeration
+        W = 1 / (1 + ((Y[:, None] - Y[None]) ** 2).sum(-1)); np.fill_diagonal(W, 0); Q = W / W.sum()
+        G = 4 * (((ex * P - Q) * W)[:, :, None] * (Y[:, None] - Y[None])).sum(1)
+        vel = (0.5 if it &lt; 250 else 0.8) * vel - 100 * G; Y += vel
+    return Y
+c1 = rng.standard_normal((100, 10)) * 0.2; c2 = rng.standard_normal((100, 10)) * 3.0 + 25; c3 = rng.standard_normal((100, 10)) * 0.2 + np.r_[3, np.zeros(9)]
+X = np.r_[c1, c2, c3]; g = np.repeat([0, 1, 2], 100); Y = tsne(X)
+spread = lambda A, gi: np.sqrt(((A[g == gi] - A[g == gi].mean(0)) ** 2).sum(1).mean())
+cd = lambda A, a, b: np.linalg.norm(A[g == a].mean(0) - A[g == b].mean(0))
+print("three clusters in 10-D: tight A at 0, wide B (15x larger) far away, tight C close to A")
+print(f"  input : spread A {spread(X, 0):.2f}, B {spread(X, 1):.2f}, C {spread(X, 2):.2f};  distance A–C {cd(X, 0, 2):.1f}, A–B {cd(X, 0, 1):.1f}  (ratio {cd(X, 0, 1) / cd(X, 0, 2):.0f})")
+print(f"  t-SNE : spread A {spread(Y, 0):.2f}, B {spread(Y, 1):.2f}, C {spread(Y, 2):.2f};  distance A–C {cd(Y, 0, 2):.1f}, A–B {cd(Y, 0, 1):.1f}  (ratio {cd(Y, 0, 1) / cd(Y, 0, 2):.1f})")
+nn = lambda A: np.argsort(((A[:, None] - A[None]) ** 2).sum(-1), 1)[:, 1:11]
+kx, ky = nn(X), nn(Y); print(f"  10-nearest-neighbour overlap between input and t-SNE map: {np.mean([len(set(a) &amp; set(b)) / 10 for a, b in zip(kx, ky)]):.2f}")
+
+# 5. Looking at representations: PCA of a random network's hidden layer recovers a 2-D latent
+z = rng.uniform(-1, 1, (800, 2)); Win = rng.standard_normal((2, 30)); X = np.tanh(z @ Win) @ rng.standard_normal((30, 200))   # 200-D "inputs"
+Hh = np.maximum(0, X @ rng.standard_normal((200, 512)) / np.sqrt(200))             # 512 ReLU activations
+S, _, var = pca(Hh, 2); fit = np.linalg.lstsq(np.c_[S, np.ones(800)], z, rcond=None)[0]
+r2 = 1 - ((np.c_[S, np.ones(800)] @ fit - z) ** 2).sum(0) / ((z - z.mean(0)) ** 2).sum(0)
+print(f"512-D activations: top 2 PCs explain {(var[:2].sum() / np.var(Hh - Hh.mean(0), 0, ddof=1).sum()):.0%} of variance; "
+      f"a linear map from them recovers the hidden coordinates with R² = {r2[0]:.2f}, {r2[1]:.2f}")
+
+# height in m  : first PC loadings (height, weight, age) = [0.0, 0.007, 1.0], explains 61%
+# height in mm : first PC loadings (height, weight, age) = [0.998, 0.061, 0.003], explains 98%
+# standardised : first PC loadings = [0.707, 0.707, 0.025], variances [1.632, 1.0, 0.367]
+# whitened scores: covariance = identity? True
+# eigenvalues: [1123.7, 769.4, 473.1, 254.4, 91.9, 1.4, 1.4, 1.4] ...  cumulative explained: ['0.41', '0.69', '0.86', '0.95', '0.98', '0.98', '0.98']
+# components for 90% of variance: 4; eigenvalues above the noise level 1·(1+√(50/1000))² = 1.50: 5
+# circles: best threshold on linear PC1 0.69, on PC2 0.66; on kernel PC1 1.00
+# three clusters in 10-D: tight A at 0, wide B (15x larger) far away, tight C close to A
+#   input : spread A 0.61, B 9.68, C 0.63;  distance A–C 3.0, A–B 79.0  (ratio 27)
+#   t-SNE : spread A 2.65, B 2.70, C 2.71;  distance A–C 20.9, A–B 23.7  (ratio 1.1)
+#   10-nearest-neighbour overlap between input and t-SNE map: 0.47
+# 512-D activations: top 2 PCs explain 79% of variance; a linear map from them recovers the hidden coordinates with R² = 0.98, 0.99</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Two features have standard deviations 1 and 100 and correlation 0. What are the principal components and their variances, before and after standardising?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that the principal directions are the right singular vectors of the centred data matrix, and that the scores are $U\Sigma$. Why is the SVD route more accurate than forming $X_c^\top X_c$?</li>
+      <li><span class="tag core">core</span> Show that the centred kernel matrix is $JKJ$, and that its eigenvector $\mathbf u$ with eigenvalue $\mu$ gives training scores $\sqrt\mu\,\mathbf u$ on the corresponding component.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> With a linear kernel $k(\mathbf x, \mathbf x') = \mathbf x^\top\mathbf x'$, show that kernel PCA gives the same scores as ordinary PCA.</li>
+      <li><span class="tag core">core</span> Explain why t-SNE uses a Student-$t$ kernel in the map but a Gaussian in the input. What would go wrong with Gaussians in both (this is the "crowding problem")?</li>
+      <li><span class="tag hard">hard</span> In PPCA, compute the posterior $p(\mathbf z\mid\mathbf x)$ and show its mean tends to the orthogonal projection onto the principal subspace (in the latent coordinates) as $\sigma^2 \to 0$.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> PCA minimises the reconstruction error $\sum_i\lVert\mathbf x_i - VV^\top\mathbf x_i\rVert^2$ over $V$ with $k$ orthonormal columns. Show that a linear autoencoder $\mathbf x \mapsto B A\mathbf x$ trained on squared error learns the same subspace, though not necessarily the same basis.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> The covariance is $\operatorname{diag}(1, 10^4)$, so the components are the coordinate axes, the second first, with variances $10^4$ and 1: PCA just picks the large-unit feature. After standardising the covariance is $I$: every direction has variance 1 and the components are not determined. With no correlation there is no structure to find.</p>
+        <p><b>2.</b> $X_c^\top X_c = V\Sigma^2V^\top$, so the eigenvectors of the covariance are the columns of $V$ with eigenvalues $\sigma_j^2/(n - 1)$, and the scores are $X_cV = U\Sigma$. Forming $X_c^\top X_c$ squares the condition number, so small eigenvalues lose twice as many digits (as for the normal equations in <a href="/computing/numerical/linear-solvers/">linear solvers</a>).</p>
+        <p><b>3.</b> The centred features are $\tilde\phi(\mathbf x_i) = \phi(\mathbf x_i) - \frac1n\sum_j\phi(\mathbf x_j)$. Stacking the features as the rows of $\Phi$, the centred features are the rows of $J\Phi$, whose Gram matrix is $J\Phi\Phi^\top J = JKJ$. With $\mathbf v = \sum_i\alpha_i\tilde\phi(\mathbf x_i)$ and $\boldsymbol\alpha = \mathbf u/\sqrt\mu$ (so that $\lVert\mathbf v\rVert^2 = \boldsymbol\alpha^\top\tilde K\boldsymbol\alpha = 1$), the scores are $\tilde K\boldsymbol\alpha = \mu\mathbf u/\sqrt\mu = \sqrt\mu\,\mathbf u$.</p>
+        <p><b>4.</b> Then $K = XX^\top$ and $JKJ = X_cX_c^\top = U\Sigma^2U^\top$. Its eigenvectors are the columns of $U$ with eigenvalues $\sigma_j^2$, so the kernel scores $\sqrt\mu\,\mathbf u = \sigma_j\mathbf u_j$ are exactly the PCA scores $U\Sigma$ (up to sign).</p>
+        <p><b>5.</b> In 10 dimensions there is much more room at moderate distances than in 2. Placing all of a point's moderately distant neighbours in the plane at the right distances is impossible, and with a Gaussian kernel in the map they get squashed together into the centre. The heavy-tailed $t$ kernel lets moderate input distances map to much larger map distances at little cost, which separates groups and avoids the crowding.</p>
+        <p><b>6.</b> By Gaussian conditioning, $\mathbf z\mid\mathbf x \sim \mathcal N(M^{-1}W^\top(\mathbf x - \boldsymbol\mu), \sigma^2M^{-1})$ with $M = W^\top W + \sigma^2I$. As $\sigma^2 \to 0$, $M^{-1}W^\top \to (W^\top W)^{-1}W^\top$, the pseudo-inverse of $W$: it maps $\mathbf x - \boldsymbol\mu$ to the coordinates of its orthogonal projection onto $\operatorname{range}(W)$, and the posterior variance goes to 0.</p>
+        <p><b>7.</b> The best rank-$k$ approximation of $X_c$ in Frobenius norm is $X_cV_kV_k^\top$ (Eckart–Young), so the minimum of $\lVert X_c - X_cA^\top B^\top\rVert_F^2$ over the rank-$\le k$ product $B A$ is attained when $BA$ is the projection $V_kV_k^\top$. Any $A = GV_k^\top$, $B = V_kG^{-1}$ with invertible $G$ achieves it, so the subspace is PCA's but the basis is arbitrary. Baldi and Hornik (1989) showed every other critical point is a saddle.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Hastie, Tibshirani &amp; Friedman, <i>The Elements of Statistical Learning</i></b> (2nd ed., 2009, free), §14.5, 14.8–14.9. PCA, kernel PCA, MDS and related methods.</li>
+      <li><b>Bishop, <i>Pattern Recognition and Machine Learning</i></b> (2006), ch. 12. PCA, probabilistic PCA, Bayesian PCA, kernel PCA and factor analysis.</li>
+      <li><b>Wattenberg, Viégas &amp; Johnson, "How to use t-SNE effectively"</b> (Distill, 2016). Interactive examples of every caution in this chapter.</li>
+      <li><b>van der Maaten &amp; Hinton, "Visualizing data using t-SNE"</b> (JMLR, 2008), and <b>McInnes, Healy &amp; Melville, "UMAP"</b> (2018). The two algorithms.</li>
+      <li><b>Jolliffe &amp; Cadima, "Principal component analysis: a review and recent developments"</b> (Phil. Trans. R. Soc. A, 2016). A short modern survey.</li>
+    </ul>
+  </section>
+</article>

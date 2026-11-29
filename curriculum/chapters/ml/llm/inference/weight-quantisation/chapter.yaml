@@ -1,0 +1,81 @@
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+id: ml/llm/inference/weight-quantisation
+title: 'Post-training weight quantisation: GPTQ, AWQ and their relatives'
+idea: Rounding each weight to the nearest grid point minimises weight error, but the layer's output error is a quadratic form in H = XX^T; Optimal Brain Surgeon compensates one rounding with the others, GPTQ does this column by column from one Cholesky factor of H^-1, AWQ rescales salient channels, and random rotations remove the outliers altogether.
+level: deeper
+depths:
+- D1
+- D2
+- D3
+minutes: 150
+status: written
+topics:
+- anchor: layerwise-objective
+  title: The layer-wise objective
+  statement: Post-training quantisation minimises $\lVert WX - \hat WX\rVert_F^2 = \sum_i\boldsymbol\delta_i^\top H\boldsymbol\delta_i$ with $H = XX^\top$ shared by every row, so loud and correlated inputs decide which rounding errors matter.
+- anchor: optimal-brain-surgeon
+  title: Optimal brain surgeon
+  statement: Forcing weight $q$ to change by $c$ and re-solving for the rest gives $\boldsymbol\delta = c\,H^{-1}\mathbf e_q/[H^{-1}]_{qq}$ with error $c^2/[H^{-1}]_{qq}$, never more than moving $w_q$ alone.
+- anchor: gptq
+  title: GPTQ
+  statement: GPTQ rounds columns in a fixed order for all rows at once and reads every OBS update from one Cholesky factor of $H^{-1}$, cutting output error several-fold at 3–4 bits and quantising 175B-parameter models in hours.
+- anchor: awq
+  title: Activation-aware weight quantisation
+  statement: Scaling input channel $j$ of $W$ by $s_j = \bar x_j^{\,\alpha}$ and its activations by $1/s_j$ leaves the layer unchanged but divides the salient weights' output error by about $s_j^2$, without mixed precision.
+- anchor: incoherence-and-rotations
+  title: Incoherence and rotations
+  statement: A random-sign Hadamard rotation is orthogonal and spreads any vector so its largest entry is at most $\sqrt{2\ln(2d/\delta)}$ times its RMS, which is why QuIP#, QuaRot and SpinQuant reach 2–4 bits.
+requires:
+- to: ml/llm/inference/number-formats
+  why: The grids and scales being chosen.
+  depth: D1
+- to: math/linalg/least-squares-projection
+  why: The layer-wise objective is a least-squares problem.
+  depth: D2
+- to: math/linalg/positive-definite-matrices
+  why: GPTQ factorises the positive definite Hessian by Cholesky.
+  depth: D2
+helps:
+- to: math/optimisation/second-order-methods
+  why: OBS is a second-order method on a quadratic.
+applies_in:
+- to: frontier/threads/efficient-inference
+  why: Low-bit quantisation is a frontier reading line.
+references:
+- cite: frantar2023-gptq
+  why: 'GPTQ: column-wise OBS with a Cholesky factorisation, at 175B scale.'
+  depth: D1
+- cite: lin2024-awq
+  why: Activation-aware scaling of salient channels.
+  depth: D1
+- cite: hassibi1993-obs
+  why: 'Optimal Brain Surgeon: the constrained quadratic update.'
+  depth: D2
+- cite: lecun1990-obd
+  why: 'Optimal Brain Damage: the diagonal-Hessian precursor.'
+  depth: D3
+- cite: frantar2022-obc
+  why: 'Optimal Brain Compression: exact OBS for quantisation and pruning.'
+  depth: D3
+- cite: chee2023-quip
+  why: Incoherence processing and LDLQ rounding.
+  depth: D2
+- cite: tseng2024-quip-sharp
+  why: Hadamard incoherence and E8 lattice codebooks for 2-bit weights.
+  depth: D3
+- cite: ashkboos2024-quarot
+  why: Rotations for 4-bit weights, activations and KV cache.
+  depth: D2
+- cite: liu2024-spinquant
+  why: Learned rotations.
+  depth: D3
+- cite: xiao2023-smoothquant
+  why: The same scaling identity used to smooth activations.
+  depth: D3
+fun_facts:
+- text: Optimal Brain Surgeon was published in 1993 to prune small neural networks; thirty years later the same update, reorganised, quantises models with hundreds of billions of weights.
+  source: https://arxiv.org/abs/2210.17323
+- text: The E8 lattice used by QuIP# gives the densest packing of spheres in eight dimensions, a fact proved by Maryna Viazovska in 2016.
+  source: https://annals.math.princeton.edu/2017/185-3/p07
+courses:
+- llm-inference-and-efficiency

@@ -1,0 +1,201 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Distributed systems</div>
+  <h1>Replication and consistency models</h1>
+  <p class="lede">Replication keeps copies of the same data on several machines, for durability, availability and speed. Because copies are updated by messages, they are briefly, or during a partition for a long time, out of step, and a system must say what its readers can observe. This chapter covers how replication is organised (single-leader, multi-leader and leaderless), the consistency models that specify what reads may return, read and write quorums, and conflict-free replicated data types, which converge without coordination. The rigour section proves when quorums intersect and why CRDTs converge.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/distributed/distributed-systems-basics">distributed systems basics</Ref></span><span><b>Next:</b> <a href="/computing/distributed/consensus/">consensus</a>; compare <Ref to="computing/databases/transactions#isolation-levels-and-anomalies">isolation levels</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="leader-and-leaderless-replication">
+    <h2>Leader and leaderless replication</h2>
+    <p><b>Single-leader replication.</b> One replica, the <b>leader</b>, accepts all writes. It appends each change to a <b>replication log</b> (a write-ahead log, or a logical log of row changes) and streams it to <b>followers</b>, which apply the changes in the same order and serve reads. Because one node orders all writes, there are no write conflicts. The design question is when the leader acknowledges a write:</p>
+    <ul>
+      <li><b>synchronously</b>, after followers have it: no acknowledged write is lost if the leader dies, but one slow or dead follower stalls every write, so systems usually wait for one follower (<b>semi-synchronous</b>) or a majority;</li>
+      <li><b>asynchronously</b>: fast, but followers lag, and writes acknowledged just before a leader crash are lost.</li>
+    </ul>
+    <p><b>Replication lag</b> makes followers return stale data. In the code, lag is exponential with mean 40 ms, so a read from a follower $t$ ms after the client's own write misses it with probability $e^{-t/40}$: 77.5% at 10 ms, 28.2% at 50 ms and 0.8% at 200 ms (simulated). Systems offer <b>session guarantees</b> against the worst effects: <b>read-your-writes</b> (route a client's reads to the leader for a while, or to a follower that has applied the log up to the client's last write), <b>monotonic reads</b> (pin a client to one follower so time doesn't go backwards), and <b>consistent prefix</b> (never show an answer before its question).</p>
+    <p><b>Failover</b> is the dangerous moment: detect that the leader is dead (by timeout, so possibly wrongly), choose a new leader (the most up-to-date follower), and make clients and the old leader accept it. Two nodes that both think they're leader (<b>split brain</b>) corrupt data, which is why leader election is done by <a href="/computing/distributed/consensus/">consensus</a> and old leaders are fenced off with increasing epoch numbers.</p>
+    <p><b>Multi-leader replication</b> lets each data centre (or each offline device) have its own leader and replicate asynchronously to the others. Writes are fast and local, but two leaders can accept conflicting writes to the same item, which must be resolved: by <b>last-writer-wins</b> on timestamps (simple, but silently discards one write, and clock skew can discard the later one), by keeping both versions as <b>siblings</b> for the application to merge, or with data types designed to merge (CRDTs, below).</p>
+    <p><b>Leaderless replication</b> (Amazon's Dynamo, and <Ref to="computing/databases/nosql-and-data-models#key-value-stores">key-value stores</Ref> such as Cassandra and Riak) lets any replica take writes. A client, or a coordinator node, sends each write to all $N$ replicas of the key and waits for $W$ acknowledgements, and sends each read to replicas until $R$ reply, returning the newest version. Versions are ordered by a timestamp or tracked with <Ref to="computing/distributed/distributed-systems-basics#clocks">version vectors</Ref>, which detect concurrent writes rather than ordering them arbitrarily. Replicas that missed writes catch up by <b>read repair</b> (a read that sees a stale replica writes the newest version back) and <b>anti-entropy</b> (replicas periodically compare Merkle trees of their data and exchange what differs). Dynamo also uses <b>sloppy quorums</b> with <b>hinted handoff</b>: if the key's home replicas are unreachable, the write goes to other nodes, which pass it on later. That keeps writes available during partitions, at the cost of the overlap guarantee below.</p>
+  </section>
+
+  <section id="consistency-models">
+    <h2>Consistency models</h2>
+    <p>A <b>history</b> is a set of operations, each with an invocation time, a response time, and its arguments and result. A consistency model is a set of allowed histories. The models below are for a single read/write register; they extend to other objects.</p>
+    <p><b>Linearisability</b> (Herlihy and Wing, 1990). A history is linearisable if there is a total order of its operations that (i) is legal for the object's sequential specification, so every read returns the value of the latest preceding write in the order, and (ii) respects real time: if operation $a$ responds before $b$ is invoked, $a$ precedes $b$. Equivalently, each operation appears to take effect at a single instant, its <b>linearisation point</b>, between its invocation and response. Operations that overlap in time may be ordered either way. The code checks three tiny histories by brute force over all orders:</p>
+    <ul>
+      <li>$h_1$: a write of 1 runs from time 0 to 4; a read during it returns 0, and a read from 3 to 5 returns 1. Linearisable: put the first read, then the write, then the second read.</li>
+      <li>$h_2$: the write of 1 finishes at 2; a read at 3–4 returns 1, then a read at 5–6 returns 0. Not linearisable: the second read starts after the write has finished, so it must follow it.</li>
+      <li>$h_3$: a write of 1 runs from 0 to 6; a read at 1–2 returns 1, then a read at 3–4 returns 0. Not linearisable, although both reads overlap the write: once a read has seen the new value, the write's linearisation point has passed, and every later read must see it too.</li>
+    </ul>
+    <p>Linearisability is what makes a replicated store safe for locks, leader election and uniqueness constraints. It is also <b>local</b> (composable): a system of objects is linearisable if each object is.</p>
+    <p><b>Sequential consistency</b> (Lamport, 1979) drops the real-time condition: there must be a legal total order consistent with each client's program order. In $h_2$, if the two reads come from different clients, the order "read 0, write 1, read 1" is legal and respects each client's order, so $h_2$ is sequentially consistent but not linearisable. Sequential consistency is the model multiprocessor memory was originally meant to give; it is not composable.</p>
+    <p><b>Causal consistency</b> requires that writes related by <Ref to="computing/distributed/distributed-systems-basics#clocks">happens-before</Ref> are seen by everyone in that order, while concurrent writes may be seen in different orders by different readers. A reply never appears without the message it replies to. It is the strongest model that can stay available during partitions in a precise sense (Mahajan, Alvisi and Dahlin), which makes it attractive for geo-replicated systems.</p>
+    <p><b>Eventual consistency</b> promises only that if writes stop, replicas eventually return the same value. It says nothing about what is read in the meantime, which is why it is usually paired with session guarantees, or strengthened to <b>strong eventual consistency</b>: replicas that have received the same updates are in the same state, as CRDTs ensure.</p>
+    <p>The hierarchy is strict: linearisable $\subset$ sequentially consistent $\subset$ causally consistent $\subset$ eventually consistent histories. For transactions on many objects the corresponding top of the hierarchy is <b>strict serialisability</b>: serialisable, with the serial order respecting real time.</p>
+  </section>
+
+  <section id="quorums">
+    <h2>Quorums</h2>
+    <p>In leaderless replication with $N$ replicas, a write is acknowledged by a <b>write quorum</b> of $W$ replicas and a read consults a <b>read quorum</b> of $R$. If every read quorum intersects every write quorum, the read contacts at least one replica that has the latest completed write, and returns it (taking the newest version among the replies). This holds exactly when</p>
+    <div class="eq">$$R + W > N.$$</div>
+    <p>With $N = 3$, $R = W = 2$ tolerates one unavailable replica for both reads and writes; $R = 1$, $W = N$ makes reads cheap and writes fragile; $W = 1$, $R = N$ the reverse. If quorums are chosen uniformly at random, a read misses the write with probability</p>
+    <div class="eq">$$\Pr[\text{stale}] = \binom{N - W}{R} \Big/ \binom{N}{R},$$</div>
+    <p>since the read must choose all $R$ replicas from the $N - W$ that weren't written. The code's simulation gives 66.9% for $(N, R, W) = (3, 1, 1)$ (exact $2/3$), 33.9% for $(3, 1, 2)$ (exact $1/3$), 30.1% for $(5, 2, 2)$ (exact $3/10$), and 0 whenever $R + W > N$. The tour's figure draws random quorums for $N = 5$.</p>
+    <p>Quorum intersection alone does not make a store linearisable. A read that overlaps an in-progress write can return the new value while a later read, reaching different replicas, returns the old one: exactly history $h_3$. The <b>ABD algorithm</b> (Attiya, Bar-Noy and Dolev, 1995) closes the gap with majority quorums and two phases: writers first read the highest version number from a majority and write with a larger one; readers, after finding the newest version, write it back to a majority before returning. With that write-back, and versions totally ordered by (number, writer id), a replicated register is linearisable while any minority of replicas is down. Dynamo-style stores skip the write-back for speed and use sloppy quorums, so they offer only eventual consistency with "usually fresh" reads.</p>
+    <p>Quorums need not be majorities or counts. Any family of sets in which each read set meets each write set works, such as the rows and columns of a grid ($\sqrt N$-sized quorums), and <b>flexible quorums</b> in consensus protocols exploit this to make the common case cheaper.</p>
+  </section>
+
+  <section id="crdts">
+    <h2>CRDTs</h2>
+    <p>When replicas must accept writes without coordinating, conflicts are inevitable, and resolving them by timestamps loses data. A <b>conflict-free replicated data type</b> (Shapiro, Preguiça, Baquero and Zawirski, 2011) avoids conflicts by design: concurrent updates commute, so any two replicas that have received the same updates are in the same state. There are two styles. <b>Operation-based</b> CRDTs broadcast each update and require concurrent operations to commute, with reliable causal delivery. <b>State-based</b> CRDTs send whole states (or deltas) and merge them, needing only that every state eventually reaches every replica, by any gossip.</p>
+    <p>A state-based CRDT is defined by a set of states $S$ with a partial order $\le$ in which every two states have a least upper bound, their <b>join</b> $s \sqcup t$ (a <b>join-semilattice</b>); merge is the join, and every update is <b>inflationary</b>, $s \le u(s)$. A join is</p>
+    <div class="eq">$$\text{commutative } (s \sqcup t = t \sqcup s), \quad \text{associative}, \quad \text{idempotent } (s \sqcup s = s),$$</div>
+    <p>so merges can happen in any order, grouped in any way, and repeated: exactly what unreliable gossip needs. Examples:</p>
+    <ul>
+      <li><b>G-counter</b> (grow-only). State: a vector $c \in \mathbb{N}^n$ with one entry per replica. Replica $i$ increments $c_i$. Merge: entrywise maximum. Value: $\sum_j c_j$. In the code, 300 increments spread over 3 replicas, merged in 50 random orders with repeats, always end with every replica reading 300. The playground compares it with a naive counter that merges two totals by taking the larger, which loses concurrent increments.</li>
+      <li><b>PN-counter</b>: two G-counters, for increments and decrements; value $= \text{sum}(P) - \text{sum}(N)$.</li>
+      <li><b>LWW-register</b>: a value with a (timestamp, replica id) pair; merge keeps the larger pair. Convergent, but it discards concurrent writes.</li>
+      <li><b>OR-set</b> (observed-remove set): each add carries a unique tag; a remove deletes only the tags it has observed. State: a set of added (element, tag) pairs and a set of removed ones, merged by union. If one replica removes "milk" while another concurrently re-adds it with a new tag, the new tag was not observed by the remove, so after merging, milk is present (<b>add wins</b>), as the code shows.</li>
+    </ul>
+    <p>Sequences built the same way (RGA, Logoot, and the list CRDTs inside Automerge and Yjs) let several people edit a document offline and merge without a server deciding. The price is metadata: tags, tombstones for removed elements, and per-replica vectors, which must be compacted carefully.</p>
+  </section>
+
+  <section id="replication-theorems">
+    <h2>Rigour: quorum intersection and CRDT convergence</h2>
+    <p class="muted"><b>Depth D3.</b> When quorums must overlap, how often random ones miss, and why state-based CRDTs converge.</p>
+    <p><b>Theorem 1 (quorum intersection).</b> Let $|U| = N$. Every $R$-subset of $U$ intersects every $W$-subset if and only if $R + W > N$.</p>
+    <p><i>Proof.</i> If $R + W > N$ and $A \cap B = \varnothing$ with $|A| = R$, $|B| = W$, then $|A \cup B| = R + W > N = |U|$, impossible. Conversely, if $R + W \le N$, take $A$ the first $R$ elements and $B$ the next $W$; they are disjoint. $\square$</p>
+    <p><b>Theorem 2 (stale-read probability).</b> If the write set $B$ is any fixed $W$-subset and the read set $A$ is uniform among $R$-subsets, $\Pr[A \cap B = \varnothing] = \binom{N-W}{R} / \binom{N}{R}$.</p>
+    <p><i>Proof.</i> $A$ misses $B$ exactly when $A \subseteq U \setminus B$, a set of $N - W$ elements, which contains $\binom{N-W}{R}$ of the $\binom{N}{R}$ equally likely read sets. $\square$</p>
+    <p>For a majority system ($R = W = \lfloor N/2 \rfloor + 1$) any two quorums intersect, and up to $\lceil N/2 \rceil - 1$ failures leave a quorum alive; no intersecting system tolerates more, since if $f \ge N/2$ failures were tolerated, two disjoint sets of $N - f \le N/2$ live replicas would each have to form a quorum.</p>
+    <p><b>Theorem 3 (strong eventual consistency of state-based CRDTs).</b> Let replicas start in a common state $s_0$, let merge be the join of a join-semilattice, and let every update be inflationary. Write $x_e$ for the state immediately after update $e$ at the replica that performed it, and let the <b>history</b> $H_i$ of replica $i$ be the set of updates it has performed or received, directly or through merges. Then at all times</p>
+    <div class="eq">$$s_i = s_0 \sqcup \bigsqcup_{e \in H_i} x_e.$$</div>
+    <p>Consequently two replicas with the same history are in the same state, and if every update eventually reaches every replica, all replicas converge.</p>
+    <p><i>Proof.</i> Induct on the steps of the execution. Initially $H_i = \varnothing$ and $s_i = s_0$. If replica $i$ performs update $e$, the new state is $x_e = u(s_i) \ge s_i$, so $x_e = s_i \sqcup x_e = s_0 \sqcup \bigsqcup_{H_i} x_{e'} \sqcup x_e$, which is the formula for $H_i \cup \{e\}$. If replica $i$ merges the state $s_j$ of replica $j$ (sent at some earlier time, when it satisfied the formula for the history $H_j$ at that time), the new state is $s_i \sqcup s_j = s_0 \sqcup \bigsqcup_{H_i} x_e \sqcup \bigsqcup_{H_j} x_e = s_0 \sqcup \bigsqcup_{H_i \cup H_j} x_e$, using associativity, commutativity and idempotence to regroup and drop repeats; and the new history is $H_i \cup H_j$. $\square$</p>
+    <p>For the G-counter, states are $\mathbb{N}^n$ with the entrywise order, the join is the entrywise maximum, and increment is inflationary, so the theorem applies, and the value $\sum_j c_j$ is monotone in the state. Correctness, that the value equals the number of increments, needs one more fact: entry $j$ is changed only by replica $j$, so the entry $c_j$ at any replica is the count at replica $j$ at some time, and once a replica has every update, the maximum is replica $j$'s full count. The naive counter fails exactly this: its single number mixes everyone's increments, so the maximum of two totals isn't a total of anything.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Stale-read rates of random quorums; a brute-force linearisability checker on three tiny histories; a G-counter merged in random orders and an OR-set with a concurrent remove and re-add; and the chance a follower misses a client's own write. Standard library only.</p>
+<pre><code>import random, itertools
+
+# 1. Quorums: N replicas, writes to W of them, reads from R. How often does a read miss the latest write?
+def stale_rate(N, R, W, trials=20_000, seed=2):
+    r = random.Random(seed); stale = 0
+    for _ in range(trials):
+        wrote = set(r.sample(range(N), W)); read = set(r.sample(range(N), R))
+        stale += not (wrote &amp; read)                     # no overlap: every replica read has the old version
+    return stale / trials
+for N, R, W in [(3, 1, 1), (3, 1, 2), (3, 2, 2), (5, 2, 2), (5, 3, 3), (5, 1, 5)]:
+    print(f"N={N} R={R} W={W}: R+W {'&gt;' if R + W &gt; N else '&lt;='} N, stale reads {stale_rate(N, R, W):.1%}")
+
+# 2. Linearisability, checked by brute force on tiny histories of a read/write register.
+# An operation is (start, end, kind, value); a history is linearisable if some order of the operations
+# respects real time (a finishes before b starts =&gt; a before b) and is legal for a register starting at 0.
+def linearisable(ops):
+    for order in itertools.permutations(ops):
+        if any(order.index(a) &gt; order.index(b) for a in ops for b in ops if a[1] &lt; b[0]): continue
+        val, ok = 0, True
+        for _, _, kind, v in order:
+            if kind == "w": val = v
+            elif v != val: ok = False; break
+        if ok: return True
+    return False
+h1 = [(0, 4, "w", 1), (1, 2, "r", 0), (3, 5, "r", 1)]        # read overlaps the write and sees the old value: fine
+h2 = [(0, 2, "w", 1), (3, 4, "r", 1), (5, 6, "r", 0)]        # a later read goes back in time: not linearisable
+h3 = [(0, 6, "w", 1), (1, 2, "r", 1), (3, 4, "r", 0)]        # reads overlap the write but see new then old: not
+for name, h in [("h1", h1), ("h2", h2), ("h3", h3)]: print(name, "linearisable:", linearisable(h))
+
+# 3. CRDTs: replicas update independently and merge in any order, any number of times.
+class GCounter:
+    def __init__(s, n, i): s.c, s.i = [0] * n, i
+    def inc(s, k=1): s.c[s.i] += k
+    def merge(s, o): s.c = [max(a, b) for a, b in zip(s.c, o.c)]
+    def value(s): return sum(s.c)
+class ORSet:                                    # observed-remove set: adds carry unique tags
+    def __init__(s): s.adds, s.removes = set(), set()
+    def add(s, x, tag): s.adds.add((x, tag))
+    def remove(s, x): s.removes |= {(y, t) for y, t in s.adds if y == x}
+    def merge(s, o): s.adds |= o.adds; s.removes |= o.removes
+    def value(s): return sorted({x for x, t in s.adds - s.removes})
+rng = random.Random(7)
+reps = [GCounter(3, i) for i in range(3)]
+for _ in range(300): rng.choice(reps).inc()
+results = set()
+for _ in range(50):                             # gossip merges in random orders, with repeats
+    rs = [GCounter(3, i) for i in range(3)]
+    for a, b in zip(rs, reps): a.c = list(b.c)
+    for _ in range(12):
+        a, b = rng.sample(rs, 2); a.merge(b)
+    for a in rs:
+        for b in rs: a.merge(b)
+    results.add(tuple(a.value() for a in rs))
+print("G-counter: 300 increments on 3 replicas, 50 random merge orders, final values:", results)
+A, B = ORSet(), ORSet()
+A.add("milk", "a1"); B.merge(A); B.remove("milk"); A.add("milk", "a2")   # concurrent re-add and remove
+A.merge(B); B.merge(A)
+print("OR-set after concurrent remove and re-add of milk:", A.value(), B.value(), "(add wins)")
+
+# 4. Asynchronous replication: a client writes to the leader, then reads from a follower that lags.
+lag = [rng.expovariate(1 / 40) for _ in range(10_000)]                     # replication lag, mean 40 ms
+for delay in [10, 50, 200]:
+    print(f"read {delay} ms after own write from a follower: misses the write {sum(l &gt; delay for l in lag) / len(lag):.1%} of the time")
+
+# N=3 R=1 W=1: R+W &lt;= N, stale reads 66.9%
+# N=3 R=1 W=2: R+W &lt;= N, stale reads 33.9%
+# N=3 R=2 W=2: R+W &gt; N, stale reads 0.0%
+# N=5 R=2 W=2: R+W &lt;= N, stale reads 30.1%
+# N=5 R=3 W=3: R+W &gt; N, stale reads 0.0%
+# N=5 R=1 W=5: R+W &gt; N, stale reads 0.0%
+# h1 linearisable: True
+# h2 linearisable: False
+# h3 linearisable: False
+# G-counter: 300 increments on 3 replicas, 50 random merge orders, final values: {(300, 300, 300)}
+# OR-set after concurrent remove and re-add of milk: ['milk'] ['milk'] (add wins)
+# read 10 ms after own write from a follower: misses the write 77.5% of the time
+# read 50 ms after own write from a follower: misses the write 28.2% of the time
+# read 200 ms after own write from a follower: misses the write 0.8% of the time</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> With $N = 5$, compute the probability that a uniformly random read quorum misses a write quorum for $(R, W) = (1, 3)$ and $(2, 3)$. Which pairs with $R = W$ give no stale reads, and how many failures do they tolerate?</li>
+      <li><span class="tag warm-up">warm-up</span> A write of 1 runs from time 0 to 5 on a register starting at 0. Reads by other clients run 1–2 and 3–4. For each pair of results ((0, 0), (0, 1), (1, 0), (1, 1)), is the history linearisable?</li>
+      <li><span class="tag core">core</span> Follower lag is exponential with mean 40 ms. How long after writing must a client wait before reading from a follower so that it sees its own write with probability 99.9%? Compare with the code's simulated rates.</li>
+      <li><span class="tag core">core</span> Two data centres use last-writer-wins. Node A's clock is 5 ms fast. A client writes $x = $ "red" at A at true time 10.000 s; another writes $x = $ "blue" at B, whose clock is accurate, at true time 10.003 s. Which value survives? What would version vectors report instead?</li>
+      <li><span class="tag core">core</span> Show that history $h_2$ of the text is sequentially consistent if its two reads are by different clients, and not if they're by the same client.</li>
+      <li><span class="tag core">core</span> Design a PN-counter as a pair of G-counters and show its merge is a join. Why does a single vector with signed entries, merged by maximum, fail? Give an example.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that the OR-set's states (pairs of sets of (element, tag) pairs, ordered by inclusion in both components) form a join-semilattice with union as join, that add and remove are inflationary, and hence that the OR-set converges. Then show that if each tag is unique, an element is in the merged set exactly when some add of it has not been observed by any remove.</li>
+      <li><span class="tag hard">hard</span> For majority quorums in a system of $N = 2f + 1$ replicas, each up independently with probability $p$, write the probability that a quorum is available. Evaluate it for $p = 0.99$ and $N = 3, 5, 7$. Why does adding replicas eventually stop helping in practice?</li>
+      <li><span class="tag code">code</span> Implement a register over $N = 5$ simulated replicas with majority quorums, with and without the ABD read write-back. Generate random concurrent histories (operations with random start times and message delays), check them with the code's <code>linearisable</code> function, and find a non-linearisable history that occurs only without the write-back.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $(1, 3)$: $\binom{2}{1}/\binom{5}{1} = 2/5 = 40\%$. $(2, 3)$: $\binom{2}{2}/\binom{5}{2} = 1/10 = 10\%$. With $R = W$, need $2R > 5$, so $R = W \ge 3$; $R = W = 3$ tolerates 2 unavailable replicas for both operations ($R = W = 4$ tolerates 1, $R = W = 5$ none).</p>
+        <p><b>2.</b> The write overlaps both reads, so either may be ordered before or after it, as long as the order is legal and respects real time between the reads (the first read ends before the second starts). (0, 0): reads, then write: linearisable. (0, 1): read, write, read: linearisable. (1, 0): the first read must follow the write and the second must follow the first, so it follows the write and should return 1: not linearisable. (1, 1): write, then both reads: linearisable.</p>
+        <p><b>3.</b> Need $e^{-t/40} \le 0.001$, so $t \ge 40 \ln 1000 = 276$ ms. The simulation's rates match $e^{-t/40}$: $e^{-0.25} = 0.779$ at 10 ms, $e^{-1.25} = 0.287$ at 50 ms, $e^{-5} = 0.0067$ at 200 ms.</p>
+        <p><b>4.</b> A stamps "red" with 10.005, B stamps "blue" with 10.003, so last-writer-wins keeps "red", although "blue" was written 3 ms later in real time, and "blue" is silently lost. Version vectors would show the two writes as concurrent (neither replica had seen the other's write) and keep both as siblings for the application or a CRDT to resolve.</p>
+        <p><b>5.</b> Different clients: the order "read → 0, write 1, read → 1" is legal (0 is the initial value) and trivially respects each client's program order (each client issued one operation, and the writer one). Same client: program order forces "read → 1" before "read → 0", and no legal order can return 1 then 0 with a single write of 1 (the value never returns to 0), so it is not sequentially consistent.</p>
+        <p><b>6.</b> State $(P, N) \in \mathbb{N}^n \times \mathbb{N}^n$; increment at $i$ adds 1 to $P_i$, decrement adds 1 to $N_i$; merge is the entrywise maximum of both; value $\sum P - \sum N$. The product of two semilattices, ordered componentwise, is a semilattice whose join is componentwise, so merge is a join and both updates are inflationary. A signed vector fails because decrementing lowers an entry, and the maximum then prefers the stale, higher value: replica 1 increments to $c_1 = 1$, sends its state to replica 2, then decrements to $c_1 = 0$; merging replica 2's copy back gives $\max(0, 1) = 1$, undoing the decrement.</p>
+        <p><b>7.</b> Pairs of sets under componentwise inclusion form a lattice whose join is componentwise union, which is commutative, associative and idempotent. Add inserts a pair into the first set and remove inserts pairs into the second, so both only grow: inflationary. Theorem 3 then gives convergence. For the membership claim: element $x$ is in the value iff some $(x, t)$ is in adds minus removes. A pair $(x, t)$ is in removes only if some replica executed a remove of $x$ while $(x, t)$ was in its adds, that is, the remove observed that add; tags are unique, so different adds of $x$ are never confused. Hence $x$ is present iff some add of $x$ was observed by no remove.</p>
+        <p><b>8.</b> $\Pr = \sum_{k = f+1}^{N} \binom{N}{k} p^k (1-p)^{N-k}$. For $p = 0.99$: $N = 3$: $1 - (3 \cdot 0.99 \cdot 10^{-4} + 10^{-6}) = 0.999702$; $N = 5$: unavailable needs 3 or more down, about $\binom{5}{3} 10^{-6} = 9.85 \times 10^{-6}$, so $0.99999$; $N = 7$: about $\binom{7}{4} 10^{-8} = 3.4 \times 10^{-7}$. In practice failures are correlated (a rack, a power feed, a bad deploy), which the independence assumption ignores, and each extra replica slows writes and adds cost.</p>
+        <p><b>9.</b> Open-ended. Without the write-back you should find histories shaped like $h_3$: a slow write reaches one replica of the first reader's majority but not the second reader's, so the first read returns the new value and a later read the old one. With the write-back, the first reader makes the new value present at a majority before returning, so every later read sees it.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kleppmann, <i>Designing Data-Intensive Applications</i></b>, chapter 5 (replication) and chapter 9 (consistency and consensus).</li>
+      <li><b>Herlihy and Wing, "Linearizability: a correctness condition for concurrent objects"</b> (1990).</li>
+      <li><b>Lamport, "How to make a multiprocessor computer that correctly executes multiprocess programs"</b> (1979): sequential consistency.</li>
+      <li><b>DeCandia et al., "Dynamo: Amazon's highly available key-value store"</b> (2007).</li>
+      <li><b>Shapiro, Preguiça, Baquero and Zawirski, "Conflict-free replicated data types"</b> (2011).</li>
+    </ul>
+  </section>
+</article>

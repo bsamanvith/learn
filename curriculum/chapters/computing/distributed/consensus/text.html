@@ -1,0 +1,228 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Distributed systems</div>
+  <h1>Consensus: Paxos and Raft</h1>
+  <p class="lede">Consensus is the problem of getting a group of processes to agree on a value despite failures. It sits under every strongly consistent distributed system: leader election, distributed locks, atomic commit, and above all the replicated log, which turns a group of machines into one fault-tolerant service. This chapter states the problem, explains the FLP theorem that rules out a perfect solution, works through Raft in detail and Paxos in outline, and extends to Byzantine faults and blockchains. The rigour section proves Raft's key safety properties and the $3f + 1$ bound.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/distributed/distributed-systems-basics">distributed systems basics</Ref>; helpful: <Ref to="computing/distributed/replication-and-consistency">replication and consistency</Ref></span><span><b>Next:</b> <a href="/computing/distributed/cloud-and-cluster-computing/">cloud and cluster computing</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-consensus-problem">
+    <h2>The consensus problem</h2>
+    <p>There are $n$ processes, of which up to $f$ may fail. Each process $i$ starts with a proposal $v_i$ and may at some point irrevocably <b>decide</b> a value. A protocol solves consensus if:</p>
+    <ul>
+      <li><b>Agreement</b>: no two correct processes decide different values;</li>
+      <li><b>Validity</b>: any decided value was proposed by some process;</li>
+      <li><b>Termination</b>: every correct process eventually decides.</li>
+    </ul>
+    <p>Agreement and validity are <b>safety</b> properties (nothing bad happens; a violation is visible in a finite prefix of the run), and termination is a <b>liveness</b> property (something good eventually happens). Validity rules out trivial protocols such as "always decide 0".</p>
+    <p>Consensus is useful because it is universal. In <b>state machine replication</b> (Lamport; Schneider), each replica runs the same deterministic state machine, a key-value store, say, and the replicas run a sequence of consensus instances, one per slot of a log, to agree which client command goes in each slot. Applying the log in order keeps the replicas identical, and the group behaves like a single <Ref to="computing/distributed/replication-and-consistency#consistency-models">linearisable</Ref> server that survives $f$ crashes with $n = 2f + 1$ replicas. Equivalently, consensus solves <b>total-order broadcast</b> (every process delivers the same messages in the same order), and vice versa. Coordination services built this way, such as Chubby, ZooKeeper and etcd, provide leader election, locks with fencing tokens and configuration storage to the rest of a data centre, so that most systems use consensus without implementing it.</p>
+    <p>In a synchronous system with crash faults, consensus is easy: run $f + 1$ rounds in which everyone broadcasts all the values it knows, then decide the minimum. Some round has no crash, and after it everyone knows the same set. The difficulty is entirely in asynchrony.</p>
+  </section>
+
+  <section id="flp-impossibility">
+    <h2>FLP impossibility</h2>
+    <div class="result"><div class="label">Theorem (Fischer, Lynch and Paterson, 1985)</div>In an asynchronous message-passing system in which at most one process may crash, no deterministic protocol solves consensus, even for binary values with reliable channels.</div>
+    <p><i>Proof sketch.</i> A <b>configuration</b> is the state of all processes plus the messages in transit. Call it <b>0-valent</b> if every run from it decides 0, <b>1-valent</b> if every run decides 1, and <b>bivalent</b> if both are still possible.</p>
+    <ol>
+      <li><i>Some initial configuration is bivalent.</i> Line up the initial configurations so that neighbours differ in one process's input, from all zeros (0-valent by validity) to all ones (1-valent). Somewhere a 0-valent configuration $C_0$ sits next to a 1-valent $C_1$, differing only in process $p$'s input. Consider a run from $C_0$ in which $p$ crashes at the start; the protocol must still decide, since it tolerates one crash. The same run is possible from $C_1$, because no one can see $p$'s input, so both decide the same value, contradicting their valencies.</li>
+      <li><i>From any bivalent configuration, some step keeps it bivalent.</i> Let $e$ be the delivery of some message $m$ to process $p$. Consider the configurations reachable without delivering $m$, then applying $e$. If all of them were univalent, a case analysis on two neighbouring configurations that lead to different valencies shows they differ in a step by a single process; letting that process crash (go silent) produces a run whose outcome contradicts one of the two valencies. So some configuration reachable by delaying $m$ is bivalent after $e$.</li>
+      <li><i>Build a run that never decides.</i> Start from a bivalent initial configuration and repeatedly deliver the oldest pending message in a way that keeps the configuration bivalent, which step 2 allows. Every message is eventually delivered and no process crashes, so this is a legal run, yet it never reaches a decision. $\square$</li>
+    </ol>
+    <p>The theorem doesn't say consensus is impractical; it says that termination can't be <i>guaranteed</i> without some assumption beyond asynchrony. Three escapes are used:</p>
+    <ul>
+      <li><b>Partial synchrony</b> (Dwork, Lynch and Stockmeyer, 1988): assume that, eventually, messages arrive within some unknown bound. Paxos and Raft are safe in every run and terminate once the system is synchronous for long enough to elect a leader and complete a round.</li>
+      <li><b>Randomisation</b> (Ben-Or, 1983): processes flip coins, and the protocol terminates with probability 1, defeating the adversarial schedule because it can't predict the coins.</li>
+      <li><b>Failure detectors</b> (Chandra and Toueg, 1996): an oracle that eventually stops suspecting some correct process ($\Diamond S$) suffices, and is the weakest detector that does.</li>
+    </ul>
+  </section>
+
+  <section id="raft">
+    <h2>Raft</h2>
+    <p>Raft (Ongaro and Ousterhout, 2014) was designed to be easier to understand and implement than Paxos while giving the same guarantees. It runs a replicated log on $n = 2f + 1$ servers and tolerates $f$ crash-recovery faults. Each server stores its current <b>term</b>, the candidate it <b>voted for</b> in that term, and its <b>log</b> on stable storage before replying to any message.</p>
+    <p><b>Terms and roles.</b> Time is divided into terms numbered $1, 2, \dots$; each begins with an election and has at most one leader. A server is a <b>follower</b>, a <b>candidate</b> or the <b>leader</b>. Every message carries the sender's term; a server that sees a larger term adopts it and becomes a follower, and messages with a smaller term are rejected. Terms act as a logical clock that exposes stale leaders.</p>
+    <p><b>Leader election.</b> A follower that hears nothing from a leader for its <b>election timeout</b> increments its term, votes for itself, and sends RequestVote to all. A server grants its vote if it hasn't voted in this term and the candidate's log is <b>at least as up to date</b> as its own: the candidate's last entry has a higher term, or the same term and an index at least as large. A candidate with votes from a majority becomes leader and sends heartbeats to stop new elections. If the vote splits, candidates time out and try again in a new term. Timeouts are drawn at random (150 to 300 ms in the paper) so that one server usually times out well before the others. If four followers draw uniformly on an interval of width $w$, the first two fire within $d$ of each other with probability $1 - (1 - d/w)^4$; for $d = 20$ ms the code measures 100%, 87%, 43% and 17% for $w = 5, 50, 150, 450$ ms, matching the formula. The playground shows the resulting distribution of election times.</p>
+    <p><b>Log replication.</b> The leader appends each client command to its log as an entry (term, command) and sends AppendEntries to followers, carrying new entries plus the index and term of the entry just before them. A follower accepts only if its log contains an entry at that index with that term (the <b>consistency check</b>); then it deletes any conflicting entries after it and appends the new ones. If the check fails, the leader retries with an earlier index, so it eventually finds the point where the logs agree and overwrites the follower's divergent suffix. An entry is <b>committed</b> when the leader that created it has stored it on a majority; the leader then applies it, replies to the client, and tells followers the commit index in later messages. A leader never overwrites or deletes its own entries.</p>
+    <p>One subtlety: a leader may commit by counting replicas only entries from its <b>own term</b>. Earlier entries are committed indirectly, when a later entry of the current term is. Otherwise an entry stored on a majority could still be overwritten by a future leader (exercise 4).</p>
+    <p>Raft guarantees, in every execution:</p>
+    <ul>
+      <li><b>Election safety</b>: at most one leader per term;</li>
+      <li><b>Leader append-only</b>: a leader never overwrites or deletes entries in its log;</li>
+      <li><b>Log matching</b>: if two logs have an entry with the same index and term, they are identical up to that index;</li>
+      <li><b>Leader completeness</b>: a committed entry is present in the logs of all leaders of later terms;</li>
+      <li><b>State machine safety</b>: no two servers apply different commands at the same index.</li>
+    </ul>
+    <p>The code is a compact Raft over a network that loses 10% of messages and delays the rest by 5 to 20 ms, with servers crashing and restarting. Over 40 runs it elects 1.7 leaders per run on average, commits about 89 entries, and every run satisfies election safety and state machine safety. With crashes four times as frequent, safety still holds in 40 of 40 runs; remove the up-to-date check on votes and it fails in 8 of 40, because a server with a stale log can win an election and overwrite committed entries. The tour's figure animates elections and replication on five servers.</p>
+    <p><b>In practice.</b> Real Raft adds <b>log compaction</b> (snapshot the state machine and discard the log prefix), <b>membership changes</b> (move between configurations through a joint configuration, or one server at a time, so that old and new majorities can't decide independently), linearisable reads (the leader confirms it is still leader with a round of heartbeats, or holds a time-based lease), and <b>pre-vote</b>, so a partitioned server doesn't disrupt the cluster with ever-higher terms when it returns.</p>
+    <p><b>Paxos.</b> Lamport's Paxos (1989, published 1998) decides a single value with proposers, acceptors and learners. A proposer picks a unique ballot number $b$. <i>Phase 1</i>: it sends prepare($b$); each acceptor promises to ignore ballots below $b$ and returns the highest-ballot value it has accepted, if any. <i>Phase 2</i>: with promises from a majority, the proposer sends accept($b$, $v$), where $v$ is the value of the highest-ballot acceptance reported, or its own proposal if none; acceptors accept unless they've promised a higher ballot. A value accepted by a majority is chosen. The rule in phase 2 is what makes it safe: once a value is chosen at ballot $b$, every majority contains an acceptor that accepted it, so every later ballot's phase 1 discovers it, and proposes it again. <b>Multi-Paxos</b> runs phase 1 once for a stable leader and then only phase 2 per log slot, which is essentially Raft; the main difference is that Raft insists the leader's log is already complete, so entries flow only from leader to followers.</p>
+  </section>
+
+  <section id="byzantine-consensus">
+    <h2>Byzantine consensus</h2>
+    <p>Under <Ref to="computing/distributed/distributed-systems-basics#failure-models">Byzantine faults</Ref>, faulty processes may lie, send conflicting messages to different processes, and collude. Lamport, Shostak and Pease (1982) showed that with oral (unsigned) messages, agreement requires $n \ge 3f + 1$ even in a synchronous system; for example, three generals can't tolerate one traitor. In partially synchronous systems the same bound holds even with signatures, by a quorum argument (rigour section): a process can only wait for $n - f$ replies, two sets of $n - f$ overlap in $n - 2f$ processes, and that overlap must contain an honest one, so $n - 2f > f$.</p>
+    <p><b>PBFT</b> (Castro and Liskov, 1999) made Byzantine replication practical for $n = 3f + 1$ known replicas. A primary assigns a sequence number to each request (<i>pre-prepare</i>); replicas broadcast <i>prepare</i> messages and wait for $2f$ matching ones, which fixes the order within a view; they then broadcast <i>commit</i> and execute after $2f + 1$ commits, which makes the order survive a change of primary. Each phase is all-to-all, so a request costs $O(n^2)$ messages, which limits PBFT to tens of replicas. Later protocols (Tendermint, HotStuff) reduce this to linear communication with threshold signatures and rotate the leader every block; they are the basis of many proof-of-stake blockchains.</p>
+    <p><b>Nakamoto consensus.</b> Bitcoin (2008) solves a different problem: consensus among an open, unknown set of participants, where votes are meaningless because anyone can create identities. The right to append a block is earned by <b>proof of work</b>, finding a nonce that makes the block's <a href="/computing/security/hashes-and-signatures/">hash</a> below a target, which takes about ten minutes for the whole network; nodes adopt the valid chain with the most cumulative work. Safety is probabilistic. An attacker with a fraction $q &lt; 1/2$ of the computing power who is $z$ blocks behind catches up with probability $(q/p)^z$, where $p = 1 - q$ (a gambler's-ruin argument, exercise 8), so a block buried under six others is final in practice. The costs are energy, throughput (a few transactions a second) and latency (about an hour for such confidence).</p>
+  </section>
+
+  <section id="consensus-proofs">
+    <h2>Rigour: why Raft is safe, and why Byzantine faults need $3f + 1$</h2>
+    <p class="muted"><b>Depth D3.</b> Proofs of election safety and log matching, an outline of leader completeness, and the Byzantine quorum bound.</p>
+    <p><b>Theorem 1 (election safety).</b> At most one leader is elected in each term.</p>
+    <p><i>Proof.</i> A candidate for term $t$ becomes leader only with votes from more than $n/2$ servers. Two candidates for $t$ would need two majorities, which share a server (two sets of size above $n/2$ in a set of size $n$ intersect). That server voted for both in term $t$, but each server records its vote for the term on stable storage before replying, and grants at most one vote per term. $\square$</p>
+    <p><b>Theorem 2 (log matching).</b> If two logs contain an entry with the same index and term, then the logs are identical in all entries up to and including that index.</p>
+    <p><i>Proof.</i> Two facts. (a) An (index, term) pair identifies a unique command: by Theorem 1 there is at most one leader in term $t$, it creates at most one entry per index, and entries are only ever copied or deleted, never modified. (b) For each pair $(i, t)$ there is a term $\tau(i, t)$ such that, in every log containing $(i, t)$, the entry at index $i - 1$ has term $\tau(i, t)$. For (b), check the two ways an entry enters a log. The leader of term $t$ creates $(i, t)$ right after its own entry at $i - 1$; let $\tau(i, t)$ be that entry's term. A follower appends $(i, t)$ only when the AppendEntries carrying it names, as the previous entry, the sender's entry at $i - 1$, which by induction over time has term $\tau(i, t)$, and the consistency check confirms the follower's entry at $i - 1$ has that term. Logs change only by appending and by deleting suffixes, so the entry before a present entry never changes. Now induct on $i$. If logs $A$ and $B$ both contain $(i, t)$, they hold the same command at $i$ by (a), and by (b) both hold $(i - 1, \tau(i, t))$ at $i - 1$, so by the induction hypothesis they agree up to $i - 1$. $\square$</p>
+    <p><b>Leader completeness (outline).</b> Suppose entry $e$ is committed in term $t$, stored by the leader of $t$ on a majority $M$. A leader $L$ of a later term $u$ was elected by a majority $V$, which meets $M$ in some server $s$. Take $u$ minimal with $e$ missing from $L$'s log. Server $s$ had $e$ when it voted for $L$ (it accepted $e$ before voting, else it would have rejected the term-$t$ AppendEntries after adopting $u > t$), and voted only because $L$'s log was at least as up to date. If $L$'s last term equals $s$'s, $L$'s log is at least as long, and by log matching contains $s$'s, including $e$. If $L$'s last term is larger, that entry was created by a leader of a term between $t$ and $u$, which by minimality had $e$, and by log matching $L$'s log contains everything before that entry, including $e$. Either way $L$ has $e$: contradiction. State machine safety follows, since servers apply only committed entries and all later leaders hold them in the same positions.</p>
+    <p><b>Theorem 3 (Byzantine quorums).</b> Consider a protocol in which a process must be able to act after hearing from any $n - f$ processes (it can't wait for more, since $f$ may be silent). If any two such sets must share at least one honest process when up to $f$ are Byzantine, then $n \ge 3f + 1$.</p>
+    <p><i>Proof.</i> Two sets $Q_1, Q_2$ of size $n - f$ satisfy $|Q_1 \cap Q_2| \ge 2(n - f) - n = n - 2f$, with equality possible. Up to $f$ of the shared processes may be Byzantine, so a guaranteed honest common member needs $n - 2f \ge f + 1$, that is, $n \ge 3f + 1$. Conversely, with $n = 3f + 1$, quorums of $2f + 1$ overlap in at least $f + 1$ processes. For crash faults, where no one lies, an overlap of one process suffices: $n - 2f \ge 1$, so $n \ge 2f + 1$, the majorities used by Raft. $\square$</p>
+    <p>The code prints both bounds for $f = 1, 2, 3$: crash tolerance needs 3, 5 and 7 servers; Byzantine tolerance needs 4, 7 and 10, with quorums of 3, 5 and 7 overlapping in 2, 3 and 4 servers.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A compact Raft (randomised elections, the up-to-date vote check, AppendEntries with the consistency check, commitment by majority) on a lossy, delaying network with crashes, checked for election safety and state machine safety, with and without the vote check; the split-vote rate for several timeout spreads; and crash and Byzantine quorum sizes. Standard library only; about seven seconds.</p>
+<pre><code>import random
+from collections import Counter
+
+# 1. A compact Raft: randomised election timeouts, votes with the up-to-date check, log replication with the
+#    consistency check, a lossy network with delays, and crashes. We check Raft's safety properties on every run.
+class Node:
+    def __init__(s, i, n, rng):
+        s.i, s.n, s.rng = i, n, rng
+        s.term, s.voted, s.log, s.commit, s.role, s.up = 0, None, [], 0, "follower", True
+        s.deadline = rng.uniform(150, 300)
+def simulate(seed, n=5, T=6000, loss=0.1, check_log=True, crash=0.0008):
+    rng = random.Random(seed); nodes = [Node(i, n, rng) for i in range(n)]; net = []
+    leaders = {}                                            # term -&gt; set of leaders seen
+    committed = {}                                          # index -&gt; (term, command) once committed anywhere
+    def send(t, dst, msg):
+        if rng.random() &gt; loss: net.append((t + rng.uniform(5, 20), dst, msg))
+    def last(s): return (s.log[-1][0] if s.log else 0, len(s.log))
+    def step_down(s, term, t):
+        s.term, s.voted, s.role = term, None, "follower"; s.deadline = t + rng.uniform(150, 300)
+    for t in range(T):
+        if rng.random() &lt; crash:                           # crash or restart a random node (keeps its log)
+            s = rng.choice(nodes); s.up = not s.up; s.role = "follower"; s.deadline = t + rng.uniform(150, 300)
+        for s in nodes:
+            if not s.up: continue
+            if s.role != "leader" and t &gt;= s.deadline:     # election timeout: become candidate
+                s.term += 1; s.role, s.voted, s.votes = "candidate", s.i, {s.i}; s.deadline = t + rng.uniform(150, 300)
+                for d in range(n):
+                    if d != s.i: send(t, d, ("vote?", s.term, s.i, last(s)))
+            if s.role == "leader":
+                if rng.random() &lt; 0.02: s.log.append((s.term, f"cmd{t}"))          # a client request
+                if t % 50 == 0:                                                     # heartbeat / replication
+                    for d in range(n):
+                        if d == s.i: continue
+                        ni = s.next[d]; prev = s.log[ni - 1][0] if ni &gt; 0 else 0
+                        send(t, d, ("append", s.term, s.i, ni, prev, s.log[ni:], s.commit))
+        due = [m for m in net if m[0] &lt;= t]; net[:] = [m for m in net if m[0] &gt; t]
+        for _, d, msg in due:
+            s = nodes[d]
+            if not s.up: continue
+            kind, term = msg[0], msg[1]
+            if term &gt; s.term: step_down(s, term, t)
+            if kind == "vote?":
+                _, term, c, (lt, ll) = msg
+                ok = term == s.term and s.voted in (None, c) and (not check_log or (lt, ll) &gt;= last(s))
+                if ok: s.voted = c; s.deadline = t + rng.uniform(150, 300)
+                send(t, c, ("vote", s.term, s.i, ok))
+            elif kind == "vote" and s.role == "candidate" and term == s.term and msg[3]:
+                s.votes.add(msg[2])
+                if len(s.votes) &gt; n // 2:
+                    s.role = "leader"; s.next = [len(s.log)] * n; s.match = [0] * n
+                    leaders.setdefault(s.term, set()).add(s.i)
+            elif kind == "append":
+                _, term, ld, ni, prev, ents, lc = msg
+                if term &lt; s.term: send(t, ld, ("ack", s.term, s.i, False, 0)); continue
+                s.role = "follower"; s.deadline = t + rng.uniform(150, 300)
+                if ni &gt; len(s.log) or (ni &gt; 0 and s.log[ni - 1][0] != prev):
+                    send(t, ld, ("ack", s.term, s.i, False, ni)); continue
+                for k, e in enumerate(ents):                # delete conflicting entries, append new ones
+                    j = ni + k
+                    if j &lt; len(s.log) and s.log[j][0] != e[0]: del s.log[j:]
+                    if j &gt;= len(s.log): s.log.append(e)
+                s.commit = max(s.commit, min(lc, ni + len(ents)))
+                send(t, ld, ("ack", s.term, s.i, True, ni + len(ents)))
+            elif kind == "ack" and s.role == "leader" and term == s.term:
+                _, _, f, ok, idx = msg
+                if ok: s.match[f] = max(s.match[f], idx); s.next[f] = s.match[f]
+                else: s.next[f] = max(0, s.next[f] - 1)
+                for N in range(len(s.log), s.commit, -1):   # commit entries of the current term on a majority
+                    if s.log[N - 1][0] == s.term and 1 + sum(s.match[x] &gt;= N for x in range(n) if x != s.i) &gt; n // 2:
+                        s.commit = N; break
+        for s in nodes:                                    # state-machine safety: committed entries never differ
+            for k in range(s.commit):
+                if committed.setdefault(k, s.log[k]) != s.log[k]: return False, leaders, 0
+    return all(len(v) == 1 for v in leaders.values()), leaders, max(s.commit for s in nodes)
+runs = [simulate(seed) for seed in range(40)]
+print(f"40 random runs: safety held in {sum(r[0] for r in runs)}; terms with a leader per run {sum(len(r[1]) for r in runs) / 40:.1f}; "
+      f"entries committed per run {sum(r[2] for r in runs) / 40:.0f}")
+bad = [simulate(seed, check_log=False, crash=0.003) for seed in range(40)]
+good = [simulate(seed, crash=0.003) for seed in range(40)]
+print(f"with frequent crashes: safety held in {sum(r[0] for r in good)} of 40 runs; "
+      f"without the up-to-date check on votes, in {sum(r[0] for r in bad)} of 40")
+
+# 2. Why randomise election timeouts: how often do the first two of 4 followers time out within 20 ms of each other?
+rng = random.Random(1)
+for lo, hi in [(150, 155), (150, 200), (150, 300), (150, 600)]:
+    race = 0
+    for _ in range(20_000):
+        xs = sorted(rng.uniform(lo, hi) for _ in range(4)); race += xs[1] - xs[0] &lt; 20
+    print(f"timeouts uniform on [{lo}, {hi}] ms: two candidates within 20 ms in {race / 20_000:.0%} of elections")
+
+# 3. Quorum sizes: crash faults need n = 2f + 1 and majorities f + 1; Byzantine faults need n = 3f + 1 and quorums 2f + 1.
+for f in [1, 2, 3]:
+    n = 3 * f + 1; q = 2 * f + 1
+    print(f"f = {f}: crash-tolerant needs {2 * f + 1} nodes; Byzantine needs {n}, quorums of {q} overlap in {2 * q - n} &gt; f = {f} nodes")
+
+# 40 random runs: safety held in 40; terms with a leader per run 1.7; entries committed per run 89
+# with frequent crashes: safety held in 40 of 40 runs; without the up-to-date check on votes, in 32 of 40
+# timeouts uniform on [150, 155] ms: two candidates within 20 ms in 100% of elections
+# timeouts uniform on [150, 200] ms: two candidates within 20 ms in 87% of elections
+# timeouts uniform on [150, 300] ms: two candidates within 20 ms in 43% of elections
+# timeouts uniform on [150, 600] ms: two candidates within 20 ms in 17% of elections
+# f = 1: crash-tolerant needs 3 nodes; Byzantine needs 4, quorums of 3 overlap in 2 &gt; f = 1 nodes
+# f = 2: crash-tolerant needs 5 nodes; Byzantine needs 7, quorums of 5 overlap in 3 &gt; f = 2 nodes
+# f = 3: crash-tolerant needs 7 nodes; Byzantine needs 10, quorums of 7 overlap in 4 &gt; f = 3 nodes</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> How many crashed servers can Raft clusters of 3, 4, 5 and 6 servers tolerate while still committing entries? Why are even cluster sizes rarely used?</li>
+      <li><span class="tag warm-up">warm-up</span> Four followers draw election timeouts independently and uniformly on $[150, 150 + w]$ ms. Show that the first two fire within $d$ ms of each other with probability $1 - (1 - d/w)^4$ for $d \le w$, and evaluate it for $d = 20$ and $w = 50, 150, 450$.</li>
+      <li><span class="tag core">core</span> A leader's log has entry terms $[1, 1, 2, 3, 3]$ (indices 1 to 5). A follower's log is $[1, 1, 2, 2, 2, 2]$. The leader starts with nextIndex 6. Trace the AppendEntries exchanges until the follower's log matches.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> (Raft's figure 8.) Five servers S1 to S5. In term 2, leader S1 replicates an entry at index 2 to S2 only, then crashes. S5 is elected for term 3 (votes from S3, S4, S5), writes a different entry at index 2, and crashes. S1 restarts, is elected for term 4, and replicates its term-2 entry to S3, so it is on S1, S2, S3, a majority. Show that if S1 now counted this as committed and crashed, S5 could be elected and overwrite it. How does the "own term only" rule prevent this?</li>
+      <li><span class="tag core">core</span> Three Paxos acceptors A1, A2, A3. Proposer P1 runs phase 1 with ballot 1 and gets promises from all three, then sends accept(1, "x"), which reaches only A1. Proposer P2 runs phase 1 with ballot 2. What value must P2 propose if its promises come from A2 and A3? From A1 and A2? Is "x" chosen in either case?</li>
+      <li><span class="tag core">core</span> With $n = 3$ and $f = 1$, show concretely how a Byzantine node can make two honest nodes decide differently in a protocol that waits for $n - f = 2$ matching votes.</li>
+      <li><span class="tag hard">hard</span> In step 1 of the FLP proof, explain carefully why the run in which $p$ crashes at the start is a legal run from both $C_0$ and $C_1$, and why the protocol must decide in it. Where is the assumption "at most one crash" used?</li>
+      <li><span class="tag hard">hard</span> An attacker controls a fraction $q &lt; 1/2$ of the hash power and is $z$ blocks behind. Model the lead as a random walk that moves towards the attacker with probability $q$ and away with probability $p = 1 - q$ at each block. Show that the probability of ever catching up is $(q/p)^z$, and evaluate it for $q = 0.1$ and $q = 0.3$ with $z = 6$.</li>
+      <li><span class="tag code">code</span> Extend the code's simulator to measure, for each leader crash, the time until a new leader is elected, and plot its distribution for election timeouts on $[150, 150 + w]$ ms with $w = 10, 50, 150, 450$. Compare with the playground's simplified model.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> A majority must survive: $n = 3$ tolerates 1, $n = 4$ tolerates 1 (majority 3), $n = 5$ tolerates 2, $n = 6$ tolerates 2 (majority 4). Going from $2f + 1$ to $2f + 2$ servers adds cost and slows commits (a larger majority) without tolerating more failures.</p>
+        <p><b>2.</b> Rescale to $[0, 1]$, so the question is whether the gap between the two smallest of four uniforms exceeds $\delta = d/w$. Four uniform points cut $[0, 1]$ into five spacings $S_1, \dots, S_5$, and these are exchangeable (their joint law is uniform on the simplex). So the gap $S_2$ has the same law as $S_1$, the smallest point, and $\Pr[S_2 > \delta] = \Pr[\min > \delta] = (1 - \delta)^4$. Hence the probability of a near-tie is $1 - (1 - d/w)^4$. For $d = 20$: $w = 50$: $1 - 0.6^4 = 0.870$; $w = 150$: $1 - (13/15)^4 = 0.436$; $w = 450$: $1 - (43/45)^4 = 0.166$, matching the code's 87%, 43% and 17%.</p>
+        <p><b>3.</b> nextIndex 6: the leader sends entries from index 6 (none) with prev = (5, term 3). The follower's index 5 has term 2: reject. nextIndex 5: prev = (4, 3); follower's index 4 has term 2: reject. nextIndex 4: prev = (3, 2); the follower's index 3 has term 2: accept. The entries at indices 4 and 5 (terms 3, 3) conflict with the follower's (2, 2), so it deletes indices 4 to 6 and appends, giving $[1, 1, 2, 3, 3]$. (Real implementations skip back a whole term at a time using a hint in the rejection.)</p>
+        <p><b>4.</b> After S1 crashes, S5's log ends with its term-3 entry at index 2. Its last term, 3, beats the last term 2 of S2 and S3 (and S4 has nothing newer), so S2, S3, S4 vote for S5 in term 5 and it becomes leader. It then overwrites index 2 on all servers with its term-3 entry, destroying an entry that was on a majority. With the rule, S1 in term 4 doesn't count replicas of the term-2 entry; it first replicates a term-4 entry after it to a majority. Once that is committed, any server in that majority has last term 4, and S5 (last term 3) can't get their votes, so the term-2 entry before it is safe.</p>
+        <p><b>5.</b> From A2 and A3: neither accepted anything, so P2 may propose its own value, say "y". "x" was accepted only by A1, never by a majority, so it wasn't chosen, and A2, A3 now ignore ballot 1. From A1 and A2: A1 reports (1, "x"), the highest-ballot acceptance, so P2 must propose "x". Either way no conflicting values can be chosen.</p>
+        <p><b>6.</b> Honest nodes A and B, Byzantine node C. A proposes 0, B proposes 1. C tells A "I vote 0" and tells B "I vote 1". A sees two votes for 0 (its own and C's) and decides 0; B sees two for 1 and decides 1. The quorums {A, C} and {B, C} overlap only in the liar.</p>
+        <p><b>7.</b> The run: $p$ takes no steps, and all other processes run normally. From $C_0$ and $C_1$ the other processes have identical inputs, and they never receive anything from $p$, so their states and messages are the same in both, step for step. The protocol tolerates one crash, so in this run, where only $p$ has crashed, termination requires the others to decide; they decide the same value in both, contradicting $C_0$ being 0-valent and $C_1$ being 1-valent. The one-crash assumption is what makes the run in which $p$ is silent one that the protocol must handle: it is allowed to lose one process, so it can't wait for $p$.</p>
+        <p><b>8.</b> Let $a_z$ be the catch-up probability from $z$ behind. Then $a_0 = 1$, and $a_z = q\, a_{z-1} + p\, a_{z+1}$ with $a_z \to 0$ as $z \to \infty$ (since $q &lt; p$ the walk drifts away). The general solution is $A + B (q/p)^z$, and the boundary conditions give $A = 0$, $B = 1$, so $a_z = (q/p)^z$. For $z = 6$: $q = 0.1$: $(1/9)^6 = 1.9 \times 10^{-6}$; $q = 0.3$: $(3/7)^6 = 6.2 \times 10^{-3}$. (Nakamoto's paper refines this by also modelling the attacker's progress while the honest chain grows by $z$ blocks.)</p>
+        <p><b>9.</b> Open-ended. Expect long tails for small $w$ (repeated split votes), means near 150 ms plus a few message delays for $w$ of a few hundred ms, and growing means for very large $w$, as the first timeout itself arrives later.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Ongaro and Ousterhout, "In search of an understandable consensus algorithm"</b> (2014), and Ongaro's thesis for membership changes and compaction.</li>
+      <li><b>Lamport, "Paxos made simple"</b> (2001).</li>
+      <li><b>Fischer, Lynch and Paterson, "Impossibility of distributed consensus with one faulty process"</b> (1985).</li>
+      <li><b>Lamport, Shostak and Pease, "The Byzantine generals problem"</b> (1982).</li>
+      <li><b>Castro and Liskov, "Practical Byzantine fault tolerance and proactive recovery"</b> (2002).</li>
+      <li><b>Nakamoto, "Bitcoin: a peer-to-peer electronic cash system"</b> (2008).</li>
+    </ul>
+  </section>
+</article>

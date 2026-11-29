@@ -1,0 +1,79 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Five instructions at once</h1>
+  <p class="lede">A modern core finishes several instructions every cycle, even though each one takes many cycles to run. This tour shows the assembly-line trick behind it, what breaks the line (dependences and branches), how a CPU guesses where a branch goes before it knows, and the hard limit that no amount of hardware can beat.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/architecture/instruction-sets">instruction sets</Ref> · <b>Next:</b> <a href="/computing/architecture/caches-and-memory-hierarchy/">caches</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-laundry" class="slide">
+    <h2>The laundry puzzle</h2>
+    <p class="say">Washing takes 30 minutes, drying 30, folding 30. You have four loads.</p>
+    <p class="q" data-step>Doing one load at a time takes 6 hours. How long if you start the next wash as soon as the washer is free?</p>
+    <p class="say" data-step>3 hours: $3 + (4 - 1) = 6$ half-hour slots. Each load still takes 90 minutes, its <b>latency</b>, but a load finishes every 30 minutes, the <b>throughput</b>. A processor does the same with instructions.</p>
+  </section>
+
+  <section id="tour-stages" class="slide">
+    <h2>Five stages</h2>
+    <p class="say">The classic RISC pipeline splits each instruction into five steps, with a register between each pair so they can run simultaneously:</p>
+    <ul class="say" data-step>
+      <li><b>IF</b> fetch the instruction at pc · <b>ID</b> decode it and read registers · <b>EX</b> use the ALU · <b>MEM</b> load or store · <b>WB</b> write the result register.</li>
+    </ul>
+    <p class="say" data-step>With $k$ stages and no stalls, $n$ instructions take $k + n - 1$ cycles instead of $kn$, and the clock can be up to $k$ times faster, because each stage is a fifth of the logic. That is why the <Ref to="computing/architecture/digital-logic#sequential-circuits">critical path</Ref> between registers is what sets clock rates.</p>
+  </section>
+
+  <section id="tour-hazards" class="slide">
+    <h2>When the line has to wait</h2>
+    <p class="say">Here <code>add</code> needs the <code>x1</code> that <code>lw</code> is still loading, and <code>sub</code> needs <code>add</code>'s result. Switch between no pipelining, stalling until write-back, and forwarding.</p>
+    <figure class="plate" data-scene="pipeline-diagram">
+      <div class="stage">
+        <canvas aria-label="A pipeline diagram: six instructions down the side, clock cycles across, each instruction's IF, ID, EX, MEM and WB cells in its row. Stall cycles are shown in red, and arrows run from each result to the instruction that uses it."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Pipeline"><button type="button" data-v="none">no pipelining</button><button type="button" data-v="stall">stall on hazards</button><button type="button" data-v="forward">forwarding</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step><b>Forwarding</b> wires a result from the end of EX straight to the next instruction's EX input, skipping the register file. Only the <b>load-use</b> case still stalls one cycle: a loaded value exists only after MEM. 30 cycles unpipelined, 18 with stalls, 11 with forwarding.</p>
+  </section>
+
+  <section id="tour-branches" class="slide">
+    <h2>Branches: don't wait, guess</h2>
+    <p class="say">A branch's outcome is known only in EX, but the pipeline must fetch the next instruction <i>now</i>. Waiting costs several cycles per branch, and one instruction in five or six is a branch.</p>
+    <p class="say" data-step>So the front end <b>predicts</b>. The classic predictor is a <b>2-bit saturating counter</b> per branch: two wrong guesses in a row are needed to change its mind, so a loop's exit costs one mispredict, not two.</p>
+    <p class="say" data-step>Better predictors look at <b>history</b>, the outcomes of recent branches, to spot patterns like "taken 7 times, then not". Modern ones are right more than 95% of the time. The playground races four predictors.</p>
+  </section>
+
+  <section id="tour-speculation" class="slide">
+    <h2>Speculation</h2>
+    <p class="say">After a guess, the core keeps fetching and executing down the predicted path: <b>speculative</b> work. Results go into temporary storage, not the real registers.</p>
+    <p class="say" data-step>When the branch resolves: guessed right, the work becomes real (it <b>retires</b>). Guessed wrong, it's squashed and fetch restarts at the right address; the penalty is about the pipeline's depth, 15 to 20 cycles in a modern core.</p>
+    <p class="q" data-step>Squashed work changes no register. Does it change nothing at all?</p>
+    <p class="say" data-step>It can leave lines in the cache. <Ref to="computing/security/software-vulnerabilities">Spectre</Ref> uses exactly that: mistrain a branch, let speculation read a secret and touch a cache line that depends on it, then time which line is fast.</p>
+  </section>
+
+  <section id="tour-ooo" class="slide">
+    <h2>Out of order</h2>
+    <p class="say">An in-order pipeline stalls everything behind one slow load. An <b>out-of-order</b> core keeps a window of a few hundred upcoming instructions and runs any whose inputs are ready.</p>
+    <p class="say" data-step>False dependences get in the way: <code>x5 = …</code> then later <code>x5 = …</code> again only reuse a name. <b>Register renaming</b> maps each write to a fresh physical register, leaving only true data dependences.</p>
+    <p class="say" data-step>A <b>reorder buffer</b> retires instructions in program order, so exceptions and mispredicts look precise to software. Execution is a dataflow graph inside; the ISA's sequential story is kept outside.</p>
+  </section>
+
+  <section id="tour-limit" class="slide">
+    <h2>The limit no hardware beats</h2>
+    <div class="result"><span class="label">Dataflow limit</span><p>With $N$ instructions, issue width $w$, and a longest chain of dependent instructions of length $D$, every schedule needs at least $\max(N/w,\ D)$ cycles. Greedy issue needs at most $N/w + D$.</p></div>
+    <p class="say" data-step>The chapter's code runs 2,000 instructions, each reading two recent results. Its longest chain is 573, so beyond width 8 nothing helps: 573 cycles for width 8 and for width 64. Real code has 2 to 4 instructions of parallelism per cycle, which is why cores stopped getting wider and chips got more cores.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Pipelining a 5-stage design: does each instruction get faster?</summary><p>No. Latency stays about 5 cycles (a bit more, from pipeline-register overhead); throughput approaches one instruction per cycle.</p></details>
+    <details><summary>Which data hazard does forwarding not remove in the five-stage pipeline?</summary><p>Load-use: a load's value exists only at the end of MEM, too late for the next instruction's EX, so one stall remains.</p></details>
+    <details><summary>A loop runs 6 iterations and is re-entered many times. How often does a 2-bit counter mispredict its branch?</summary><p>Once per loop instance, at the exit: 5/6 correct. A 1-bit predictor misses twice, at the exit and at the first iteration of the next instance.</p></details>
+    <p class="say">Next: <a href="/computing/architecture/caches-and-memory-hierarchy/">caches</a>, because a load that misses the cache stalls even the cleverest pipeline for hundreds of cycles.</p>
+  </section>
+
+</article>

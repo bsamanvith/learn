@@ -1,0 +1,81 @@
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+id: ml/llm/inference/batching-and-scheduling
+title: 'Batching and scheduling: continuous batching, chunked prefill and disaggregation'
+idea: 'Batching amortises the weight read across requests, and the scheduler decides who runs at each step: iteration-level scheduling removes static batching''s 1 - 1/H_B waste, chunked prefill keeps each step near the ridge, disaggregation separates the phases, and queueing theory sets how close to capacity a server can run.'
+level: deeper
+depths:
+- D1
+- D2
+- D3
+minutes: 110
+status: written
+topics:
+- anchor: why-batching-helps
+  title: Why batching helps
+  statement: A bandwidth-bound decode step costs $(W + \kappa\sum_i t_i)/\beta$, so throughput rises almost linearly in $B$ until the batch's caches rival the weights, and the batch is capped by a latency target or by memory.
+- anchor: continuous-batching
+  title: Continuous batching
+  statement: Static batches run until their longest member ends, using a fraction $1/H_B$ of their slots for exponential lengths; iteration-level scheduling with selective batching refills slots every step.
+- anchor: chunked-prefill
+  title: Chunked prefill
+  statement: Splitting prompts into chunks keeps each step's tokens within the budget $b\pi/(16\beta)$ at which it stays bandwidth bound, so prefill no longer stalls other users' decoding.
+- anchor: disaggregation
+  title: Prefill-decode disaggregation
+  statement: Separate prefill and decode pools can each be tuned for one latency target; the KV transfer costs a fixed fraction $\kappa\pi/(2N\beta_\text{net})$ of prefill, independent of prompt length.
+- anchor: queueing-and-slos
+  title: Queueing and service-level objectives
+  statement: Little's law ties concurrency to latency, and the M/M/1 waiting time $1/(\mu - \lambda)$ explains why latency explodes near capacity and servers are sized to percentile targets.
+requires:
+- to: ml/llm/inference/inference-pipeline
+  why: Batching changes the arithmetic intensity of decode.
+  depth: D1
+- to: ml/llm/inference/kv-cache
+  why: Batch size is limited by how many caches fit in memory.
+  depth: D1
+helps:
+- to: computing/systems/serving
+  why: The serving chapter covers the systems view of the same schedulers.
+- to: computing/os/scheduling
+  why: Classic CPU scheduling policies reappear at token granularity.
+- to: math/probability/poisson-processes
+  why: Poisson arrivals and exponential spacings give the waste of static batching.
+- to: math/probability/continuous-time-markov-chains
+  why: The M/M/1 queue is a birth-death chain.
+- to: ml/llm/efficiency
+  why: The overview chapter surveys the techniques this stream derives in depth.
+references:
+- cite: yu2022-orca
+  why: Iteration-level scheduling and selective batching; 36.9x throughput at equal latency.
+  depth: D1
+- cite: kwon2023-pagedattention
+  why: vLLM, the engine that made continuous batching standard.
+  depth: D1
+- cite: agrawal2024-sarathi
+  why: Chunked prefill and stall-free batching.
+  depth: D2
+- cite: zhong2024-distserve
+  why: Prefill-decode disaggregation and goodput.
+  depth: D2
+- cite: patel2024-splitwise
+  why: Phase splitting across heterogeneous GPUs.
+  depth: D2
+- cite: qin2024-mooncake
+  why: A production disaggregated architecture built around a KV-cache store.
+  depth: D3
+- cite: zheng2024-sglang
+  why: Cache-aware scheduling of requests with shared prefixes.
+  depth: D3
+- cite: little1961-queueing
+  why: The first proof of L = lambda W.
+  depth: D3
+- cite: harchol-balter2013-queueing
+  where: ch. 6, 13
+  why: Little's law and the M/M/1 queue for computer systems.
+  depth: D2
+fun_facts:
+- text: Little's law was folklore among operations researchers for years before John Little proved it in 1961; it holds for any arrival process and any service order.
+  source: https://doi.org/10.1287/opre.9.3.383
+- text: Orca's iteration-level scheduling gave a 36.9-fold throughput gain over FasterTransformer at equal latency for GPT-3 175B, without changing a single kernel's arithmetic.
+  source: https://www.usenix.org/conference/osdi22/presentation/yu
+courses:
+- llm-inference-and-efficiency

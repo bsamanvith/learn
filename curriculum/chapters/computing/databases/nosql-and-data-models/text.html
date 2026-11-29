@@ -1,0 +1,197 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Databases</div>
+  <h1>Key–value, document and graph stores</h1>
+  <p class="lede">The relational model is general, but generality has costs: joins across machines are hard, schemas resist change, and strict transactions limit scale. From the mid-2000s, systems built for web-scale workloads chose other data models: key–value stores that partition trivially, document stores that keep an object's parts together, and graph databases that follow relationships directly. This chapter covers what each model makes easy and hard, the storage and partitioning techniques behind them, and how to choose. The rigour section analyses consistent hashing and Bloom filters, two pieces of probability that these systems rely on.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/databases/relational-model-and-sql">the relational model and SQL</Ref></span><span><b>Used in:</b> <a href="/computing/distributed/replication-and-consistency/">replication and consistency</a>, <a href="/computing/databases/vector-databases/">vector databases</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="key-value-stores">
+    <h2>Key–value stores</h2>
+    <p>A <b>key–value store</b> is a persistent dictionary: <code>get(k)</code>, <code>put(k, v)</code>, <code>delete(k)</code>, sometimes with range scans over sorted keys and atomic operations on single keys (compare-and-set, increment). Values are opaque bytes. In-memory examples (Redis, Memcached) serve as caches and session stores; persistent ones include RocksDB and LevelDB (embedded libraries), and distributed systems such as Amazon's Dynamo and DynamoDB, Cassandra and Riak.</p>
+    <p><b>Partitioning.</b> Because every operation names a key, data can be split across machines by key, each request going to one machine. Range partitioning gives each node a contiguous key range, which keeps range scans efficient but creates hot spots when keys arrive in order (timestamps). Hash partitioning spreads keys evenly, but naive $\text{hash}(k) \bmod n$ remaps almost everything when $n$ changes: going from 4 to 5 nodes, the code measures 80% of keys moving. <b>Consistent hashing</b> (Karger et al., 1997) maps both keys and nodes to points on a circle and gives each key to the first node point clockwise from it. A new node takes over only the arcs just before its points, so only about $1/(n+1)$ of the keys move, all to the new node (15% in the code, against the ideal 20%, because the ring's arcs are uneven). Each physical node is placed at many points, <b>virtual nodes</b>, to even out the arcs; with 100 per node, the code's five nodes hold 15 to 24% of the keys each.</p>
+    <p><b>Replication.</b> Dynamo-style stores keep each key on the next $N$ distinct nodes clockwise (often $N = 3$), and let clients choose quorum sizes: a write waits for $W$ acknowledgements and a read for $R$, and if $R + W &gt; N$ every read quorum overlaps every write quorum. Concurrent writes can still conflict and must be reconciled, by "last write wins" timestamps or by returning all versions to the application. This is the subject of <a href="/computing/distributed/replication-and-consistency/">replication and consistency</a>.</p>
+    <p><b>Storage: log-structured merge trees.</b> Many key–value stores are write-heavy, and the <b>LSM tree</b> (O'Neil et al., 1996) makes writes sequential. A write is appended to a log (for durability) and inserted into an in-memory sorted structure, the <b>memtable</b>. When the memtable fills, it is written to disk as an immutable, sorted file (an SSTable, "sorted string table"). Files are never modified; an update or delete simply writes a newer entry (a deletion writes a <b>tombstone</b>). A read checks the memtable, then the files from newest to oldest, stopping at the first entry for the key. Background <b>compaction</b> merges files, keeping only the newest entry per key, to bound the number of files a read must check and to reclaim space. In <b>levelled</b> compaction, files are organised in levels, each about 10 times larger than the last and containing non-overlapping key ranges, so a read checks at most one file per level.</p>
+    <p>LSM trees trade three costs against each other: <b>write amplification</b> (bytes written to disk per byte of user data, since compaction rewrites data several times), <b>read amplification</b> (files checked per read) and <b>space amplification</b> (stale versions not yet compacted). B-trees, which update pages in place, have lower read amplification and higher random-write cost. To keep reads cheap, each file carries a <Ref to="computing/data-structures/probabilistic-data-structures#bloom-filters">Bloom filter</Ref> of its keys, which answers "definitely not here" for most files; with 10 bits per key the false-positive rate is under 1% (0.87% measured in the code, 0.82% predicted), so a read touches about one file.</p>
+  </section>
+
+  <section id="document-stores">
+    <h2>Document stores</h2>
+    <p>A <b>document store</b> (MongoDB, Couchbase, Firestore) holds <b>documents</b>: self-contained, nested records, usually JSON or a binary form of it, grouped in collections and identified by a key. An order is one document containing its customer details and an array of line items. Reading it is one lookup, where a normalised relational schema would join <code>orders</code>, <code>customers</code> and <code>order_lines</code>. Documents also have <b>locality</b>: they are stored contiguously, so the whole aggregate comes off disk in one read.</p>
+    <p>Document stores are usually <b>schema-on-read</b>: the database doesn't enforce a structure, and the application interprets whatever it finds. Adding a field to new documents requires no migration of old ones; the code that reads them handles both shapes. This is flexible, and it moves the burden of keeping data consistent into every program that reads it. (Most document stores now offer optional schema validation.) Secondary indexes on fields, including fields inside arrays, let queries find documents by content, and aggregation pipelines provide grouping and some joins.</p>
+    <p>The model's weakness is <b>many-to-many</b> data. If products appear in many orders, either each order copies the product's details (denormalisation: fast reads, but updates must find every copy) or stores the product's id and the application fetches it separately (a join done by hand, in several round trips). As an application grows, data that started as tidy aggregates often grows such references, which is why the relational model, designed for shared data, keeps returning. Codd's point is old: the hierarchical databases of the 1960s were document stores, and the network model of the 1970s added references between records.</p>
+  </section>
+
+  <section id="graph-databases">
+    <h2>Graph databases</h2>
+    <p>When the interesting queries are about relationships (friends of friends, routes, fraud rings, dependency chains), the natural model is a graph. A <b>property graph</b> database (Neo4j, Amazon Neptune) stores <b>vertices</b> and directed <b>edges</b>, each with a label and key–value properties. <b>RDF triple stores</b> represent everything as subject–predicate–object triples, queried with SPARQL, and are common for knowledge graphs.</p>
+    <p>Queries are written as patterns. In Cypher, Neo4j's language, "people within two hops of Ada" is</p>
+    <pre><code>MATCH (a:Person {name: 'Ada'})-[:FRIEND*1..2]-(p:Person)
+RETURN DISTINCT p.name</code></pre>
+    <p>The <code>*1..2</code> asks for paths of one or two edges; <code>*</code> alone asks for any length, which in SQL needs a recursive query. A graph database answers it by <Ref to="computing/algorithms/graph-search#bfs-dfs">breadth-first search</Ref> over adjacency lists: each vertex stores direct references to its edges (<b>index-free adjacency</b>), so a hop costs time proportional to the vertex's degree, independent of the graph's size. A relational database does the same hop as a join of an edge table with itself, through an index, costing a logarithmic lookup per edge; for a few hops on a well-indexed table the difference is small, and for deep or variable-length traversals it grows.</p>
+    <p>Neighbourhoods grow fast. In the code's random network of 10,000 people with average degree 10, person 0 has 5 friends, 46 people within two hops and 474 within three; in a real social network with hundreds of friends each, three hops reach a large fraction of everyone. So graph queries that look small are often expensive, and graph analytics over whole graphs (PageRank, community detection) run in batch systems rather than as interactive queries.</p>
+  </section>
+
+  <section id="trade-offs">
+    <h2>Trade-offs</h2>
+    <p>The choice of data model follows the access patterns.</p>
+    <ul>
+      <li><b>Relational</b>: many entities related many-to-many, queried in ways not known in advance, with constraints the database should enforce.</li>
+      <li><b>Document</b>: data read and written as self-contained aggregates, with a varying or evolving structure.</li>
+      <li><b>Graph</b>: questions about connectivity and paths, with relationships as important as entities.</li>
+      <li><b>Key–value</b>: access only by key, at very high rates or volumes: caches, sessions, user profiles, and as the storage layer under other systems.</li>
+      <li><b>Wide-column</b> stores (Bigtable, HBase, Cassandra) sit in between: rows identified by a key, each holding a sparse, sorted map of columns, partitioned by key range or hash.</li>
+    </ul>
+    <p>The first NoSQL systems also made a second, separate choice: to drop multi-key transactions and to accept <b>eventual consistency</b>, in which replicas may briefly disagree, in exchange for availability and low latency across data centres. That choice, not the data model, is often what made them scale, and it is examined in <a href="/computing/distributed/replication-and-consistency/">replication and consistency</a>. Since then the categories have converged: PostgreSQL stores and indexes JSON, MongoDB supports multi-document transactions, and distributed SQL databases such as Spanner and CockroachDB partition and replicate like key–value stores (they are built on one) while offering serialisable transactions.</p>
+  </section>
+
+  <section id="hashing-for-scale">
+    <h2>Rigour: consistent hashing and Bloom filters</h2>
+    <p class="muted"><b>Depth D2.</b> How many keys move when a node joins, how evenly a ring divides the keys, and the false-positive rate of a Bloom filter with its optimal number of hash functions. We model hash functions as independent and uniformly random.</p>
+    <div class="result">
+      <div class="label">Proposition 1 (rebalancing)</div>
+      <p>Let hashes be uniform on $\{0, \dots, L - 1\}$ with $L$ a multiple of $n(n+1)$. When a cluster grows from $n$ to $n + 1$ nodes, $\text{hash} \bmod n$ partitioning moves a fraction $n/(n+1)$ of the keys. Consistent hashing with the new node's point uniform on the circle moves an expected fraction $1/(n+1)$ of the keys when all node points are uniform, and every moved key moves to the new node.</p>
+    </div>
+    <p><i>Proof.</i> Mod: write a hash value as $h = q\,n(n+1) + r$ with $0 \le r &lt; n(n+1)$; since $n(n+1)$ is a multiple of both $n$ and $n + 1$, the key stays exactly when $r \bmod n = r \bmod (n + 1)$. Writing $r = an + b = c(n+1) + b$ with $0 \le b &lt; n$ gives $an = c(n+1)$, so $n + 1$ divides $a$, and $a &lt; n + 1$ forces $a = c = 0$: the key stays iff $r &lt; n$, which has probability $n / (n(n+1)) = 1/(n+1)$. So a fraction $n/(n+1)$ moves.</p>
+    <p>Ring: a key's owner is the first node point clockwise from it. Adding a point $e$ changes the owner of exactly the keys between $e$ and the previous point counterclockwise, the arc $e$ now ends, and they move to $e$'s node; no other key changes owner. With $n + 1$ independent uniform points, the arc ending at any particular point has expected length $1/(n+1)$ of the circle, by symmetry: the $n+1$ arcs ending at the points partition the circle, and the points are exchangeable, so their arcs have equal expected lengths summing to 1. Keys being uniform, the expected fraction moved is $1/(n+1)$. $\blacksquare$</p>
+    <p>Expectation hides variance. With $N$ uniform points, the arcs (spacings) have the distribution of $(E_1, \dots, E_N) / \sum_i E_i$ for independent exponentials $E_i$, and the expected largest is exactly $H_N / N$, where $H_N = 1 + 1/2 + \dots + 1/N$. With one point per node and $n = 4$, the largest arc averages $H_4 / 4 \approx 0.52$ of the circle: one node typically holds half the keys. With $v$ virtual nodes per node, a node's share is a sum of $v$ spacings, and its relative deviation from $1/n$ shrinks like $1/\sqrt{v}$; with $v = 100$, deviations of a few percentage points remain, as the code's 15 to 24% shows. Production systems choose $v$ in the hundreds, or assign fixed partitions to nodes explicitly.</p>
+    <p>A <b>Bloom filter</b> represents a set $S$ of $n$ keys with an array of $m$ bits and $k$ hash functions $h_1, \dots, h_k$ into $\{1, \dots, m\}$. Inserting $x$ sets bits $h_1(x), \dots, h_k(x)$. A query for $y$ answers "maybe present" if all $k$ of its bits are set, and "absent" otherwise. There are no false negatives: an inserted key's bits are all set.</p>
+    <div class="result">
+      <div class="label">Proposition 2 (false positives)</div>
+      <p>For $y \notin S$, the false-positive probability is approximately</p>
+      <div class="eq">$$f(k) = \left(1 - e^{-kn/m}\right)^k,$$</div>
+      <p>which is minimised over real $k$ at $k^* = \frac{m}{n} \ln 2$, where $f = 2^{-k^*} = \left(2^{-\ln 2}\right)^{m/n} \approx 0.6185^{m/n}$.</p>
+    </div>
+    <p><i>Proof.</i> After inserting $n$ keys, a given bit is still 0 if none of the $kn$ hash values hit it: probability $(1 - 1/m)^{kn} \approx e^{-kn/m} =: p$. Treating the bits as independent (accurate for large $m$; the exact analysis changes the result only in lower-order terms), $y$'s $k$ bits are all set with probability $(1 - p)^k$. To minimise, change variable from $k$ to $p$: $k = -\frac{m}{n} \ln p$, so</p>
+    <div class="eq">$$\ln f = k \ln(1 - p) = -\frac{m}{n} \ln p \, \ln(1 - p).$$</div>
+    <p>So we maximise $g(p) = \ln p \, \ln(1 - p)$, which is positive on $(0, 1)$ and tends to 0 at both ends. Its derivative is</p>
+    <div class="eq">$$g'(p) = \frac{\ln(1-p)}{p} - \frac{\ln p}{1 - p} = -\frac{F(p)}{p(1-p)}, \qquad F(p) = p \ln p - (1 - p)\ln(1 - p).$$</div>
+    <p>$F$ tends to 0 at both ends, $F(1/2) = 0$, and $F'(p) = \ln\big(p(1-p)\big) + 2$, which is negative for $p$ below $p_0 \approx 0.161$ (where $p(1-p) = e^{-2}$) and positive between $p_0$ and $1/2$. So on $(0, 1/2)$, $F$ falls from 0 and then rises back to 0 at $1/2$: it is negative there, and by the symmetry $F(1 - p) = -F(p)$ it is positive on $(1/2, 1)$. Hence $g$ increases up to $p = 1/2$ and decreases after, with maximum $g(1/2) = (\ln 2)^2$. Then $k^* = \frac{m}{n} \ln 2$ and $\ln f = -\frac{m}{n} (\ln 2)^2$, that is $f = 0.6185^{m/n}$. $\blacksquare$</p>
+    <p>At the optimum, half the bits are set: the filter carries the most information when each bit is a fair coin. Every additional bit per key multiplies the false-positive rate by 0.6185, so 10 bits per key give 0.82% (with $k = 7$) and 20 bits give 0.0067%. A billion keys at 10 bits each need 1.25 GB of filter, small next to the data it guards. An information-theoretic argument shows any structure with false-positive rate $\varepsilon$ needs at least $\log_2(1/\varepsilon)$ bits per key, so Bloom filters are within a factor $1/\ln 2 \approx 1.44$ of optimal.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Modulo hashing against a consistent-hash ring when a fifth node joins, a tiny LSM tree with flushes, reads and compaction, a Bloom filter's measured false-positive rate against the formula, a nested order document, and breadth-first neighbourhoods in a random friendship graph.</p>
+<pre><code>import hashlib, bisect, json, math, random
+from collections import deque
+
+h = lambda s: int(hashlib.md5(s.encode()).hexdigest(), 16) % 2**32
+keys = [f"user:{i}" for i in range(100_000)]
+
+# 1. Partitioning a key-value store: modulo hashing versus consistent hashing when a 5th node joins.
+mod = lambda k, n: h(k) % n
+moved_mod = sum(mod(k, 4) != mod(k, 5) for k in keys) / len(keys)
+def ring(nodes, vnodes=100):
+    pts = sorted((h(f"{n}#{v}"), n) for n in nodes for v in range(vnodes))
+    return [p for p, _ in pts], [n for _, n in pts]
+def owner(r, k):
+    pts, names = r; return names[bisect.bisect(pts, h(k)) % len(pts)]
+r4, r5 = ring(["A", "B", "C", "D"]), ring(["A", "B", "C", "D", "E"])
+moved_ring = sum(owner(r4, k) != owner(r5, k) for k in keys) / len(keys)
+load = {n: 0 for n in "ABCDE"}
+for k in keys: load[owner(r5, k)] += 1
+print(f"adding a 5th node moves {moved_mod:.0%} of keys with hash mod n, {moved_ring:.0%} with a consistent-hash ring")
+print("keys per node on the ring:", load)
+
+# 2. A log-structured merge tree: writes go to a memtable, flushed as sorted immutable runs; reads check newest first.
+class LSM:
+    def __init__(self, cap=4): self.mem, self.runs, self.cap = {}, [], cap
+    def put(self, k, v):
+        self.mem[k] = v
+        if len(self.mem) &gt;= self.cap: self.runs.insert(0, sorted(self.mem.items())); self.mem = {}
+    def get(self, k):
+        if k in self.mem: return self.mem[k], 0
+        for i, run in enumerate(self.runs, 1):           # one sorted run per "file"; binary search each
+            j = bisect.bisect_left(run, (k,))
+            if j &lt; len(run) and run[j][0] == k: return run[j][1], i
+        return None, len(self.runs)
+    def compact(self):                                   # merge all runs, newest value wins
+        merged = {}
+        for run in reversed(self.runs): merged.update(run)
+        self.runs = [sorted(merged.items())]
+t = LSM()
+for i in range(10): t.put(f"k{i % 6}", i)
+print("LSM runs before compaction:", len(t.runs), "| get k1 -&gt;", t.get("k1"), "(value, files read)")
+t.compact(); print("after compaction:", len(t.runs), "run | get k1 -&gt;", t.get("k1"))
+
+# 3. A Bloom filter lets a read skip runs that can't hold the key: m bits, k hash functions.
+n, m = 1000, 10_000
+k_opt = round(m / n * math.log(2))
+bits = bytearray(m)
+idx = lambda key, i: int(hashlib.sha256(f"{i}:{key}".encode()).hexdigest(), 16) % m
+for x in range(n):
+    for i in range(k_opt): bits[idx(x, i)] = 1
+fp = sum(all(bits[idx(f"absent{y}", i)] for i in range(k_opt)) for y in range(20_000)) / 20_000
+print(f"Bloom filter, 10 bits per key, k = {k_opt}: false-positive rate {fp:.2%} (theory {(1 - math.exp(-k_opt * n / m)) ** k_opt:.2%})")
+
+# 4. A document store keeps an order with its lines together; a relational schema splits and re-joins them.
+order = {"_id": "o42", "customer": {"name": "Ada", "city": "London"},
+         "lines": [{"sku": "pen", "qty": 3, "price": 1.5}, {"sku": "ink", "qty": 1, "price": 7.0}]}
+doc = json.dumps(order)
+print(f"one document, {len(doc)} bytes, read in one lookup; total {sum(l['qty'] * l['price'] for l in order['lines'])}")
+
+# 5. A graph query: people within two hops, by breadth-first search over adjacency lists.
+rng = random.Random(3)
+people = range(10_000)
+adj = {p: set() for p in people}
+for _ in range(50_000):
+    a, b = rng.sample(people, 2); adj[a].add(b); adj[b].add(a)
+def within(start, hops):
+    seen, q = {start: 0}, deque([start])
+    while q:
+        u = q.popleft()
+        if seen[u] == hops: continue
+        for v in adj[u]:
+            if v not in seen: seen[v] = seen[u] + 1; q.append(v)
+    return len(seen) - 1
+print(f"average degree {sum(map(len, adj.values())) / len(adj):.1f}; within 1 hop of person 0: {within(0, 1)}, 2 hops: {within(0, 2)}, 3 hops: {within(0, 3)}")
+
+# adding a 5th node moves 80% of keys with hash mod n, 15% with a consistent-hash ring
+# keys per node on the ring: {'A': 20285, 'B': 21013, 'C': 20450, 'D': 23467, 'E': 14785}
+# LSM runs before compaction: 2 | get k1 -&gt; (7, 1) (value, files read)
+# after compaction: 1 run | get k1 -&gt; (7, 1)
+# Bloom filter, 10 bits per key, k = 7: false-positive rate 0.87% (theory 0.82%)
+# one document, 152 bytes, read in one lookup; total 11.5
+# average degree 10.0; within 1 hop of person 0: 5, 2 hops: 46, 3 hops: 474</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Which data model would you choose for each, and why? (a) Shopping-cart contents keyed by session. (b) A content management system whose articles have varying sections and embedded media. (c) Detecting rings of accounts that transfer money in cycles. (d) A university's students, courses, teachers and enrolments.</li>
+      <li><span class="tag warm-up">warm-up</span> An LSM store has a memtable and files F1 (newest) to F4. Key $k$ was written into F3 and later deleted. Trace a read of $k$, and say what compaction must keep in mind about the tombstone.</li>
+      <li><span class="tag core">core</span> A cluster grows from 9 to 10 nodes. What fraction of keys moves with $\text{hash} \bmod n$ and with consistent hashing? If each node stores 2 TB, roughly how much data crosses the network in each case?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> A Bloom filter must hold 100 million keys with a false-positive rate of at most 0.1%. How many bits per key, how much memory in total, and how many hash functions?</li>
+      <li><span class="tag core">core</span> Design a document schema for a blog with posts, comments and authors, where pages show a post with its comments and each comment shows its author's name and avatar. What do you embed, what do you reference, and what happens when an author changes their avatar?</li>
+      <li><span class="tag core">core</span> A Dynamo-style store has $N = 3$ replicas. Which of $(R, W) = (1, 1)$, $(2, 2)$, $(1, 3)$ and $(3, 1)$ guarantee that a read sees the latest completed write (absent failures and concurrency)? Which favours fast reads, and which fast writes?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> With $N$ uniform points on a circle, show that a given arc's length has density $(N-1)(1 - x)^{N-2}$ on $[0, 1]$, and hence that the expected length is $1/N$. Then show the expected number of arcs longer than $c\ln N / N$ is about $N^{1-c}$, so that with one point per node the longest arc is about $\ln N$ times the average.</li>
+      <li><span class="tag hard">hard</span> In an LSM tree with levelled compaction, level $i$ is $T$ times larger than level $i-1$, and there are $L$ levels. Argue that each byte is rewritten about $T$ times per level it passes through, so write amplification is about $T \cdot L$. With 1 TB of data, a 64 MB first level and $T = 10$, estimate $L$ and the write amplification. Why do some systems choose tiered compaction instead?</li>
+      <li><span class="tag code">code</span> Extend the code's ring to count, for $v = 1, 10, 100, 1000$ virtual nodes and 10 physical nodes, the largest node's share of the keys over 100 random seeds. Compare the mean largest share for $v = 1$ with $H_{10}/10$, and plot how the excess over $1/10$ shrinks with $v$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> (a) Key–value: always fetched whole by session id, high volume, short-lived. (b) Document: each article is a self-contained aggregate with a variable structure. (c) Graph: cycle and path queries over a transfer network. (d) Relational: many-to-many relationships, constraints such as enrolment only in existing courses, and varied queries.</p>
+        <p><b>2.</b> The memtable lacks $k$; F1 or F2 holds the tombstone (written by the delete, newer than F3), so the read stops there and reports "not found" without looking at F3. Compaction may drop the tombstone only when it merges into the oldest level containing $k$, or when no older file can still hold $k$; dropping it earlier would let the old value in F3 reappear.</p>
+        <p><b>3.</b> Mod: $9/10 = 90\%$ of keys move. Consistent hashing: about $1/10$. The cluster holds 18 TB; mod moves about 16.2 TB, the ring about 1.8 TB (which is exactly what the new node must receive to hold its share, so it is optimal).</p>
+        <p><b>4.</b> $0.6185^{m/n} \le 10^{-3}$ gives $m/n \ge \ln(1000)/\ln(1/0.6185) = 6.908/0.4805 \approx 14.4$ bits per key. Total $1.44 \times 10^9$ bits, about 180 MB. Hash functions $k = 14.4 \ln 2 \approx 10$.</p>
+        <p><b>5.</b> Embed comments in the post if they are bounded in number and always shown with it (or keep them in a separate collection keyed by post id if there can be thousands). Reference authors by id, since they are shared across posts and comments; optionally embed a denormalised copy of the name and avatar URL in each comment for one-query rendering. With the copy, an avatar change must update every comment by that author (or tolerate stale avatars); with references, it is one update, and pages do an extra lookup of the authors they show.</p>
+        <p><b>6.</b> The quorum condition is $R + W &gt; N = 3$: $(2, 2)$, $(1, 3)$ and $(3, 1)$ satisfy it; $(1, 1)$ doesn't. $(1, 3)$ makes reads fast (one replica) and writes slow (all three must acknowledge, and a write fails if one replica is down); $(3, 1)$ does the opposite.</p>
+        <p><b>7.</b> Fix a point and look clockwise to the next of the other $N - 1$ points: the arc exceeds $x$ iff all $N - 1$ other points avoid an interval of length $x$, probability $(1 - x)^{N-1}$. Differentiating, the density is $(N-1)(1-x)^{N-2}$, and $E[\text{length}] = \int_0^1 (1 - x)^{N-1} dx = 1/N$. An arc exceeds $c \ln N/N$ with probability $(1 - c\ln N/N)^{N-1} \approx e^{-c \ln N} = N^{-c}$; there are $N$ arcs, so the expected number of such arcs is about $N^{1 - c}$, which is large for $c &lt; 1$ and small for $c &gt; 1$. So the longest arc is about $\ln N / N$, $\ln N$ times the mean.</p>
+        <p><b>8.</b> Merging level $i-1$'s data into level $i$ rewrites the overlapping part of level $i$, about $T$ times as much data as is merged in, so each byte is rewritten about $T$ times at each level. Level $i$ holds $64\text{ MB} \times 10^{i-1}$, so 1 TB needs $1 + \log_{10}(10^{12} / 6.4 \times 10^7) \approx 5.2$, that is 6 levels, and each byte passes through about 5 merges into lower levels: write amplification about $10 \times 5 = 50$ (real systems measure 10 to 30, since levels are rarely full). Tiered compaction merges several similar-sized runs at once and rewrites each byte about once per level, lowering write amplification at the cost of more runs per level, so higher read and space amplification.</p>
+        <p><b>9.</b> Open-ended. For $v = 1$ the mean largest share should be near $H_{10}/10 \approx 0.293$, almost three times the fair 0.1; the excess should fall roughly like $1/\sqrt{v}$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kleppmann, <i>Designing Data-Intensive Applications</i></b>, ch. 2 (data models), 3 (storage engines) and 6 (partitioning).</li>
+      <li><b>DeCandia et al., "Dynamo: Amazon's highly available key-value store"</b> (2007), and <b>Chang et al., "Bigtable"</b> (2006/2008).</li>
+      <li><b>O'Neil et al., "The log-structured merge-tree"</b> (1996).</li>
+      <li><b>Karger et al., "Consistent hashing and random trees"</b> (1997), and <b>Bloom, "Space/time trade-offs in hash coding with allowable errors"</b> (1970).</li>
+    </ul>
+  </section>
+</article>

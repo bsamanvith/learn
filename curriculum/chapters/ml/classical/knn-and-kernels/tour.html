@@ -1,0 +1,75 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · ML foundations</div>
+  <h1>Ask the neighbours</h1>
+  <p class="lede">The laziest learner there is stores the training set and, for a new point, copies the answer of the points nearest to it. It has no parameters and no training, and in the limit of infinite data it is never worse than twice the best possible error. This tour builds k-nearest neighbours, proves that bound's flavour, watches it break in high dimensions, and smooths the votes into a kernel average that turns out to be attention.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 1 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/linalg/vectors-and-dot-product">distances and dot products</Ref>, <Ref to="ml/classical/generalisation">generalisation</Ref> · <b>Next:</b> <a href="/ml/classical/svms/">support vector machines</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-knn" class="slide">
+    <h2>Vote among the k closest</h2>
+    <p class="say">To classify a query $\mathbf x$, find the $k$ training points closest to it in Euclidean distance and take the majority label. For regression, average their targets. Drag the diamond and change $k$.</p>
+    <figure class="plate" data-scene="knn-vote">
+      <div class="stage">
+        <canvas aria-label="Two interleaved half-moons of teal and orange points. A diamond-shaped query point is joined to its k nearest neighbours inside a dashed circle, and the background is shaded by the k-NN prediction at every location."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="kv-k">k <input id="kv-k" type="range" data-k="k" min="1" max="51" step="2"><output data-out="k"></output></label>
+            <button type="button" data-act="resample">New sample</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With $k = 1$ the boundary follows every point, noise included: low bias, high variance. With $k = 51$ of 120 points it blurs the moons together: high bias. In the chapter's code, test error is 13.9% at $k = 1$, 9.4% at $k = 9$ and 28.0% at $k = 243$. $k$ is a regulariser, chosen by validation as in <Ref to="ml/classical/generalisation">generalisation</Ref>.</p>
+  </section>
+
+  <section id="tour-cover" class="slide">
+    <h2>Never worse than twice Bayes</h2>
+    <p class="say">As $n \to \infty$ the nearest neighbour of $\mathbf x$ lands right on top of it, so its label is an independent draw from the same $\eta(\mathbf x) = p(1 \mid \mathbf x)$. The 1-NN rule is wrong when the two draws disagree:</p>
+    <div class="eq" data-step>$$R_{1\text{NN}} \to \mathbb E\bigl[2\eta(\mathbf x)(1 - \eta(\mathbf x))\bigr] \le 2R^*(1 - R^*), \qquad R^* = \mathbb E\min(\eta, 1 - \eta).$$</div>
+    <p class="q" data-step>Where does the inequality come from?</p>
+    <p class="say" data-step>Write $m = \min(\eta, 1-\eta)$, so $2\eta(1-\eta) = 2m(1-m)$. Then $\mathbb E[2m(1-m)] = 2\mathbb E m - 2\mathbb E m^2 \le 2R^* - 2(R^*)^2$ by Jensen, $\mathbb E m^2 \ge (\mathbb E m)^2$. That is Cover and Hart (1967). In the code's example the Bayes error is 0.236, the 1-NN limit 0.333, and the bound 0.361.</p>
+  </section>
+
+  <section id="tour-curse" class="slide">
+    <h2>In high dimensions, nothing is near</h2>
+    <p class="say">The bound is about the limit. How fast you get there depends on dimension. To capture a fraction $r$ of uniform data in $[0,1]^d$, a cube neighbourhood needs edge $r^{1/d}$:</p>
+    <div class="eq" data-step>$$r = 1\%:\quad d = 2 \Rightarrow 0.10,\qquad d = 10 \Rightarrow 0.63,\qquad d = 100 \Rightarrow 0.955 .$$</div>
+    <p class="say" data-step>A "local" neighbourhood in 100 dimensions spans 95% of every axis. Distances also concentrate: with 500 uniform points the ratio of nearest to farthest distance from a query is 0.015 in 2 dimensions and 0.89 in 1,000. When every point is about equally far, "nearest" carries little information. The playground shows the histogram collapse.</p>
+    <p class="say" data-step>k-NN still works on images and text because real data lies near low-dimensional structure, and because learned embeddings put similar things close together. That is why <Ref to="ml/llm/retrieval">retrieval</Ref> searches an embedding space, not raw pixels or characters.</p>
+  </section>
+
+  <section id="tour-smooth" class="slide">
+    <h2>Smooth the vote: kernel regression</h2>
+    <p class="say">k-NN gives the $k$ nearest points weight $1/k$ and everything else 0. Replace that hard cut with a smooth weight that decays with distance:</p>
+    <div class="eq" data-step>$$\hat f(\mathbf x) = \frac{\sum_i K_h(\mathbf x - \mathbf x_i)\,y_i}{\sum_i K_h(\mathbf x - \mathbf x_i)}, \qquad K_h(\mathbf u) = \exp\bigl(-\lVert\mathbf u\rVert^2/2h^2\bigr).$$</div>
+    <p class="say" data-step>This is the Nadaraya–Watson estimator (1964). The bandwidth $h$ plays $k$'s role. In the code, fitting a noisy sine: $h = 0.005$ gives RMS error 0.177 (it chases the noise), $h = 0.05$ gives 0.047, and $h = 0.2$ gives 0.291 (it flattens the curve).</p>
+  </section>
+
+  <section id="tour-attention" class="slide">
+    <h2>Attention is kernel smoothing</h2>
+    <p class="say">Take the queries, keys and values of <Ref to="ml/arch/attention">attention</Ref>. With the exponential kernel $K(\mathbf q, \mathbf k) = \exp(\mathbf q^\top\mathbf k/\sqrt d)$ the Nadaraya–Watson formula reads</p>
+    <div class="eq" data-step>$$\hat f(\mathbf q) = \sum_i \frac{\exp(\mathbf q^\top\mathbf k_i/\sqrt d)}{\sum_j \exp(\mathbf q^\top\mathbf k_j/\sqrt d)}\,\mathbf v_i = \operatorname{softmax}\bigl(\mathbf q^\top K^\top/\sqrt d\bigr)V .$$</div>
+    <p class="say" data-step>Each attention head is a kernel smoother whose kernel is learned, through the maps that produce $\mathbf q$ and $\mathbf k$. If the keys have equal norms, $\mathbf q^\top\mathbf k$ differs from $-\tfrac12\lVert\mathbf q - \mathbf k\rVert^2$ only by a constant, and this is exactly the Gaussian kernel above with $h^2 = \sqrt d$.</p>
+  </section>
+
+  <section id="tour-rates" class="slide">
+    <h2>Rigour: the bias–variance rate</h2>
+    <div class="result"><span class="label">Theorem</span><p>For a twice-differentiable $f$ in $d$ dimensions, the kernel smoother's bias is $O(h^2)$ and its variance $O\bigl(1/(nh^d)\bigr)$, so the best bandwidth $h \propto n^{-1/(d+4)}$ gives mean squared error $O\bigl(n^{-4/(d+4)}\bigr)$.</p></div>
+    <p class="say" data-step><b>Sketch.</b> Expand $f(\mathbf x_i) = f(\mathbf x) + \nabla f^\top\mathbf u + \tfrac12\mathbf u^\top H\mathbf u + \dots$ with $\mathbf u = \mathbf x_i - \mathbf x$ of size $h$. The first-order term averages to zero against a symmetric kernel, to leading order, leaving bias $\propto h^2$. The estimate averages about $nh^d$ points, so variance $\propto 1/(nh^d)$. Balance $h^4 = 1/(nh^d)$. $\blacksquare$</p>
+    <p class="say" data-step>In one dimension the error falls like $n^{-4/5}$; in 20 dimensions, like $n^{-1/6}$, so halving it takes 64 times more data. Stone (1982) showed no method beats this rate without further assumptions. That is the curse, made exact.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>k-NN predicts from the $k$ closest points; $k$ trades variance for bias.</li>
+      <li data-step>As $n \to \infty$, 1-NN's error is at most $2R^*(1 - R^*)$, under twice Bayes.</li>
+      <li data-step>In high dimensions neighbourhoods are huge and distances concentrate; rates fall to $n^{-4/(d+4)}$.</li>
+      <li data-step>Kernel smoothing replaces the hard vote with weights $K_h$; with an exponential dot-product kernel it is attention. Next: <a href="/ml/classical/svms/">support vector machines</a>, which keep only the points that matter.</li>
+    </ul>
+  </section>
+
+</article>

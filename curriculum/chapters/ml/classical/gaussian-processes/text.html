@@ -1,0 +1,187 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>Gaussian processes</h1>
+  <p class="lede">Bayesian linear regression puts a prior on weights. A Gaussian process skips the weights and puts the prior directly on the function, with a kernel saying how strongly the values at two inputs are correlated. Because everything is Gaussian, the posterior is exact and comes in closed form: a mean, error bars that grow away from the data, and a marginal likelihood that picks the kernel's settings. This chapter builds GP regression from <Ref to="math/probability/joint-and-conditional">Gaussian conditioning</Ref>, proves that its mean is kernel ridge regression, learns a length-scale, and checks that the error bars are honest.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/probability/joint-and-conditional">joint and conditional distributions</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels</Ref>, <Ref to="ml/classical/regularisation">ridge regression</Ref></span><span><b>Used in:</b> <Ref to="ml/theory/neural-tangent-kernel">the neural tangent kernel</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="prior">
+    <h2>A prior over functions</h2>
+    <p>A <b>Gaussian process</b> is a random function $f$ such that for any finite set of inputs $\mathbf x_1, \dots, \mathbf x_n$, the vector $(f(\mathbf x_1), \dots, f(\mathbf x_n))$ is jointly Gaussian. It is fixed by a mean function $m(\mathbf x)$ and a covariance function $k$:</p>
+    <div class="eq">$$f \sim \mathcal{GP}(m, k) \iff \bigl(f(\mathbf x_1), \dots, f(\mathbf x_n)\bigr) \sim \mathcal N(\mathbf m, K), \quad m_i = m(\mathbf x_i), \ \ K_{ij} = k(\mathbf x_i, \mathbf x_j).$$</div>
+    <p>For this to define anything, every such $K$ must be a valid covariance matrix, i.e. positive semidefinite. That is exactly the condition for $k$ to be a <Ref to="math/functional/kernels-and-rkhs">positive-definite kernel</Ref>. We take $m = 0$ unless stated otherwise, since subtracting a known mean is easy.</p>
+    <p>The kernel encodes everything we believe about $f$ before seeing data. The squared-exponential kernel</p>
+    <div class="eq">$$k(x, x') = s^2\exp\Bigl(-\frac{(x - x')^2}{2\ell^2}\Bigr)$$</div>
+    <p>says values at inputs closer than the <b>length-scale</b> $\ell$ are strongly correlated, and values much further apart are nearly independent; $s^2$ sets the vertical scale. Its sample functions are infinitely differentiable. The Matérn kernels give rougher samples, a periodic kernel gives periodic ones, and sums and products of kernels combine these properties.</p>
+    <p>To draw a sample at a grid of inputs, factor $K = LL^\top$ (Cholesky) and set $\mathbf f = L\mathbf z$ with $\mathbf z \sim \mathcal N(0, I)$; then $\operatorname{Cov}(\mathbf f) = LL^\top = K$.</p>
+    <p>Bayesian linear regression is a special case. With $f(\mathbf x) = \mathbf w^\top\phi(\mathbf x)$ and $\mathbf w \sim \mathcal N(0, I)$, $\operatorname{Cov}(f(\mathbf x), f(\mathbf x')) = \phi(\mathbf x)^\top\phi(\mathbf x')$. So a GP is Bayesian regression on the kernel's (possibly infinite) features.</p>
+  </section>
+
+  <section id="posterior">
+    <h2>The posterior</h2>
+    <p>Observe $y_i = f(\mathbf x_i) + \varepsilon_i$ with independent noise $\varepsilon_i \sim \mathcal N(0, \sigma^2)$, and ask about $f_* = f(\mathbf x_*)$ at a new input. Under the prior, $\mathbf y$ and $f_*$ are jointly Gaussian:</p>
+    <div class="eq">$$\begin{pmatrix}\mathbf y\\ f_*\end{pmatrix} \sim \mathcal N\left(\mathbf 0,\ \begin{pmatrix}K + \sigma^2I &amp; \mathbf k_*\\ \mathbf k_*^\top &amp; k_{**}\end{pmatrix}\right), \qquad (\mathbf k_*)_i = k(\mathbf x_i, \mathbf x_*), \ \ k_{**} = k(\mathbf x_*, \mathbf x_*).$$</div>
+    <p>Conditioning a Gaussian on part of itself (proved in the rigour section) gives the posterior:</p>
+    <div class="eq">$$f_* \mid \mathbf y \sim \mathcal N\bigl(\mu_*, \sigma_*^2\bigr), \qquad \mu_* = \mathbf k_*^\top(K + \sigma^2I)^{-1}\mathbf y, \qquad \sigma_*^2 = k_{**} - \mathbf k_*^\top(K + \sigma^2I)^{-1}\mathbf k_* .$$</div>
+    <p>Three things to notice.</p>
+    <ul>
+      <li>The mean is a weighted sum of kernel functions centred on the data, $\mu_* = \sum_i\alpha_ik(\mathbf x_i, \mathbf x_*)$ with $\boldsymbol\alpha = (K + \sigma^2I)^{-1}\mathbf y$.</li>
+      <li>The variance doesn't depend on $\mathbf y$ at all, only on where the data is.</li>
+      <li>The variance is the prior variance minus a non-negative term. It shrinks most near the data and returns to $k_{**}$ far away.</li>
+    </ul>
+    <p>The code has data on $[0, 2]$ and $[3.5, 5]$ with a gap between them. The posterior standard deviation is 0.094 at $x = 1$ but 0.428 in the middle of the gap, where the mean, 0.224, is indeed off from the truth, $-0.007$.</p>
+    <p>In practice one never forms the inverse. Factor $K + \sigma^2I = LL^\top$ once, at a cost of $O(n^3)$. Then $\boldsymbol\alpha$ takes two triangular solves, each prediction's mean is $O(n)$ and each variance is $O(n^2)$.</p>
+  </section>
+
+  <section id="hyperparameters">
+    <h2>Learning the kernel</h2>
+    <p>The length-scale $\ell$, the signal scale $s$ and the noise $\sigma$ are <b>hyperparameters</b> $\theta$. A GP has an exact answer for how well each setting explains the data, the <b>marginal likelihood</b>: integrate out $f$, which is easy because $\mathbf y \sim \mathcal N(0, K_\theta + \sigma^2I)$. Write $K_y = K_\theta + \sigma^2I$. Then</p>
+    <div class="eq">$$\log p(\mathbf y \mid \theta) = \underbrace{-\tfrac12\mathbf y^\top K_y^{-1}\mathbf y}_{\text{data fit}}\ \underbrace{-\ \tfrac12\log\det K_y}_{\text{complexity penalty}}\ -\ \tfrac n2\log2\pi .$$</div>
+    <p>The two terms pull in opposite directions.</p>
+    <ul>
+      <li>A short length-scale makes the model flexible enough to fit $\mathbf y$ closely, so the data-fit term improves. But $K_y$ then spreads its probability over many possible datasets, so its log-determinant is large and the penalty grows.</li>
+      <li>A long length-scale pays little complexity but can't fit.</li>
+    </ul>
+    <p>This automatic Occam's razor needs no validation set. In the code the log marginal likelihood is $-26.3$ at $\ell = 0.05$ (overfitting), peaks at $-1.0$ at $\ell = 0.8$, and drops to $-85.8$ at $\ell = 5$ (underfitting).</p>
+    <p>Its gradient is cheap once $K_y$ is factored, $\partial_\theta\log p = \tfrac12\operatorname{tr}\bigl((\boldsymbol\alpha\boldsymbol\alpha^\top - K_y^{-1})\,\partial_\theta K_y\bigr)$, so hyperparameters are fitted by gradient ascent. The surface can have several local maxima, typically "smooth function, lots of noise" against "wiggly function, little noise", so restarts help.</p>
+  </section>
+
+  <section id="ridge-link">
+    <h2>GPs, ridge and kernels</h2>
+    <p>Kernel ridge regression minimises $\sum_i(y_i - f(\mathbf x_i))^2 + \lambda\|f\|_{\mathcal H}^2$ over the RKHS of $k$, as in <Ref to="ml/classical/regularisation">regularisation</Ref>. By the <a href="/ml/classical/svms/#representer">representer theorem</a> its solution is $f(\mathbf x_*) = \mathbf k_*^\top(K + \lambda I)^{-1}\mathbf y$. That is the GP posterior mean, with $\lambda = \sigma^2$. The code checks they agree to $4\times10^{-15}$.</p>
+    <p>So the two views agree on the prediction and differ in what else they give you. Kernel ridge regression is a penalised fit, with $\lambda$ chosen by cross-validation. The GP is a probability model, which adds error bars, a principled $\lambda$ (the noise variance) and the marginal likelihood for choosing the kernel.</p>
+    <p>One subtlety: the GP's sample functions are almost surely <i>not</i> in the RKHS of $k$, because they are rougher than any RKHS function. Yet the posterior mean always is. The Bayesian and the penalised views share an answer but not a space.</p>
+    <p>The same correspondence reaches neural networks. As a network's width goes to infinity, its function at random initialisation becomes a GP (Neal, 1996), and training it by gradient descent becomes kernel regression with the <Ref to="ml/theory/neural-tangent-kernel">neural tangent kernel</Ref>.</p>
+  </section>
+
+  <section id="scaling">
+    <h2>Scaling GPs</h2>
+    <p>The Cholesky factorisation costs $O(n^3)$ time and $O(n^2)$ memory. That is fine for a few thousand points and impossible for a million. Four standard remedies:</p>
+    <ul>
+      <li><b>Inducing points.</b> Summarise the function by its values at $m \ll n$ pseudo-inputs. The Nyström approximation $K \approx K_{nm}K_{mm}^{-1}K_{mn}$ has rank $m$, so solves cost $O(nm^2)$. Titsias's variational method (2009) chooses the inducing points by maximising a lower bound on the marginal likelihood. Mini-batch versions (Hensman et al., 2013) scale to millions of points.</li>
+      <li><b>Random features.</b> For a shift-invariant kernel, $k(\mathbf x - \mathbf x') = \mathbb E_{\boldsymbol\omega}[\cos(\boldsymbol\omega^\top(\mathbf x - \mathbf x'))]$ (Bochner's theorem). Sampling $D$ frequencies turns the GP into Bayesian linear regression on $D$ features, at a cost of $O(nD^2)$ (Rahimi and Recht, 2007).</li>
+      <li><b>Structure.</b> On a grid, $K$ is Toeplitz or Kronecker-structured and multiplies in $O(n\log n)$. Conjugate gradients with fast matrix–vector products, as in GPyTorch, replace Cholesky entirely.</li>
+      <li><b>State-space form.</b> In one dimension, Matérn GPs are linear stochastic differential equations, and a Kalman filter solves them in $O(n)$.</li>
+    </ul>
+  </section>
+
+  <section id="conditioning">
+    <h2>Rigour: Gaussian conditioning, and what the posterior variance means</h2>
+    <p class="muted"><b>Depth D3.</b> Everything above rests on one fact about Gaussians. Here is its proof, and two consequences for how GPs behave.</p>
+    <div class="result">
+      <div class="label">Lemma (Gaussian conditioning)</div>
+      <p>If $\begin{pmatrix}\mathbf a\\ \mathbf b\end{pmatrix} \sim \mathcal N\left(\begin{pmatrix}\boldsymbol\mu_a\\ \boldsymbol\mu_b\end{pmatrix}, \begin{pmatrix}A &amp; C\\ C^\top &amp; B\end{pmatrix}\right)$ with $A$ invertible, then $\mathbf b \mid \mathbf a \sim \mathcal N\bigl(\boldsymbol\mu_b + C^\top A^{-1}(\mathbf a - \boldsymbol\mu_a),\ B - C^\top A^{-1}C\bigr)$.</p>
+    </div>
+    <p><i>Proof.</i> Define the residual $\mathbf r = \mathbf b - \boldsymbol\mu_b - C^\top A^{-1}(\mathbf a - \boldsymbol\mu_a)$. It is a linear function of a Gaussian vector, so $(\mathbf a, \mathbf r)$ is jointly Gaussian. Its cross-covariance with $\mathbf a$ is</p>
+    <div class="eq">$$\operatorname{Cov}(\mathbf r, \mathbf a) = C^\top - C^\top A^{-1}A = 0 .$$</div>
+    <p>For jointly Gaussian vectors, zero covariance means independence, so $\mathbf r$ is independent of $\mathbf a$. It has mean 0 and covariance</p>
+    <div class="eq">$$\operatorname{Cov}(\mathbf r) = B - 2C^\top A^{-1}C + C^\top A^{-1}AA^{-1}C = B - C^\top A^{-1}C,$$</div>
+    <p>the <b>Schur complement</b> of $A$. So given $\mathbf a$, $\mathbf b = \boldsymbol\mu_b + C^\top A^{-1}(\mathbf a - \boldsymbol\mu_a) + \mathbf r$ with $\mathbf r$ still distributed as before. $\blacksquare$ With $\mathbf a = \mathbf y$, $A = K + \sigma^2I$ and $\mathbf b = f_*$, this is the GP posterior.</p>
+    <p><b>Consequence 1: data never increases uncertainty.</b> $C^\top A^{-1}C \succeq 0$ because $A^{-1} \succ 0$, so the posterior covariance is at most the prior covariance. Adding a data point can only shrink it: conditioning on more variables is conditioning on $\mathbf a$ and then on the new point given $\mathbf a$, which applies the lemma again.</p>
+    <p><b>Consequence 2: the error bars are calibrated, if the prior is right.</b> If $f$ really is drawn from $\mathcal{GP}(0, k)$, then $(f_* - \mu_*)/\sigma_* \sim \mathcal N(0, 1)$ exactly, because $f_* - \mu_*$ is the residual $\mathbf r$. So the 95% band $\mu_* \pm 1.96\sigma_*$ contains the truth 95% of the time. The code draws 200 functions from the prior and observes 15 noisy points from each: the band covers the truth 94.7% of the time. With a wrong kernel, for example too long a length-scale, the bands can be confidently wrong. Calibration is a property of the model, not a guarantee about the world.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>GP regression with a squared-exponential kernel via one Cholesky factorisation. The code prints the posterior at three points, checks it against kernel ridge regression, scans the log marginal likelihood over length-scales, and tests the 95% bands on functions drawn from the prior.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def k_rbf(A, B, ell, s2=1.0):
+    """Squared-exponential kernel s2 exp(-|a - b|^2 / 2 ell^2) on 1-D inputs."""
+    return s2 * np.exp(-(A[:, None] - B[None, :]) ** 2 / (2 * ell ** 2))
+
+def gp_posterior(x, y, xs, ell, noise):
+    """Posterior mean and variance at xs, and the log marginal likelihood, via one Cholesky factorisation."""
+    K = k_rbf(x, x, ell) + noise ** 2 * np.eye(len(x))
+    L = np.linalg.cholesky(K)                                   # K = L L^T, O(n^3) once
+    alpha = np.linalg.solve(L.T, np.linalg.solve(L, y))         # (K + noise^2 I)^-1 y
+    Ks = k_rbf(x, xs, ell)
+    mean = Ks.T @ alpha
+    V = np.linalg.solve(L, Ks); var = 1.0 - (V ** 2).sum(0)     # k(x*, x*) - k*^T (K + noise^2 I)^-1 k*
+    logml = -0.5 * y @ alpha - np.log(np.diag(L)).sum() - 0.5 * len(x) * np.log(2 * np.pi)
+    return mean, var, logml
+
+# Data: noisy samples of a smooth function on [0, 5], with a gap in the middle
+f = lambda x: np.sin(1.5 * x) + 0.3 * x
+x = np.r_[rng.uniform(0, 2, 12), rng.uniform(3.5, 5, 8)]; noise = 0.15
+y = f(x) + noise * rng.normal(size=len(x))
+xs = np.linspace(0, 5, 501)
+
+# 1. The posterior: error bars shrink near data and grow in the gap
+mean, var, _ = gp_posterior(x, y, xs, ell=0.8, noise=noise)
+for xq in (1.0, 2.75, 4.5):
+    i = np.argmin(np.abs(xs - xq))
+    print(f"x = {xq:4.2f}: mean {mean[i]:6.3f}  true {f(xq):6.3f}  posterior sd {np.sqrt(var[i]):.3f}")
+
+# 2. The posterior mean is kernel ridge regression with penalty lambda = noise^2
+K = k_rbf(x, x, 0.8); krr = k_rbf(xs, x, 0.8) @ np.linalg.solve(K + noise ** 2 * np.eye(len(x)), y)
+print(f"max |GP mean - kernel ridge| = {np.abs(mean - krr).max():.1e}")
+
+# 3. Learning the length-scale by maximising the marginal likelihood
+print("length-scale   log p(y | ell)   RMS error on [0, 5]")
+for ell in (0.05, 0.2, 0.5, 0.8, 1.5, 5.0):
+    m, _, lml = gp_posterior(x, y, xs, ell, noise)
+    print(f"   {ell:5.2f}        {lml:8.2f}         {np.sqrt(np.mean((m - f(xs)) ** 2)):.3f}")
+
+# 4. Calibration: how often does the truth fall inside the 95% interval? (many datasets, the true prior)
+hits = []
+for _ in range(200):
+    xt = rng.uniform(0, 5, 15); Kall = k_rbf(np.r_[xt, xs[::25]], np.r_[xt, xs[::25]], 0.8) + 1e-9 * np.eye(15 + len(xs[::25]))
+    g = np.linalg.cholesky(Kall) @ rng.normal(size=len(Kall))   # a function drawn from the prior
+    yt = g[:15] + noise * rng.normal(size=15)
+    m, v, _ = gp_posterior(xt, yt, xs[::25], 0.8, noise)
+    hits.append(np.abs(g[15:] - m) &lt; 1.96 * np.sqrt(v))
+print(f"fraction of true values inside the 95% band: {np.mean(hits):.3f}")
+
+# x = 1.00: mean  1.296  true  1.297  posterior sd 0.094
+# x = 2.75: mean  0.224  true -0.007  posterior sd 0.428
+# x = 4.50: mean  1.867  true  1.800  posterior sd 0.086
+# max |GP mean - kernel ridge| = 4.4e-15
+# length-scale   log p(y | ell)   RMS error on [0, 5]
+#     0.05          -26.28         0.684
+#     0.20          -14.01         0.216
+#     0.50           -3.93         0.099
+#     0.80           -1.01         0.125
+#     1.50           -2.47         0.097
+#     5.00          -85.76         0.709
+# fraction of true values inside the 95% band: 0.947</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> For the squared-exponential kernel with $s = 1$, what is the correlation between $f(0)$ and $f(\ell)$? Between $f(0)$ and $f(3\ell)$?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> One noise-free observation $y_1 = f(x_1)$ is made. Write the posterior mean and variance at $x_*$ in terms of $k$, and check that the variance is 0 at $x_* = x_1$.</li>
+      <li><span class="tag core">core</span> Show that Bayesian linear regression with $f(\mathbf x) = \mathbf w^\top\phi(\mathbf x)$, $\mathbf w \sim \mathcal N(0, \Sigma_p)$, is a GP, and give its kernel.</li>
+      <li><span class="tag core">core</span> Explain why the posterior variance does not depend on the observed $\mathbf y$. Is that a good property for choosing where to measure next?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the log marginal likelihood from $\mathbf y \sim \mathcal N(0, K_y)$, and say which term rewards fit and which penalises complexity. What happens to each as $\ell \to 0$ with noise-free data?</li>
+      <li><span class="tag hard">hard</span> Prove that $\partial_\theta\log p(\mathbf y \mid \theta) = \tfrac12\operatorname{tr}\bigl((\boldsymbol\alpha\boldsymbol\alpha^\top - K_y^{-1})\partial_\theta K_y\bigr)$ with $\boldsymbol\alpha = K_y^{-1}\mathbf y$.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Use the Schur-complement lemma twice to show that conditioning on $\mathbf y_1$ and then on $\mathbf y_2$ gives the same posterior as conditioning on both at once.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $e^{-1/2} \approx 0.61$ and $e^{-9/2} \approx 0.011$. Values one length-scale apart are still strongly related; three length-scales apart, nearly independent.</p>
+        <p><b>2.</b> $\mu_* = k(x_*, x_1)\,y_1/k(x_1, x_1)$ and $\sigma_*^2 = k(x_*, x_*) - k(x_*, x_1)^2/k(x_1, x_1)$. At $x_* = x_1$ the variance is $k_{11} - k_{11}^2/k_{11} = 0$: with no noise, the GP passes exactly through the data.</p>
+        <p><b>3.</b> Any finite set $(f(\mathbf x_i))_i = \Phi\mathbf w$ is a linear map of a Gaussian, hence Gaussian, with mean 0 and covariance $\Phi\Sigma_p\Phi^\top$. So $k(\mathbf x, \mathbf x') = \phi(\mathbf x)^\top\Sigma_p\phi(\mathbf x')$.</p>
+        <p><b>4.</b> In the formula $\sigma_*^2 = k_{**} - \mathbf k_*^\top(K + \sigma^2I)^{-1}\mathbf k_*$, only the inputs appear; this holds because the covariance of a conditional Gaussian doesn't depend on the conditioning value. It means where to measure next can be planned before measuring, but it also means the GP can't become more uncertain on seeing surprising data, unless the hyperparameters are refitted.</p>
+        <p><b>5.</b> $\log\mathcal N(\mathbf y \mid 0, K_y) = -\tfrac12\mathbf y^\top K_y^{-1}\mathbf y - \tfrac12\log\det K_y - \tfrac n2\log2\pi$. The quadratic form rewards fit; $\log\det K_y$ penalises complexity. As $\ell \to 0$ the points decouple, $K \to s^2I$: the fit term is $-\|\mathbf y\|^2/2s^2$, no longer able to exploit correlations, and $\log\det K = n\log s^2$, the same as for any $n$ independent values. The model explains nothing about the structure in $\mathbf y$, and the marginal likelihood is poor.</p>
+        <p><b>6.</b> Use $\partial_\theta\log\det K_y = \operatorname{tr}(K_y^{-1}\partial_\theta K_y)$ and $\partial_\theta K_y^{-1} = -K_y^{-1}(\partial_\theta K_y)K_y^{-1}$. Then $\partial_\theta(-\tfrac12\mathbf y^\top K_y^{-1}\mathbf y) = \tfrac12\boldsymbol\alpha^\top(\partial_\theta K_y)\boldsymbol\alpha = \tfrac12\operatorname{tr}(\boldsymbol\alpha\boldsymbol\alpha^\top\partial_\theta K_y)$. Adding the two terms gives the formula.</p>
+        <p><b>7.</b> The posterior after $\mathbf y_1$ is Gaussian, and the joint of $(f_*, \mathbf y_2)$ given $\mathbf y_1$ is Gaussian with covariances given by Schur complements. Conditioning that on $\mathbf y_2$ gives a Schur complement of a Schur complement, which equals the Schur complement of the combined block (the quotient property). Probabilistically: $p(f_* \mid \mathbf y_1, \mathbf y_2) \propto p(f_*, \mathbf y_2 \mid \mathbf y_1)$, so the order can't matter.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Rasmussen &amp; Williams, <i>Gaussian Processes for Machine Learning</i></b> (2006, free online), ch. 2, 4 and 5. Regression, kernels and model selection; the standard text.</li>
+      <li><b>Murphy, <i>Probabilistic Machine Learning: An Introduction</i></b> (2022, free), ch. 17. Kernels and GPs in modern notation.</li>
+      <li><b>Görtler, Kehlbeck &amp; Deussen, "A visual exploration of Gaussian processes"</b> (Distill, 2019). Interactive intuition for priors and posteriors.</li>
+      <li><b>Neal, <i>Bayesian Learning for Neural Networks</i></b> (1996), ch. 2. Infinitely wide networks are GPs.</li>
+      <li><b>Titsias, "Variational learning of inducing variables in sparse Gaussian processes"</b> (AISTATS, 2009). The standard way to scale GPs.</li>
+    </ul>
+  </section>
+</article>

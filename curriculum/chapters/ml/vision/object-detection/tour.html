@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>What, where, and how many</h1>
+  <p class="lede">A detector must output a list of labelled boxes whose length nobody knows in advance. This tour builds the tools for judging a box (IoU), cleaning up duplicates (non-maximum suppression) and scoring a detector (average precision), then the three ways networks have learned to emit a set: propose and classify, predict densely, or predict a set directly with a matching loss.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slides 2 and 3 have live figures.</span><span><b>Builds on:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/classical/evaluating-classifiers">evaluating classifiers</Ref> · <b>Next:</b> <a href="/ml/vision/segmentation/">segmentation</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-set" class="slide">
+    <h2>An output of unknown length</h2>
+    <p class="say">A classifier outputs one vector of fixed size. A street photo holds three pedestrians, two cars and a dog: a detector must output a <b>set</b> of (class, box, score) triples, one per object, no duplicates, none missed.</p>
+    <p class="q" data-step>How can a network with a fixed-shape output emit a set?</p>
+    <p class="say" data-step>Three answers. <b>Two-stage</b>: propose a few hundred regions, classify each. <b>One-stage</b>: predict boxes at every position of a feature map, then delete duplicates. <b>Set prediction</b>: emit a fixed number of slots, most of them "no object", and train with a loss that ignores their order.</p>
+  </section>
+
+  <section id="tour-iou" class="slide">
+    <h2>Judging a box: IoU</h2>
+    <p class="say">A prediction is compared with the ground truth by the overlap of the two regions, $\operatorname{IoU} = |A\cap B|/|A\cup B|$. Drag the boxes.</p>
+    <figure class="plate" data-scene="iou-drag">
+      <div class="stage">
+        <canvas aria-label="Two draggable boxes, ground truth in teal and prediction in orange, with their intersection shaded and their smallest enclosing box dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders"><button type="button" data-act="reset">Reset</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A match needs IoU ≥ 0.5 (or stricter). Shifting a box by a third of its width already brings it down to 0.5. Separate the boxes: IoU is stuck at 0 and gives no gradient, which is why detectors train with <b>GIoU</b>, which subtracts the uncovered part of the enclosing box and keeps falling as the boxes part.</p>
+  </section>
+
+  <section id="tour-nms" class="slide">
+    <h2>Cleaning up: non-maximum suppression</h2>
+    <p class="say">Dense detectors fire many boxes per object. Greedy NMS keeps the highest score, deletes every box overlapping it by more than a threshold, and repeats. Step through it.</p>
+    <figure class="plate" data-scene="nms-steps">
+      <div class="stage">
+        <canvas aria-label="Twenty-one candidate boxes around three objects, two of which overlap. Kept boxes are orange with their scores, suppressed boxes dashed, boxes still to visit teal."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="nms-t">IoU threshold <input id="nms-t" type="range" data-k="thr" min="0.05" max="0.95" step="0.01"><output data-out="thr"></output></label>
+            <label for="nms-s">steps <input id="nms-s" type="range" data-k="steps" min="0" max="20" step="1"><output data-out="steps"></output></label>
+            <button type="button" data-act="step">Step</button><button type="button" data-act="run">Run to the end</button><button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Too low a threshold deletes a genuine neighbour; too high keeps duplicates. In the chapter's code: 2 boxes for 3 objects at 0.1, 3 at 0.3, 15 at 0.7.</p>
+  </section>
+
+  <section id="tour-ap" class="slide">
+    <h2>Scoring a detector: average precision</h2>
+    <p class="say">Sort all detections of a class by score. Each is a true positive if it matches an unclaimed ground truth at the IoU threshold. That traces a <Ref to="ml/classical/evaluating-classifiers">precision–recall curve</Ref>; make it monotone and take the area:</p>
+    <div class="eq" data-step>$$\text{AP} = \int_0^1\max_{r'\ge r}p(r')\,dr .$$</div>
+    <p class="say" data-step>COCO averages AP over IoU thresholds 0.50 to 0.95, rewarding tight boxes. In the code's synthetic test set AP50 is 0.89 but AP75 is 0.65: boxes good enough at 0.5 are often sloppy at 0.75. The Playground's AP lab lets you vary the box noise.</p>
+  </section>
+
+  <section id="tour-twostage" class="slide">
+    <h2>Two stages: propose, then classify</h2>
+    <p class="say"><b>R-CNN</b> (2014) ran a CNN on each of 2,000 proposals: accurate, 47 seconds an image. <b>Fast R-CNN</b> ran the backbone once and cut each proposal out of the feature map with RoI pooling. <b>Faster R-CNN</b> replaced the proposals with a network.</p>
+    <p class="say" data-step>Its region proposal network places 9 <b>anchors</b> (3 scales × 3 aspect ratios) at every feature-map position and predicts, for each, an objectness score and a correction measured in the anchor's own units:</p>
+    <div class="eq" data-step>$$t_x = \frac{x - x_a}{w_a}, \quad t_y = \frac{y - y_a}{h_a}, \quad t_w = \log\frac w{w_a}, \quad t_h = \log\frac h{h_a} .$$</div>
+    <p class="say" data-step>Why anchors: with one shape per cell only 16% of the code's ground truths have an anchor at IoU ≥ 0.5; with nine, 56%. Feature pyramids then put small objects on fine maps and large ones on coarse maps.</p>
+  </section>
+
+  <section id="tour-onestage" class="slide">
+    <h2>One stage, and the background problem</h2>
+    <p class="say"><b>YOLO</b> (2016) predicted boxes from a $7\times7$ grid in one pass, at 45 frames a second, but less accurately. A dense detector scores about 100,000 anchors per image, almost all background, and those easy negatives swamp the gradient.</p>
+    <div class="eq" data-step>$$\operatorname{FL}(p_t) = -\alpha_t(1 - p_t)^\gamma\log p_t, \qquad \gamma = 2 .$$</div>
+    <p class="say" data-step>The <b>focal loss</b> multiplies the loss of an example classified with $p_t = 0.9$ by 0.01 and with $p_t = 0.99$ by $10^{-4}$, so the hard examples drive learning. With it, the one-stage RetinaNet matched two-stage accuracy. Anchor-free detectors (FCOS, CenterNet) then predicted distances to box edges, or object centres as heatmap peaks.</p>
+  </section>
+
+  <section id="tour-detr" class="slide">
+    <h2>DETR: predict the set</h2>
+    <p class="say">A transformer decoder with 100 learned <b>object queries</b> outputs 100 (class, box) slots, most of them "no object". The loss first finds the best one-to-one assignment of slots to ground truths, with the Hungarian algorithm:</p>
+    <div class="eq" data-step>$$\hat\sigma = \operatorname*{argmin}_{\sigma}\sum_i\mathcal L_\text{match}(y_i, \hat y_{\sigma(i)}) .$$</div>
+    <p class="say" data-step>Each object is claimed by exactly one slot, so duplicates are penalised directly and there is no NMS. The matching must be optimal: on the code's $2\times2$ example greedy pays 11.0 where Hungarian pays 3.1. Replace the class list by text embeddings and the same design detects anything you can name (OWL-ViT, Grounding DINO).</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: 1 − IoU is a distance</h2>
+    <div class="result"><div class="label">Theorem</div><p>$d(A, B) = 1 - \operatorname{IoU}(A, B) = |A\mathbin\triangle B|/|A\cup B|$ satisfies $d(A, C)\le d(A, B) + d(B, C)$.</p></div>
+    <p class="say" data-step><b>Proof.</b> Trimming the part of $B$ outside $A\cup C$ lowers $d(A, B)$ and $d(B, C)$, since $(s - e)/(u - e)\le s/u$ when $s\le u$; so assume $B\subseteq A\cup C$. Then both unions on the right are inside $A\cup C$, and</p>
+    <div class="eq" data-step>$$d(A,B) + d(B,C)\ \ge\ \frac{|A\mathbin\triangle B| + |B\mathbin\triangle C|}{|A\cup C|}\ \ge\ \frac{|A\mathbin\triangle C|}{|A\cup C|},$$</div>
+    <p class="say" data-step>because a point in exactly one of $A, C$ is in exactly one of $A, B$ or of $B, C$. $\blacksquare$ The code finds no violation in 5,000 random triples.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. IoU of $(0,0,2,2)$ and $(1,1,3,3)$?</summary><div><p>Intersection 1, union 7: $1/7\approx0.14$.</p></div></details>
+    <details><summary>2. What goes wrong with NMS at a very low threshold?</summary><div><p>Genuine neighbouring objects overlap enough to be suppressed, so objects are lost and recall falls.</p></div></details>
+    <details><summary>3. Why do dense one-stage detectors need the focal loss?</summary><div><p>Almost all of their ~100,000 anchors are easy background; with plain cross-entropy their many small losses dominate the gradient. $(1 - p_t)^\gamma$ shrinks the loss of easy examples.</p></div></details>
+    <details><summary>4. Why does DETR need no NMS?</summary><div><p>Its set loss matches each ground truth to exactly one prediction, so any duplicate is matched to "no object" and penalised during training.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/segmentation/">segmentation</a>, which labels every pixel.</p>
+  </section>
+
+</article>

@@ -1,0 +1,80 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>A computer inside a computer</h1>
+  <p class="lede">A cloud server runs dozens of customers' operating systems at once, each convinced it owns the hardware, and thousands of containers that start in a fraction of a second. This tour shows the trick behind each: a virtual machine traps the guest kernel's privileged instructions and fakes them; a container is just a process the kernel lies to. It ends with the question every cloud provider has to answer: how much isolation is enough?</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/processes-and-threads">user and kernel mode</Ref>, <Ref to="computing/os/virtual-memory">page tables</Ref> · <b>Next:</b> <a href="/computing/networks/internet-architecture/">the layered internet</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-why" class="slide">
+    <h2>Why fake a whole machine?</h2>
+    <p class="say">A typical server once ran one application and sat 90% idle. Running several <b>virtual machines</b> on it, each with its own operating system, packs the work onto fewer servers, lets a running VM move to another machine, and keeps one customer's crash away from the next.</p>
+    <p class="say" data-step>The program that does this is a <b>hypervisor</b> or virtual machine monitor (VMM). It must give each guest the same behaviour as real hardware, keep control of the real hardware, and run most instructions at full speed. Interpreting every instruction would meet the first two goals and fail the third.</p>
+    <p class="q" data-step>The guest kernel expects to run in kernel mode. If the hypervisor lets it, what goes wrong?</p>
+    <p class="say" data-step>It could rewrite the real page tables, mask interrupts forever, or read another guest's memory. So the hypervisor runs the guest kernel in <b>user mode</b>, and waits for it to try something privileged.</p>
+  </section>
+
+  <section id="tour-trap" class="slide">
+    <h2>Trap and emulate</h2>
+    <p class="say">In user mode, a privileged instruction such as <code>cli</code> (disable interrupts) or <code>mov cr3</code> (switch page tables) traps. The hypervisor catches the trap and applies the instruction to the guest's <b>virtual</b> CPU instead of the real one. Step through a few guest instructions.</p>
+    <figure class="plate" data-scene="virt-trap">
+      <div class="stage">
+        <canvas aria-label="Six guest kernel instructions in a list, the current one highlighted; a box for the hypervisor's copy of the guest's virtual CPU showing whether interrupts are enabled and which page table is in use; an arrow from a trapping instruction to that box; and a log of what happened."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="hw" role="group" aria-label="Hardware"><button type="button" data-v="classic">classic x86</button><button type="button" data-v="vtx">with VT-x</button></div>
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>On classic x86, <code>popf</code> loads the flags register. In kernel mode it can set the interrupt flag; in user mode it silently leaves that flag alone. It changes behaviour with the mode, but doesn't trap, so the hypervisor never learns that the guest re-enabled interrupts.</p>
+  </section>
+
+  <section id="tour-rule" class="slide">
+    <h2>The rule x86 broke</h2>
+    <p class="say">Call an instruction <b>sensitive</b> if it reads or changes the machine's control state, and <b>privileged</b> if it traps in user mode. In 1974 Popek and Goldberg proved that trap-and-emulate works whenever <b>every sensitive instruction is privileged</b>.</p>
+    <p class="say" data-step>The original x86 had 18 sensitive instructions that don't trap. Until 2005 hypervisors worked around them: VMware rewrote the guest kernel's code on the fly (<b>binary translation</b>), and Xen changed the guest kernel's source to call the hypervisor directly (<b>paravirtualisation</b>).</p>
+    <p class="say" data-step>Intel VT-x and AMD-V then added a separate <b>guest mode</b>. The guest kernel runs at full privilege inside it, and the hypervisor chooses which events cause an <b>exit</b> to it. Every modern hypervisor, KVM and Hyper-V included, works this way.</p>
+  </section>
+
+  <section id="tour-memory" class="slide">
+    <h2>Two page tables at once</h2>
+    <p class="say">The guest kernel builds page tables from guest-virtual to what it thinks are physical addresses. Those are really <b>guest-physical</b> addresses, which the hypervisor maps to host memory with a second page table. With <b>nested paging</b>, the hardware walks both.</p>
+    <p class="q" data-step>A native 4-level walk reads memory 4 times. Every guest page-table entry sits at a guest-physical address, which needs its own 4-level host walk. How many reads for a nested TLB miss?</p>
+    <p class="say" data-step>Each of the guest's 4 entries costs a host walk of 4 plus the read itself, and the final data address needs one more host walk: $4 \times 5 + 4 = 24$, in general $(n+1)(m+1) - 1$. That is why TLB hit rates matter even more inside a VM. The playground lets you vary $n$, $m$ and the hit rate.</p>
+  </section>
+
+  <section id="tour-container" class="slide">
+    <h2>A container is a process</h2>
+    <p class="say">A container is not a small VM. It is an ordinary process on the host's kernel, which the kernel gives a private view of the system through <b>namespaces</b>: its own process ids, mounted files, network interfaces, hostname and user ids.</p>
+    <p class="say" data-step>Inside, the web server is process 1 and sees only its own processes. On the host, the same process is 4321, next to <code>sshd</code> and everything else. Nothing is emulated, so it starts in milliseconds and runs at native speed.</p>
+    <p class="say" data-step><b>Control groups</b> (cgroups) set its budget. Writing <code>50000 100000</code> to <code>cpu.max</code> lets the group run 50 ms in every 100 ms period: half a core, however many threads it has. Memory, I/O and process counts have their own limits.</p>
+  </section>
+
+  <section id="tour-images" class="slide">
+    <h2>Images and orchestration</h2>
+    <p class="say">A container <b>image</b> is a stack of read-only filesystem layers, each named by the hash of its contents: say, an Alpine base, then Python, then your app. A <b>union filesystem</b> mounts them as one tree, the topmost copy of each file winning, with a fresh writable layer on top for each container.</p>
+    <p class="q" data-step>Twenty containers run from the same 200 MB image. How much disk do the images take?</p>
+    <p class="say" data-step>200 MB, once. Layers are shared by hash, and each container writes only to its own thin top layer. Deleting a file in a higher layer records a <b>whiteout</b> rather than changing the layer below.</p>
+    <p class="say" data-step>On a cluster, an orchestrator such as <b>Kubernetes</b> takes a declared state ("five copies of this image, each with 2 cores") and keeps reality equal to it: it places containers on machines with room, restarts them when they crash, and replaces machines that die.</p>
+  </section>
+
+  <section id="tour-isolation" class="slide">
+    <h2>How much isolation?</h2>
+    <p class="say">A VM's guest can reach the host only through the hypervisor's narrow interface: a few dozen kinds of exit. A container calls the shared host kernel directly, through more than 300 system calls, and one kernel bug can let it out.</p>
+    <p class="say" data-step>So clouds run untrusted customers' code in VMs, and containers inside them. <b>MicroVMs</b> such as Firecracker, which runs AWS Lambda, strip the VM down to a few emulated devices, so each function gets VM isolation at close to container cost.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is trap-and-emulate?</summary><p>Run the guest kernel deprivileged, so its privileged instructions trap to the hypervisor, which applies their effect to the guest's virtual CPU state and resumes it. Ordinary instructions run directly.</p></details>
+    <details><summary>Why couldn't classic x86 use pure trap-and-emulate?</summary><p>Some sensitive instructions, such as <code>popf</code>, behave differently in user mode without trapping, so the hypervisor never sees them and the guest's state goes wrong.</p></details>
+    <details><summary>What do namespaces and cgroups each provide?</summary><p>Namespaces control what a process can see (pids, mounts, network, users); cgroups control how much it can use (CPU, memory, I/O).</p></details>
+    <p class="say">Next: <a href="/computing/networks/internet-architecture/">the layered internet</a>, how all these machines talk.</p>
+  </section>
+
+</article>

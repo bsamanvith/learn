@@ -1,0 +1,159 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Paged attention and prefix caching</h1>
+  <p class="lede">The batch a server can run is limited by how many KV caches fit in memory, so memory wasted is throughput lost. This chapter quantifies the waste of contiguous allocation, proves that attention through a block table is exact and that paging's waste is under one block per sequence, and builds the sharing mechanisms that paging makes possible: copy-on-write for parallel samples and beam search, and prefix caching with chained hashes or a radix tree. It ends with what to do when an overcommitted cache runs out. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref>, <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref></span><span><b>Overview:</b> <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In 2023 Kwon and colleagues profiled the serving systems of the day and found that only 20.4% to 38.2% of the memory set aside for KV caches held actual keys and values. Their system, vLLM, changed how that memory was allocated and nothing else about the model, and served 2 to 4 times as many requests at the same latency.</p>
+    <p>The fix was not new. In the early 1960s the Atlas computer at Manchester faced the same problem with programs instead of caches: each program's memory needs were unknown in advance and changed as it ran. Its answer was paging, which every operating system now uses. The question for this chapter is why the same idea works for a GPU kernel that has to read the whole cache at every step, and what else it makes possible.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a notebook in loose pages</h2>
+    <p>Each user's KV cache is a notebook that gains one line per generated token. If every notebook must be a single bound volume, you have to buy it before you know how many lines it will need, so you buy the thickest one. Most pages stay blank.</p>
+    <p>Paging keeps each notebook as loose pages of $b$ lines in a shared drawer, plus an index card listing which pages, in order, belong to it. A page is taken from the drawer only when the previous one is full, so each notebook has at most one partly blank page. Pages can sit anywhere in the drawer, because reading a notebook means following the index card.</p>
+    <p>Loose pages also make sharing easy. Two notebooks that start with the same text can list the same physical pages on their index cards, and a notebook can keep a finished conversation's pages so that the next turn starts with them already written.</p>
+  </section>
+
+  <section id="fragmentation">
+    <h2>Fragmentation</h2>
+    <p>A KV cache grows by $\kappa$ bytes per token ($\kappa = 128$ KiB for our 8B model), up to some maximum length $L_\text{max}$. A contiguous allocator gives each request one region, and must choose the region's size when the request is admitted. Three kinds of waste follow.</p>
+    <ul>
+      <li><b>Reservation.</b> Space reserved for tokens not yet generated. It is unavoidable if the region must be sized in advance.</li>
+      <li><b>Internal fragmentation.</b> Space reserved for tokens that will never be generated, because the request ends before $L_\text{max}$.</li>
+      <li><b>External fragmentation.</b> Free space between regions, too small for a new region. It arises when regions have different sizes (for example, sized by prompt length plus a cap on output).</li>
+    </ul>
+    <div class="result"><span class="label">Proposition 1 (contiguous utilisation)</span>
+      <p>If every request reserves $L_\text{max}$ tokens, and a request with prompt $P$ and output $O$ is observed at a uniformly random moment of its generation, the expected fraction of reserved memory holding tokens is</p>
+      <div class="eq">$$U_\text{contig} = \frac{\mathbb E[P] + \tfrac12\mathbb E[O]}{L_\text{max}}.$$</div>
+    </div>
+    <p><b>Proof.</b> At a uniform fraction $u$ of the way through generation the request stores $P + uO$ tokens; with $u$ independent of $(P, O)$ and $\mathbb E[u] = \tfrac12$, the expectation is $\mathbb E[P] + \tfrac12\mathbb E[O]$. Every request occupies $L_\text{max}$, so the ratio of expectations is the long-run fraction. $\blacksquare$</p>
+    <p>With prompts uniform on 1 to 1,024 tokens (mean 512), answers with mean 200 and $L_\text{max} = 2048$, $U_\text{contig} = 612/2048 = 0.30$; the code measures 29.9%. With 58.9 GB free on an H100, the cache holds 449,676 tokens, which is only 219 reservations.</p>
+  </section>
+
+  <section id="block-tables">
+    <h2>Blocks and block tables</h2>
+    <p>PagedAttention divides the cache memory into <b>physical blocks</b>, each holding the keys and values of $b$ tokens for every layer and head. A sequence's tokens are grouped into <b>logical blocks</b> $0, 1, 2, \dots$, with logical block $j$ holding positions $jb$ to $jb + b - 1$. Its <b>block table</b> is an array whose $j$th entry is the physical block that stores logical block $j$. A block is allocated from a free list when the sequence first needs it and returned when the sequence ends.</p>
+    <p>The attention kernel, for a query in sequence $s$, loops over the entries of $s$'s block table, loads each physical block's keys and values, and accumulates the softmax-weighted sum, typically with the online softmax of <a href="/ml/llm/inference/flashattention/">FlashAttention</a>.</p>
+    <div class="result"><span class="label">Theorem 2 (paged attention is exact)</span>
+      <p>For any assignment of a sequence's logical blocks to distinct physical blocks, the attention output computed through the block table equals the output over a contiguous cache.</p>
+    </div>
+    <p><b>Proof.</b> For query $\mathbf q$ and cached pairs $(\mathbf k_j, \mathbf v_j)_{j\in J}$, attention is $\sum_{j\in J}\frac{\exp(\mathbf q\cdot\mathbf k_j/\sqrt{d_h})}{\sum_{i\in J}\exp(\mathbf q\cdot\mathbf k_i/\sqrt{d_h})}\mathbf v_j$, a function of the set of pairs, not of the order they are stored in. Positional information is inside each $\mathbf k_j$ (rotary embeddings rotate keys before they are cached), and the causal mask is the choice of $J$. The block table is injective, so following it visits each $j\in J$ exactly once. In exact arithmetic the outputs are equal; in floating point they are equal if the kernel accumulates in the same order of logical positions, which kernels do. $\blacksquare$</p>
+    <div class="result"><span class="label">Proposition 3 (paging's waste)</span>
+      <p>A sequence of $n$ tokens occupies $\lceil n/b\rceil$ blocks and wastes $b\lceil n/b\rceil - n \le b - 1$ token slots. If $n \bmod b$ is uniform on $\{0, \dots, b-1\}$, the expected waste is $(b-1)/2$.</p>
+    </div>
+    <p><b>Proof.</b> All blocks but the last are full; the last holds $n - b(\lceil n/b\rceil - 1) \ge 1$ tokens. The waste is $(b - n\bmod b)\bmod b$, which takes each value in $\{0, \dots, b-1\}$ once as $n \bmod b$ ranges over $\{0, \dots, b-1\}$; its mean is $(b-1)/2$. $\blacksquare$</p>
+    <p>There is no external fragmentation, because every block is the same size and any free block serves any request. The code confirms the waste: 7.5 tokens per sequence at $b = 16$, 15.5 at 32, 63.6 at 128.</p>
+    <p><b>Choosing $b$.</b> Smaller blocks waste less but cost more elsewhere: the block table grows, each block's keys are a smaller contiguous read (GPU memory is efficient only for transfers of hundreds of bytes or more per thread group), and the kernel does more bookkeeping. vLLM measured the best end-to-end throughput at $b$ = 16 to 32 and uses 16 by default. One block of the 8B model holds $16\times128$ KiB = 2 MiB across all layers, or 64 KiB per layer, which is large enough to read efficiently.</p>
+    <p><b>An alternative.</b> vAttention (Prabhu et al. 2025) keeps each cache contiguous in <i>virtual</i> memory and uses the GPU driver's own paging to map physical pages on demand. Unmodified attention kernels then work, at the cost of the driver's larger page size and slower mapping calls.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: the batch paging buys</h2>
+    <p>Same workload, same H100, 449,676 tokens of cache memory.</p>
+    <ol>
+      <li><b>Contiguous.</b> $\lfloor449{,}676/2048\rfloor = 219$ requests, using 30% of the memory for tokens.</li>
+      <li><b>Paged, $b = 16$.</b> A request stores 612 tokens on average plus 7.5 of slack, so the memory holds about $449{,}676/619.5 \approx 726$ requests. The code's estimate, averaging blocks per request over the simulated workload, is 726.</li>
+      <li><b>The real limit.</b> The batch is now limited by the latency target instead: at a 20 ms TPOT and context around 612, the bound of <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref> is $(20 - 4.48)/(612\times131{,}072/3.35\times10^{12}) \approx 648$ sequences.</li>
+    </ol>
+    <p>Paging roughly tripled the feasible batch, and moved the binding constraint from memory to latency. That is where vLLM's 2 to 4 times throughput came from.</p>
+  </section>
+
+  <section id="copy-on-write">
+    <h2>Sharing and copy-on-write</h2>
+    <p>Several decoding methods run sequences that share a prefix: parallel sampling (several answers to one prompt, as in <Ref to="ml/llm/decoding-and-sampling">best-of-$n$ or self-consistency</Ref>), and beam search, whose beams share all but their most recent tokens. With block tables, sharing is free: two tables may list the same physical block.</p>
+    <p>Each physical block keeps a <b>reference count</b>, the number of block tables that list it. A block is freed when its count reaches zero. A sequence may append to a block only if it is the block's sole owner. If a sequence must write into a block with count above 1, it first allocates a new block, copies the contents, decrements the old block's count and points its own table at the copy: <b>copy-on-write</b>, exactly as an operating system implements <code>fork</code>.</p>
+    <div class="result"><span class="label">Proposition 4 (sharing parallel samples)</span>
+      <p>For $n$ samples of a $P$-token prompt with $O$ output tokens each, separate caches hold $n(P + O)$ tokens and shared ones $P + nO$, a saving of $(n-1)P/(n(P+O))$. In blocks, the shared prompt takes $\lfloor P/b\rfloor$ full blocks, and the partly filled last prompt block is copied by $n-1$ of the samples.</p>
+    </div>
+    <p>For $n = 4$, $P = 1000$, $O = 200$, the saving is 62.5% in tokens and 62.0% in blocks of 16 (114 blocks instead of 300). For beam search the saving is larger and changes over time: beams that are pruned release their blocks, and surviving beams fork, which becomes a reference-count increment rather than a copy of the whole cache.</p>
+  </section>
+
+  <section id="prefix-caching">
+    <h2>Prefix caching</h2>
+    <p>Sharing within one request is the start. Across requests, prompts repeat constantly: a system prompt shared by every request to an application, few-shot examples, a long document asked about several times, and above all multi-turn chat, where every turn resends the whole conversation. <b>Prefix caching</b> keeps the blocks of finished requests and lets a new request reuse every block of its prompt that someone has already computed.</p>
+    <p><b>What can be reused.</b> The keys and values at position $i$ in layer $\ell$ are functions of tokens $1, \dots, i$, because the hidden state at layer $\ell$ has attended to all of them. So a cached block can be reused for logical block $j$ of a new request only if the new request's tokens $1, \dots, (j+1)b$ equal those of the request that computed it.</p>
+    <p><b>Chained hashes.</b> vLLM gives each full block the key</p>
+    <div class="eq">$$h_j = H\big(h_{j-1},\ t_{jb}, \dots, t_{jb+b-1}\big), \qquad h_{-1} = \text{a fixed seed},$$</div>
+    <p>and keeps a hash table from keys to physical blocks.</p>
+    <div class="result"><span class="label">Proposition 5 (chained keys identify prefixes)</span>
+      <p>If $H$ has no collisions on the inputs that occur, then $h_j = h'_j$ for two token sequences exactly when their first $(j+1)b$ tokens are equal. With $n$ distinct blocks hashed to $k$ bits by a random function, the probability of any collision is about $1 - e^{-n^2/2^{k+1}}$.</p>
+    </div>
+    <p><b>Proof.</b> By induction on $j$. For $j = 0$, $h_0 = h'_0$ iff the inputs $(h_{-1}, t_0, \dots, t_{b-1})$ are equal, iff the first $b$ tokens are equal. For $j \ge 1$, $h_j = h'_j$ iff $h_{j-1} = h'_{j-1}$ and block $j$'s tokens are equal, which by induction is iff the first $(j+1)b$ tokens are equal. The collision bound is the birthday problem over $2^k$ values. $\blacksquare$</p>
+    <p>With 64-bit keys, a million blocks collide with probability $2.7\times10^{-8}$, but a billion with probability 2.7%, and a collision silently gives one request another's cache. Engines use cryptographic hashes such as SHA-256 for that reason, and also because a predictable hash would let one user craft prompts that collide with another's. Only full blocks are cached, so a prompt's final partial block is always recomputed: a 1,500-token system prompt gives 93 full blocks (1,488 tokens).</p>
+    <p><b>Radix trees.</b> SGLang's RadixAttention (Zheng et al. 2024) stores cached prefixes in a radix tree whose edges are labelled with token sequences and whose nodes point at cache blocks. A new request walks down the tree to find its longest cached prefix, at token granularity. Both designs evict least-recently-used blocks whose reference count is zero, so a popular system prompt stays resident. SGLang also schedules requests in an order that maximises prefix hits, the cache-aware scheduling mentioned in the batching chapter.</p>
+    <p><b>What it saves.</b> A prefix hit removes that part of the prefill entirely, cutting both its FLOPs and the request's TTFT. For 200 new tokens after a 1,500-token shared prompt, 87.5% of the prefill tokens are served from the cache.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: a long conversation</h2>
+    <p>A chat runs for ten turns, each adding 300 tokens (the user's message and the model's answer). Each turn's request contains the whole conversation so far.</p>
+    <ol>
+      <li>Without a prefix cache, turn $k$ prefills $300k$ tokens, so ten turns prefill $300(1 + 2 + \dots + 10) = \underline{\quad}$ tokens. <i>(16,500.)</i></li>
+      <li>With a cache that keeps the conversation between turns, each turn prefills only its new 300 tokens (plus the partial last block), so $\underline{\quad}$ in all. <i>(About 3,000.)</i></li>
+      <li>The saving grows with the number of turns $m$: the ratio is $\underline{\quad}$. <i>($(m+1)/2$; 5.5 for $m = 10$.)</i></li>
+    </ol>
+    <p>The catch is memory: keeping a conversation's blocks between turns occupies cache that running requests could use. Providers that expose prompt caching charge less for cached input tokens and evict idle prefixes after minutes.</p>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <ul>
+      <li>Why does paging have no external fragmentation? <i>Every block has the same size, so any free block can serve any request.</i></li>
+      <li>Where in a sequence can a block be partly empty? <i>Only its last block.</i></li>
+      <li>If two prompts differ only in their first token, how many cached blocks can they share? <i>None: every block's keys and values depend on the first token.</i></li>
+    </ul>
+  </section>
+
+  <section id="preemption">
+    <h2>Preemption and swapping</h2>
+    <p>Because blocks are allocated as sequences grow, the scheduler admits requests without reserving their future tokens. That is the source of paging's gains, and it means memory can run out mid-generation. The scheduler must then <b>preempt</b> one or more sequences, freeing their blocks, and resume them later. vLLM preempts whole sequences (a sequence with some blocks missing can't make progress), choosing the most recently admitted, so that the oldest requests finish.</p>
+    <p>Two ways to resume:</p>
+    <ul>
+      <li><b>Swap.</b> Copy the sequence's blocks to CPU memory and back when it resumes. Per token this costs $2\kappa/\beta_\text{PCIe}$: 10.5 µs over PCIe 4 (25 GB/s) and 5.2 µs over PCIe 5 (50 GB/s) for our model. It uses no GPU compute, but small transfers achieve much less than peak bandwidth, and it needs host memory.</li>
+      <li><b>Recompute.</b> Drop the blocks, and when the sequence resumes, treat its prompt and generated tokens as a new prompt. Per token this costs a compute-bound prefill, $2N_\text{matmul}/\pi = 15.2$ µs of GPU time, which is efficient because prefill is batched over many tokens.</li>
+    </ul>
+    <p>The two are within a small factor of each other; vLLM measured them as comparable for block sizes of 16 to 64, with swapping much worse for small blocks. A related decision is how aggressively to admit: a scheduler that keeps a watermark of free blocks preempts less often, at the cost of a smaller batch. The playground lets you watch preemptions happen as load rises.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Expecting paging to shrink the cache.</b> It removes waste, not bytes: each real token still costs $\kappa$. Shrinking $\kappa$ takes <Ref to="ml/llm/inference/kv-cache">grouped-query or latent attention</Ref>, or quantising the cache.</li>
+      <li><b>Hashing blocks without their prefix.</b> Identical tokens at the same position after a different history have different caches. Keys must cover the whole prefix.</li>
+      <li><b>Caching across model versions or settings.</b> A cached block is only valid for the exact weights, tokenizer and positional scheme (and adapter, for LoRA serving) that produced it. Engines fold these into the hash seed.</li>
+      <li><b>Ignoring the partial block.</b> With $b = 16$, a 15-token shared prefix gets no reuse at all.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/paged-attention.py</code> measures contiguous and paged utilisation over 200,000 simulated requests, checks Theorem 2 by computing attention through a scattered block table, counts tokens and blocks for shared parallel samples, implements chained SHA-256 block keys and measures prefix-cache hits, evaluates the collision bound, and compares swapping with recomputation.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/paged-attention/scenes/paging-lab.html">Paging lab: a live KV-cache allocator under load</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="computing/os/virtual-memory">Virtual memory</Ref>: block tables are page tables, copy-on-write is <code>fork</code>, preemption is swapping.</li>
+      <li>← <Ref to="ml/llm/inference/batching-and-scheduling">Batching and scheduling</Ref>: paging raises the memory limit on the batch until the latency limit binds.</li>
+      <li>→ <a href="/ml/llm/inference/flashattention/">FlashAttention</a> is the kernel that reads the blocks; <a href="/ml/llm/inference/activation-and-kv-quantisation/">KV-cache quantisation</a> shrinks each block.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Kwon et al., <i>Efficient Memory Management for Large Language Model Serving with PagedAttention</i> (SOSP 2023): the paper, with the fragmentation measurements and the swap-versus-recompute study.</li>
+      <li>Zheng et al., <i>SGLang</i> (2024): RadixAttention and cache-aware scheduling.</li>
+      <li>Prabhu et al., <i>vAttention</i> (2025): the same benefits through the GPU's virtual memory.</li>
+      <li>Denning, <i>Virtual Memory</i> (1970): the survey that explains why paging won, with the working-set idea that reappears in cache eviction.</li>
+    </ul>
+  </section>
+
+</article>

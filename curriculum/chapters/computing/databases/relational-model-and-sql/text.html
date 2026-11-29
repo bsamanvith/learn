@@ -1,0 +1,218 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Databases</div>
+  <h1>The relational model and SQL</h1>
+  <p class="lede">Before 1970, programs reached data by following pointers through hierarchies and networks of records, and a change to the storage layout broke every program that used it. Codd's relational model replaced this with one idea: store data as relations, mathematical sets of tuples, and ask for results by describing them. The system decides how to find them. This chapter covers relations and keys, the relational algebra that queries are built from, SQL as its practical form, and normalisation, which keeps each fact in one place. The rigour section proves that the attribute-closure algorithm decides functional dependencies, and that BCNF decomposition never loses information.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/proof/sets-and-functions#relations">sets, functions and relations</Ref></span><span><b>Used in:</b> <a href="/computing/databases/query-processing-and-indexes/">query processing</a>, <a href="/computing/databases/transactions/">transactions</a>, <a href="/computing/databases/nosql-and-data-models/">other data models</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="relations-and-keys">
+    <h2>Relations and keys</h2>
+    <p>A <b>relation schema</b> $R(A_1, \dots, A_n)$ names a relation and its <b>attributes</b>, each with a <b>domain</b> of allowed values (integers, strings of at most 40 characters, dates). A <b>relation</b>, or instance, over that schema is a finite set of tuples $t = (a_1, \dots, a_n)$ with $a_i \in \mathrm{dom}(A_i)$; in the language of <Ref to="math/proof/sets-and-functions#relations">sets</Ref>, a subset of $\mathrm{dom}(A_1) \times \dots \times \mathrm{dom}(A_n)$. We write $t[A]$ for the value of attribute $A$ in $t$, and $t[X]$ for the sub-tuple on a set of attributes $X$. Drawn as a table, rows are tuples and columns are attributes, but two facts from the mathematics matter: the rows have <b>no order</b>, and since a relation is a set, <b>no duplicates</b>. A database is a collection of relations; its <b>schema</b> is the set of their schemas.</p>
+    <p>A <b>superkey</b> of $R$ is a set of attributes $K$ such that no two distinct tuples of any allowed instance agree on $K$. A <b>candidate key</b> is a minimal superkey: no proper subset is one. One candidate key is chosen as the <b>primary key</b>, which may not be NULL. In <code>student(name, dept)</code> the key is <code>name</code>; in <code>takes(name, course)</code>, where a student takes many courses and a course has many students, only the pair <code>(name, course)</code> is a key. Keys are statements about every allowed instance, not about the rows present today: that no two current students share a department doesn't make <code>dept</code> a key.</p>
+    <p>A <b>foreign key</b> in $S$ referencing $R$ is a set of attributes of $S$ whose values, in every tuple of $S$, must equal the key of some tuple of $R$. <code>takes.name</code> references <code>student.name</code>, so the system rejects a row for a student who doesn't exist, and refuses (or cascades) the deletion of a student who still takes courses. This is <b>referential integrity</b>, and it is one of the main reasons to put data in a database at all: invariants are declared once and enforced for every program. Other constraints include <code>NOT NULL</code>, <code>UNIQUE</code> (another candidate key) and <code>CHECK</code> conditions on a row.</p>
+    <p>Codd's further point was <b>data independence</b>. Programs see only relations. How tuples are laid out in files, which indexes exist and in what order rows are stored can all change without changing any query. The next chapter is about exactly that hidden layer.</p>
+  </section>
+
+  <section id="relational-algebra">
+    <h2>Relational algebra</h2>
+    <p><b>Relational algebra</b> has six basic operators, each taking one or two relations and returning a relation:</p>
+    <ul>
+      <li><b>Selection</b> $\sigma_p(R)$: the tuples of $R$ satisfying a condition $p$ built from comparisons of attributes and constants with and, or, not.</li>
+      <li><b>Projection</b> $\pi_X(R) = \{t[X] : t \in R\}$: keep the attributes $X$, and since the result is a set, drop duplicates.</li>
+      <li><b>Rename</b> $\rho$: change the name of a relation or its attributes, needed to combine a relation with itself.</li>
+      <li><b>Union</b> $R \cup S$ and <b>difference</b> $R - S$, for relations with the same attributes.</li>
+      <li><b>Cartesian product</b> $R \times S$: every tuple of $R$ concatenated with every tuple of $S$.</li>
+    </ul>
+    <p>Other operators are defined from these. The <b>natural join</b> $R \bowtie S$ keeps the pairs that agree on all shared attributes and lists those once; a <b>theta join</b> $R \bowtie_p S = \sigma_p(R \times S)$ allows any condition. Intersection is $R - (R - S)$. <b>Division</b> $R \div S$ answers "for all" questions, such as the students who take every course in a list.</p>
+    <p>For the tables of the tour, the names and courses of maths students are</p>
+    <div class="eq">$$\pi_{\text{name},\,\text{course}}\big(\sigma_{\text{dept} = \text{maths}}(\text{student}) \bowtie \text{takes}\big) = \{(\text{ada}, \text{db}), (\text{ada}, \text{ml}), (\text{cy}, \text{os})\},$$</div>
+    <p>and the students taking nothing are $\pi_{\text{name}}(\text{student}) - \pi_{\text{name}}(\text{takes}) = \{\text{dee}\}$.</p>
+    <p>Because every operator returns a relation, expressions compose like arithmetic, and they obey <b>identities</b> that a system uses to rewrite queries:</p>
+    <ul>
+      <li>joins are commutative and associative, so $(R \bowtie S) \bowtie T$ can be computed in any of many orders;</li>
+      <li>$\sigma_{p \wedge q}(R) = \sigma_p(\sigma_q(R))$;</li>
+      <li>$\sigma_p(R \bowtie S) = \sigma_p(R) \bowtie S$ when $p$ mentions only attributes of $R$ ("push selections down");</li>
+      <li>projections can likewise be pushed below joins, as long as the join attributes are kept.</li>
+    </ul>
+    <p>Pushing the selection down in the example filters four students to two before the join, halving its work; on real tables the difference is often several orders of magnitude. Codd also showed that this algebra is exactly as expressive as a logical language, <b>relational calculus</b>, in which a query is a formula describing the result's tuples. The algebra is the "how", the calculus the "what", and their equivalence is what lets a declarative language be compiled into operators.</p>
+    <p>One thing the algebra cannot express is <b>recursion</b>: "everyone reachable from ada through a chain of friendships" needs a transitive closure of unbounded length. SQL added recursive queries in 1999 for this.</p>
+  </section>
+
+  <section id="sql">
+    <h2>SQL</h2>
+    <p>SQL is the practical language of relational systems. Its <b>data definition</b> part creates schemas with their constraints:</p>
+    <pre><code>CREATE TABLE student (name TEXT PRIMARY KEY, dept TEXT NOT NULL);
+CREATE TABLE takes (name TEXT REFERENCES student(name), course TEXT,
+                    PRIMARY KEY (name, course));</code></pre>
+    <p>Its <b>data manipulation</b> part has <code>INSERT</code>, <code>UPDATE</code>, <code>DELETE</code> and the query:</p>
+    <pre><code>SELECT   course, COUNT(*) AS n          -- 4. compute output columns
+FROM     takes                          -- 1. combine the input tables
+WHERE    course &lt;&gt; 'history'            -- 2. filter rows
+GROUP BY course                         -- 3. form groups, one output row each
+HAVING   COUNT(*) &gt;= 1                  --    and filter groups
+ORDER BY n DESC;                        -- 5. sort the result</code></pre>
+    <p>The numbers give the logical order of evaluation, which differs from the written order. <code>FROM</code> with joins builds a product of the inputs, <code>WHERE</code> is selection, <code>GROUP BY</code> partitions the rows and an <b>aggregate</b> (<code>COUNT</code>, <code>SUM</code>, <code>AVG</code>, <code>MIN</code>, <code>MAX</code>) reduces each group to one value, and the <code>SELECT</code> list is a projection. Queries nest: a subquery can appear in <code>FROM</code> as a table, or in <code>WHERE</code> with <code>IN</code>, <code>EXISTS</code> or a comparison. <code>LEFT JOIN</code> keeps the left table's unmatched rows, padding the right side with NULLs, which is how "every student and their number of courses, including zero" is written.</p>
+    <p>SQL departs from the algebra in two ways that matter in practice.</p>
+    <ul>
+      <li><b>Multisets.</b> Tables and results may contain duplicate rows; <code>SELECT DISTINCT</code> removes them, and <code>UNION</code> removes them while <code>UNION ALL</code> keeps them. Removing duplicates costs a sort or a hash, so SQL keeps them unless asked.</li>
+      <li><b>NULL and three-valued logic.</b> NULL marks a missing or inapplicable value. A comparison involving NULL is neither true nor false but <b>unknown</b>; <code>AND</code>, <code>OR</code> and <code>NOT</code> extend to three values (false and unknown is false, true or unknown is true, not unknown is unknown), and <code>WHERE</code> keeps a row only when its condition is <i>true</i>. So <code>SELECT NULL = NULL</code> gives NULL, <code>x IS NULL</code> is the right test, and aggregates other than <code>COUNT(*)</code> skip NULLs.</li>
+    </ul>
+    <p>Above all, SQL is <b>declarative</b>. A query says what rows the result contains, and the system's optimiser chooses the join order, the algorithms and the indexes. The same query can run in microseconds or hours depending on that choice, which is the subject of the <a href="/computing/databases/query-processing-and-indexes/">next chapter</a>.</p>
+  </section>
+
+  <section id="normalisation">
+    <h2>Normalisation</h2>
+    <p>A schema can be correct and still bad. Keep a school's records in one relation $R(S, C, T, Rm, G)$, student, course, teacher, room, grade, where each course has one teacher and each teacher one room. Then a teacher's room is stored once for every student of every course they teach. Changing it means updating many rows, and missing one leaves the database contradicting itself (an <b>update anomaly</b>). A course with no students can't be recorded (<b>insertion anomaly</b>), and when its last student leaves, its teacher is forgotten (<b>deletion anomaly</b>).</p>
+    <p>The cause is captured by a <b>functional dependency</b> (FD). For sets of attributes $X, Y$ of $R$, $X \to Y$ holds in an instance $r$ if any two tuples agreeing on $X$ agree on $Y$:</p>
+    <div class="eq">$$\forall t_1, t_2 \in r: \quad t_1[X] = t_2[X] \implies t_1[Y] = t_2[Y].$$</div>
+    <p>Equivalently, $\pi_{XY}(r)$ is the graph of a <Ref to="math/proof/sets-and-functions#functions">function</Ref> from $X$-values to $Y$-values. FDs are constraints on all allowed instances, part of the schema's meaning. Our school has $F = \{C \to T,\ T \to Rm,\ SC \to G\}$, writing $SC$ for $\{S, C\}$. A set $K$ is a superkey exactly when $K \to R$, so FDs generalise keys.</p>
+    <p>Given $F$, other FDs follow: $C \to T$ and $T \to Rm$ give $C \to Rm$. The <b>closure</b> $X^+$ of a set of attributes is the set of all attributes $A$ such that $X \to A$ follows from $F$, and it is computed by a simple fixpoint: start with $X$, and while some $V \to W$ in $F$ has $V \subseteq X^+$, add $W$. Here $C^+ = \{C, T, Rm\}$ and $(SC)^+$ is everything, so $SC$ is a key, in fact the only candidate key, since neither $S$ nor $C$ alone determines the rest.</p>
+    <p>A relation is in <b>Boyce–Codd normal form</b> (BCNF) with respect to $F$ if for every non-trivial FD $X \to Y$ that holds ($Y \not\subseteq X$), $X$ is a superkey. In words: every fact determined by something is determined by a key, so each fact is stored once per key value, which is once. Our $R$ violates BCNF through $C \to T$ (and $T \to Rm$), and the repetition we saw is exactly this violation.</p>
+    <p>The fix is <b>decomposition</b>. If $X \to Y$ violates BCNF in $R$, replace $R$ by $R_1 = X^+ \cap R$ and $R_2 = (R - X^+) \cup X$. Splitting on $C$ gives $R_1 = C\,T\,Rm$ and $R_2 = S\,C\,G$; $R_1$ still violates BCNF through $T \to Rm$, and splitting again gives</p>
+    <div class="eq">$$T\,Rm, \qquad C\,T, \qquad S\,C\,G,$$</div>
+    <p>a teacher's room, a course's teacher and a student's grade: three facts, each in its own relation, keyed by $T$, $C$ and $SC$. The rigour section proves that joining these always gives back the original relation.</p>
+    <p>Two weaker forms are worth knowing. <b>Third normal form</b> (3NF) also allows $X \to A$ when $A$ belongs to some candidate key. It always admits a decomposition that is both lossless and <b>dependency-preserving</b> (every FD can be checked inside one relation), which BCNF sometimes cannot do; exercise 8 has the standard example. <b>First normal form</b> asks only that attribute values be atomic, not lists or nested tables. Normalisation is not a law: analytical databases deliberately <b>denormalise</b> into wide tables to avoid joins, accepting redundancy in data that is written once and read many times.</p>
+  </section>
+
+  <section id="dependency-theory">
+    <h2>Rigour: Armstrong's axioms and lossless joins</h2>
+    <p class="muted"><b>Depth D2.</b> Soundness and completeness of Armstrong's axioms through the closure algorithm, and the lossless-join property of BCNF decomposition.</p>
+    <p>Fix a schema $R$ and a set $F$ of FDs. $F$ <b>implies</b> $X \to Y$, written $F \models X \to Y$, if every instance of $R$ satisfying all of $F$ satisfies $X \to Y$. Implication is semantic; we want a mechanical test. <b>Armstrong's axioms</b> are three derivation rules, for sets of attributes $X, Y, Z \subseteq R$:</p>
+    <ul>
+      <li><b>Reflexivity:</b> if $Y \subseteq X$ then $X \to Y$.</li>
+      <li><b>Augmentation:</b> if $X \to Y$ then $XZ \to YZ$.</li>
+      <li><b>Transitivity:</b> if $X \to Y$ and $Y \to Z$ then $X \to Z$.</li>
+    </ul>
+    <p>Write $F \vdash X \to Y$ if $X \to Y$ can be derived from $F$ by these rules. From them follow <b>union</b> ($X \to Y$ and $X \to Z$ give $X \to YZ$: augment the first by $X$ to get $X \to XY$, the second by $Y$ to get $XY \to YZ$, and chain) and <b>decomposition</b> ($X \to YZ$ gives $X \to Y$, by reflexivity and transitivity).</p>
+    <div class="result">
+      <div class="label">Theorem (closure)</div>
+      <p>Let $X^+$ be the output of the closure algorithm. Then for every $Y \subseteq R$,</p>
+      <div class="eq">$$F \models X \to Y \iff F \vdash X \to Y \iff Y \subseteq X^+.$$</div>
+      <p>In particular Armstrong's axioms are sound and complete, and implication is decidable in time polynomial in $|R|$ and $|F|$.</p>
+    </div>
+    <p><i>Proof.</i> We prove a cycle of three implications.</p>
+    <p>($\vdash \Rightarrow \models$, soundness.) Each rule preserves truth in any instance $r$. Reflexivity: tuples agreeing on $X$ agree on its subset $Y$. Augmentation: if $t_1, t_2$ agree on $XZ$, they agree on $X$, hence on $Y$, and on $Z$, so on $YZ$. Transitivity: agreement on $X$ gives agreement on $Y$, which gives agreement on $Z$. By induction on the length of a derivation, every derived FD holds in every $r$ that satisfies $F$.</p>
+    <p>($\subseteq X^+ \Rightarrow \vdash$.) We show by induction over the algorithm's steps that $F \vdash X \to X^+_i$ for each intermediate set $X^+_i$. Initially $X \to X$ by reflexivity. If a step uses $V \to W \in F$ with $V \subseteq X^+_i$, then $X^+_i \to V$ by reflexivity, so $X \to V$ by transitivity, so $X \to W$, and by union $X \to X^+_i W = X^+_{i+1}$. At the end $F \vdash X \to X^+$, and for $Y \subseteq X^+$, decomposition gives $X \to Y$.</p>
+    <p>($\models \Rightarrow \subseteq X^+$.) Suppose $Y \not\subseteq X^+$, so some $A \in Y$ is outside $X^+$. Build an instance with two tuples, $t_1$ all zeros and $t_2$ equal to $t_1$ on $X^+$ and ones elsewhere. It satisfies every $V \to W$ in $F$: if $V \not\subseteq X^+$ the tuples differ on $V$, so the FD holds vacuously; if $V \subseteq X^+$ then the algorithm stopped with $W \subseteq X^+$, so the tuples agree on $W$. But they agree on $X \subseteq X^+$ and differ on $A$, so $X \to Y$ fails. Hence $F \not\models X \to Y$.</p>
+    <p>Each pass of the algorithm either adds an attribute or stops, so it runs at most $|R|$ passes over $F$. $\blacksquare$</p>
+    <p>So "does $F$ imply this FD?" and "is $K$ a key?" ($K^+ = R$) are both answered by computing one closure. Finding <i>all</i> candidate keys is harder (there can be exponentially many), and deciding whether a relation is in BCNF with respect to the projections of $F$ is coNP-complete in general, which is why the decomposition below tests only the FDs of $F$ and their closures.</p>
+    <p>Now decomposition. Replacing $R$ by $R_1, R_2$ with $R_1 \cup R_2 = R$ stores $\pi_{R_1}(r)$ and $\pi_{R_2}(r)$, and reconstructs with a join. The decomposition is <b>lossless</b> if $\pi_{R_1}(r) \bowtie \pi_{R_2}(r) = r$ for every instance $r$ satisfying $F$.</p>
+    <div class="result">
+      <div class="label">Theorem (lossless join)</div>
+      <p>If $F \models R_1 \cap R_2 \to R_1$ or $F \models R_1 \cap R_2 \to R_2$, the decomposition of $R$ into $R_1, R_2$ is lossless.</p>
+    </div>
+    <p><i>Proof.</i> Let $I = R_1 \cap R_2$. Every $t \in r$ projects to $t[R_1]$ and $t[R_2]$, which agree on $I$ and join back to $t$; so $r \subseteq \pi_{R_1}(r) \bowtie \pi_{R_2}(r)$ always. Conversely, a tuple $t$ of the join comes from some $t_1 \in r$ with $t_1[R_1] = t[R_1]$ and some $t_2 \in r$ with $t_2[R_2] = t[R_2]$, and $t_1[I] = t_2[I]$. Suppose $I \to R_1$. Since $t_1, t_2 \in r$ agree on $I$, they agree on $R_1$, so $t_2[R_1] = t_1[R_1] = t[R_1]$. Then $t_2$ agrees with $t$ on $R_1 \cup R_2 = R$, so $t = t_2 \in r$. The case $I \to R_2$ is symmetric. $\blacksquare$</p>
+    <p>Without the condition, the join can invent tuples. Split $R(S, C, G)$ into $SG$ and $CG$: from (ada, db, A) and (bob, os, A) the join produces (ada, os, A) and (bob, db, A), which were never there. "Lossless" means no information is lost, and what is lost is the knowledge of which pairs belonged together.</p>
+    <div class="result">
+      <div class="label">Corollary (BCNF decomposition)</div>
+      <p>The algorithm that splits a violating relation $R$ on $X \to Y$ into $R_1 = X^+ \cap R$ and $R_2 = (R - X^+) \cup X$ terminates, and the resulting relations join losslessly to the original.</p>
+    </div>
+    <p><i>Proof.</i> A violation has $X$ not a superkey and $Y \not\subseteq X$, so $X \subsetneq X^+ \cap R \subsetneq R$. Hence both $R_1$ and $R_2$ are strictly smaller than $R$ (since $R_2$ misses the attributes of $(X^+ \cap R) - X$, at least one), and the recursion ends because relations with one or two attributes are always in BCNF. Each split has $R_1 \cap R_2 = X$ and $X \to R_1$, so it is lossless by the theorem. A join of lossless splits is lossless: if $r = \pi_{R_1}(r) \bowtie \pi_{R_2}(r)$ and $\pi_{R_1}(r) = \pi_{R_{11}}(r) \bowtie \pi_{R_{12}}(r)$ (projections of $r$ satisfy the projected FDs, so the theorem applies to $\pi_{R_1}(r)$), substituting gives a three-way lossless join, and so on by induction. $\blacksquare$</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Relational algebra on Python sets, the same query in SQL run by SQLite with its key constraints, and functional-dependency closure, candidate keys and BCNF decomposition for the school example.</p>
+<pre><code>import sqlite3
+from itertools import combinations
+
+# 1. Relations as sets of tuples, and the relational algebra on them.
+students = {("ada", "maths"), ("bob", "physics"), ("cy", "maths"), ("dee", "history")}       # (name, dept)
+takes = {("ada", "db"), ("ada", "ml"), ("bob", "db"), ("cy", "os"), ("eve", "db")}           # (name, course)
+select = lambda R, p: {t for t in R if p(t)}
+project = lambda R, idx: {tuple(t[i] for i in idx) for t in R}
+def join(R, S, i, j):                                        # equijoin R.i = S.j, keeping S's other columns
+    return {r + tuple(v for k, v in enumerate(s) if k != j) for r in R for s in S if r[i] == s[j]}
+maths_courses = project(join(select(students, lambda t: t[1] == "maths"), takes, 0, 0), [0, 2])
+print("names and courses of maths students:", sorted(maths_courses))
+print("students taking nothing (difference):", sorted(project(students, [0]) - project(takes, [0])))
+
+# 2. The same in SQL, run by SQLite, with keys enforcing integrity.
+db = sqlite3.connect(":memory:"); db.execute("PRAGMA foreign_keys = ON")
+db.executescript("""
+CREATE TABLE student (name TEXT PRIMARY KEY, dept TEXT NOT NULL);
+CREATE TABLE takes (name TEXT REFERENCES student(name), course TEXT, PRIMARY KEY (name, course));
+""")
+db.executemany("INSERT INTO student VALUES (?, ?)", sorted(students))
+db.executemany("INSERT INTO takes VALUES (?, ?)", sorted(t for t in takes if t[0] != "eve"))
+try: db.execute("INSERT INTO takes VALUES ('eve', 'db')")
+except sqlite3.IntegrityError as e: print("foreign key rejects eve:", e)
+q = "SELECT s.name, t.course FROM student s JOIN takes t ON s.name = t.name WHERE s.dept = 'maths' ORDER BY 1, 2"
+print("SQL:", db.execute(q).fetchall())
+print("courses with their number of students:", db.execute(
+    "SELECT course, COUNT(*) FROM takes GROUP BY course HAVING COUNT(*) &gt;= 1 ORDER BY 2 DESC, 1").fetchall())
+print("NULL is not equal to NULL:", db.execute("SELECT NULL = NULL, NULL IS NULL").fetchone())
+
+# 3. Functional dependencies: attribute closure, candidate keys, and a BCNF decomposition.
+def closure(X, F):
+    X = set(X)
+    while True:
+        new = X | {b for lhs, rhs in F if set(lhs) &lt;= X for b in rhs}
+        if new == X: return X
+        X = new
+R = "SCTRG"     # Student, Course, Teacher, Room, Grade
+F = [("C", "T"), ("T", "R"), ("SC", "G")]
+keys = [K for n in range(1, len(R) + 1) for K in map("".join, combinations(R, n))
+        if closure(K, F) == set(R) and not any(closure(K2, F) == set(R) for m in range(1, n) for K2 in map("".join, combinations(K, m)))]
+print("closure of C:", "".join(sorted(closure("C", F))), "| candidate keys:", keys)
+def bcnf(R, F):
+    for lhs, _ in F:
+        if set(lhs) &lt;= set(R):
+            X = closure(lhs, F) &amp; set(R)
+            if X != set(R) and X != set(lhs):                  # lhs is not a superkey of R: violation
+                R1 = "".join(sorted(X)); R2 = "".join(sorted((set(R) - X) | set(lhs)))
+                return bcnf(R1, F) + bcnf(R2, F)
+    return [R]
+print("BCNF decomposition of SCTRG:", bcnf(R, F))
+
+# names and courses of maths students: [('ada', 'db'), ('ada', 'ml'), ('cy', 'os')]
+# students taking nothing (difference): [('dee',)]
+# foreign key rejects eve: FOREIGN KEY constraint failed
+# SQL: [('ada', 'db'), ('ada', 'ml'), ('cy', 'os')]
+# courses with their number of students: [('db', 2), ('ml', 1), ('os', 1)]
+# NULL is not equal to NULL: (None, 1)
+# closure of C: CRT | candidate keys: ['SC']
+# BCNF decomposition of SCTRG: ['RT', 'CT', 'CGS']</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p>The tables are the tour's: <code>student(name, dept)</code> with key <code>name</code>, and <code>takes(name, course)</code> with key <code>(name, course)</code> and a foreign key <code>name</code> to <code>student</code>, holding (ada, db), (ada, ml), (bob, db), (cy, os).</p>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Which of these statements succeed? <code>INSERT INTO takes VALUES ('dee', 'db')</code>; <code>INSERT INTO takes VALUES ('ada', 'db')</code>; <code>INSERT INTO takes VALUES ('zed', 'os')</code>; <code>DELETE FROM student WHERE name = 'cy'</code> (without cascading).</li>
+      <li><span class="tag warm-up">warm-up</span> Write in relational algebra and in SQL: the names of students who take both db and ml. What is the answer?</li>
+      <li><span class="tag core">core</span> Write a SQL query listing every student with the number of courses they take, including students who take none. What does your query return, and what would it return for dee if you wrote <code>COUNT(*)</code> instead of <code>COUNT(t.course)</code>?</li>
+      <li><span class="tag core">core</span> Explain why <code>SELECT name FROM student WHERE name NOT IN (SELECT name FROM takes)</code> returns no rows at all if <code>takes</code> contains a row whose <code>name</code> is NULL. Rewrite the query with <code>NOT EXISTS</code> so it gives the intended answer.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> For $R(A, B, C, D)$ with $F = \{A \to B,\ BC \to D,\ D \to A\}$, compute $A^+$, $(BC)^+$ and $D^+$, and find all candidate keys. Is $R$ in BCNF? In 3NF?</li>
+      <li><span class="tag core">core</span> Prove that $\sigma_p(R \bowtie S) = \sigma_p(R) \bowtie S$ when $p$ mentions only attributes of $R$. Then give a condition $p$ for which pushing it below the join would be wrong.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove the converse of the lossless-join theorem: if neither $R_1 \cap R_2 \to R_1$ nor $R_1 \cap R_2 \to R_2$ follows from $F$, there is an instance satisfying $F$ on which the decomposition loses information. (Use the two-tuple construction from the closure proof.)</li>
+      <li><span class="tag hard">hard</span> Decompose the relation of exercise 5 into BCNF with the algorithm of the rigour section. Show that $BC \to D$ can no longer be checked within a single relation, and prove that no BCNF decomposition of $R$ has a relation containing $B$, $C$ and $D$.</li>
+      <li><span class="tag code">code</span> Implement the <b>chase</b> test for lossless joins of any number of relations: build a table with one row per relation $R_i$, holding a distinguished symbol $a_A$ in the columns of $R_i$ and a unique symbol elsewhere; repeatedly apply each FD $X \to Y$ by equating the $Y$ entries of rows that agree on $X$ (preferring distinguished symbols); the decomposition is lossless iff some row becomes all distinguished. Test it on the school decomposition and on $\{SG, CG\}$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> The first succeeds (dee is a student, and the pair is new). The second fails: (ada, db) already exists, violating the primary key. The third fails: zed is not a student, violating the foreign key. The fourth fails: cy still appears in <code>takes</code>, so deleting cy would leave a dangling reference.</p>
+        <p><b>2.</b> $\pi_{\text{name}}(\sigma_{\text{course} = \text{db}}(\text{takes})) \cap \pi_{\text{name}}(\sigma_{\text{course} = \text{ml}}(\text{takes}))$. In SQL: <code>SELECT name FROM takes WHERE course = 'db' INTERSECT SELECT name FROM takes WHERE course = 'ml'</code>, or a self-join of <code>takes</code> on name. The answer is {ada}: bob takes db but not ml.</p>
+        <p><b>3.</b> <code>SELECT s.name, COUNT(t.course) FROM student s LEFT JOIN takes t ON s.name = t.name GROUP BY s.name</code> returns ada 2, bob 1, cy 1, dee 0. The left join gives dee one row with a NULL course; <code>COUNT(t.course)</code> skips the NULL and gives 0, but <code>COUNT(*)</code> counts the row and gives 1.</p>
+        <p><b>4.</b> <code>x NOT IN (a, b, NULL)</code> means <code>x &lt;&gt; a AND x &lt;&gt; b AND x &lt;&gt; NULL</code>. The last comparison is unknown, so the conjunction is false or unknown, never true, and <code>WHERE</code> keeps no row. <code>SELECT s.name FROM student s WHERE NOT EXISTS (SELECT 1 FROM takes t WHERE t.name = s.name)</code> tests for matching rows instead and returns dee.</p>
+        <p><b>5.</b> $A^+ = AB$, $(BC)^+ = ABCD$, $D^+ = ABD$. $C$ appears on no right side, so every key contains it; $C^+ = C$, and the two-attribute sets containing $C$ give $(AC)^+ = ABCD$, $(BC)^+ = ABCD$, $(CD)^+ = ABCD$. So the candidate keys are $AC$, $BC$ and $CD$. Not BCNF: $A \to B$ and $D \to A$ have left sides that aren't superkeys. It is in 3NF, because every attribute belongs to some candidate key (is prime), so each right side is prime.</p>
+        <p><b>6.</b> A tuple of either side is a combination $t$ of some $r \in R$ and $s \in S$ that agree on the shared attributes, and $p(t)$ depends only on $t$'s $R$-attributes, which come from $r$, so $p(t) = p(r)$. The left side keeps $t$ when $p(t)$ holds, the right side when $p(r)$ holds; these are the same. If $p$ compares an attribute of $R$ with one of $S$, such as <code>R.date &lt; S.date</code>, it can't be evaluated on $R$ alone and must stay at or above the join.</p>
+        <p><b>7.</b> Let $I = R_1 \cap R_2$. Take the two-tuple instance agreeing exactly on $I^+$: $t_1$ all zeros, $t_2$ zeros on $I^+$ and ones elsewhere. It satisfies $F$, as in the closure proof. Since $I \to R_1$ doesn't follow, some $A \in R_1$ is outside $I^+$, and similarly some $B \in R_2 - I^+$. Combine $t_1[R_1]$ with $t_2[R_2]$: they agree on $I \subseteq I^+$, so they join, giving a tuple that is 0 on $A$ (from $t_1$) and 1 on $B$ (from $t_2$). Neither $t_1$ (0 on $B$) nor $t_2$ (1 on $A$) is this tuple, so the join contains a tuple not in $r$.</p>
+        <p><b>8.</b> Split on $A \to B$: $R_1 = A^+ = AB$ and $R_2 = ACD$. In $ACD$, $D^+ \cap ACD = AD$, and $D$ is not a superkey of $ACD$ (its key is $CD$), so split again into $AD$ and $CD$. Result: $AB$, $AD$, $CD$, and $B$, $C$, $D$ never share a relation, so checking $BC \to D$ needs a join. Now let $S$ be any relation with $B, C, D \in S$. Since $D^+ = ABD$ lacks $C$, $D$ is not a superkey of $S$. If $A \in S$, the non-trivial $D \to A$ holds in $S$; if $A \notin S$, the non-trivial $D \to B$ (from $D \to A \to B$) does. Either way $S$ violates BCNF. So no BCNF decomposition keeps $B$, $C$, $D$ together, while 3NF accepts $R$ itself and preserves every dependency.</p>
+        <p><b>9.</b> Open-ended. The school decomposition $T\,Rm$, $C\,T$, $S\,C\,G$ ends with the third row all distinguished (it gains $T$ from $C \to T$ and then $Rm$ from $T \to Rm$); $\{SG, CG\}$ under $F$ never equates anything, since no FD has $G$ alone on its left, so it is lossy.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Codd, "A relational model of data for large shared data banks"</b> (1970). Short, readable, and still the clearest statement of why.</li>
+      <li><b>Ramakrishnan and Gehrke, <i>Database Management Systems</i></b>, ch. 3–5 and 19. Algebra, SQL, and schema refinement with proofs.</li>
+      <li><b>Silberschatz, Korth and Sudarshan, <i>Database System Concepts</i></b>, ch. 2–7. A gentler treatment with many examples.</li>
+      <li><b>CMU 15-445/645</b>, lectures 1–2, recorded and free.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,58 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Trustworthy ML</div>
+  <h1>Train where the data lives</h1>
+  <p class="lede">Federated learning trains one model on data that stays on phones and in hospitals. The server sends the model out, clients improve it locally, and only updates come back. This tour shows the algorithm, the bias it picks up when clients differ, and why "the data never left the device" is not yet privacy.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/stochastic-optimisation#convergence">SGD convergence</Ref>, <Ref to="ml/trust/differential-privacy#dp-sgd">DP-SGD</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-setting" class="slide">
+    <h2>A model trained by a million phones</h2>
+    <p class="say">Your keyboard's next-word suggestions learn from what you type. Uploading every keystroke to a server would be a privacy disaster and a bandwidth bill.</p>
+    <p class="q" data-step>Can a server train one model on data it is never allowed to see?</p>
+    <p class="say" data-step>Yes, if it only ever sees model updates. The goal is the usual weighted loss, $F(w) = \sum_k p_kF_k(w)$ with $p_k = n_k/n$, but each $F_k$ lives on a different device.</p>
+  </section>
+
+  <section id="tour-fedavg" class="slide">
+    <h2>Federated averaging</h2>
+    <p class="say">Each round the server sends $w_t$ to some clients. Each takes $K$ SGD steps on its own data and returns $v_k$. The server averages.</p>
+    <div class="eq" data-step>$$w_{t+1} = \sum_{k} p_k\,v_k, \qquad v_k = w_t - \eta\sum_{j&lt;K}\nabla\tilde F_k\bigl(v_k^{(j)}\bigr).$$</div>
+    <p class="say" data-step>With $K = 1$ this is exactly a step of distributed gradient descent. Larger $K$ does more work per round of communication, which is the scarce resource; McMahan et al. needed 10 to 100 times fewer rounds.</p>
+  </section>
+
+  <section id="tour-drift" class="slide">
+    <h2>When clients disagree, the average drifts</h2>
+    <p class="say">Three clients with different quadratic losses. Their optima are the coloured dots; the star minimises the average loss. Each round, dashed paths show the clients' local steps, and the solid line traces the server model.</p>
+    <figure class="plate" data-scene="client-drift">
+      <div class="stage">
+        <canvas aria-label="Level sets of three clients' quadratic losses, their optima, the global minimiser, the local gradient paths of the current round and the trail of server models."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="method" role="group" aria-label="Algorithm"><button type="button" data-v="fedavg">FedAvg</button><button type="button" data-v="scaffold">SCAFFOLD</button></div>
+            <label for="cd-k">local steps K <input id="cd-k" type="range" data-k="K" min="1" max="20" step="1"><output data-out="K"></output></label>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With $K &gt; 1$, FedAvg settles at the cross, not the star: each client runs towards its own optimum, and the average of those runs ignores how curved each loss is. SCAFFOLD corrects each local step by $c - c_k$, the gap between the global and local gradients, and lands on the star for every $K$.</p>
+  </section>
+
+  <section id="tour-privacy" class="slide">
+    <h2>Updates leak, so hide them</h2>
+    <p class="say">For a linear layer on one example, the gradient is $\delta x^\top$ for the weights and $\delta$ for the bias. Dividing one row by one entry returns the input $x$ exactly.</p>
+    <div class="eq" data-step>$$y_i = x_i + \sum_{j&gt;i} m_{ij} - \sum_{j&lt;i} m_{ji} \quad\Longrightarrow\quad \sum_i y_i = \sum_i x_i.$$</div>
+    <p class="say" data-step>Secure aggregation: pairs of clients share random masks that cancel in the sum, so the server sees only the total. Clipping each update and adding Gaussian noise to the sum then makes the total user-level differentially private.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>When is FedAvg exactly distributed gradient descent?</summary><p>With one local full-batch step per round ($K = 1$): the average of $w_t - \eta\nabla F_k(w_t)$ is $w_t - \eta\nabla F(w_t)$.</p></details>
+    <details><summary>Two clients have losses $\tfrac12(w-0)^2$ and $\tfrac12\cdot 9(w-1)^2$. With a step size stable for both, where does FedAvg end up for very large $K$, and where is the true minimum?</summary><p>For large $K$ each client reaches its own optimum, so FedAvg converges to the average $0.5$. The true minimiser is $(1\cdot 0 + 9\cdot 1)/10 = 0.9$.</p></details>
+    <details><summary>Why is secure aggregation not enough for privacy?</summary><p>It hides individual updates from the server, but the sum itself can still reveal information about one user. Differential privacy bounds what the sum reveals.</p></details>
+    <p class="say">Next: <a href="/ml/trust/poisoning-and-backdoors/">poisoning and backdoors</a>, which a federated server must defend against without seeing any data.</p>
+  </section>
+
+</article>

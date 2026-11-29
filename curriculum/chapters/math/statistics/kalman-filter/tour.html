@@ -1,0 +1,91 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Hidden states</div>
+  <h1>State-space models and the Kalman filter</h1>
+  <p class="lede">A hidden state moves with noise, and we see it only through noisy measurements. When everything is linear and Gaussian, Bayesian updating comes down to updating a mean and a covariance: predict, then correct by a share of the surprise. This tour derives that recursion, watches it track, smooths with hindsight, and checks it through its innovations.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <a href="/math/probability/the-gaussian/">the Gaussian</a>, <a href="/math/statistics/time-series-basics/">time series basics</a> · <b>Feeds:</b> <a href="/ml/arch/state-space-models/">deep state-space models</a>, <a href="/math/optimisation/optimal-control/">optimal control</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-track" class="slide">
+    <h2>Tracking through noise</h2>
+    <p class="say">An object drifts as a random walk (step variance 0.5). We measure its position every second with noise of standard deviation 2.</p>
+    <p class="q" data-step>How close can we get to the true position?</p>
+    <p class="say" data-step>Raw measurements: RMSE 2.00. Average of the last five: 1.18. Kalman filter: <b>1.09</b>, with 95% bands that cover 95.1% of the time. Kalman smoother, once all the data are in: <b>0.83</b>. The filter wins because it weights each measurement by how informative it is.</p>
+  </section>
+
+  <section id="tour-step" class="slide">
+    <h2>Predict, then correct</h2>
+    <p class="say">One update in one dimension. The prediction says $N(0, P^-)$; the sensor reports $y$ with noise variance $r$. Move the sliders and watch the gain.</p>
+    <figure class="plate" data-scene="kfstep">
+      <div class="stage">
+        <canvas aria-label="Three Gaussian curves on a line: the predicted state, the measurement likelihood centred at y, and the narrower posterior between them, with an arrow showing the fraction K of the way from prediction to measurement"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="kf-P">prediction variance P⁻ <input id="kf-P" type="range" data-k="P" min="0.1" max="9" step="0.1"><output data-out="P"></output></label>
+            <label for="kf-r">measurement variance r <input id="kf-r" type="range" data-k="r" min="0.1" max="9" step="0.1"><output data-out="r"></output></label>
+            <label for="kf-y">measurement y <input id="kf-y" type="range" data-k="y" min="-5" max="6" step="0.1"><output data-out="y"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>This is the Normal–Normal conjugate update: precisions add, and the mean is a precision-weighted average. A vague prediction and a sharp sensor give $K$ near 1; the reverse gives $K$ near 0.</p>
+  </section>
+
+  <section id="tour-equations" class="slide">
+    <h2>The Kalman filter</h2>
+    <p class="say">The model: $x_t = Fx_{t-1} + w_t$, $w_t \sim N(0, Q)$, and $y_t = Hx_t + v_t$, $v_t \sim N(0, R)$.</p>
+    <div class="result" data-step>
+      <div class="label">Predict</div>
+      <div class="eq">$$m_t^- = Fm_{t-1}, \qquad P_t^- = FP_{t-1}F^\top + Q.$$</div>
+      <p>Push the Gaussian through the dynamics. Uncertainty grows by $Q$.</p>
+    </div>
+    <div class="result" data-step>
+      <div class="label">Update</div>
+      <div class="eq">$$v_t = y_t - Hm_t^-, \quad S_t = HP_t^-H^\top + R, \quad K_t = P_t^-H^\top S_t^{-1}, \quad m_t = m_t^- + K_tv_t, \quad P_t = (I - K_tH)P_t^-.$$</div>
+      <p>Condition the joint Gaussian of $(x_t, y_t)$ on $y_t$. That's the whole proof: by induction every belief is Gaussian, and the recursion is exact.</p>
+    </div>
+  </section>
+
+  <section id="tour-track" class="slide">
+    <h2>Filter, smoother, innovations</h2>
+    <p class="say">A random walk observed with noise. The filter uses the past; the smoother uses everything. On the right, the standardised innovations, the surprises. Now tell the filter the wrong drift.</p>
+    <figure class="plate" data-scene="kftrack">
+      <div class="stage">
+        <canvas aria-label="Left: the true hidden path, the noisy measurements, and the filter or smoother estimate with a two-standard-deviation band. Right: the standardised innovations over time"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="kf-q">true drift q <input id="kf-q" type="range" data-k="q" min="0.05" max="2" step="0.05"><output data-out="q"></output></label>
+            <label for="kf-rr">noise r <input id="kf-rr" type="range" data-k="r" min="0.5" max="9" step="0.5"><output data-out="r"></output></label>
+            <label for="kf-mis">filter's q, relative <input id="kf-mis" type="range" data-k="mis" min="-2" max="2" step="0.1"><output data-out="mis"></output></label>
+            <div class="seg" role="group" aria-label="Estimate" data-opt="view"><button type="button" data-v="filter">filter</button><button type="button" data-v="smoother">smoother</button></div>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>When the model is right, innovations are white noise with unit variance, and they give the likelihood: $\log p(y_{1:n}) = -\frac12\sum_t(\log\det 2\pi S_t + v_t^\top S_t^{-1}v_t)$. Maximise it to estimate $Q$ and $R$.</p>
+  </section>
+
+  <section id="tour-steady" class="slide">
+    <h2>An old method in disguise</h2>
+    <p class="say">For a random walk plus noise, the gain settles to a constant.</p>
+    <div class="result" data-step>
+      <div class="label">Steady state of the local level model</div>
+      <div class="eq">$$P^- = \frac{q + \sqrt{q^2 + 4qr}}{2}, \qquad K = \frac{P^-}{P^- + r}, \qquad m_t = (1 - K)m_{t-1} + Ky_t.$$</div>
+      <p>That is simple exponential smoothing, with the smoothing constant set by the signal-to-noise ratio. For $q = 0.5$, $r = 4$: $K = 0.297$, filter sd 1.09. For $q = r$, $K = 0.618$.</p>
+    </div>
+    <p class="say" data-step>Beyond linear-Gaussian models: the extended filter linearises, the unscented filter pushes sigma points through the exact functions, and particle filters carry weighted samples. The covariance recursion is the Riccati equation of the linear-quadratic regulator, run forwards instead of backwards.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Prior $N(10, 4)$, measurement 13 with variance 1. Posterior?</summary><div><p>$K = 0.8$: $N(12.4, 0.8)$.</p></div></details>
+    <details><summary>2. What happens to $K$ when the sensor gets very noisy?</summary><div><p>$K \to 0$: the filter ignores the measurements and follows its own predictions.</p></div></details>
+    <details><summary>3. A measurement is missing. What does the filter do?</summary><div><p>Skips the update: $m_t = m_t^-$, $P_t = P_t^-$.</p></div></details>
+    <details><summary>4. Why can the smoother beat the filter?</summary><div><p>It conditions on future measurements too; more conditioning never increases posterior variance.</p></div></details>
+    <p class="say">Next: <a href="/ml/arch/state-space-models/">deep state-space models</a>, which keep the linear recurrence and learn it. The proofs, the RTS smoother and the duality with control are in the Text tab.</p>
+  </section>
+</article>

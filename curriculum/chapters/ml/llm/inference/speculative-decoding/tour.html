@@ -1,0 +1,85 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Guess ahead, check in one go</h1>
+  <p class="lede">Generating text is slow because each token waits for the one before it, and each step reads the whole model from memory to do very little arithmetic. Speculative decoding lets a cheap model guess several tokens ahead and has the big model check all the guesses in a single step. A careful accept-or-reject rule makes the output distribution exactly the big model's: you get the same text, sampled the same way, two or three times faster.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Checking is cheaper than writing</h2>
+    <p class="say">A decode step of an 8B model on an H100 takes about 4.5 ms, almost all of it reading weights. The arithmetic for one token takes 0.015 ms.</p>
+    <p class="q" data-step>How long would one forward pass take if it processed five tokens of the same sequence instead of one?</p>
+    <div class="result" data-step>
+      <div class="label">Still about 4.5 ms</div>
+      <p>The weights are read once whatever the number of tokens. So if someone handed you the next four tokens, the model could check all of them, and produce a fifth, for the price of one step. Speculative decoding finds someone to hand you those tokens.</p>
+    </div>
+  </section>
+
+  <section id="tour-draft" class="slide">
+    <h2>Draft, then verify</h2>
+    <p class="say">A small <b>draft</b> model proposes $\gamma$ tokens one by one. The large <b>target</b> model then runs once on all of them and gives its own distribution at every position. Accept the drafts left to right while they pass a test; at the first failure, replace the failed token with one from the target and throw away the rest.</p>
+    <p class="q" data-step>If every draft passes, how many tokens do you get from that one target pass?</p>
+    <p class="say" data-step>$\gamma + 1$: the $\gamma$ drafts, plus a bonus token sampled from the target's distribution after the last one, which the pass computed anyway. Even if the first draft fails, you get one token, the same as plain decoding.</p>
+  </section>
+
+  <section id="tour-race" class="slide">
+    <h2>A race</h2>
+    <p class="say">Each speculative pass first drafts (grey), then verifies: green tokens were accepted, the orange one came from the target. Move the acceptance rate and the draft length.</p>
+    <figure class="plate" data-scene="spec-race">
+      <div class="stage">
+        <canvas aria-label="Two timelines in units of a target forward pass. Plain decoding produces one token per pass. Speculative decoding alternates short grey drafting phases with verification passes that yield several accepted tokens and one target token."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sr-a">acceptance α <input id="sr-a" type="range" data-k="a" min="0.3" max="0.95" step="0.05"><output data-out="a"></output></label>
+            <label for="sr-g">draft length γ <input id="sr-g" type="range" data-k="g" min="1" max="8" step="1"><output data-out="g"></output></label>
+            <label for="sr-c">draft cost <input id="sr-c" type="range" data-k="c" min="0" max="0.3" step="0.01"><output data-out="c"></output></label>
+            <button type="button" data-act="regen">Run again</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-rule" class="slide">
+    <h2>The accept-or-reject rule</h2>
+    <p class="say">The draft proposed token $x$ with probability $q(x)$; the target gives it $p(x)$. Accept with probability $\min(1, p(x)/q(x))$. If you reject, sample a replacement from what the target wanted more than the draft offered: $(p - q)_+$, renormalised.</p>
+    <p class="q" data-step>Why does that give exactly $p$?</p>
+    <p class="say" data-step>Token $x$ comes out as an accepted draft with probability $q(x)\min(1, p(x)/q(x)) = \min(p(x), q(x))$. The rest of its mass, $p(x) - \min(p(x), q(x)) = (p(x) - q(x))_+$, is exactly what the replacement step adds. The total is $p(x)$, whatever the draft. A bad draft costs speed, never correctness.</p>
+  </section>
+
+  <section id="tour-alpha" class="slide">
+    <h2>How often drafts pass</h2>
+    <p class="say">The acceptance probability, averaged over the draft's choices, is $\alpha = \sum_x \min(p(x), q(x))$, which is one minus the total variation distance between $p$ and $q$.</p>
+    <p class="q" data-step>With $\alpha = 0.8$ and $\gamma = 4$ drafts, how many tokens does a pass yield on average?</p>
+    <div class="result" data-step>
+      <div class="label">3.36</div>
+      <p>The first draft passes with probability 0.8, the first two with 0.64, and so on, and you always get one more: $1 + 0.8 + 0.64 + 0.512 + 0.41 = (1 - 0.8^5)/(1 - 0.8)$. If drafting costs 5% of a target pass per token, the speed-up is $3.36/1.2 = 2.8$.</p>
+    </div>
+  </section>
+
+  <section id="tour-batch" class="slide">
+    <h2>When it stops helping</h2>
+    <p class="say">Verification is free only because the target's pass is bandwidth bound. A server running a big batch is already using that spare arithmetic.</p>
+    <p class="q" data-step>With 512 sequences of short context, each verifying 5 tokens per pass, what happens?</p>
+    <p class="say" data-step>The pass now handles 2,560 tokens, far past the 295-token ridge, so it becomes compute bound: 39 ms instead of 9.6 ms. In the chapter's cost model, speculation then lowers throughput (0.79×). It is a tool for latency at small batch, which is exactly when users notice speed.</p>
+  </section>
+
+  <section id="tour-heads" class="slide">
+    <h2>Drafting without a draft model</h2>
+    <p class="say">A separate draft model needs its own memory, its own KV cache, and the same tokenizer. Newer methods draft from the target itself.</p>
+    <p class="q" data-step>The target's last hidden state already "knows" a lot about the next few tokens. How could you use it?</p>
+    <p class="say" data-step>Attach small extra heads that predict tokens 2, 3, 4 ahead (Medusa), or a one-layer drafter that runs on the target's features (EAGLE). Guessing several candidates per position and verifying them as a tree in one pass raises the accepted length further. DeepSeek-V3 trains a multi-token prediction module from the start; its second-token guess is accepted 85–90% of the time.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Is speculative decoding an approximation?</summary><p>No. With the $\min(1, p/q)$ rule and residual resampling, every emitted token is distributed exactly as the target's, conditional on what came before.</p></details>
+    <details><summary>What is the acceptance rate in terms of $p$ and $q$?</summary><p>$\alpha = \sum_x\min(p(x), q(x)) = 1 - \mathrm{TV}(p, q)$.</p></details>
+    <details><summary>Why does speculation help less at large batch?</summary><p>It spends idle arithmetic. At large batch the target's pass is already near compute bound, so verifying extra tokens costs real time.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/number-formats/">number formats</a>, the start of the other way to speed up decoding: read fewer bytes per weight.</p>
+  </section>
+
+</article>

@@ -644,4 +644,215 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Speculative decoding · plain decoding against draft-and-verify, on a time axis ----------
+  L.register("spec-race", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.8, g: 4, c: 0.05, seed: 1, tween: null, gFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["g"], 2);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const TMAX = 14;   // in units of one target forward pass
+    function run() {
+      const r = L.rng(S.seed * 31337), g = Math.round(S.g), segs = []; let t = 0, toks = 0, passes = 0;
+      while (t < TMAX) {
+        const d0 = t; t += g * S.c;                       // drafting
+        let k = 0; while (k < g && r() < S.a) k++;        // accepted drafts
+        segs.push({ d0, v0: t, v1: t + 1, k, g, rej: k < g }); t += 1; passes++;
+        toks += k + 1;
+      }
+      return { segs, toks, passes };
+    }
+    function draw() {
+      const { segs } = run(), g = Math.round(S.g);
+      const { k, W, H } = shape(cv, 0.34, 0.95), narrow = W < 600;
+      const Bx = box(0, TMAX, 0, 2, narrow ? 8 : 92, 34, W - (narrow ? 16 : 104), H - 76);
+      const laneH = Bx.height / 2 - 14, y1 = Bx.top + 4, y2 = Bx.top + Bx.height / 2 + 10;
+      label(k, "plain decoding: one token per pass", narrow ? Bx.left : Bx.left, y1 - 8, { size: 11 });
+      label(k, "speculative: draft, then verify in one pass", Bx.left, y2 - 8, { size: 11 });
+      let plain = 0;
+      for (let i = 0; i < TMAX; i++) { k.fillStyle = alpha(C.data, 0.85); k.fillRect(Bx.X(i) + 1, y1, Bx.X(i + 1) - Bx.X(i) - 2, laneH); plain++;
+        label(k, "1", (Bx.X(i) + Bx.X(i + 1)) / 2, y1 + laneH / 2, { align: "center", base: "middle", size: 11, color: C.panel }); }
+      let spec = 0;
+      for (const sg of segs) {
+        if (sg.d0 >= TMAX) break;
+        if (sg.v0 > sg.d0) { k.fillStyle = alpha(C.ink, 0.25); k.fillRect(Bx.X(sg.d0), y2, Math.max(1, Bx.X(Math.min(TMAX, sg.v0)) - Bx.X(sg.d0)), laneH); }
+        if (sg.v0 >= TMAX) break;
+        const x0 = Bx.X(sg.v0) + 1, x1 = Bx.X(Math.min(TMAX, sg.v1)) - 1, w = (x1 - x0) / (sg.g + 1);
+        for (let j = 0; j <= sg.g; j++) {
+          const col = j < sg.k ? C.good : j === sg.k ? C.accent : alpha(C.bad, 0.25);
+          k.fillStyle = col; k.fillRect(x0 + j * w + 0.5, y2, Math.max(1, w - 1), laneH);
+        }
+        if (sg.v1 <= TMAX) spec += sg.k + 1;
+        if (!narrow || sg.g <= 4) label(k, String(sg.k + 1), (x0 + x1) / 2, y2 + laneH + 12, { align: "center", size: 10 });
+      }
+      for (let i = 0; i <= TMAX; i += 2) label(k, String(i), Bx.X(i), Bx.top + Bx.height + 14, { align: i === 0 ? "left" : i === TMAX ? "right" : "center", size: 11 });
+      label(k, "time, in target forward passes", Bx.left + Bx.width / 2, Bx.top + Bx.height + 30, { align: "center", size: 11 });
+      if (!narrow) { label(k, "plain", Bx.left - 10, y1 + laneH / 2, { align: "right", base: "middle", size: 11 }); label(k, "speculative", Bx.left - 10, y2 + laneH / 2, { align: "right", base: "middle", size: 11 }); }
+      const E = (1 - S.a ** (g + 1)) / (1 - S.a), sp = E / (1 + g * S.c);
+      out.innerHTML = `acceptance rate α = <b>${fmt(S.a, 2)}</b>, γ = <b>${g}</b> drafted tokens, draft cost ${fmt(S.c, 2)} of a target pass each · <span style="color:${C.good}">■</span> accepted <span style="color:${C.accent}">■</span> the target's own token (correction or bonus) · grey: drafting · in this run: <b>${plain}</b> tokens plain, <b>${spec}</b> speculative · expected tokens per pass (1 − α^(γ+1))/(1 − α) = <b>${fmt(E, 2)}</b>, speed-up <b>${fmt(sp, 2)}×</b>`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Speculative decoding playground · the acceptance rule on one token ----------
+  L.register("accept-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lam: 0.5, seed: 4, tween: null };
+    const show = knobs(root, S, 2);
+    const V = 10; let hist = new Array(V).fill(0), n = 0, acc = 0, key = "";
+    const reset = () => { hist = new Array(V).fill(0); n = 0; acc = 0; };
+    function dists() {
+      const r = L.rng(S.seed * 2654435761 % 1e9);
+      const z = Array.from({ length: V }, (_, i) => 2.2 - 0.45 * i + 0.5 * (r() - 0.5)), e = z.map(Math.exp), Z = e.reduce((a, b) => a + b, 0);
+      const p = e.map(x => x / Z);
+      const zq = z.map(x => x + 2.2 * (r() - 0.5)), eq = zq.map(Math.exp), Zq = eq.reduce((a, b) => a + b, 0), qd = eq.map(x => x / Zq);
+      const q = p.map((pi, i) => S.lam * pi + (1 - S.lam) * qd[i]);
+      return { p, q };
+    }
+    function sample(m) {
+      const { p, q } = dists(), r = L.rng(Math.floor(Math.random() * 1e9));
+      const pick = w => { let u = r() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < w.length; i++) { u -= w[i]; if (u <= 0) return i; } return w.length - 1; };
+      const res = p.map((pi, i) => Math.max(0, pi - q[i]));
+      for (let j = 0; j < m; j++) {
+        const x = pick(q);
+        if (r() < Math.min(1, p[x] / q[x])) { hist[x]++; acc++; } else hist[pick(res)]++;
+        n++;
+      }
+    }
+    wire(root, S, { s100: () => sample(100), s10k: () => sample(10000), reset, regen: () => { S.seed++; reset(); } });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    function draw() {
+      const { p, q } = dists(), a = p.reduce((s, pi, i) => s + Math.min(pi, q[i]), 0);
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.3, gap: 30 }), k = P.k;
+      const top = Math.max(...p, ...q) * 1.12;
+      const A = boxIn(P.a, 0, V, 0, top, 40, 30, 8, 30);
+      axes(k, A, { ys: [0, 0.1, 0.2, 0.3, 0.4].filter(y => y <= top), fy: y => fmt(y, 1), grid: true });
+      for (let i = 0; i < V; i++) {
+        const x0 = A.X(i + 0.1), x1 = A.X(i + 0.9), m = Math.min(p[i], q[i]);
+        k.fillStyle = alpha(C.good, 0.75); k.fillRect(x0, A.Y(m), x1 - x0, A.Y(0) - A.Y(m));
+        if (p[i] > q[i]) { k.fillStyle = alpha(C.accent, 0.8); k.fillRect(x0, A.Y(p[i]), x1 - x0, A.Y(m) - A.Y(p[i])); }
+        if (q[i] > p[i]) { k.fillStyle = alpha(C.bad, 0.3); k.fillRect(x0, A.Y(q[i]), x1 - x0, A.Y(m) - A.Y(q[i])); }
+        k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(x0, A.Y(p[i])); k.lineTo(x1, A.Y(p[i])); k.stroke();
+      }
+      swatches(k, [["min(p, q): accepted", alpha(C.good, 0.75)], ["(p − q)₊: resampled", alpha(C.accent, 0.8)], ["(q − p)₊: rejected", alpha(C.bad, 0.3)]], P.a.x, P.a.y + 8, P.a.w);
+      const B = boxIn(P.b, 0, V, 0, top, 40, 30, 8, 30);
+      axes(k, B, { ys: [0, 0.1, 0.2, 0.3, 0.4].filter(y => y <= top), fy: y => fmt(y, 1), grid: true });
+      for (let i = 0; i < V; i++) {
+        const f = n ? hist[i] / n : 0, x0 = B.X(i + 0.15), x1 = B.X(i + 0.85);
+        k.fillStyle = alpha(C.data, 0.8); k.fillRect(x0, B.Y(f), x1 - x0, B.Y(0) - B.Y(f));
+        k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(x0 - 2, B.Y(p[i])); k.lineTo(x1 + 2, B.Y(p[i])); k.stroke();
+      }
+      label(k, `output frequencies after ${n.toLocaleString()} samples; black ticks: p`, B.left, P.b.y + 12, { size: 11 });
+      const tv = n ? 0.5 * p.reduce((s, pi, i) => s + Math.abs(pi - hist[i] / n), 0) : null;
+      out.innerHTML = `target p (black lines) and draft q · acceptance rate α = Σ min(p, q) = <b>${fmt(a, 3)}</b> = 1 − TV(p, q) · ${n ? `accepted ${fmt(100 * acc / n, 1)}% of draws · distance of the output frequencies from p: TV = <b>${fmt(tv, 4)}</b>${n >= 10000 ? ` (pure sampling noise at this size is about ${fmt(0.5 * p.reduce((s, pi) => s + Math.sqrt(2 * pi * (1 - pi) / (Math.PI * n)), 0), 4)})` : ""}` : "draw some samples"}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Number formats · where a 4-bit format puts its 16 values, and what clipping costs ----------
+  // Same grids as number-formats.py: symmetric INT4 (−7…7), NF4 (normal quantiles), FP4 E2M1 (±{0, ½, 1, 1½, 2, 3, 4, 6}).
+  const NF4L = [-1, -0.6962, -0.5251, -0.3949, -0.2844, -0.1848, -0.0910, 0, 0.0796, 0.1609, 0.2461, 0.3379, 0.4407, 0.5626, 0.7230, 1];
+  const FP4L = [0, 0.5, 1, 1.5, 2, 3, 4, 6].flatMap(v => v ? [-v / 6, v / 6] : [0]).sort((a, b) => a - b);
+  const INT4L = Array.from({ length: 15 }, (_, i) => (i - 7) / 7);
+  const QLEV = { int4: INT4L, nf4: NF4L, fp4: FP4L };
+  const nearest = (lv, u) => { let b = lv[0], d = Math.abs(u - b); for (const v of lv) { const e = Math.abs(u - v); if (e < d) { d = e; b = v; } } return b; };
+  const DENS = { gauss: x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI), laplace: x => Math.exp(-Math.SQRT2 * Math.abs(x)) / Math.SQRT2 };
+  // Mean squared error of quantising unit-variance data with clip c, split into rounding (|x| ≤ c) and clipping parts.
+  function qmse(lv, dens, c) {
+    let r = 0, cl = 0; const n = 3000, a = 10, h = 2 * a / n;
+    for (let i = 0; i < n; i++) {
+      const x = -a + (i + 0.5) * h, f = dens(x) * h, e = x - c * nearest(lv, clamp(x / c, -1, 1));
+      if (Math.abs(x) <= c) r += f * e * e; else cl += f * e * e;
+    }
+    return { r, cl, t: r + cl };
+  }
+  L.register("quant-grid", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "int4", d: "gauss", c: 3, tween: null }, cache = {};
+    const show = knobs(root, S, 2);
+    const curveOf = () => { const key = S.f + S.d; if (!cache[key]) { const pts = []; for (let c = 1; c <= 8.001; c += 0.05) pts.push([c, qmse(QLEV[S.f], DENS[S.d], c).t]); cache[key] = pts; } return cache[key]; };
+    const best = () => curveOf().reduce((m, p) => p[1] < m[1] ? p : m);
+    wire(root, S, { best: () => { S.tween = { from: { c: S.c }, to: { c: best()[0] }, t: 0, ms: 600 }; } });
+    function draw() {
+      const P = panes(cv, { frac: 0.58, wide: 0.4, narrow: 1.25, gap: 30 }), k = P.k, lv = QLEV[S.f], dens = DENS[S.d];
+      const A = boxIn(P.a, -6, 6, 0, 0.75, 34, 36, 10, 34);
+      axes(k, A, { xs: [-6, -4, -2, 0, 2, 4, 6], fx: x => x ? `${x}σ` : "0" });
+      // density, with the clipped tails shaded
+      for (const [lo, hi, col] of [[-6, -S.c, alpha(C.bad, 0.35)], [-S.c, S.c, alpha(C.data, 0.22)], [S.c, 6, alpha(C.bad, 0.35)]]) {
+        if (hi <= lo) continue;
+        k.fillStyle = col; k.beginPath(); k.moveTo(A.X(lo), A.Y(0));
+        for (let i = 0; i <= 120; i++) { const x = lo + (hi - lo) * i / 120; k.lineTo(A.X(x), A.Y(dens(x))); }
+        k.lineTo(A.X(hi), A.Y(0)); k.closePath(); k.fill();
+      }
+      curve(k, A, dens, -6, 6, C.data, 2);
+      // the 15 or 16 representable values
+      k.strokeStyle = C.accent; k.lineWidth = 2;
+      for (const v of lv) { const x = A.X(S.c * v); if (x < A.left - 1 || x > A.left + A.width + 1) continue; k.beginPath(); k.moveTo(x, A.Y(0) + 6); k.lineTo(x, A.Y(0.62)); k.stroke(); }
+      k.strokeStyle = C.bad; k.setLineDash([4, 3]); k.lineWidth = 1.5;
+      for (const x of [-S.c, S.c]) if (Math.abs(x) <= 6) { k.beginPath(); k.moveTo(A.X(x), A.Y(0)); k.lineTo(A.X(x), A.Y(0.7)); k.stroke(); }
+      k.setLineDash([]);
+      swatches(k, [["representable value", C.accent], ["clipped tail", alpha(C.bad, 0.5)]], P.a.x + 4, P.a.y + 10, P.a.w);
+      // MSE against the clip
+      const pts = curveOf(), b = best(), top = Math.min(0.2, 4 * b[1]);
+      const B = boxIn(P.b, 1, 8, 0, top, 44, 36, 12, 34);
+      axes(k, B, { xs: [1, 2, 4, 6, 8], fx: x => `${x}σ`, ys: [0, top / 2, top], fy: y => fmt(y, 3), grid: true });
+      path(k, B, pts.map(([c, m]) => [c, Math.min(m, top)]), C.ink, 2);
+      const cur = qmse(lv, dens, S.c);
+      dot(k, B.X(b[0]), B.Y(b[1]), 4, C.good); dot(k, B.X(S.c), B.Y(Math.min(cur.t, top)), 5, C.accent);
+      label(k, "error (MSE) against the clip c", B.left, P.b.y + 12, { size: 11 });
+      const db = v => fmt(10 * Math.log10(1 / v), 1);
+      const name = { int4: "INT4 (15 evenly spaced values)", nf4: "NF4 (16 normal quantiles)", fp4: "FP4 E2M1 (15 values, denser near 0)" }[S.f];
+      out.innerHTML = `${name} on ${S.d === "gauss" ? "Gaussian" : "Laplace (heavier-tailed)"} data with unit variance, clipped at c = <b>${fmt(S.c, 2)}σ</b> · MSE <b>${cur.t.toExponential(2)}</b> = rounding ${cur.r.toExponential(2)} + clipping ${cur.cl.toExponential(2)} · SQNR <b>${db(cur.t)} dB</b> · <span style="color:${C.good}">●</span> best clip ${fmt(b[0], 2)}σ, SQNR ${db(b[1])} dB`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Number formats playground · one scale per tensor, per row or per group, on weights with outlier columns ----------
+  L.register("granularity-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 4, o: 20, lg: 4, mode: "group", seed: 2, tween: null, lgFmt: v => String(2 ** Math.round(v)), bitsFmt: v => String(Math.round(v)), oFmt: v => `${Math.round(v)}×` };
+    const show = ints(root, S, ["lg", "bits", "o"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const R = 24, N = 64;
+    function weights() {
+      const r = L.rng(S.seed * 7919), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const W = Array.from({ length: R }, () => Array.from({ length: N }, g));
+      const cols = [Math.floor(r() * N), Math.floor(r() * N)];
+      for (const row of W) for (const c of cols) row[c] *= S.o;
+      return { W, cols };
+    }
+    function quant(W, bits, G) {   // G: group size along the row (N = per output channel, 0 = per tensor)
+      const qm = 2 ** (bits - 1) - 1, all = Math.max(...W.flat().map(Math.abs));
+      return W.map(row => row.map((w, j) => {
+        let m = all;
+        if (G) { const j0 = Math.floor(j / G) * G; m = 0; for (let i = j0; i < j0 + G; i++) m = Math.max(m, Math.abs(row[i])); }
+        const s = m / qm; return clamp(Math.round(w / s), -qm, qm) * s;
+      }));
+    }
+    const relmse = (W, Q) => { let e = 0, p = 0, eo = 0; W.forEach((row, i) => row.forEach((w, j) => { e += (w - Q[i][j]) ** 2; p += w * w; })); return e / p; };
+    const relNormal = (W, Q, cols) => { let e = 0, p = 0; W.forEach((row, i) => row.forEach((w, j) => { if (!cols.includes(j)) { e += (w - Q[i][j]) ** 2; p += w * w; } })); return e / p; };
+    function heat(k, x, y, w, h, M, f, G) {
+      const cw = w / N, ch = h / R;
+      M.forEach((row, i) => row.forEach((v, j) => { const [col, a] = f(v); k.fillStyle = alpha(col, a); k.fillRect(x + j * cw, y + i * ch, cw + 0.3, ch + 0.3); }));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(x, y, w, h);
+      if (G && G < N) { k.strokeStyle = alpha(C.ink, 0.55); for (let j = G; j < N; j += G) { k.beginPath(); k.moveTo(x + j * cw, y); k.lineTo(x + j * cw, y + h); k.stroke(); } }
+    }
+    function draw() {
+      const bits = Math.round(S.bits), G = 2 ** Math.round(S.lg), { W, cols } = weights();
+      const Gm = S.mode === "tensor" ? 0 : S.mode === "row" ? N : G, Q = quant(W, bits, Gm);
+      const P = panes(cv, { frac: 0.5, wide: 0.36, narrow: 0.95, gap: 24 }), k = P.k;
+      const pad = 22;
+      label(k, `weights (${R} output rows × ${N} input columns)`, P.a.x, P.a.y + 12, { size: 11 });
+      heat(k, P.a.x, P.a.y + pad, P.a.w, P.a.h - pad - 4, W, v => [v >= 0 ? C.data : C.accent, Math.min(1, Math.sqrt(Math.abs(v) / (3 * S.o)) * 1.1 + 0.05)], Gm);
+      label(k, "rounding error |w − Q(w)|, darker is worse", P.b.x, P.b.y + 12, { size: 11 });
+      heat(k, P.b.x, P.b.y + pad, P.b.w, P.b.h - pad - 4, W.map((row, i) => row.map((w, j) => Math.abs(w - Q[i][j]))), v => [C.bad, Math.min(1, v / 1.2)], Gm);
+      const opts = [["per tensor", 0, 0], ["per row", N, 16 / N], [`groups of ${G}`, G, 16 / G]];
+      const cells = opts.map(([nm, g, extra]) => {
+        const q = quant(W, bits, g), on = g === Gm;
+        return `${on ? "<b>" : ""}${nm}: ${fmt(100 * relmse(W, q), 2)}% of the weights' energy, ${fmt(100 * relNormal(W, q, cols), 1)}% on ordinary columns, ${fmt(bits + extra, 2)} bits/weight${on ? "</b>" : ""}`;
+      });
+      out.innerHTML = `${bits}-bit symmetric integers, absmax scales, two input columns ${fmt(S.o, 0)}× larger than the rest · relative error: ${cells.join(" · ")}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

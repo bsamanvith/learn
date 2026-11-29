@@ -1,6 +1,6 @@
 import numpy as np
 
-# ---- Part 1: linear TD and its fixed point. The 19-state random walk of lesson 35 with state
+# ---- Part 1: linear TD and its fixed point. The 19-state random walk of the Monte Carlo and temporal-difference learning chapter with state
 # aggregation: 19 states in 5 groups of about 4, one weight per group. gamma = 1, so the walk's
 # stationary visiting distribution mu is used to weight errors. Compare semi-gradient TD(0) and
 # gradient Monte Carlo with the best possible weights, the projection of v_pi.

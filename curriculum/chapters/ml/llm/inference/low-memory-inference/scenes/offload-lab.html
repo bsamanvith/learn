@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offload lab</title>
+<script>
+  try {
+    const q = new URLSearchParams(location.search), t = q.get("theme") || localStorage.getItem("learn-theme");
+    if (t && t !== "system") document.documentElement.dataset.theme = t;
+    if (q.has("embed")) document.documentElement.classList.add("embed");
+  } catch {}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Newsreader:opsz,wght@6..72,500;6..72,600&family=Public+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="../../../../../../../tools/widgets/tokens.css">
+<link rel="stylesheet" href="../../../../../../shared/engine/ml.css">
+<link rel="stylesheet" href="../../../../../../shared/scenes/ml/playground.css">
+<script src="../../../../../../shared/engine/learn.js" defer></script>
+<script src="../../../../../../shared/scenes/ml/llm-inference.js" defer></script>
+</head>
+<body class="ml">
+<main class="pg">
+  <p class="back"><a href="../../../../../../../ml/llm/inference/low-memory-inference/#playground">← Low-memory inference</a></p>
+  <h1>Offload lab</h1>
+  <p class="question">A 70B model does not fit on a 24 GB graphics card. Two ways around it: put as many layers as fit on the card and run the rest from CPU memory, or keep everything in CPU memory and stream each layer to the card, sharing every transfer among many sequences. Both are governed by one rule: a step takes at least the bytes it must move divided by the bandwidth they move over.</p>
+  <figure class="plate" data-scene="offload-lab">
+    <div class="stage">
+      <canvas aria-label="Left: tokens per second at batch 1 against the share of weights on the GPU, on a log scale; the curve rises slowly and then steeply near 100%, and the region that does not fit in 24 GB is shaded. Right: tokens per second against batch size when every layer is streamed over PCIe; it rises in proportion to the batch until compute takes over."></canvas>
+      <div class="toolbar">
+        <div class="sliders">
+          <label for="ol-g">share on GPU <input id="ol-g" type="range" data-k="g" min="0" max="1" step="0.01"><output data-out="g"></output></label>
+          <label for="ol-b">batch <input id="ol-b" type="range" data-k="lb" min="0" max="14" step="1"><output data-out="lb"></output></label>
+          <div class="seg" data-opt="bits" role="group" aria-label="Bits per weight"><button type="button" data-v="16">16 bits</button><button type="button" data-v="8.5">8.5 bits</button><button type="button" data-v="4.5">4.5 bits</button></div>
+        </div>
+        <div class="readout" data-role="readout"></div>
+      </div>
+    </div>
+  </figure>
+  <div class="try"><b>Try this</b>
+    <ul>
+      <li>Start at 50% on the GPU: 4.1 tokens per second, under twice the CPU's 2.3, although the GPU is 11 times faster. Time adds up per byte, and the slow half dominates.</li>
+      <li>Push the share to the edge of the shaded region, where 21 GB of weights fill the card: still only 4.4 tokens/s. Then go to 90%, which would need a bigger card: 12.5. Most of the gain from a GPU comes from the last few layers moved onto it.</li>
+      <li>On the right, with a batch of 1, streaming every layer over PCIe gives 0.81 tokens/s, slower than leaving the model on the CPU. For one user, offloading to a GPU you cannot fit the model on is a bad idea.</li>
+      <li>Raise the batch. Each transfer now serves every sequence, so throughput grows in proportion: 256 sequences give over 200 tokens/s at 4.5 bits. This is FlexGen's regime: offline jobs where latency does not matter.</li>
+      <li>Switch to 16 bits. Everything is 3.6 times slower at batch 1, but the batch at which compute takes over moves out to about 5,000 sequences. In practice the KV caches of that many sequences would not fit, and they must be offloaded too.</li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>

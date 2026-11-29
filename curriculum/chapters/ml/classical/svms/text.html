@@ -1,0 +1,185 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Classical methods</div>
+  <h1>Support vector machines</h1>
+  <p class="lede">If two classes can be separated by a line, infinitely many lines do it. The support vector machine picks the one with the widest margin, the empty band between the classes. That single choice leads somewhere remarkable: a convex problem whose solution depends on only a few points, a dual that sees the data only through dot products, and the kernel trick, which makes the method nonlinear at no extra cost. This chapter derives all of it from <Ref to="math/optimisation/lagrange-and-kkt">KKT conditions</Ref>, solves it with SMO, proves the representer theorem, and explains why a wide margin generalises.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/optimisation/lagrange-and-kkt">Lagrange multipliers and KKT</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels and RKHS</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="margin">
+    <h2>The maximum-margin hyperplane</h2>
+    <p>Labels are $y_i \in \{-1, +1\}$, and a linear classifier predicts $\operatorname{sign}(f(\mathbf x))$ with $f(\mathbf x) = \mathbf w^\top\mathbf x + b$. The signed distance from $\mathbf x_i$ to the hyperplane $f = 0$ is $y_if(\mathbf x_i)/\|\mathbf w\|$, positive when $\mathbf x_i$ is on the correct side.</p>
+    <p>Multiplying $\mathbf w$ and $b$ by the same constant changes nothing, so fix the scale by asking the closest points to have $y_if(\mathbf x_i) = 1$. Then the margin, the distance from the boundary to the nearest point, is $1/\|\mathbf w\|$, and the band between the two classes has width $2/\|\mathbf w\|$. Maximising it is</p>
+    <div class="eq">$$\min_{\mathbf w, b}\ \tfrac12\|\mathbf w\|^2 \quad\text{subject to}\quad y_i(\mathbf w^\top\mathbf x_i + b) \ge 1, \quad i = 1, \dots, n .$$</div>
+    <p>This is a <b>convex quadratic program</b>: a strictly convex objective with linear constraints. If the data is separable, it has exactly one solution, with no local optima and no dependence on initialisation.</p>
+    <p>Why the widest margin? Intuitively, a boundary that stays far from every training point is robust to small perturbations of the inputs. The last section makes that precise: the margin, not the dimension, controls generalisation.</p>
+  </section>
+
+  <section id="soft-margin">
+    <h2>Soft margins and the hinge loss</h2>
+    <p>Real classes overlap, and then no hyperplane satisfies every constraint. Give each point a <b>slack</b> $\xi_i \ge 0$ that lets it sit inside the margin ($0 &lt; \xi_i \le 1$) or on the wrong side ($\xi_i &gt; 1$), and charge for it (Cortes and Vapnik, 1995):</p>
+    <div class="eq">$$\min_{\mathbf w, b, \boldsymbol\xi}\ \tfrac12\|\mathbf w\|^2 + C\sum_i\xi_i \quad\text{subject to}\quad y_if(\mathbf x_i) \ge 1 - \xi_i,\ \ \xi_i \ge 0 .$$</div>
+    <p>At the optimum each slack is as small as allowed, $\xi_i = \max(0, 1 - y_if(\mathbf x_i))$. Substituting and dividing by $Cn$ turns the problem into regularised loss minimisation:</p>
+    <div class="eq">$$\min_{\mathbf w, b}\ \frac1n\sum_i\underbrace{\max\bigl(0,\ 1 - y_if(\mathbf x_i)\bigr)}_{\text{hinge loss}} + \frac{1}{2Cn}\|\mathbf w\|^2 .$$</div>
+    <p>Compare <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, whose loss is $\log(1 + e^{-yf})$. Both are convex upper bounds on the 0–1 loss and behave alike for badly misclassified points (slope $-1$). The difference is on the right. The hinge loss is <i>exactly zero</i> once $yf \ge 1$, so points comfortably on the correct side have no influence at all. The log-loss never reaches zero, so every point pulls a little.</p>
+    <p>That exact zero is where the sparsity of SVMs comes from. It is also why an SVM gives no probabilities: its scores have to be calibrated afterwards (Platt scaling).</p>
+    <p>$C$ trades margin width against violations. In the code, on two overlapping Gaussian classes, $C = 0.001$ gives a margin of 7.1 with 198 of 200 points as support vectors. $C = 100$ gives a margin of 1.40 with 40 support vectors. Test error moves only between 0.079 and 0.075, because both are reasonable linear boundaries.</p>
+  </section>
+
+  <section id="dual">
+    <h2>The dual and support vectors</h2>
+    <p>Attach multipliers $\alpha_i \ge 0$ to the margin constraints and $\mu_i \ge 0$ to $\xi_i \ge 0$. The Lagrangian is</p>
+    <div class="eq">$$\mathcal L = \tfrac12\|\mathbf w\|^2 + C\sum_i\xi_i - \sum_i\alpha_i\bigl(y_i(\mathbf w^\top\mathbf x_i + b) - 1 + \xi_i\bigr) - \sum_i\mu_i\xi_i .$$</div>
+    <p>Setting the derivatives to zero gives</p>
+    <div class="eq">$$\mathbf w = \sum_i\alpha_iy_i\mathbf x_i, \qquad \sum_i\alpha_iy_i = 0, \qquad \alpha_i = C - \mu_i \in [0, C].$$</div>
+    <p>Substituting back eliminates $\mathbf w$, $b$ and $\boldsymbol\xi$, and leaves the <b>dual</b>:</p>
+    <div class="eq">$$\max_{\boldsymbol\alpha}\ \sum_i\alpha_i - \tfrac12\sum_{i,j}\alpha_i\alpha_jy_iy_j\,\mathbf x_i^\top\mathbf x_j \quad\text{subject to}\quad 0 \le \alpha_i \le C,\ \ \sum_i\alpha_iy_i = 0 .$$</div>
+    <p>The problem is convex with affine constraints, so strong duality holds, and the <Ref to="math/optimisation/lagrange-and-kkt">KKT conditions</Ref> characterise the solution. Complementary slackness, $\alpha_i(y_if_i - 1 + \xi_i) = 0$ and $\mu_i\xi_i = 0$, sorts the points into three groups:</p>
+    <ul>
+      <li>$\alpha_i = 0$: then $y_if(\mathbf x_i) \ge 1$. The point is outside the margin and plays no part in $\mathbf w$.</li>
+      <li>$0 &lt; \alpha_i &lt; C$: then $\xi_i = 0$ and $y_if(\mathbf x_i) = 1$. The point lies exactly on the margin.</li>
+      <li>$\alpha_i = C$: then $y_if(\mathbf x_i) \le 1$. The point is inside the margin or misclassified.</li>
+    </ul>
+    <p>The points with $\alpha_i &gt; 0$ are the <b>support vectors</b>. Delete every other point and the solution doesn't change. In the code's separable example, 3 of 80 points are support vectors, and each has $y_if(\mathbf x_i) = 1.0000$. The offset comes from any margin point: $b = y_i - \mathbf w^\top\mathbf x_i$ for $0 &lt; \alpha_i &lt; C$.</p>
+    <p><b>Solving it.</b> Platt's <b>SMO</b> (sequential minimal optimisation) updates two multipliers at a time, the smallest number that can move while keeping $\sum\alpha_iy_i = 0$. Along that line the dual is a one-dimensional quadratic, solved exactly and clipped to the box. Choosing the pair that most violates the KKT conditions, as LIBSVM does, converges quickly. The code implements it in 20 lines, and it solves the separable problem in 23 steps.</p>
+  </section>
+
+  <section id="kernel-trick">
+    <h2>The kernel trick</h2>
+    <p>The dual touches the data only through dot products $\mathbf x_i^\top\mathbf x_j$, and so does the classifier: $f(\mathbf x) = \sum_i\alpha_iy_i\,\mathbf x_i^\top\mathbf x + b$. Map the inputs to features $\phi(\mathbf x)$ and every dot product becomes $\phi(\mathbf x_i)^\top\phi(\mathbf x_j)$. If that can be computed directly as a function $k(\mathbf x_i, \mathbf x_j)$, the features never need to be written down.</p>
+    <p>Two examples:</p>
+    <ul>
+      <li>$k(\mathbf x, \mathbf x') = (\mathbf x^\top\mathbf x' + 1)^p$ corresponds to all monomials up to degree $p$, which is $\binom{d+p}{p}$ features.</li>
+      <li>The Gaussian (RBF) kernel $k(\mathbf x, \mathbf x') = \exp(-\gamma\|\mathbf x - \mathbf x'\|^2)$ corresponds to an <i>infinite</i>-dimensional feature space.</li>
+    </ul>
+    <p>Any symmetric function whose Gram matrices are all positive semidefinite is a valid kernel. It is the inner product of some feature map into a <Ref to="math/functional/kernels-and-rkhs">reproducing kernel Hilbert space</Ref> (Mercer, Moore–Aronszajn).</p>
+    <div class="eq">$$f(\mathbf x) = \sum_{i:\ \alpha_i &gt; 0}\alpha_iy_i\,k(\mathbf x_i, \mathbf x) + b .$$</div>
+    <p>The classifier is a weighted sum of kernel bumps centred on the support vectors. On two concentric rings, no line can do better than chance. The code's linear SVM gets 0.564 test accuracy with 199 support vectors; the RBF SVM gets 0.998 with 38. The price is computation: the Gram matrix is $n\times n$, so kernel SVMs stop scaling at around $10^5$ points. That is one reason neural networks, which learn $\phi$ instead of fixing it, took over.</p>
+  </section>
+
+  <section id="margin-bounds">
+    <h2>Why margins generalise</h2>
+    <p>An RBF SVM works in infinitely many dimensions, so any bound that counts parameters, such as the VC dimension $d + 1$ of hyperplanes, is useless. Margin bounds don't count dimensions. Let $\|\mathbf x\| \le R$ and $\|\mathbf w\| \le B$, in the feature space. For any $\gamma &gt; 0$, with probability at least $1 - \delta$ over $n$ training points, every such classifier satisfies</p>
+    <div class="eq">$$P\bigl(yf(\mathbf x) \le 0\bigr) \le \frac1n\sum_i\mathbb 1\bigl[y_if(\mathbf x_i) &lt; \gamma\bigr] + \frac{2RB}{\gamma\sqrt n} + 3\sqrt{\frac{\log(2/\delta)}{2n}} .$$</div>
+    <p>The middle term depends on $RB/\gamma$, the ratio of the data's radius to the margin measured in units of $\|\mathbf w\|$. It does not depend on the dimension. For the hard-margin SVM, $\gamma = 1$ and $B = \|\mathbf w\| = 1/\text{margin}$, so a wide margin relative to the data's spread directly means a small bound.</p>
+    <p>The proof bounds the <a href="/ml/theory/rademacher/">Rademacher complexity</a> of $\{\mathbf x \mapsto \mathbf w^\top\mathbf x : \|\mathbf w\| \le B\}$ by $RB/\sqrt n$, and applies a Lipschitz "ramp" loss of slope $1/\gamma$. The learning theory chapters prove both steps.</p>
+    <p>The same idea, controlling norms instead of parameter counts, is today's leading attempt to explain why heavily overparameterised neural networks generalise.</p>
+  </section>
+
+  <section id="representer">
+    <h2>Rigour: the representer theorem</h2>
+    <p class="muted"><b>Depth D3.</b> The dual showed that the SVM's $f$ is a combination of kernel functions at the training points. That is no accident: it holds for every loss with a norm penalty.</p>
+    <div class="result">
+      <div class="label">Theorem (representer theorem; Kimeldorf–Wahba 1971, Schölkopf–Herbrich–Smola 2001)</div>
+      <p>Let $\mathcal H$ be an RKHS with kernel $k$, let $L$ be any loss, and let $\Omega$ be strictly increasing. Every minimiser of $\ J(f) = \sum_{i=1}^nL\bigl(y_i, f(\mathbf x_i)\bigr) + \Omega(\|f\|_{\mathcal H})\ $ over $\mathcal H$ has the form $f = \sum_{i=1}^nc_i\,k(\mathbf x_i, \cdot)$.</p>
+    </div>
+    <p><i>Proof.</i> Let $S = \operatorname{span}\{k(\mathbf x_i, \cdot)\}$, a finite-dimensional, hence closed, subspace. Write any $f \in \mathcal H$ as $f = f_S + f_\perp$ with $f_S \in S$ and $f_\perp \perp S$.</p>
+    <p>By the reproducing property, $f(\mathbf x_i) = \langle f, k(\mathbf x_i, \cdot)\rangle = \langle f_S, k(\mathbf x_i, \cdot)\rangle + 0 = f_S(\mathbf x_i)$. So the loss term depends only on $f_S$. By Pythagoras, $\|f\|^2 = \|f_S\|^2 + \|f_\perp\|^2$, so $\Omega(\|f\|) \ge \Omega(\|f_S\|)$, with strict inequality if $f_\perp \ne 0$.</p>
+    <p>Hence $J(f_S) \le J(f)$, strictly unless $f_\perp = 0$, and every minimiser lies in $S$. $\blacksquare$</p>
+    <p>This turns a search over an infinite-dimensional function space into a search over $n$ coefficients, with the $n\times n$ Gram matrix $K_{ij} = k(\mathbf x_i, \mathbf x_j)$ standing in for the space. Two examples:</p>
+    <ul>
+      <li>For the SVM, $c_i = \alpha_iy_i$.</li>
+      <li>For squared loss, $J = \|\mathbf y - K\mathbf c\|^2 + \lambda\mathbf c^\top K\mathbf c$ is minimised by $\mathbf c = (K + \lambda I)^{-1}\mathbf y$. That is <b>kernel ridge regression</b>, which reappears as the mean of a <a href="/ml/classical/gaussian-processes/">Gaussian process</a>.</li>
+    </ul>
+    <p>The bias $b$ is unpenalised, so it sits outside $\mathcal H$; the theorem extends by adding it as a separate term.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>An SMO solver for the dual with maximal-violating-pair selection, about 20 lines. It is used for a hard margin on separable data (checking that every support vector has $y_if = 1$), soft margins across five values of $C$, and linear against RBF kernels on two concentric rings.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def smo(K, y, C, tol=1e-6, max_iter=100000):
+    """Solve the SVM dual  max sum(a) - 1/2 sum a_i a_j y_i y_j K_ij,  0 &lt;= a_i &lt;= C,  sum a_i y_i = 0,
+    by SMO: repeatedly pick the most violating pair (i, j) and solve exactly along the line that keeps sum a_i y_i fixed."""
+    n = len(y); a = np.zeros(n); G = -np.ones(n)                 # G = gradient of the dual objective (minimised form)
+    for it in range(max_iter):
+        v = -y * G
+        up = ((y &gt; 0) &amp; (a &lt; C)) | ((y &lt; 0) &amp; (a &gt; 0)); low = ((y &gt; 0) &amp; (a &gt; 0)) | ((y &lt; 0) &amp; (a &lt; C))
+        i = np.flatnonzero(up)[v[up].argmax()]; j = np.flatnonzero(low)[v[low].argmin()]
+        if v[i] - v[j] &lt; tol: break                              # KKT conditions hold to tolerance
+        curv = max(K[i, i] + K[j, j] - 2 * K[i, j], 1e-12)
+        lam = (v[i] - v[j]) / curv
+        lam = min(lam, C - a[i] if y[i] &gt; 0 else a[i], a[j] if y[j] &gt; 0 else C - a[j])
+        a[i] += y[i] * lam; a[j] -= y[j] * lam
+        G += lam * y * (K[:, i] - K[:, j])
+    free = (a &gt; 1e-8) &amp; (a &lt; C - 1e-8)
+    b = np.mean(-y[free] * G[free]) if free.any() else (v[i] + v[j]) / 2
+    return a, b, it
+
+linear = lambda A, B: A @ B.T
+rbf = lambda g: (lambda A, B: np.exp(-g * ((A ** 2).sum(1)[:, None] - 2 * A @ B.T + (B ** 2).sum(1)[None, :])))
+
+# 1. A separable problem: the widest margin, decided by a handful of support vectors
+X = np.r_[rng.normal([-1.5, -1], 0.6, (40, 2)), rng.normal([1.5, 1], 0.6, (40, 2))]; y = np.r_[-np.ones(40), np.ones(40)]
+a, b, it = smo(linear(X, X), y, C=1e6)
+w = (a * y) @ X; m = y * (X @ w + b)
+print(f"hard margin: {it} SMO steps, margin width 2/|w| = {2 / np.linalg.norm(w):.3f}, support vectors {np.sum(a &gt; 1e-8)} of {len(y)}")
+print(f"  min y f(x) = {m.min():.6f}, y f(x) at the support vectors: {np.round(m[a &gt; 1e-8], 4)}")
+
+# 2. Soft margins: C trades margin width against violations
+X = np.r_[rng.normal([-1, -1], 1.0, (100, 2)), rng.normal([1, 1], 1.0, (100, 2))]; y = np.r_[-np.ones(100), np.ones(100)]
+Xt = np.r_[rng.normal([-1, -1], 1.0, (5000, 2)), rng.normal([1, 1], 1.0, (5000, 2))]; yt = np.r_[-np.ones(5000), np.ones(5000)]
+for C in (0.001, 0.01, 0.1, 1, 100):
+    a, b, _ = smo(linear(X, X), y, C); w = (a * y) @ X
+    xi = np.maximum(0, 1 - y * (X @ w + b))
+    print(f"C = {C:6.3f}: margin {2 / np.linalg.norm(w):6.3f}  support vectors {np.sum(a &gt; 1e-8):3d}  sum of slacks {xi.sum():7.2f}  test error {np.mean(np.sign(Xt @ w + b) != yt):.3f}")
+
+# 3. The kernel trick: concentric circles, where no line works
+def circles(n):
+    r = np.where(np.arange(n) % 2, 1.0, 2.2) + 0.2 * rng.normal(size=n); t = rng.uniform(0, 2 * np.pi, n)
+    return np.c_[r * np.cos(t), r * np.sin(t)], np.where(np.arange(n) % 2, 1.0, -1.0)
+X, y = circles(200); Xt, yt = circles(4000)
+for name, k in (("linear", linear), ("RBF, gamma = 1", rbf(1.0))):
+    a, b, _ = smo(k(X, X), y, C=1.0)
+    pred = np.sign(k(Xt, X) @ (a * y) + b)
+    print(f"{name:15s}: test accuracy {np.mean(pred == yt):.3f}, support vectors {np.sum(a &gt; 1e-8)}")
+
+# hard margin: 23 SMO steps, margin width 2/|w| = 1.047, support vectors 3 of 80
+#   min y f(x) = 0.999999, y f(x) at the support vectors: [1. 1. 1.]
+# C =  0.001: margin  7.126  support vectors 198  sum of slacks  117.51  test error 0.079
+# C =  0.010: margin  2.969  support vectors 101  sum of slacks   53.29  test error 0.076
+# C =  0.100: margin  1.801  support vectors  54  sum of slacks   40.07  test error 0.076
+# C =  1.000: margin  1.420  support vectors  42  sum of slacks   38.29  test error 0.075
+# C = 100.000: margin  1.397  support vectors  40  sum of slacks   38.27  test error 0.075
+# linear         : test accuracy 0.564, support vectors 199
+# RBF, gamma = 1 : test accuracy 0.998, support vectors 38</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Points $(1, 1)$ and $(2, 2)$ are labelled $+1$; $(-1, -1)$ is labelled $-1$. Guess the maximum-margin hyperplane, find $\mathbf w$ and $b$ with the closest points at $y_if = 1$, and give the margin width.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the dual from the Lagrangian, including the box constraint $0 \le \alpha_i \le C$. Where does $\sum_i\alpha_iy_i = 0$ come from?</li>
+      <li><span class="tag core">core</span> Show that $\max(0, 1 - z) \ge \mathbb 1[z \le 0]$ and $\log_2(1 + e^{-z}) \ge \mathbb 1[z \le 0]$ for all $z$. Which loss would you expect to be more affected by one wildly mislabelled point, and why are both equally affected asymptotically?</li>
+      <li><span class="tag core">core</span> Write the feature map for $k(\mathbf x, \mathbf x') = (\mathbf x^\top\mathbf x')^2$ in two dimensions, and check that $\phi(\mathbf x)^\top\phi(\mathbf x') = k(\mathbf x, \mathbf x')$.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In SMO, two multipliers $\alpha_i, \alpha_j$ change with $\sum\alpha_ky_k$ fixed. Show that the feasible set is a segment, and that along it the dual objective is a quadratic with curvature $-(K_{ii} + K_{jj} - 2K_{ij})$. Why is that never positive?</li>
+      <li><span class="tag hard">hard</span> Show that leave-one-out cross-validation error of a hard-margin SVM is at most (number of support vectors)$/n$. What does the code's separable example (3 of 80) predict?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Use the representer theorem to solve kernel ridge regression, $\min_f\sum_i(y_i - f(\mathbf x_i))^2 + \lambda\|f\|_{\mathcal H}^2$, and show the prediction at a new point is $\mathbf k_*^\top(K + \lambda I)^{-1}\mathbf y$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> The closest opposite pair is $(1, 1)$ and $(-1, -1)$, so the boundary is their perpendicular bisector $x_1 + x_2 = 0$. With $\mathbf w = c(1, 1)$, $b = 0$ and $f(1, 1) = 2c = 1$, $c = \tfrac12$: $\mathbf w = (\tfrac12, \tfrac12)$, width $2/\|\mathbf w\| = 2\sqrt2$, which is the distance between $(1, 1)$ and $(-1, -1)$. $(2, 2)$ has $f = 2$ and is not a support vector.</p>
+        <p><b>2.</b> $\partial\mathcal L/\partial\mathbf w = \mathbf w - \sum\alpha_iy_i\mathbf x_i = 0$; $\partial\mathcal L/\partial b = -\sum\alpha_iy_i = 0$ (because $b$ is unconstrained, the coefficient of $b$ must vanish or the infimum is $-\infty$); $\partial\mathcal L/\partial\xi_i = C - \alpha_i - \mu_i = 0$, and $\mu_i \ge 0$ gives $\alpha_i \le C$. Substituting, the $\xi$ and $b$ terms vanish, $\tfrac12\|\mathbf w\|^2 - \mathbf w^\top\mathbf w = -\tfrac12\|\mathbf w\|^2$, leaving $\sum\alpha_i - \tfrac12\|\sum\alpha_iy_i\mathbf x_i\|^2$.</p>
+        <p><b>3.</b> For $z \le 0$ both losses are at least 1 (hinge: $1 - z \ge 1$; log: $\log_2(1 + e^{-z}) \ge \log_22 = 1$); for $z &gt; 0$ both are $\ge 0$. A mislabelled point with large $|z|$ costs about $|z|$ under both, so both grow linearly; neither is as robust as a bounded loss. The squared loss, by contrast, grows quadratically.</p>
+        <p><b>4.</b> $\phi(\mathbf x) = (x_1^2, \sqrt2x_1x_2, x_2^2)$. Then $\phi(\mathbf x)^\top\phi(\mathbf x') = x_1^2x_1'^2 + 2x_1x_2x_1'x_2' + x_2^2x_2'^2 = (x_1x_1' + x_2x_2')^2$.</p>
+        <p><b>5.</b> $y_i\alpha_i + y_j\alpha_j = $ const is a line, intersected with the box $[0, C]^2$: a segment. Parametrise $\alpha_i = \alpha_i^0 + y_it$, $\alpha_j = \alpha_j^0 - y_jt$; the quadratic part of the objective changes by $-\tfrac12t^2(K_{ii} + K_{jj} - 2K_{ij})$. And $K_{ii} + K_{jj} - 2K_{ij} = \|\phi(\mathbf x_i) - \phi(\mathbf x_j)\|^2 \ge 0$, so the objective is concave along the segment and the maximiser is found by one division and a clip.</p>
+        <p><b>6.</b> Leaving out a non-support vector doesn't change the solution, and that point is classified correctly with $y_if \ge 1$. So leave-one-out errors can only occur at support vectors. With 3 support vectors of 80, the bound is $3/80 \approx 3.75\%$.</p>
+        <p><b>7.</b> By the theorem $f = \sum c_ik(\mathbf x_i, \cdot)$, so $f(\mathbf x_j) = (K\mathbf c)_j$ and $\|f\|^2 = \mathbf c^\top K\mathbf c$. Minimise $\|\mathbf y - K\mathbf c\|^2 + \lambda\mathbf c^\top K\mathbf c$: the gradient is $-2K(\mathbf y - K\mathbf c) + 2\lambda K\mathbf c = 0$, solved by $\mathbf c = (K + \lambda I)^{-1}\mathbf y$. Then $f(\mathbf x_*) = \sum c_ik(\mathbf x_i, \mathbf x_*) = \mathbf k_*^\top(K + \lambda I)^{-1}\mathbf y$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Schölkopf &amp; Smola, <i>Learning with Kernels</i></b> (2002), ch. 7. Support vector classification, in depth.</li>
+      <li><b>Hastie, Tibshirani &amp; Friedman, <i>The Elements of Statistical Learning</i></b> (2nd ed., 2009, free), ch. 12. SVMs as regularised hinge-loss fitting.</li>
+      <li><b>Cortes &amp; Vapnik, "Support-vector networks"</b> (Machine Learning, 1995). The soft-margin SVM.</li>
+      <li><b>Platt, "Sequential minimal optimization"</b> (1998), and <b>Fan, Chen &amp; Lin, "Working set selection using second order information"</b> (JMLR, 2005). How SVMs are actually solved.</li>
+      <li><b>Mohri, Rostamizadeh &amp; Talwalkar, <i>Foundations of Machine Learning</i></b> (2nd ed., 2018, free), ch. 5–6. Margin bounds and kernel methods, with proofs.</li>
+    </ul>
+  </section>
+</article>

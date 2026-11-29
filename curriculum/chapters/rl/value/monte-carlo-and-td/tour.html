@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Monte Carlo and TD in eight slides</h1>
+  <p class="lede">Without a model, a policy's values have to be learned from experience. Monte Carlo waits for each episode to end and averages the returns that actually happened. Temporal-difference learning updates after every step towards one real reward plus its own estimate of what follows: it bootstraps. This tour derives TD as a sampled Bellman backup, compares what the two converge to, and joins them with $n$-step returns, the $\lambda$-return and eligibility traces.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/foundations/dynamic-programming">dynamic programming</Ref>, <Ref to="ml/nn/stochastic-optimisation">stochastic optimisation</Ref>, <Ref to="math/probability/probability-for-ml">probability for ML</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Two targets for $V(S_t)$</h2>
+    <div class="eq">$$\underbrace{G_t = R_{t+1} + \gamma R_{t+2} + \cdots}_{\text{Monte Carlo}}\qquad\qquad\underbrace{R_{t+1} + \gamma V(S_{t+1})}_{\text{TD}}$$</div>
+    <p class="q" data-step>Which is unbiased, and which is available sooner?</p>
+    <p class="say" data-step>The return is unbiased for $V^\pi(S_t)$ but depends on every random step to the end, and arrives only then. The TD target arrives after one step and depends on one transition, but leans on an estimate that may be wrong.</p>
+  </section>
+
+  <section id="mc" class="slide">
+    <h2>Monte Carlo prediction</h2>
+    <p class="say">Average the returns that followed each visit to $s$, incrementally: $V(s)\leftarrow V(s) + \frac1{N(s)}(G - V(s))$. First-visit returns are i.i.d., so the average is unbiased.</p>
+    <p class="say" data-step>A constant step $\alpha$ instead weights the $k$-th most recent return by $\alpha(1 - \alpha)^k$: it tracks a drifting target, as in control, but never stops fluctuating. Its weakness is <Ref to="math/probability/probability-for-ml">variance</Ref>, which grows with episode length.</p>
+  </section>
+
+  <section id="td" class="slide">
+    <h2>TD(0): a sampled Bellman backup</h2>
+    <div class="eq">$$V(S_t)\leftarrow V(S_t) + \alpha\big(\underbrace{R_{t+1} + \gamma V(S_{t+1}) - V(S_t)}_{\delta_t}\big),\qquad\mathbb E[R_{t+1} + \gamma V(S_{t+1})\mid S_t = s] = (\mathcal T^\pi V)(s).$$</div>
+    <p class="say" data-step>It is <Ref to="rl/foundations/dynamic-programming">policy evaluation</Ref> with the expectation replaced by one sample and a small step, a Robbins–Monro scheme like <Ref to="ml/nn/stochastic-optimisation">SGD</Ref>: with $\sum\alpha_k = \infty$ and $\sum\alpha_k^2 &lt; \infty$ it converges to $V^\pi$.</p>
+  </section>
+
+  <section id="walk" class="slide">
+    <h2>The random walk</h2>
+    <p class="say">Five states, fair steps, reward 1 for exiting right: true values $\tfrac16, \dots, \tfrac56$.</p>
+    <figure class="plate" data-scene="td-walk" data-step>
+      <div class="stage">
+        <canvas aria-label="Estimated values of five random-walk states under Monte Carlo and TD learning, and their error against the number of episodes"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>TD step α <input type="range" data-k="aTD" min="0.01" max="0.5" step="0.01"><output data-out="aTD"></output></label>
+            <label>MC step α <input type="range" data-k="aMC" min="0.01" max="0.5" step="0.01"><output data-out="aMC"></output></label>
+            <button type="button" data-act="reset">Rerun</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Same episodes for both. TD passes information between neighbours after every step; MC averages noisy outcomes.</p>
+  </section>
+
+  <section id="batch" class="slide">
+    <h2>Same data, different answers</h2>
+    <p class="say">Eight episodes: A →0 B →0 end once; B →1 end six times; B →0 end once.</p>
+    <p class="q" data-step>Replay them until convergence. What do batch MC and batch TD say $V(A)$ is?</p>
+    <p class="say" data-step>MC: 0, the only return ever seen from A. TD: 0.75, because A always led to B and B is worth 0.75. Batch TD solves the Bellman equation of the maximum-likelihood model: <b>certainty equivalence</b>. When the process really is Markov, that generalises better.</p>
+  </section>
+
+  <section id="nstep" class="slide">
+    <h2>$n$-step returns</h2>
+    <div class="eq">$$G_t^{(n)} = R_{t+1} + \dots + \gamma^{n-1}R_{t+n} + \gamma^nV(S_{t+n}),\qquad\big\|\mathbb E[G^{(n)}] - V^\pi\big\|_\infty\le\gamma^n\|V - V^\pi\|_\infty .$$</div>
+    <p class="say" data-step>Longer returns shrink the inherited bias geometrically and add variance. On the 19-state walk the sweet spot is in between: $n = 4$ beats both $n = 1$ and $n = 512$.</p>
+  </section>
+
+  <section id="lambda" class="slide">
+    <h2>The $\lambda$-return and traces</h2>
+    <p class="say">Average all $n$: $G_t^\lambda = (1 - \lambda)\sum_n\lambda^{n-1}G_t^{(n)}$, and $G_t^\lambda - V(S_t) = \sum_{k\ge t}(\gamma\lambda)^{k-t}\delta_k$.</p>
+    <p class="say" data-step>Swap the sums and the same updates come from a trace per state, $z\leftarrow\gamma\lambda z$, $z(S_t)\mathrel{+}=1$, $V\leftarrow V + \alpha\delta_tz$: each surprise blames recently visited states. The same sum of TD errors is GAE, how PPO estimates advantages.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why is the TD target biased but MC's not, and why can TD still win?</summary><p>TD's target uses the current estimate $V(S_{t+1})$, which is wrong early on; MC uses the real return. TD's target has far less variance, and it exploits the Markov structure, so it usually learns faster.</p></details>
+    <details data-step><summary>What are $\lambda = 0$ and $\lambda = 1$?</summary><p>TD(0) and Monte Carlo: with $\gamma\lambda = 1$ the sum of TD errors telescopes to $G_t - V(S_t)$, and the backward view gives every-visit MC.</p></details>
+  </section>
+
+</article>

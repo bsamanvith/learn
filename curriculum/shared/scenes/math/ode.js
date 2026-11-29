@@ -144,4 +144,180 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Fokker–Planck: Langevin particles in a potential against the density the PDE predicts ----------
+  const POTS = {
+    double: { name: "double well U = (x² − 1)²", U: x => (x * x - 1) ** 2, dU: x => 4 * x * (x * x - 1), kramers: T => Math.sqrt(8 * 4) / (2 * Math.PI) * Math.exp(-1 / T) },
+    tilted: { name: "tilted well U = (x² − 1)² + 0.4x", U: x => (x * x - 1) ** 2 + 0.4 * x, dU: x => 4 * x * (x * x - 1) + 0.4 },
+    harmonic: { name: "harmonic U = x²", U: x => x * x, dU: x => 2 * x },
+  };
+  L.register("fp-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { pot: "double", temp: 0.25, speed: 5, mode: "sde" };
+    knobs(root, S, 2);
+    const n = 160, a = -2, b = 2, dx = (b - a) / n, xs = Array.from({ length: n }, (_, i) => a + (i + 0.5) * dx);
+    let p, pi, cface, dtFP, X, t, r = rng(5);
+    const setup = () => {
+      const P = POTS[S.pot], U = xs.map(P.U), m = Math.min(...U);
+      pi = U.map(u => Math.exp(-(u - m) / S.temp)); const Z = pi.reduce((s, v) => s + v, 0) * dx; pi = pi.map(v => v / Z);
+      cface = xs.slice(1).map((_, i) => S.temp * Math.sqrt(pi[i] * pi[i + 1]) / (dx * dx));
+      let mx = 0; for (let i = 0; i < n; i++) mx = Math.max(mx, ((i > 0 ? cface[i - 1] : 0) + (i < n - 1 ? cface[i] : 0)) / pi[i]);
+      dtFP = 0.45 / mx;
+    };
+    const restart = () => {
+      setup(); t = 0;
+      const v0 = 0.03; p = xs.map(x => Math.exp(-((x + 1) ** 2) / (2 * v0))); const Z = p.reduce((s, v) => s + v, 0) * dx; p = p.map(v => v / Z);
+      X = Array.from({ length: 800 }, () => -1 + Math.sqrt(v0) * gauss(r));
+    };
+    restart();
+    root.querySelectorAll("input[data-k=temp]").forEach(el => el.addEventListener("input", setup));
+    wire(root, S, { restart }, key => { if (key === "pot") setup(); });
+    const stepFP = h => {
+      const q = p.map((v, i) => v / pi[i]), f = new Array(n - 1);
+      for (let i = 0; i < n - 1; i++) f[i] = cface[i] * (q[i] - q[i + 1]); // flux i -> i+1, times 1/dx
+      for (let i = 0; i < n; i++) p[i] += h * ((i > 0 ? f[i - 1] : 0) - (i < n - 1 ? f[i] : 0));
+    };
+    // The probability-flow velocity is -U' - T d/dx log p = -T d/dx log(p/pi): use that form, so the large U' cancels exactly,
+    // with the gradient taken at cell faces and interpolated linearly (a nearest-cell lookup would pin particles to cell centres).
+    let rg = null;
+    const refreshRatio = () => {
+      const r = p.map((v, i) => Math.log(Math.max(v, 1e-300) / pi[i]));
+      rg = r.slice(1).map((v, i) => (v - r[i]) / dx); // at faces a + (i + 1) dx
+    };
+    const pfVel = z => {
+      const u = (z - a) / dx - 1, i = Math.max(0, Math.min(n - 3, Math.floor(u))), w = Math.max(0, Math.min(1, u - i));
+      return -S.temp * ((1 - w) * rg[i] + w * rg[i + 1]);
+    };
+    function advance(simdt) {
+      const P = POTS[S.pot], h = 0.004, steps = Math.ceil(simdt / h), hh = simdt / steps;
+      for (let s = 0; s < steps; s++) {
+        if (S.mode === "sde") X = X.map(z => z - P.dU(z) * hh + Math.sqrt(2 * S.temp * hh) * gauss(r));
+        else {
+          refreshRatio(); const k1 = X.map(pfVel), Xp = X.map((z, i) => z + hh * k1[i]);
+          const m = Math.ceil(hh / dtFP); for (let j = 0; j < m; j++) stepFP(hh / m);
+          refreshRatio(); X = Xp.map((z, i) => X[i] + hh / 2 * (k1[i] + pfVel(z)));
+          t += hh; continue;
+        }
+        const m = Math.ceil(hh / dtFP); for (let j = 0; j < m; j++) stepFP(hh / m);
+        t += hh;
+      }
+      X = X.map(z => Math.max(a + 1e-6, Math.min(b - 1e-6, z)));
+    }
+    function draw(dt) {
+      if (dt && t < 400) advance(S.speed * dt / 1000);
+      const P = POTS[S.pot], { k, W, H } = L.shape(cv, 0.5, 0.9);
+      const bins = 40, w = (b - a) / bins, cnt = new Array(bins).fill(0);
+      X.forEach(z => { const i = Math.floor((z - a) / w); if (i >= 0 && i < bins) cnt[i]++; });
+      const hist = cnt.map(c => c / X.length / w);
+      const ymax = 1.12 * Math.max(...pi, ...p, ...hist);
+      const B = boxIn({ x: 0, y: 0, w: W, h: H }, a, b, 0, ymax, 40, 14, 12, 34);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [0], xl: "x", yl: "density" });
+      // The potential, faintly, on its own scale.
+      const Umin = Math.min(...xs.map(P.U));
+      curve(k, B, x => Math.min(P.U(x) - Umin, 2.5) / 2.5 * ymax * 0.92, a, b, alpha(C.muted, 0.6), 1.5, { dash: [2, 3] });
+      label(k, "U(x)", B.X(-1.93), B.Y(ymax * 0.8), { size: 11 });
+      k.fillStyle = alpha(S.mode === "sde" ? C.data : C.good, 0.45);
+      hist.forEach((hv, i) => { const x0 = a + i * w; k.fillRect(B.X(x0) + 0.5, B.Y(hv), B.X(x0 + w) - B.X(x0) - 1, B.Y(0) - B.Y(hv)); });
+      path(k, B, xs.map((x, i) => [x, pi[i]]), C.ink, 1.4, [5, 4]);
+      path(k, B, xs.map((x, i) => [x, p[i]]), C.accent, 2.4);
+      const right = p.reduce((s, v, i) => s + (xs[i] > 0 ? v : 0), 0) * dx, rightX = X.filter(z => z > 0).length / X.length;
+      let kl = 0; p.forEach((v, i) => { if (v > 1e-300) kl += v * Math.log(v / pi[i]) * dx; });
+      const kr = P.kramers ? ` · Kramers hop time 1/k ≈ ${fmt(1 / P.kramers(S.temp), 0)}` : "";
+      out.innerHTML = `${P.name}, temperature T = ${fmt(S.temp, 2)} · t = ${fmt(t, 1)} · mass in x > 0: PDE <b style="color:var(--accent)">${fmt(right, 3)}</b>, ${S.mode === "sde" ? "Langevin particles" : "probability-flow particles"} ${fmt(rightX, 3)} · KL(pₜ ‖ π) = ${fmt(Math.max(kl, 0), 4)}${kr}`;
+    }
+    return { el: root, tick(dt) { draw(dt); } };
+  });
+  // ---------- phase portraits: fixed points, their Jacobians on the trace–determinant chart, trajectories ----------
+  const kindOf = (tr, det) => {
+    const disc = tr * tr - 4 * det;
+    if (det < -1e-9) return "saddle";
+    if (Math.abs(det) <= 1e-9) return "degenerate (det = 0)";
+    if (Math.abs(tr) < 1e-9) return "centre";
+    if (disc < 0) return tr < 0 ? "stable spiral" : "unstable spiral";
+    return tr < 0 ? "stable node" : "unstable node";
+  };
+  const SYSTEMS = {
+    linear: { name: p => `ẋ = y, ẏ = −Δx + τy with τ = ${fmt(p.a, 2)}, Δ = ${fmt(p.b, 2)}`, f: (p, [x, y]) => [y, -p.b * x + p.a * y], fps: p => [{ x: [0, 0], J: [[0, 1], [-p.b, p.a]] }], span: [3, 3], aL: "trace τ", bL: "det Δ", a: [-2, 2, 0.01], b: [-2, 2, 0.01], def: { a: -0.5, b: 1 } },
+    pendulum: { name: p => `damped pendulum θ̈ + γθ̇ + sin θ = 0, γ = ${fmt(p.a, 2)}`, f: (p, [x, y]) => [y, -Math.sin(x) - p.a * y],
+      fps: p => [-Math.PI, 0, Math.PI].map(t => ({ x: [t, 0], J: [[0, 1], [-Math.cos(t), -p.a]] })), span: [7, 3], aL: "damping γ", a: [0, 1.5, 0.01], def: { a: 0.3, b: 0 } },
+    vdp: { name: p => `Van der Pol ẍ − μ(1 − x²)ẋ + x = 0, μ = ${fmt(p.a, 2)}`, f: (p, [x, y]) => [y, p.a * (1 - x * x) * y - x], fps: p => [{ x: [0, 0], J: [[0, 1], [-1, p.a]] }], span: [3.5, 3.5], aL: "μ", a: [-1, 3, 0.01], def: { a: 1, b: 0 } },
+    hopf: { name: p => `Hopf normal form ṙ = μr − r³, θ̇ = 1, μ = ${fmt(p.a, 2)}`, f: (p, [x, y]) => { const r2 = x * x + y * y; return [p.a * x - y - x * r2, x + p.a * y - y * r2]; }, fps: p => [{ x: [0, 0], J: [[p.a, -1], [1, p.a]] }], span: [2, 2], aL: "μ", a: [-1, 1, 0.01], def: { a: 0.25, b: 0 } },
+    game: { name: p => `min over x, max over y of xy: flow ẋ = −y, ẏ = x; dots are simultaneous gradient descent–ascent with step η = ${fmt(p.a, 2)}`, f: (p, [x, y]) => [-y, x], fps: p => [{ x: [0, 0], J: [[0, -1], [1, 0]] }], span: [3, 3], aL: "GDA step η", a: [0.02, 0.5, 0.01], def: { a: 0.15, b: 0 }, discrete: (p, [x, y]) => [x - p.a * y, y + p.a * x] },
+  };
+  L.register("phase-portrait", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { sys: "pendulum", a: 0.3, b: 0, seeds: null };
+    const show = knobs(root, S, 2);
+    const la = root.querySelector("[data-lab=a]"), lb = root.querySelector("[data-lab=b]");
+    const ia = root.querySelector("input[data-k=a]"), ib = root.querySelector("input[data-k=b]");
+    const defaults = () => {
+      const D = SYSTEMS[S.sys];
+      S.a = D.def.a; S.b = D.def.b; ia.min = D.a[0]; ia.max = D.a[1]; ia.step = D.a[2];
+      if (la) la.textContent = D.aL;
+      if (ib) { const box = ib.closest("label"); if (D.b) { ib.min = D.b[0]; ib.max = D.b[1]; ib.step = D.b[2]; box.style.display = ""; if (lb) lb.textContent = D.bL; } else box.style.display = "none"; }
+      const [W, H] = D.span; S.seeds = [[-0.6 * W, 0.8 * H], [0.5 * W, -0.7 * H], [0.15 * W, 0.15 * H], [-0.2 * W, -0.9 * H], [0.9 * W, 0.5 * H]];
+      if (S.sys === "pendulum") S.seeds = [[-6, 2.6], [-2.5, 2.2], [0.5, 2.4], [3, 0.3], [6, -2.6], [2.5, -2.4]];
+      show();
+    };
+    wire(root, S, { clear: () => { S.seeds = []; } }, key => { if (key === "sys") defaults(); });
+    defaults();
+    let B = null;
+    cv.addEventListener("click", e => {
+      if (!B) return; const rc = cv.getBoundingClientRect(), px = e.clientX - rc.left, py = e.clientY - rc.top;
+      if (px < B.left || px > B.left + B.width || py < B.top || py > B.top + B.height) return;
+      S.seeds.push([B.x0 + (px - B.left) / B.width * (B.x1 - B.x0), B.y1 - (py - B.top) / B.height * (B.y1 - B.y0)]);
+      if (S.seeds.length > 10) S.seeds.shift();
+    });
+    function draw() {
+      const D = SYSTEMS[S.sys], P = { a: S.a, b: S.b }, f = z => D.f(P, z), [Wd, Hd] = D.span;
+      const { k, a, b } = panes(cv, { frac: 0.7, wide: 0.5, narrow: 1.6 });
+      B = boxIn(a, -Wd, Wd, -Hd, Hd, 30, 10, 8, 26); B.x0 = -Wd; B.x1 = Wd; B.y0 = -Hd; B.y1 = Hd;
+      axes(k, B, { xs: [-Wd, 0, Wd].map(v => Math.round(v * 10) / 10), ys: [-Hd, 0, Hd].map(v => Math.round(v * 10) / 10), xl: S.sys === "pendulum" ? "θ" : "x", yl: S.sys === "pendulum" ? "θ̇" : "y" });
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip();
+      // Direction field.
+      const nx = 21, ny = 13;
+      for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+        const x = -Wd + (i + 0.5) * 2 * Wd / nx, y = -Hd + (j + 0.5) * 2 * Hd / ny, v = f([x, y]);
+        const vx = v[0] * B.width / (2 * Wd), vy = -v[1] * B.height / (2 * Hd), m = Math.hypot(vx, vy); if (m < 1e-9) continue;
+        const len = 9 * Math.tanh(m / 40) + 3, X = B.X(x), Y = B.Y(y);
+        L.arrow(k, X - vx / m * len / 2, Y - vy / m * len / 2, X + vx / m * len / 2, Y + vy / m * len / 2, alpha(C.muted, 0.5), 1.1, 5);
+      }
+      // Trajectories (RK4) from the seeds, and discrete GDA iterates for the game.
+      const h = 0.02;
+      S.seeds.forEach(s0 => {
+        let z = s0.slice(); const pts = [z];
+        for (let i = 0; i < 1500; i++) { z = rk4(f, z, h); if (!isFinite(z[0]) || Math.abs(z[0]) > 4 * Wd || Math.abs(z[1]) > 4 * Hd) break; pts.push(z); }
+        path(k, B, pts, C.data, 1.8);
+        dot(k, B.X(s0[0]), B.Y(s0[1]), 3.5, C.data);
+        if (D.discrete) {
+          let q = s0.slice();
+          for (let i = 0; i < 60; i++) { q = D.discrete(P, q); if (Math.abs(q[0]) > 4 * Wd) break; dot(k, B.X(q[0]), B.Y(q[1]), 2.2, C.accent); }
+        }
+      });
+      k.restore();
+      // Fixed points, coloured by stability.
+      const fps = D.fps(P), info = [];
+      fps.forEach(F => {
+        const [[p, q], [r, s]] = F.J, tr = p + s, det = p * s - q * r, kind = kindOf(tr, det), disc = tr * tr - 4 * det;
+        const ev = disc >= 0 ? `${fmt((tr + Math.sqrt(disc)) / 2, 3)}, ${fmt((tr - Math.sqrt(disc)) / 2, 3)}` : `${fmt(tr / 2, 3)} ± ${fmt(Math.sqrt(-disc) / 2, 3)}i`;
+        const stable = /^stable/.test(kind);
+        if (Math.abs(F.x[0]) <= Wd && Math.abs(F.x[1]) <= Hd) dot(k, B.X(F.x[0]), B.Y(F.x[1]), 6, stable ? C.ink : C.panel, C.ink, 2);
+        info.push({ F, tr, det, kind, ev });
+      });
+      // Trace–determinant chart.
+      const T = boxIn(b, -2.5, 2.5, -2, 2.5, 30, 24, 8, 30);
+      axes(k, T, { xs: [-2, 0, 2], ys: [-2, 0, 2], xl: "trace", yl: "det" });
+      k.strokeStyle = C.line; k.beginPath(); k.moveTo(T.X(-2.5), T.Y(0)); k.lineTo(T.X(2.5), T.Y(0)); k.moveTo(T.X(0), T.Y(-2)); k.lineTo(T.X(0), T.Y(2.5)); k.stroke();
+      curve(k, T, t => t * t / 4, -2.5, 2.5, C.muted, 1.4, { dash: [4, 3] });
+      label(k, "saddles", T.X(0.5), T.Y(-1.3), { size: 10 });
+      label(k, "stable spirals", T.X(-2.4), T.Y(1.75), { size: 10 });
+      label(k, "unstable", T.X(0.9), T.Y(1.75), { size: 10 });
+      label(k, "nodes", T.X(-2.4), T.Y(0.5), { size: 10 });
+      info.forEach(I => dot(k, T.X(Math.max(-2.45, Math.min(2.45, I.tr))), T.Y(Math.max(-1.95, Math.min(2.45, I.det))), 5, C.accent, C.panel));
+      label(k, "Jacobian at each fixed point", T.left - 24, T.top - 12, { size: 10 });
+      const seen = new Set(), list = info.filter(I => { const key = I.kind + I.ev; if (seen.has(key)) return false; seen.add(key); return true; })
+        .map(I => `(${fmt(I.F.x[0], 2)}, ${fmt(I.F.x[1], 2)}): eigenvalues ${I.ev}, <b>${I.kind}</b>`).join("; ");
+      out.innerHTML = `${D.name(P)} · ${list} · click to start a trajectory`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

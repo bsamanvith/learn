@@ -1,0 +1,98 @@
+<header class="lesson-head">
+  <div class="eyebrow">Optimisation · 4</div>
+  <h1>Momentum, acceleration and Adam</h1>
+  <p class="lede">Gradient descent forgets everything but the current slope, so in a long narrow valley it zigzags across and crawls along. Giving it memory fixes that. A heavy ball turns $\kappa$ into $\sqrt\kappa$, Nesterov's look-ahead reaches the best possible rate for convex functions, and Adam gives every coordinate its own step size. This deck derives each one and shows when it fails. It ends with the AdamW-plus-schedule recipe that trains large models today.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Drag the start point in the lab.</span><span><b>Builds on:</b> <a href="/math/optimisation/gd-rates/">GD convergence rates</a> · <b>Feeds:</b> <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation in practice</a>, <a href="/math/optimisation/second-order-methods/">second-order methods</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>A walker and a ball</h2>
+    <p class="say">On $f = \frac12(0.01x^2 + y^2)$, with condition number $\kappa = 100$, gradient descent at its best step size needs 691 steps to shrink the distance to the minimum a millionfold. Now let the iterate keep some of its previous velocity, like a ball rolling downhill: $\mathbf x_{k+1} = \mathbf x_k - \alpha\nabla f(\mathbf x_k) + \beta(\mathbf x_k - \mathbf x_{k-1})$.</p>
+    <p class="q" data-step>With $\alpha$ and $\beta$ chosen well, how many steps does the ball need? 600? 300? 100?</p>
+    <p class="say" data-step>93. The rate per step improves from $\frac{\kappa - 1}{\kappa + 1} = 0.980$ to $\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1} = 0.818$. In effect the condition number becomes its square root, and for an ill-conditioned problem that is most of the cost.</p>
+  </section>
+
+  <section id="heavy-ball" class="slide">
+    <h2>The heavy ball</h2>
+    <p class="say">Polyak's heavy-ball method (1964) is a discretised ball with friction, $\ddot{\mathbf x} + \gamma\dot{\mathbf x} + \nabla f(\mathbf x) = 0$:</p>
+    <div class="eq">$$\mathbf x_{k+1} = \mathbf x_k - \alpha\nabla f(\mathbf x_k) + \beta(\mathbf x_k - \mathbf x_{k-1}).$$</div>
+    <p class="say" data-step>On a quadratic, each eigen-direction with curvature $\lambda$ evolves by a $2\times2$ linear recursion, $\begin{pmatrix}e_{k+1}\\ e_k\end{pmatrix} = \begin{pmatrix}1 + \beta - \alpha\lambda & -\beta\\ 1 & 0\end{pmatrix}\begin{pmatrix}e_k\\ e_{k-1}\end{pmatrix}$. If its roots are complex, both have modulus exactly $\sqrt\beta$, whatever $\lambda$ is.</p>
+    <div class="result" data-step>
+      <div class="label">Tuned heavy ball on a quadratic with curvatures in [μ, L]</div>
+      <div class="eq">$$\alpha = \frac{4}{(\sqrt L + \sqrt\mu)^2},\quad \beta = \Big(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\Big)^2 \;\Longrightarrow\; \lVert e_k\rVert \lesssim \Big(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\Big)^k .$$</div>
+    </div>
+    <p class="say" data-step>This choice makes the roots complex for every $\lambda \in [\mu, L]$. Every direction then decays at the same rate, $0.8182$ for $\kappa = 100$. Gradient descent's rates were set by the worst direction (<Ref to="math/optimisation/gd-rates#quadratic-exact">GD on quadratics</Ref>); momentum trades a little oscillation for a much better worst case.</p>
+  </section>
+
+  <section id="race-lab" class="slide">
+    <h2>Lab: four methods down one valley</h2>
+    <p class="say">All four methods start from the point you drag. Gradient descent is in black, the heavy ball in orange, Nesterov in blue and Adam in green. On the right is the gap $f(\mathbf x_k) - f^*$ on a log scale. The sliders set the heavy ball's step and momentum. Gradient descent and Nesterov use their textbook settings.</p>
+    <p class="q" data-step>Press "tune" at $\kappa = 50$ and compare the step counts. Then turn the valley 30°: why does Adam get slower while the others don't care?</p>
+    <figure class="plate" data-scene="momentum-race" data-step>
+      <div class="stage">
+        <canvas aria-label="Contours of a function with the paths of gradient descent, heavy ball, Nesterov and Adam from a draggable start, and their optimality gaps on a log scale."></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="kind" role="group" aria-label="Function"><button type="button" data-v="quad">valley</button><button type="button" data-v="rot">valley, turned</button><button type="button" data-v="rosen">curved valley</button></div>
+          <div class="sliders">
+            <label for="mr-k">κ <input id="mr-k" type="range" data-k="kappa" min="1" max="200" step="1"><output data-out="kappa"></output></label>
+            <label for="mr-e">step η (×1/L) <input id="mr-e" type="range" data-k="eta" min="0.05" max="4" step="0.01"><output data-out="eta"></output></label>
+            <label for="mr-b">momentum β <input id="mr-b" type="range" data-k="beta" min="0" max="0.99" step="0.005"><output data-out="beta"></output></label>
+            <label for="mr-a">Adam lr <input id="mr-a" type="range" data-k="alr" min="0.005" max="0.2" step="0.005"><output data-out="alr"></output></label>
+          </div>
+          <button type="button" data-act="tune">tune η and β for this κ</button>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Tuned, from the default start: gradient descent 173 steps, heavy ball 40, Nesterov 47, Adam 99. Turned 30°, Adam needs 323, while the others hardly change. Adam rescales each coordinate separately, so it helps most when the valley lines up with the axes. Momentum depends only on the eigenvalues, which a rotation doesn't change. Push the heavy ball's $\eta$ past $2(1 + \beta)$ and it diverges.</p>
+  </section>
+
+  <section id="nesterov" class="slide">
+    <h2>Nesterov: look before you leap</h2>
+    <p class="say">Nesterov (1983) evaluates the gradient at the point momentum is about to carry you to:</p>
+    <div class="eq">$$\mathbf y_k = \mathbf x_k + \tfrac{k - 1}{k + 2}(\mathbf x_k - \mathbf x_{k-1}), \qquad \mathbf x_{k+1} = \mathbf y_k - \tfrac1L\nabla f(\mathbf y_k).$$</div>
+    <div class="result" data-step>
+      <div class="label">For every convex L-smooth f</div>
+      <div class="eq">$$f(\mathbf x_k) - f^* \le \frac{2L\lVert\mathbf x_0 - \mathbf x^*\rVert^2}{(k + 1)^2}.$$</div>
+    </div>
+    <p class="say" data-step>That matches the lower bound $\Omega(1/k^2)$ for any first-order method, up to a constant, where plain GD only gets $O(1/k)$. On the worst-case chain quadratic, GD needs 1444 steps to reach the gap Nesterov reaches in 100. With strong convexity and $\beta = \frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}$, the rate is $1 - 1/\sqrt\kappa$.</p>
+    <p class="say" data-step>The heavy ball has no such guarantee beyond quadratics. On a piecewise-quadratic convex function with $\mu = 1$, $L = 25$ (Lessard, Recht and Packard), the tuned heavy ball cycles forever through $-1.80, 2.12, 0.65$. With the same $\mu$ and $L$, Nesterov converges.</p>
+  </section>
+
+  <section id="adaptive" class="slide">
+    <h2>A step size for every coordinate</h2>
+    <p class="say">Momentum fixes conditioning along the eigenvectors. Adaptive methods attack it along the <b>coordinate axes</b>: divide each coordinate's step by the typical size of its gradient.</p>
+    <div class="eq">$$v_{k,i} = \beta_2v_{k-1,i} + (1 - \beta_2)g_{k,i}^2, \qquad x_{k+1,i} = x_{k,i} - \frac{\eta\,g_{k,i}}{\sqrt{v_{k,i}} + \epsilon}.$$</div>
+    <p class="say" data-step>AdaGrad (2011) sums all past squares instead, which gives a regret bound for online convex learning but lets the steps shrink to zero. RMSProp (Tieleman and Hinton, 2012) uses the moving average above. When gradients don't change sign, $g/\sqrt v \approx \pm1$, so the update is close to <b>sign descent</b>: every coordinate moves by about $\eta$, whatever its curvature.</p>
+    <p class="say" data-step>On $f = \frac12(x^2 + 1000y^2)$, getting the flat coordinate below $0.01$ takes gradient descent 2422 steps, the tuned heavy ball 105, and Adam with $\eta = 0.01$ 213. Adam pays for this by jittering at about the size of its step in the steep direction.</p>
+  </section>
+
+  <section id="adam" class="slide">
+    <h2>Adam and AdamW</h2>
+    <p class="say">Adam (Kingma and Ba, 2015) is momentum on the numerator plus RMS scaling on the denominator, with both averages <b>bias-corrected</b> because they start at zero:</p>
+    <div class="eq">$$\mathbf m_k = \beta_1\mathbf m_{k-1} + (1 - \beta_1)\mathbf g_k,\quad \mathbf v_k = \beta_2\mathbf v_{k-1} + (1 - \beta_2)\mathbf g_k^2,\quad \mathbf x_{k+1} = \mathbf x_k - \eta\,\frac{\mathbf m_k/(1 - \beta_1^k)}{\sqrt{\mathbf v_k/(1 - \beta_2^k)} + \epsilon}.$$</div>
+    <p class="say" data-step>Without the correction, the first step with $\beta_2 = 0.999$ would be $\eta\cdot0.1/\sqrt{0.001} = 3.16\eta$, three times too large. With it, the first step is exactly $\eta$ in each coordinate. Adam is not guaranteed to converge, though. On an online problem whose best answer is $x = -1$, Adam goes to $x = +1$ (Reddi, Kale and Kumar, 2018). Keeping the running maximum of $v$ (AMSGrad) fixes it.</p>
+    <p class="say" data-step><b>AdamW</b> (Loshchilov and Hutter, 2019): adding an L2 penalty to the loss puts $\lambda\mathbf x$ inside the gradient, where Adam divides it by $\sqrt{v}$. Weights with noisy gradients then barely decay, and quiet ones collapse. Over 20,000 steps from $w = 1$, with gradient noise of size 10 and 0.01, L2 inside Adam leaves $0.82$ and $0.006$. Decoupled decay, $\mathbf x \leftarrow \mathbf x - \eta\lambda\mathbf x$, gives $0.14$ and $0.13$, close to the intended $e^{-2} = 0.135$ for both.</p>
+  </section>
+
+  <section id="in-practice" class="slide">
+    <h2>What trains large models</h2>
+    <ul class="say">
+      <li><b>AdamW</b> with $\beta_1 = 0.9$, $\beta_2 = 0.95$, weight decay about $0.1$, and gradient clipping at norm 1 is the default for transformers.</li>
+      <li><b>Warm-up</b>, a linear ramp over the first few thousand steps, keeps the early updates small while $v$ is still a poor estimate. Then the learning rate follows a <b>cosine decay</b>, or stays flat and is cooled at the end.</li>
+      <li><b>Matrix-aware optimisers</b> precondition whole weight matrices instead of single coordinates. Shampoo uses Kronecker-factored second moments. Muon replaces each momentum matrix with its nearest orthogonal matrix, using five Newton–Schulz steps. In the simulation those steps take a matrix with condition number 1179 to one whose singular values lie between 0.25 and 1.18.</li>
+    </ul>
+    <p class="say" data-step>The why behind each choice, with noisy gradients, is in <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation</a>. Curvature used directly is <a href="/math/optimisation/second-order-methods/">second-order methods</a>.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. For κ = 10,000, roughly how many times fewer steps does tuned momentum need than tuned GD?</summary><div><p>Steps scale like $\kappa$ versus $\sqrt\kappa$, so about $100$ times fewer.</p></div></details>
+    <details><summary>2. Why does every eigen-direction of the tuned heavy ball decay at the same rate?</summary><div><p>The tuning makes each direction's $2\times2$ recursion have complex roots, and complex roots of $z^2 - (1 + \beta - \alpha\lambda)z + \beta$ have product $\beta$, so modulus $\sqrt\beta$ regardless of $\lambda$.</p></div></details>
+    <details><summary>3. What is Adam's first update, per coordinate, with bias correction and ε = 0?</summary><div><p>$\hat m_1 = g_1$ and $\hat v_1 = g_1^2$, so the step is $\eta\,g_1/\lvert g_1\rvert = \eta\operatorname{sign}(g_1)$.</p></div></details>
+    <details><summary>4. Why is L2 regularisation not the same as weight decay in Adam?</summary><div><p>The L2 gradient $\lambda\mathbf x$ gets divided by $\sqrt{v}$ along with the loss gradient, so its strength varies by coordinate. AdamW applies $\eta\lambda\mathbf x$ outside the adaptive scaling.</p></div></details>
+    <p class="say">Next: <a href="/math/optimisation/second-order-methods/">second-order methods</a>, or <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation</a> in practice.</p>
+  </section>
+</article>

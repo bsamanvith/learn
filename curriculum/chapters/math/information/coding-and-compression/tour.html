@@ -1,0 +1,81 @@
+<header class="lesson-head">
+  <div class="eyebrow">Information theory · Why entropy is measured in bits</div>
+  <h1>Coding and compression</h1>
+  <p class="lede">Entropy isn't only a measure of uncertainty. It is a hard limit: no lossless code can use fewer bits per symbol on average, and good codes get as close as you like. The route there goes through prefix codes, Kraft's inequality, Huffman's greedy algorithm and arithmetic coding. At the end it says something about machine learning: a model's log-loss is the length of the file it would compress your data into, so training a language model is building a compressor.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Step through Huffman's merges.</span><span><b>Builds on:</b> <a href="/math/information/entropy-and-kl/">entropy and KL</a> · <b>Feeds:</b> <a href="/ml/llm/language-modelling/">language modelling</a>, <a href="/math/information/kolmogorov-complexity/">Kolmogorov complexity</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-weather" class="slide">
+    <h2>Four kinds of weather</h2>
+    <p class="say">A station reports the weather every hour: sun with probability 1/2, cloud 1/4, rain 1/8, snow 1/8. A fixed code needs 2 bits per report.</p>
+    <p class="q" data-step>Can you do better on average?</p>
+    <p class="say" data-step>Use short codewords for common symbols: sun = 0, cloud = 10, rain = 110, snow = 111. The average length is $\frac12\cdot1 + \frac14\cdot2 + \frac18\cdot3 + \frac18\cdot3 = 1.75$ bits. That is exactly the entropy $H = \sum p\log_2\frac1p$, and this chapter shows that no code can do better. Each codeword's length is $\log_2\frac1p$: rarer symbols cost more bits.</p>
+  </section>
+
+  <section id="prefix" class="slide">
+    <h2>Prefix codes and Kraft's inequality</h2>
+    <p class="say">The weather code is <b>prefix-free</b>: no codeword starts another, so "0110100" decodes without separators as sun, rain, cloud, sun. Prefix codes are the leaves of a binary tree.</p>
+    <div class="result">
+      <div class="label">Kraft's inequality</div>
+      <div class="eq">$$\text{a prefix code with lengths } \ell_1, \dots, \ell_k \text{ exists} \iff \sum_i2^{-\ell_i} \le 1 .$$</div>
+    </div>
+    <p class="say" data-step>A codeword of length $\ell$ claims the interval of binary numbers that start with it, of width $2^{-\ell}$. Prefix-free means the intervals don't overlap, and they all fit in $[0, 1)$. Short codewords are expensive: one codeword of length 1 uses half the budget. McMillan proved the same inequality for every uniquely decodable code, so nothing is lost by insisting on prefix codes.</p>
+  </section>
+
+  <section id="bound" class="slide">
+    <h2>The entropy is the limit</h2>
+    <div class="eq">$$H(X) \le \min_{\text{prefix codes}}\mathbb E[\ell(X)] < H(X) + 1 .$$</div>
+    <p class="say" data-step><b>Lower bound.</b> Kraft lets you read $q_i = 2^{-\ell_i}/\sum_j2^{-\ell_j}$ as a distribution, and then $\mathbb E\ell - H = \mathrm{KL}(p\Vert q) - \log_2\sum_j2^{-\ell_j} \ge 0$.</p>
+    <p class="say" data-step><b>Upper bound.</b> Lengths $\ell_i = \lceil\log_2\frac{1}{p_i}\rceil$ satisfy Kraft and cost less than one bit more than $\log_2\frac1{p_i}$ each. Coding blocks of $m$ symbols at once spreads that one bit over $m$ symbols, so the rate tends to $H$. That is <b>Shannon's source coding theorem</b>.</p>
+  </section>
+
+  <section id="huffman" class="slide">
+    <h2>Huffman's algorithm</h2>
+    <p class="say">Repeatedly merge the two least probable symbols into one. The result is an optimal prefix code.</p>
+    <figure class="plate" data-scene="huffbuild">
+      <div class="stage">
+        <canvas aria-label="Left: a Huffman tree being built by merging the two lightest nodes, with codewords under the leaves when finished. Right: the bits per symbol of Huffman codes on blocks of increasing length, approaching the entropy line"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Source" data-opt="src"><button type="button" data-v="skewed">5 symbols</button><button type="button" data-v="dyadic">powers of ½</button><button type="button" data-v="zipf">Zipf, 8 symbols</button><button type="button" data-v="peaked">one common symbol</button></div>
+            <button type="button" data-act="step">Next merge</button> <button type="button" data-act="play">Play / pause</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>For $(0.4, 0.2, 0.2, 0.1, 0.1)$, Huffman gives 2.2 bits against an entropy of 2.12. With one symbol at 0.9 it needs 1.1 bits for 0.57 bits of entropy: a symbol code can't spend less than one bit per symbol. Blocks fix that: the right panel shows the rate falling towards $H$ as the block grows.</p>
+  </section>
+
+  <section id="arithmetic" class="slide">
+    <h2>Arithmetic coding: whole messages at once</h2>
+    <p class="say">Arithmetic coding skips codewords for symbols. Start with $[0, 1)$. For each symbol, shrink the interval to the sub-interval that symbol owns, in proportion to its probability. A message $x_{1:n}$ ends as an interval of width exactly $P(x_{1:n})$.</p>
+    <p class="say" data-step>Any binary number inside that interval identifies the message, and one with $\lceil\log_2\frac{1}{P(x_{1:n})}\rceil + 1$ bits always fits. So the whole message costs at most 2 bits more than its information content. With $p(a, b, c) = (0.6, 0.3, 0.1)$, "aabac" gets an interval of width 0.00648, which is 7.27 bits, and a 9-bit codeword.</p>
+    <p class="say" data-step>The probabilities can change at every step and depend on everything seen so far. Arithmetic coding turns any sequential predictor into a compressor that costs $-\log_2$ of the predicted probabilities, plus 2 bits.</p>
+  </section>
+
+  <section id="wrong-model" class="slide">
+    <h2>A wrong model costs exactly the KL divergence</h2>
+    <p class="say">If the data come from $p$ but you code with lengths $\log_2\frac1q$ from a model $q$, the average cost is the cross-entropy:</p>
+    <div class="eq">$$\mathbb E_p\Big[\log_2\frac{1}{q(X)}\Big] = H(p) + \mathrm{KL}(p\Vert q) .$$</div>
+    <p class="say" data-step>Every bit of KL divergence is a bit of wasted file size. Coding $(0.4, 0.2, 0.2, 0.1, 0.1)$ as if it were uniform costs $\log_25 = 2.32$ bits, which is $2.12 + 0.20$. This is why cross-entropy is the loss for probabilistic classifiers and language models: minimising it means minimising the code length of the data.</p>
+  </section>
+
+  <section id="llm" class="slide">
+    <h2>Prediction is compression</h2>
+    <p class="say">On 264,000 characters of English documentation, a model that ignores context needs 4.7 bits per character. Conditioning on the previous 1, 2 and 4 characters, an adaptive model with arithmetic coding needs 3.8, 3.0 and 2.4 bits. gzip gets 2.3 and xz 2.1.</p>
+    <p class="say" data-step>A large language model is a far better predictor, so with arithmetic coding it is a far better compressor. A model with a loss of 0.7 nats per token uses $0.7/\ln2 = 1.01$ bits per token, about a quarter of a bit per byte at 4 bytes per token. Delétang et al. (2024) found that a 70-billion-parameter model trained on text compresses ImageNet image patches to 43% of their size, better than PNG at 58%.</p>
+    <p class="say" data-step>Perplexity is the same number in another form: perplexity $= 2^{\text{bits per token}}$.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Can a prefix code have lengths $(1, 1, 2)$?</summary><div><p>No: $\frac12 + \frac12 + \frac14 > 1$ violates Kraft.</p></div></details>
+    <details><summary>2. A source has entropy 2.12 bits. What average lengths can the best symbol code have?</summary><div><p>Between 2.12 and 3.12 bits. Huffman gives the exact optimum, here 2.2.</p></div></details>
+    <details><summary>3. You code data from $p$ with a code built for $q$. How many extra bits per symbol do you pay?</summary><div><p>$\mathrm{KL}(p\Vert q)$, using ideal lengths $\log_2\frac1q$.</p></div></details>
+    <details><summary>4. A language model has perplexity 16 on a test set. How many bits per token would it compress the set to?</summary><div><p>$\log_216 = 4$ bits per token, plus at most 2 bits for the whole message with arithmetic coding.</p></div></details>
+    <p class="say">The Text tab has the proofs: Kraft and McMillan, the source coding theorem, Huffman's optimality, arithmetic coding's bound, and the link between log-loss and compression.</p>
+  </section>
+</article>

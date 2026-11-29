@@ -1,0 +1,208 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Security</div>
+  <h1>Symmetric cryptography</h1>
+  <p class="lede">Symmetric cryptography assumes two parties share a secret key and asks what they can do with it: keep messages confidential from anyone without the key, and detect any change to them. This chapter starts with the one-time pad, the only cipher with a proof of security that needs no assumptions, and Shannon's theorem that its huge keys are unavoidable. It then gives the modern alternative: precise games that define security against efficient adversaries, block ciphers assumed to be pseudorandom, modes of operation that use them safely, and authenticated encryption, which is what real systems should use. The rigour section proves Shannon's bound and the security of counter mode by reduction.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/probability/random-variables">random variables</Ref></span><span><b>Next:</b> <a href="/computing/security/hashes-and-signatures/">hashes and signatures</a>, <a href="/computing/security/public-key-crypto/">public-key cryptography</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="one-time-pad-and-perfect">
+    <h2>One-time pad and perfect secrecy</h2>
+    <p>A <b>cipher</b> consists of a key space $\mathcal K$, message space $\mathcal M$ and ciphertext space $\mathcal C$, with an encryption function $E : \mathcal K \times \mathcal M \to \mathcal C$ and a decryption function $D$ such that $D(k, E(k, m)) = m$ for every key and message. The key is chosen uniformly at random and shared in advance; the algorithms are public (Kerckhoffs's principle, from <Ref to="computing/security/security-principles#principles">security principles</Ref>), so all the secrecy lives in the key.</p>
+    <p>Shannon (1949) gave the strongest possible definition. Let the message $M$ be a <Ref to="math/probability/random-variables#rv">random variable</Ref> with any distribution, $K$ an independent uniform key, and $C = E(K, M)$.</p>
+    <div class="result"><div class="label">Definition (perfect secrecy)</div>
+      <p>A cipher is perfectly secret if for every distribution of $M$, every message $m$ and every ciphertext $c$ with $\Pr[C = c] &gt; 0$, $\Pr[M = m \mid C = c] = \Pr[M = m]$. Equivalently, $\Pr[E(K, m_0) = c] = \Pr[E(K, m_1) = c]$ for all $m_0, m_1, c$: the ciphertext's distribution doesn't depend on the message.</p>
+    </div>
+    <p>The <b>one-time pad</b> (Vernam, 1917) has $\mathcal K = \mathcal M = \mathcal C = \{0, 1\}^n$ and $E(k, m) = m \oplus k$, with $D(k, c) = c \oplus k$. It is perfectly secret: for any $m$ and $c$, $\Pr[E(K, m) = c] = \Pr[K = m \oplus c] = 2^{-n}$, the same for every $m$. The code checks this exhaustively for 3-bit messages.</p>
+    <p>It has two famous weaknesses. First, the key is as long as the message, and must be delivered securely in advance; if you can do that, you could have delivered the message. Second, it must be used <b>once</b>. If $c_1 = m_1 \oplus k$ and $c_2 = m_2 \oplus k$, then $c_1 \oplus c_2 = m_1 \oplus m_2$: the key cancels. Natural-language messages are far from random, so their XOR is easy to unravel by <b>crib dragging</b>: XOR a guessed word ("the", "password") into $c_1 \oplus c_2$ at each offset, and wherever the guess is right, the corresponding piece of the other message appears. In the code, dragging "password" along two 32-byte messages gives readable lowercase text at two offsets: at offset 4, "ck the e", a real piece of "attack the east gate", and at offset 13, "jfsgate ", a false alarm the attacker discards. The <a href="/curriculum/chapters/computing/security/symmetric-crypto/scenes/two-time-pad.html">playground</a> lets you drag the crib yourself.</p>
+    <p>Shannon proved that the first weakness is unavoidable (the rigour section has the proof): <b>any perfectly secret cipher has at least as many keys as messages.</b> To encrypt long messages with short keys, security has to be weakened to something achievable.</p>
+  </section>
+
+  <section id="semantic-security">
+    <h2>Semantic security</h2>
+    <p>Modern cryptography relaxes perfect secrecy in two ways: the adversary is <b>efficient</b> (it runs in probabilistic polynomial time, or concretely within some budget such as $2^{80}$ operations), and it may succeed with <b>negligible</b> probability (smaller than any inverse polynomial in the key length, or concretely below some $\varepsilon$ such as $2^{-60}$). Security is defined by a game between a challenger and an adversary $\mathcal A$.</p>
+    <div class="result"><div class="label">Definition (indistinguishability under chosen-plaintext attack, IND-CPA)</div>
+      <p>The challenger picks a key $k$ and a secret bit $b$. The adversary may ask for encryptions of any messages it likes. At some point it submits two messages $m_0, m_1$ of the same length, and receives the challenge $c = E(k, m_b)$. It may make further encryption queries, then outputs a guess $b'$. Its advantage $\mathrm{Adv}(\mathcal A)$ is how much more often it outputs 1 when $b = 1$ than when $b = 0$: the absolute difference of $\Pr[b' = 1 \mid b = 1]$ and $\Pr[b' = 1 \mid b = 0]$. The scheme is IND-CPA secure if every efficient adversary's advantage is negligible.</p>
+    </div>
+    <p>Goldwasser and Micali (1984) showed that indistinguishability is equivalent to <b>semantic security</b>: whatever an efficient adversary can compute about the message from the ciphertext, it could compute without it. Indistinguishability is the form used in proofs. Without encryption queries the game defines security against an eavesdropper who sees one ciphertext; with them it captures a realistic attacker who can influence what is encrypted (by sending you email you'll forward, or injecting JavaScript that makes your browser send requests).</p>
+    <p>The game has an immediate consequence. <b>A deterministic scheme can't be IND-CPA secure</b>: the adversary queries $E(k, m_0)$, compares it with the challenge, and wins with advantage 1. The code plays this game 2,000 times and measures advantage 1.00 against deterministic block encryption and 0.03 (sampling noise around 0) against counter mode with random nonces. So secure encryption must be <b>randomised</b> (a fresh random value per message) or <b>stateful</b> (a counter or nonce, a "number used once"), and the ciphertext is longer than the message by that value.</p>
+    <p>Note what IND-CPA does not promise. It says nothing about message <b>length</b>, which leaks (the game requires $|m_0| = |m_1|$), and nothing about an adversary who can <b>modify</b> ciphertexts and watch what happens when they are decrypted. That needs the stronger notions in the section on authenticated encryption.</p>
+  </section>
+
+  <section id="block-ciphers-and-modes">
+    <h2>Block ciphers and modes</h2>
+    <p>The workhorse of symmetric cryptography is the <b>block cipher</b>: a keyed family of permutations $E_k : \{0,1\}^n \to \{0,1\}^n$ that is fast in both directions. AES (Rijndael, standardised in 2001) has $n = 128$ and keys of 128, 192 or 256 bits; it applies 10, 12 or 14 rounds of byte substitution (an S-box based on inversion in the <a href="/math/algebra/fields-and-polynomials/">finite field</a> $\mathbb F_{2^8}$), row shifts, column mixing (a linear map over that field) and XOR with a round key. Modern CPUs have AES instructions that encrypt a block in a few cycles.</p>
+    <p>The security goal for a block cipher is to be a <b>pseudorandom permutation</b> (PRP): no efficient adversary with oracle access to either $E_k$ for a random key, or to a uniformly random permutation of $\{0,1\}^n$, can tell which. A <b>pseudorandom function</b> (PRF) is the same with a random function in place of a random permutation. Nobody can prove AES is a PRP (that would imply $\mathrm P \ne \mathrm{NP}$), so it is an assumption, supported by decades of failed cryptanalysis: the best known key-recovery attacks on full AES-128 gain less than two bits over trying all $2^{128}$ keys. A PRP is also a good PRF while the number of queries $q$ stays well below $2^{n/2}$: the <b>switching lemma</b> bounds the difference in any adversary's advantage by $q^2 / 2^{n+1}$, the birthday probability that a random function would repeat an output.</p>
+    <p>Block ciphers can be built from PRFs. A <b>Feistel network</b> splits the block into halves $(L, R)$ and applies rounds $(L, R) \mapsto (R, L \oplus F_i(R))$. Each round is invertible whatever $F_i$ is, since $L = (\text{new } R) \oplus F_i(\text{new } L)$, so decryption runs the rounds backwards. Luby and Rackoff proved that three rounds with independent PRFs give a PRP, and four give a <b>strong</b> PRP (secure even with decryption queries). The code builds a 4-round Feistel cipher on 16-byte blocks with HMAC-SHA-256 as the round function and checks that it decrypts. DES (1977) was a 16-round Feistel cipher; its 56-bit key fell to exhaustive search in 1998.</p>
+    <p>A <b>mode of operation</b> encrypts long messages with a block cipher.</p>
+    <ul>
+      <li><b>ECB</b> (electronic codebook) encrypts each block separately: $c_i = E_k(m_i)$. It is deterministic, so not IND-CPA, and worse, equal blocks give equal ciphertext blocks anywhere in a message. In the code, a 10-block message with 2 distinct blocks gives 2 distinct ciphertext blocks. The tour's figure shows the classic consequence: an encrypted image still shows its outline. Never use ECB for more than one block.</li>
+      <li><b>CBC</b> (cipher block chaining) sets $c_0 = IV$, random, and $c_i = E_k(m_i \oplus c_{i-1})$. It is IND-CPA secure if the IV is unpredictable, but needs padding to a whole number of blocks, can't be parallelised when encrypting, and has been the source of padding-oracle attacks (Vaudenay, 2002) when a server reveals whether decrypted padding was valid.</li>
+      <li><b>CTR</b> (counter mode) picks a nonce $N$ and XORs the message with the keystream $E_k(N \| 0), E_k(N \| 1), E_k(N \| 2), \dots$: it turns the block cipher into a stream cipher. It needs only the forward direction (so a PRF suffices), parallelises, has no padding, and is IND-CPA secure as long as no input $N \| i$ is ever used twice under one key (proved in the rigour section). In the code, CTR gives 10 distinct ciphertext blocks for the same 10-block message. A repeated nonce makes CTR a two-time pad.</li>
+    </ul>
+  </section>
+
+  <section id="macs-and-authenticated-encryption">
+    <h2>MACs and authenticated encryption</h2>
+    <p>Confidentiality isn't integrity. CTR mode is <b>malleable</b>: flipping bit $j$ of the ciphertext flips bit $j$ of the decrypted plaintext. An attacker who knows or guesses the format of a message can edit it without the key. In the code, a bank's order "pay alice 100 GBP" is encrypted in CTR mode; the attacker XORs the ciphertext with "pay alice 100 GBP" ⊕ "pay alice 900 GBP" and the bank decrypts "pay alice 900 GBP". Malleability also breaks confidentiality in practice: an attacker who can submit modified ciphertexts and observe the receiver's reaction (an error message, a timing difference) can often decrypt everything, as padding-oracle attacks on CBC showed.</p>
+    <p>A <b>message authentication code</b> (MAC) is a pair of algorithms: $\mathrm{tag} = S(k, m)$ and $V(k, m, \mathrm{tag}) \in \{\text{accept}, \text{reject}\}$. It is secure (existentially unforgeable under chosen-message attack) if an efficient adversary who sees tags on messages of its choice can't produce any new pair $(m, \mathrm{tag})$ that verifies. Any PRF with a large output is a secure MAC: a forger must predict the PRF's value at a new point, which it does with probability about $2^{-t}$ for a $t$-bit tag. In practice:</p>
+    <ul>
+      <li><b>HMAC</b>: $$\mathrm{HMAC}(k, m) = H\big((k \oplus \mathrm{opad}) \,\|\, H((k \oplus \mathrm{ipad}) \,\|\, m)\big)$$ for a hash function $H$ such as SHA-256 (see <a href="/computing/security/hashes-and-signatures/">hashes and signatures</a>). The nested structure avoids the length-extension weakness of the naive $H(k \| m)$.</li>
+      <li><b>Polynomial MACs</b> such as GHASH and Poly1305 evaluate the message, viewed as polynomial coefficients, at a secret point of a finite field, then mask the result with a one-time pad from the cipher. They are very fast and need a fresh mask per message.</li>
+      <li>Verification must compare tags in <b>constant time</b>; an early-exit comparison leaks how many bytes of a guessed tag are right (see <a href="/computing/security/software-vulnerabilities/">software vulnerabilities</a>).</li>
+    </ul>
+    <p><b>Authenticated encryption</b> (AE) gives confidentiality and integrity together: decryption returns either the message or "reject", and an adversary can't make it accept anything the sender didn't send. The strongest standard notion, IND-CCA (chosen-ciphertext attack, where the adversary may also ask for decryptions of anything but the challenge), follows from IND-CPA plus <b>ciphertext integrity</b>. Bellare and Namprempre (2000) compared the three ways to combine a cipher and a MAC:</p>
+    <ul>
+      <li><b>Encrypt-then-MAC</b>, $c = E(k_1, m)$, $t = S(k_2, c)$: always secure for an IND-CPA cipher and a secure MAC, with independent keys. The receiver checks the tag before decrypting anything. In the code, the bank's forged order is rejected because its tag doesn't verify.</li>
+      <li><b>MAC-then-encrypt</b> (old TLS): not secure in general, and the cause of padding-oracle attacks such as Lucky Thirteen.</li>
+      <li><b>Encrypt-and-MAC</b> (SSH): a deterministic MAC on the plaintext leaks whether two messages are equal.</li>
+    </ul>
+    <p>Modern systems use dedicated <b>AEAD</b> (authenticated encryption with associated data) modes that also authenticate unencrypted header data: <b>AES-GCM</b> (CTR mode plus GHASH) and <b>ChaCha20-Poly1305</b>, which carry every TLS 1.3 connection. Both need a unique 96-bit nonce per message under a key. Reusing a GCM nonce is catastrophic: it reveals the XOR of the two plaintexts and lets the attacker solve for the authentication key and forge tags. With random nonces, the probability of a repeat after $q$ messages is about $1 - e^{-q^2/2^{97}}$: $1.2 \times 10^{-10}$ after $2^{32}$ messages, $7.6 \times 10^{-6}$ after $2^{40}$, and 0.39 after $2^{48}$. That is why standards cap random-nonce GCM at $2^{32}$ messages per key.</p>
+  </section>
+
+  <section id="secrecy-and-reductions">
+    <h2>Rigour: Shannon's bound and security by reduction</h2>
+    <p class="muted"><b>Depth D2.</b> Why perfect secrecy needs long keys, and how computational security is proved: by showing that breaking the scheme would break its building block.</p>
+    <div class="result"><div class="label">Theorem 1 (Shannon, 1949)</div>
+      <p>If a cipher with deterministic decryption is perfectly secret, then $|\mathcal K| \ge |\mathcal M|$.</p>
+    </div>
+    <p><i>Proof.</i> Take $M$ uniform on $\mathcal M$ and fix a ciphertext $c$ with $\Pr[C = c] &gt; 0$. Perfect secrecy gives $\Pr[M = m \mid C = c] = \Pr[M = m] &gt; 0$ for every $m \in \mathcal M$, so for every $m$ there is a key $k_m$ with $E(k_m, m) = c$. Since $D(k_m, c) = m$, distinct messages need distinct keys: $m \mapsto k_m$ is injective, and $|\mathcal K| \ge |\mathcal M|$. $\square$</p>
+    <p>For $n$-bit messages, the key has at least $n$ bits of entropy, so the one-time pad is optimal. Computational security escapes the bound only by limiting the adversary's resources, and the security claims become conditional: if the block cipher is a good PRF, then the mode is secure. The proof technique is the <b>reduction</b>: from any adversary $\mathcal A$ against the scheme, build an adversary $\mathcal B$ against the primitive, of about the same running time, whose advantage is at least $\mathcal A$'s minus a small term. Contrapositively, if no efficient $\mathcal B$ exists, no efficient $\mathcal A$ exists.</p>
+    <div class="result"><div class="label">Theorem 2 (randomised counter mode is IND-CPA)</div>
+      <p>Let $F : \mathcal K \times \mathcal X \to \{0,1\}^n$ be a PRF with $|\mathcal X| = N$, and encrypt an $\ell$-block message by choosing a uniform start $r \in \mathcal X$ and outputting $r$ and $m_i \oplus F(k, r + i)$ for $i = 0, \dots, \ell - 1$ (addition mod $N$). For any adversary $\mathcal A$ making $q$ encryption queries in total (counting the challenge), each of at most $\ell$ blocks, there is a PRF adversary $\mathcal B$ with about the same running time such that</p>
+      <div class="eq">$$\mathrm{Adv}^{\text{cpa}}(\mathcal A) \le 2\,\mathrm{Adv}^{\text{prf}}(\mathcal B) + \frac{q^2 \ell}{N}.$$</div>
+    </div>
+    <p><i>Proof.</i> For $b \in \{0, 1\}$ let $W_b$ be the event that $\mathcal A$ outputs 1 in the real game with secret bit $b$, and $W_b'$ the same event in a modified game where $F(k, \cdot)$ is replaced by a truly random function $f$.</p>
+    <p><i>Step 1, replace the PRF.</i> $\mathcal B$, given an oracle $g$ that is either $F(k, \cdot)$ or $f$, fixes $b$, runs $\mathcal A$, and answers every encryption query by choosing $r$ and querying $g$ at $r, \dots, r + \ell - 1$; it outputs whatever $\mathcal A$ outputs. Then $\lvert \Pr[W_b] - \Pr[W_b'] \rvert$ is exactly $\mathcal B$'s PRF advantage (a version of $\mathcal B$ for each $b$; take the better one).</p>
+    <p><i>Step 2, the ideal game.</i> With a truly random $f$, if the $q$ counter intervals $\{r_j, \dots, r_j + \ell - 1\}$ are pairwise disjoint, every pad block is an independent uniform string, used once, so the challenge ciphertext is uniform and independent of $b$: by the one-time pad argument, $\mathcal A$'s view has the same distribution for $b = 0$ and $b = 1$. Let $\mathrm{Bad}$ be the event that two intervals overlap. Two intervals of length $\ell$ with independent uniform starts overlap only if the second start lies in a set of $2\ell - 1$ values, so $\Pr[\mathrm{Bad}] \le \binom q2 \frac{2\ell - 1}{N} \le \frac{q^2 \ell}{N}$. The starts are chosen independently of $b$ and of $\mathcal A$, and conditioned on any fixed tuple of disjoint intervals, every ciphertext $\mathcal A$ sees is uniform whatever the messages, so $\Pr[W_0' \wedge \neg\mathrm{Bad}] = \Pr[W_1' \wedge \neg\mathrm{Bad}]$. Hence $\lvert \Pr[W_0'] - \Pr[W_1'] \rvert \le \Pr[\mathrm{Bad}]$, and since $\mathrm{Bad}$ depends only on the random starts, it has the same probability in both.</p>
+    <p><i>Combine.</i> By the triangle inequality, $$\begin{aligned} \lvert \Pr[W_1] - \Pr[W_0] \rvert &amp;\le \lvert \Pr[W_1] - \Pr[W_1'] \rvert + \lvert \Pr[W_1'] - \Pr[W_0'] \rvert \\ &amp;\quad + \lvert \Pr[W_0'] - \Pr[W_0] \rvert, \end{aligned}$$ which is at most $2\,\mathrm{Adv}^{\text{prf}}(\mathcal B) + q^2\ell/N$. $\square$</p>
+    <p>For AES-CTR with a 96-bit random nonce and 32-bit block counter, the relevant $N$ for collisions of nonces is $2^{96}$, which gives the message limits quoted above. Using AES (a PRP) in place of a PRF costs another $q^2\ell^2 / 2^{129}$ by the switching lemma, which is why keys should be changed well before $2^{64}$ blocks have been encrypted. These terms are the "birthday bounds" that set real-world key lifetimes.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>An exhaustive check of the one-time pad's perfect secrecy and a crib-dragging attack on a reused pad; a 4-round Feistel block cipher with an HMAC round function; ECB against CTR on a repetitive message; the IND-CPA game against deterministic and randomised encryption; a bit-flipping forgery on CTR mode stopped by encrypt-then-MAC; and nonce-collision probabilities for AES-GCM. Standard library only.</p>
+<pre><code>import hashlib, hmac, math, random
+from collections import Counter
+
+# 1. Perfect secrecy: with a uniform key as long as the message, the one-time pad's ciphertext is independent
+#    of the message. Check exactly for all 3-bit messages: every ciphertext is equally likely given any message.
+n = 3
+dist = {m: Counter(m ^ k for k in range(2 ** n)) for m in range(2 ** n)}
+print("one-time pad, 3-bit messages: P(c | m) identical for every m:", len({tuple(sorted(d.items())) for d in dist.values()}) == 1)
+# Reusing the pad (the "two-time pad") leaks the XOR of the plaintexts, and a guessed word reveals the other message.
+key = random.Random(1).randbytes(32)
+p1, p2 = b"attack the east gate at dawn....", b"the password is swordfish today."
+c1, c2 = bytes(a ^ b for a, b in zip(p1, key)), bytes(a ^ b for a, b in zip(p2, key))
+x = bytes(a ^ b for a, b in zip(c1, c2))                         # = p1 xor p2: the key has cancelled
+crib = b"password"
+hits = []
+for i in range(len(x) - len(crib) + 1):                          # drag a guessed word along p2
+    guess = bytes(a ^ b for a, b in zip(x[i:i + len(crib)], crib))
+    if all(ch == 32 or 97 &lt;= ch &lt;= 122 for ch in guess): hits.append((i, guess))
+print("two-time pad: offsets where 'password' gives lowercase text in the other message:", hits)
+
+# 2. A block cipher from a PRF: a 4-round Feistel network (Luby-Rackoff) on 16-byte blocks, round function HMAC-SHA-256.
+def F(k, r, x): return hmac.new(k, bytes([r]) + x, hashlib.sha256).digest()[:8]
+def xor(a, b): return bytes(i ^ j for i, j in zip(a, b))
+def enc_block(k, b):
+    L, R = b[:8], b[8:]
+    for r in range(4): L, R = R, xor(L, F(k, r, R))
+    return L + R
+def dec_block(k, b):
+    L, R = b[:8], b[8:]
+    for r in reversed(range(4)): L, R = xor(R, F(k, r, L)), L
+    return L + R
+K = bytes(16)
+blk = b"sixteen byte msg"
+print("Feistel decrypt(encrypt(x)) == x:", dec_block(K, enc_block(K, blk)) == blk)
+
+# 3. Modes. ECB encrypts equal blocks to equal blocks; CTR with a fresh nonce hides repetition.
+msg = b"YELLOW SUBMARINE" * 6 + b"different block!" + b"YELLOW SUBMARINE" * 3
+blocks = [msg[i:i + 16] for i in range(0, len(msg), 16)]
+ecb = [enc_block(K, b) for b in blocks]
+def ctr(k, nonce, data):
+    stream = b"".join(enc_block(k, nonce + i.to_bytes(8, "big")) for i in range((len(data) + 15) // 16))
+    return xor(data, stream)
+rng = random.Random(2)
+ct = ctr(K, rng.randbytes(8), msg)
+print(f"{len(blocks)} plaintext blocks, {len(set(blocks))} distinct; ECB ciphertext blocks distinct: {len(set(ecb))}; "
+      f"CTR ciphertext blocks distinct: {len({ct[i:i + 16] for i in range(0, len(ct), 16)})}")
+
+# 4. The IND-CPA game: the adversary picks m0, m1, gets an encryption of one, and guesses which.
+#    Against deterministic encryption it asks for an encryption of m0 first and compares: advantage 1.
+def game(encrypt, trials=2000, seed=3):
+    r = random.Random(seed); wins = 0
+    m0, m1 = b"A" * 16, b"B" * 16
+    for _ in range(trials):
+        b = r.randrange(2); ref = encrypt(m0)                  # chosen-plaintext query
+        wins += (0 if encrypt([m0, m1][b]) == ref else 1) == b
+    return 2 * wins / trials - 1
+print(f"IND-CPA advantage: ECB {game(lambda m: enc_block(K, m)):.2f}, CTR with random nonces {game(lambda m: (lambda n: n + ctr(K, n, m))(rng.randbytes(8))):.2f}")
+
+# 5. Malleability: CTR alone lets an attacker flip plaintext bits without the key. Encrypt-then-MAC detects it.
+nonce = bytes(8); order = b"pay alice 100 GBP"
+c = ctr(K, nonce, order)
+forged = xor(c, xor(b"pay alice 100 GBP", b"pay alice 900 GBP"))   # attacker knows the format, not the key
+print("CTR forgery decrypts to:", ctr(K, nonce, forged))
+mk = b"mac key, separate from the cipher key"
+tag = hmac.new(mk, nonce + c, hashlib.sha256).digest()
+print("encrypt-then-MAC accepts the forgery:", hmac.compare_digest(tag, hmac.new(mk, nonce + forged, hashlib.sha256).digest()))
+
+# 6. Nonce budgets: AES-GCM's 96-bit random nonces collide with probability about q^2 / 2^97 after q messages.
+for q in [2 ** 32, 2 ** 40, 2 ** 48]:
+    print(f"{q:.2e} messages with random 96-bit nonces: P(some nonce repeats) ~ {-math.expm1(-q * q / 2 ** 97):.1e}")
+
+# one-time pad, 3-bit messages: P(c | m) identical for every m: True
+# two-time pad: offsets where 'password' gives lowercase text in the other message: [(4, b'ck the e'), (13, b'jfsgate ')]
+# Feistel decrypt(encrypt(x)) == x: True
+# 10 plaintext blocks, 2 distinct; ECB ciphertext blocks distinct: 2; CTR ciphertext blocks distinct: 10
+# IND-CPA advantage: ECB 1.00, CTR with random nonces 0.03
+# CTR forgery decrypts to: b'pay alice 900 GBP'
+# encrypt-then-MAC accepts the forgery: False
+# 4.29e+09 messages with random 96-bit nonces: P(some nonce repeats) ~ 1.2e-10
+# 1.10e+12 messages with random 96-bit nonces: P(some nonce repeats) ~ 7.6e-06
+# 2.81e+14 messages with random 96-bit nonces: P(some nonce repeats) ~ 3.9e-01</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A cipher has 3-bit messages and keys, with $E(k, m) = m + k \bmod 8$. Is it perfectly secret? What if keys are only $\{0, 1, 2, 3\}$?</li>
+      <li><span class="tag warm-up">warm-up</span> An attacker tries AES-128 keys at $10^{18}$ a second (far beyond any machine today). How long does a search through half the key space take?</li>
+      <li><span class="tag core">core</span> Show that a single Feistel round $(L, R) \mapsto (R, L \oplus F_k(R))$ is not a PRP, even with a perfect PRF $F$. Give an adversary with advantage close to 1.</li>
+      <li><span class="tag core">core</span> In CBC mode, a careless implementation uses the last ciphertext block of the previous message as the IV of the next (as TLS 1.0 did). Show how a chosen-plaintext attacker who sees that IV in advance can test whether an earlier block $m_i$ equals a guess $g$.</li>
+      <li><span class="tag core">core</span> Explain why encrypt-and-MAC, $c = E(k_1, m)$, $t = \mathrm{HMAC}(k_2, m)$, fails IND-CPA even if $E$ is IND-CPA secure.</li>
+      <li><span class="tag core">core</span> A system encrypts with AES-GCM using a 96-bit random nonce per message. How many messages can it encrypt under one key before the probability of a repeated nonce reaches $2^{-32}$?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove Theorem 1, and then show it is tight: if $|\mathcal K| = |\mathcal M| = |\mathcal C|$, a cipher is perfectly secret if and only if keys are uniform and for every $m$ and $c$ there is exactly one key with $E(k, m) = c$.</li>
+      <li><span class="tag hard">hard</span> Prove that any PRF $F : \mathcal K \times \mathcal X \to \{0,1\}^t$ is a secure MAC: a forger that makes $q$ tag queries and outputs one new forgery succeeds with probability at most $\mathrm{Adv}^{\text{prf}} + 2^{-t}$.</li>
+      <li><span class="tag code">code</span> Add CBC mode with PKCS#7 padding to the code's Feistel cipher, and a server that decrypts and reports only whether the padding was valid. Implement Vaudenay's padding-oracle attack and recover a 32-byte message using at most $256 \times 32$ oracle queries.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> With all 8 keys uniform, yes: for each $m$ and $c$ exactly one key gives $c$, so $\Pr[C = c \mid M = m] = 1/8$. With 4 keys, no: Theorem 1 says 4 keys can't hide 8 messages; concretely, $m = 0$ gives $c \in \{0,1,2,3\}$ and $m = 4$ gives $c \in \{4,5,6,7\}$, so seeing $c = 0$ rules out $m = 4$.</p>
+        <p><b>2.</b> $2^{127} = 1.7 \times 10^{38}$ keys at $10^{18}$ a second take $1.7 \times 10^{20}$ s, about $5.4 \times 10^{12}$ years, roughly 400 times the age of the universe.</p>
+        <p><b>3.</b> The output's left half is the input's right half. The adversary queries $(L, R)$ and outputs 1 if the left half of the answer is $R$: always for the Feistel round, with probability $2^{-n/2}$ for a random permutation. Advantage $1 - 2^{-n/2}$.</p>
+        <p><b>4.</b> The attacker knows the earlier block's chaining input $c_{i-1}$ and the upcoming IV $v$. It asks for the encryption of the one-block message $g \oplus c_{i-1} \oplus v$, which computes $E_k(g \oplus c_{i-1})$. That equals $c_i = E_k(m_i \oplus c_{i-1})$ exactly when $m_i = g$. The BEAST attack (2011) used this to recover cookies byte by byte, with the attacker choosing where the unknown byte fell.</p>
+        <p><b>5.</b> HMAC is deterministic, so equal messages get equal tags. The adversary asks for an encryption of $m_0$, then submits $m_0, m_1$ and compares the challenge's tag with the earlier one: advantage 1.</p>
+        <p><b>6.</b> Solve $q^2/2^{97} = 2^{-32}$: $q^2 = 2^{65}$, $q = 2^{32.5} \approx 6.1 \times 10^9$ messages. NIST's limit of $2^{32}$ per key keeps the probability below $2^{-33}$.</p>
+        <p><b>7.</b> Theorem 1 is proved in the rigour section. For the converse direction of the characterisation: if keys are uniform and each $(m, c)$ pair has exactly one key, $\Pr[C = c \mid M = m] = 1/|\mathcal K|$ for every $m$, which is perfect secrecy. For the forward direction: fix $c$; the proof of Theorem 1 gives an injective map $m \mapsto k_m$ from $\mathcal M$ to $\mathcal K$, which is a bijection since the sizes are equal, so each $(m, c)$ pair has exactly one key. Perfect secrecy then gives $\Pr[K = k_m] = \Pr[C = c \mid M = m] = \Pr[C = c \mid M = m']= \Pr[K = k_{m'}]$, and as $m$ ranges over $\mathcal M$, $k_m$ ranges over all keys, so keys are uniform.</p>
+        <p><b>8.</b> Replace $F(k, \cdot)$ by a random function $f$; any change in the forger's success probability gives a PRF distinguisher with that advantage (run the forger, answer tag queries with the oracle, then check the forgery with one more oracle query). With $f$, the forgery's message is new, so $f$ at that point is uniform and independent of everything the forger saw, and the forged tag is right with probability $2^{-t}$.</p>
+        <p><b>9.</b> Open-ended. To find the last byte of a block $m_i$, change the last byte of $c_{i-1}$ through all 256 values and submit the pair $(c'_{i-1}, c_i)$; the padding is valid when the decrypted last byte is $\texttt{0x01}$, which reveals $D_k(c_i)$'s last byte, and so $m_i$'s. (Rule out the case where the byte before was accidentally $\texttt{0x02}$ by changing it and asking again.) Then set the last byte to give $\texttt{0x02}$ and attack the second-to-last, and so on: at most 256 queries per byte.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Boneh and Shoup, <i>A Graduate Course in Applied Cryptography</i></b>, chapters 2 to 9 (free online): every definition and proof in this chapter, at greater length.</li>
+      <li><b>Katz and Lindell, <i>Introduction to Modern Cryptography</i></b> (3rd edition, 2020): the standard textbook on definitions and reductions.</li>
+      <li><b>Shannon, "Communication theory of secrecy systems"</b> (1949).</li>
+      <li><b>Goldwasser and Micali, "Probabilistic encryption"</b> (1984): semantic security and why encryption must be randomised.</li>
+      <li><b>Bellare and Namprempre, "Authenticated encryption: relations among notions and analysis of the generic composition paradigm"</b> (2000).</li>
+      <li><b>FIPS 197, the Advanced Encryption Standard</b> (NIST, 2001).</li>
+    </ul>
+  </section>
+</article>

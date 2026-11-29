@@ -1,30 +1,30 @@
-# Chapter stub written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
 id: ml/llm/inference/low-memory-inference
 title: 'Inference when memory is short: offloading, CPUs, phones and llama.cpp'
-idea: 'When a model does not fit in accelerator memory, you trade bandwidth for capacity: stream layers from host memory or flash, run quantised kernels on CPUs and phones, or split work between devices, and the arithmetic of bytes per token tells you how fast each can be.'
+idea: 'Decoding reads every weight once per token, so its speed is at most bandwidth divided by bytes, summed over wherever the bytes live: that one bound explains laptop and phone speeds, llama.cpp''s block formats, the diminishing returns of partial offload, streaming weights to big batches, and running from flash with sparsity and caching.'
 level: deeper
 depths:
 - D1
 - D2
 - D3
 minutes: 120
-status: stub
+status: written
 topics:
 - anchor: memory-budget
   title: The memory budget
-  statement: Weights at $b$ bits take $Nb/8$ bytes, the KV cache and activations add to that, and the tokens-per-second ceiling is the bandwidth of wherever the weights live divided by the bytes read per token.
+  statement: Weights at $b$ bits take $Nb/8$ bytes and the KV cache $2\,n_{\text{layers}}n_{\text{kv}}d_{\text{head}}$ numbers per token; a decoding step reading $S_i$ bytes from memories of bandwidth $B_i$ takes at least $\sum_i S_i/B_i$.
 - anchor: offloading
   title: Offloading and layer streaming
-  statement: Keeping weights in CPU memory and streaming each layer over PCIe works for large batches, where FlexGen's schedule amortises each transfer over many sequences, but is slow for single-user decoding.
+  statement: Partial offload speeds decoding by $1/(1 - g(1 - B_{\text{CPU}}/B_{\text{GPU}}))$, under $1/(1-g)$; streaming layers over PCIe makes throughput grow with batch size until compute binds, which FlexGen exploits for offline generation.
 - anchor: cpu-and-edge
   title: CPUs, Apple silicon and phones
-  statement: Unified-memory machines and CPUs with wide vector units run 4-bit models at a speed set by memory bandwidth, which is why llama.cpp's k-quants and GGUF format are designed around bytes per weight.
+  statement: CPUs, Apple silicon and phones decode at a speed set by memory bandwidth, so llama.cpp stores weights in block formats such as Q4_K (4.5 bits per weight); prefill, being compute-bound, is what makes them slow on long prompts.
 - anchor: flash-storage
   title: Running from flash
-  statement: Loading only the rows predicted to be active, in large contiguous reads, lets a phone run a model twice the size of its DRAM.
+  statement: Reading only predicted-active MLP neurons from flash, keeping a window of recently used ones in DRAM, and bundling each neuron's row and column into one read lets a phone run a model twice its DRAM.
 - anchor: hybrid-execution
   title: Hybrid execution
-  statement: Splitting layers or experts between GPU and CPU so that the hot parts live in fast memory, as in PowerInfer and partial offload, gets most of the GPU speed on a fraction of its memory.
+  statement: Putting the most-read bytes in the fastest memory, hot neurons (PowerInfer) or attention and shared layers with experts in CPU memory, gets much of the GPU's speed from a fraction of its memory.
 requires:
 - to: ml/llm/inference/inference-pipeline
   why: Throughput is bytes read per token divided by bandwidth.
@@ -38,5 +38,26 @@ requires:
 helps:
 - to: ml/llm/inference/pruning-and-sparsity
   why: Activation sparsity decides which rows to load from flash.
+references:
+- cite: gerganov2023-llama-cpp
+  why: CPU and Apple-silicon inference with block-quantised GGUF files.
+  depth: D1
+- cite: sheng2023-flexgen
+  why: Offloading weights, cache and activations for high-throughput batch generation.
+  depth: D2
+- cite: alizadeh2023-llm-in-a-flash
+  why: Windowing and row-column bundling for inference from flash.
+  depth: D2
+- cite: song2023-powerinfer
+  why: Hot neurons on the GPU, cold neurons on the CPU.
+  depth: D2
+- cite: apple2024-foundation-models
+  why: A 3B on-device model at an average of 3.7 bits per weight.
+  depth: D3
+fun_facts:
+- text: llama.cpp first ran LLaMA on a MacBook in March 2023, days after the weights became available, using 4-bit integer quantisation and plain C and C++ with no other dependencies.
+  source: https://github.com/ggml-org/llama.cpp
+- text: FlexGen generated text with the 175-billion-parameter OPT model on a single 16 GB GPU at about one token per second, by processing 144 sequences at once.
+  source: https://arxiv.org/abs/2303.06865
 courses:
 - llm-inference-and-efficiency

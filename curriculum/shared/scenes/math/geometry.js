@@ -861,4 +861,395 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ======================= olympiad geometry =======================
+  // Points, lines and circles for triangle geometry.
+  const lineX = (P1, P2, Q1, Q2) => { const d1 = sub(P2, P1), d2 = sub(Q2, Q1), den = cross(d1, d2); if (Math.abs(den) < 1e-12) return null; const t = cross(sub(Q1, P1), d2) / den; return add(P1, mul(d1, t)); };
+  const foot = (P, A, B) => { const d = sub(B, A), t = dotp(sub(P, A), d) / dotp(d, d); return add(A, mul(d, t)); };
+  const refl = (P, A, B) => sub(mul(foot(P, A, B), 2), P);
+  const circum = (A, B, C) => {
+    const a11 = 2 * (B[0] - A[0]), a12 = 2 * (B[1] - A[1]), a21 = 2 * (C[0] - A[0]), a22 = 2 * (C[1] - A[1]);
+    const r1 = dotp(B, B) - dotp(A, A), r2 = dotp(C, C) - dotp(A, A), det = a11 * a22 - a12 * a21;
+    if (Math.abs(det) < 1e-12) return null;
+    const O = [(r1 * a22 - a12 * r2) / det, (a11 * r2 - a21 * r1) / det]; return { O, r: dist(O, A) };
+  };
+  const wsum = (pts, ws) => { const s = ws.reduce((m, w) => m + w, 0); return pts.reduce((m, p, i) => add(m, mul(p, ws[i] / s)), [0, 0]); };
+  const triArea = (A, B, C) => cross(sub(B, A), sub(C, A)) / 2;
+  const clipBox = (k, B) => { k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip(); };
+  const onCircle = (S, names, O, R) => n => { if (names.includes(n)) { const u = unit(sub(S.pts[n], O)); S.pts[n] = add(O, mul(u, R)); } };
+
+  // ---------- triangle centres: Euler line, nine-point circle, incircle, reflections of H ----------
+  L.register("geo-centres", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { show: root.dataset.show || "euler", pts: { A: [-2.4, -1.5], B: [2.9, -1.5], C: [-0.4, 2.3] } };
+    wire(root, S, {}, () => {});
+    let B = null;
+    dragPts(cv, S, () => B, () => ["A", "B", "C"]);
+    function draw() {
+      const { k, p } = full(cv); B = sq(p, 0.2, 0.3, 3.7, 12);
+      const { A, B: Bv, C: Cv } = S.pts, cc = circum(A, Bv, Cv);
+      if (!cc || Math.abs(triArea(A, Bv, Cv)) < 0.05) { poly(k, B, [A, Bv, Cv], null, C.ink, 2); [["A", A], ["B", Bv], ["C", Cv]].forEach(([n, q]) => { handle(k, B, q); ptLabel(k, B, q, n); }); out.innerHTML = "The three points are (nearly) on a line: drag them apart."; return; }
+      const { O, r: R } = cc, G = wsum([A, Bv, Cv], [1, 1, 1]), H = sub(add(add(A, Bv), Cv), mul(O, 2)), N = mid(O, H);
+      const a = dist(Bv, Cv), b = dist(Cv, A), c = dist(A, Bv), s = (a + b + c) / 2, K = Math.abs(triArea(A, Bv, Cv)), I = wsum([A, Bv, Cv], [a, b, c]), rin = K / s;
+      const Ma = mid(Bv, Cv), Mb = mid(Cv, A), Mc = mid(A, Bv), Ha = foot(A, Bv, Cv), Hb = foot(Bv, Cv, A), Hc = foot(Cv, A, Bv);
+      clipBox(k, B);
+      [[A, Bv], [Bv, Cv], [Cv, A]].forEach(([u, v]) => line(k, B, u, v, alpha(C.muted, 0.35), 1, [3, 4]));
+      let txt = "";
+      if (S.show === "euler") {
+        circ(k, B, O, R, alpha(C.muted, 0.7), 1.2);
+        [[A, Ma], [Bv, Mb], [Cv, Mc]].forEach(([u, v]) => seg(k, B, u, v, alpha(C.good, 0.6), 1.2));
+        [[A, Ha], [Bv, Hb], [Cv, Hc]].forEach(([u, v]) => { seg(k, B, u, v, alpha(C.accent, 0.6), 1.2); seg(k, B, v, H, alpha(C.accent, 0.4), 1, [3, 3]); });
+        [[Ma, Bv, Cv], [Mb, Cv, A], [Mc, A, Bv]].forEach(([m, u, v]) => line(k, B, m, add(m, [-(v[1] - u[1]), v[0] - u[0]]), alpha(C.data, 0.35), 1, [5, 4]));
+        line(k, B, O, H, C.bad, 2.2);
+        txt = `circumcentre O = (${f2(O[0])}, ${f2(O[1])}), centroid G = (${f2(G[0])}, ${f2(G[1])}), orthocentre H = (${f2(H[0])}, ${f2(H[1])}), all on the <b>Euler line</b> (red).` +
+          `<br>OG = ${f2(dist(O, G))}, GH = ${f2(dist(G, H))}: GH = <b>${f2(dist(G, H) / Math.max(dist(O, G), 1e-9))}</b> × OG. Blue dashed: perpendicular bisectors; green: medians; orange: altitudes.`;
+      } else if (S.show === "nine") {
+        circ(k, B, O, R, alpha(C.muted, 0.5), 1);
+        circ(k, B, N, R / 2, C.data, 2.4);
+        [[A, Ha], [Bv, Hb], [Cv, Hc]].forEach(([u, v]) => seg(k, B, u, H, alpha(C.accent, 0.45), 1.1, [3, 3]));
+        line(k, B, O, H, alpha(C.bad, 0.6), 1.2, [6, 4]);
+        const nine = [[Ma, C.good], [Mb, C.good], [Mc, C.good], [Ha, C.accent], [Hb, C.accent], [Hc, C.accent], [mid(A, H), C.data], [mid(Bv, H), C.data], [mid(Cv, H), C.data]];
+        nine.forEach(([q, col]) => dot(k, ...B.P(q), 4.5, col));
+        const ds = nine.map(([q]) => dist(q, N));
+        txt = `the <b>nine-point circle</b>: side midpoints (green), feet of the altitudes (orange) and midpoints of AH, BH, CH (blue) all lie on one circle. Its centre N = (${f2(N[0])}, ${f2(N[1])}) is the midpoint of OH, and its radius is R/2 = ${f2(R / 2)}.` +
+          `<br>distances from N to the nine points: ${ds.map(f2).join(", ")}.`;
+      } else if (S.show === "incircle") {
+        circ(k, B, N, R / 2, alpha(C.data, 0.7), 1.4, [5, 4]);
+        circ(k, B, I, rin, C.accent, 2.4);
+        const ex = [[A, -a, b, c], [Bv, a, -b, c], [Cv, a, b, -c]].map(([, x, y, z]) => wsum([A, Bv, Cv], [x, y, z]));
+        const ras = [K / (s - a), K / (s - b), K / (s - c)];
+        ex.forEach((J, i) => { circ(k, B, J, ras[i], alpha(C.good, 0.8), 1.4); dot(k, ...B.P(J), 3.5, C.good); });
+        [[A, Bv], [Bv, Cv], [Cv, A]].forEach(([u, v]) => dot(k, ...B.P(foot(I, u, v)), 3.5, C.accent));
+        txt = `incircle (orange) r = K/s = ${f2(K)}/${f2(s)} = <b>${f2(rin)}</b>; excircles (green) r<sub>a</sub>, r<sub>b</sub>, r<sub>c</sub> = ${ras.map(f2).join(", ")}; circumradius R = abc/(4K) = <b>${f2(R)}</b>.` +
+          `<br>Euler: OI² = ${f2(dist(O, I) ** 2)} = R² − 2Rr = ${f2(R * R - 2 * R * rin)}. Feuerbach: the nine-point circle (blue dashed) touches the incircle, NI = ${f2(dist(N, I))} = R/2 − r = ${f2(R / 2 - rin)}.`;
+        dot(k, ...B.P(I), 4.5, C.accent); ptLabel(k, B, I, "I", C.accent);
+      } else {
+        circ(k, B, O, R, C.data, 2.2);
+        const rs = [[Bv, Cv], [Cv, A], [A, Bv]].map(([u, v]) => refl(H, u, v));
+        rs.forEach(q => { seg(k, B, H, q, alpha(C.accent, 0.6), 1.2, [4, 3]); dot(k, ...B.P(q), 5, C.accent); });
+        const ms = [Ma, Mb, Mc].map(m => sub(mul(m, 2), H));
+        ms.forEach(q => { seg(k, B, H, q, alpha(C.good, 0.5), 1.1, [2, 3]); dot(k, ...B.P(q), 4.5, C.good); });
+        txt = `reflect H in each side (orange) and in each side's midpoint (green): all six images land on the circumcircle. Distances from O: ${[...rs, ...ms].map(q => f2(dist(q, O))).join(", ")}; R = ${f2(R)}.` +
+          `<br>the green points are the antipodes of A, B, C, which is another way to see AH = 2·OM<sub>a</sub>.`;
+      }
+      poly(k, B, [A, Bv, Cv], alpha(C.data, 0.05), C.ink, 2);
+      if (S.show !== "incircle") [["O", O, C.data], ["G", G, C.good], ["H", H, C.accent], ...(S.show === "nine" ? [["N", N, C.data]] : [])].forEach(([n, q, col]) => { dot(k, ...B.P(q), 5, col); ptLabel(k, B, q, n, col); });
+      k.restore();
+      [["A", A], ["B", Bv], ["C", Cv]].forEach(([n, q]) => { handle(k, B, q); ptLabel(k, B, q, n, C.ink, -14, -8); });
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Ceva and Menelaus ----------
+  L.register("geo-ceva", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const ds = root.dataset, S = { mode: ds.mode || "ceva", d: +(ds.d || 0.4), e: +(ds.e || 0.55), f: +(ds.f || 0.5), pts: { A: [-0.6, 2.4], B: [-2.8, -1.6], C: [2.9, -1.6], P: [-3.0, 1.4], Q: [2.6, -0.85] } };
+    const show = knobs(root, S, 2);
+    const concur = () => { const X = (1 - S.d) * (1 - S.e) / (S.d * S.e); S.f = Math.min(0.99, Math.max(0.01, X / (1 + X))); show(); };
+    wire(root, S, { concur }, () => {});
+    let B = null;
+    dragPts(cv, S, () => B, () => (S.mode === "ceva" ? ["A", "B", "C"] : ["A", "B", "C", "P", "Q"]));
+    function draw() {
+      show();
+      const { k, p } = full(cv); B = sq(p, 0, 0.4, 3.6, 12);
+      const { A, B: Bv, C: Cv, P, Q } = S.pts;
+      clipBox(k, B);
+      let txt;
+      if (S.mode === "ceva") {
+        const D = lerp2(Bv, Cv, S.d), E = lerp2(Cv, A, S.e), F = lerp2(A, Bv, S.f);
+        const x = S.d / (1 - S.d), y = S.e / (1 - S.e), z = S.f / (1 - S.f), prod = x * y * z;
+        const X1 = lineX(A, D, Bv, E), X2 = lineX(Bv, E, Cv, F), X3 = lineX(Cv, F, A, D);
+        poly(k, B, [A, Bv, Cv], alpha(C.data, 0.05), C.ink, 2);
+        [[A, D, C.accent], [Bv, E, C.good], [Cv, F, C.data]].forEach(([u, v, col]) => seg(k, B, u, v, col, 2));
+        const inner = Math.abs(triArea(X1, X2, X3)) / Math.abs(triArea(A, Bv, Cv));
+        if (Math.abs(prod - 1) < 0.01) { dot(k, ...B.P(X1), 6, C.bad); ptLabel(k, B, X1, "concurrent", C.bad, 8, -8); }
+        else poly(k, B, [X1, X2, X3], alpha(C.bad, 0.35), C.bad, 1.4);
+        [["D", D], ["E", E], ["F", F]].forEach(([n, q]) => { dot(k, ...B.P(q), 4.5, C.ink); ptLabel(k, B, q, n, C.ink, 6, 14); });
+        const routh = (x * y * z - 1) ** 2 / ((x * y + y + 1) * (y * z + z + 1) * (z * x + x + 1));
+        txt = `(BD/DC)·(CE/EA)·(AF/FB) = ${f2(x)} × ${f2(y)} × ${f2(z)} = <b>${f2(prod)}</b>. ` + (Math.abs(prod - 1) < 0.01 ? `It's 1, so the three cevians <b>meet in one point</b> (Ceva).` : `Not 1, so they don't meet: they cut out the red triangle, ${f2(100 * inner)}% of ABC (Routh's formula gives ${f2(100 * routh)}%). ` + (root.querySelector("[data-act=concur]") ? ` Press "make them meet".` : ""));
+      } else {
+        [[A, Bv], [Bv, Cv], [Cv, A]].forEach(([u, v]) => line(k, B, u, v, alpha(C.muted, 0.6), 1, [4, 4]));
+        poly(k, B, [A, Bv, Cv], alpha(C.data, 0.05), C.ink, 2);
+        line(k, B, P, Q, C.accent, 2.2);
+        const D = lineX(Bv, Cv, P, Q), E = lineX(Cv, A, P, Q), F = lineX(A, Bv, P, Q);
+        if (D && E && F) {
+          const sr = (U, X, V) => { const t = dotp(sub(X, U), sub(V, U)) / dotp(sub(V, U), sub(V, U)); return t / (1 - t); };
+          const x = sr(Bv, D, Cv), y = sr(Cv, E, A), z = sr(A, F, Bv);
+          [["D", D], ["E", E], ["F", F]].forEach(([n, q]) => { dot(k, ...B.P(q), 5, C.accent); ptLabel(k, B, q, n, C.accent, 6, 14); });
+          txt = `a line (the transversal, orange) meets the side lines at D, E, F. With signed ratios (negative when the point is outside the side), (BD/DC)·(CE/EA)·(AF/FB) = ${f2(x)} × ${f2(y)} × ${f2(z)} = <b>${f2(x * y * z)}</b>: always −1 (Menelaus). Drag P and Q.`;
+        } else txt = "the transversal is parallel to a side: that intersection has gone to infinity.";
+        [["P", P], ["Q", Q]].forEach(([n, q]) => { handle(k, B, q, C.accent); ptLabel(k, B, q, n, C.accent); });
+      }
+      k.restore();
+      [["A", A], ["B", Bv], ["C", Cv]].forEach(([n, q]) => { handle(k, B, q); ptLabel(k, B, q, n, C.ink, -14, -8); });
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- cyclic quadrilaterals: Ptolemy, Simson line, Miquel point ----------
+  L.register("geo-cyclic", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const R = 2.4, on = t => [R * Math.cos(t), R * Math.sin(t)];
+    const S = { show: root.dataset.show || "ptolemy", pts: { A: on(2.3), B: on(3.6), C: on(5.3), D: on(0.6), P: on(1.2), E: [0, 0], F: [0, 0], G: [0, 0] } };
+    { const { A, B: Bv, C: Cv } = S.pts; S.pts.E = lerp2(Bv, Cv, 0.45); S.pts.F = lerp2(Cv, A, 0.4); S.pts.G = lerp2(A, Bv, 0.55); }
+    wire(root, S, {}, () => {});
+    let B = null;
+    const names = () => (S.show === "ptolemy" ? ["A", "B", "C", "D"] : S.show === "simson" ? ["A", "B", "C", "P"] : ["A", "B", "C", "E", "F", "G"]);
+    dragPts(cv, S, () => B, names, n => {
+      if (["A", "B", "C"].includes(n) && S.show !== "miquel") onCircle(S, ["A", "B", "C"], [0, 0], R)(n);
+      if (n === "P" && Math.abs(Math.hypot(...S.pts.P) - R) < 0.18) onCircle(S, ["P"], [0, 0], R)(n);
+      if (n === "D" && Math.abs(Math.hypot(...S.pts.D) - R) < 0.18) onCircle(S, ["D"], [0, 0], R)(n);
+    });
+    function draw() {
+      const { k, p } = full(cv); B = sq(p, 0, 0, 3.4, 12);
+      const { A, B: Bv, C: Cv, D, P } = S.pts;
+      clipBox(k, B);
+      let txt;
+      if (S.show === "ptolemy") {
+        circ(k, B, [0, 0], R, alpha(C.muted, 0.8), 1.4);
+        poly(k, B, [A, Bv, Cv, D], alpha(C.data, 0.08), C.ink, 2);
+        seg(k, B, A, Cv, C.accent, 2); seg(k, B, Bv, D, C.accent, 2);
+        const lhs = dist(A, Cv) * dist(Bv, D), rhs = dist(A, Bv) * dist(Cv, D) + dist(A, D) * dist(Bv, Cv), off = Math.hypot(...D) - R;
+        txt = `diagonals AC·BD = <b>${f2(lhs)}</b> · sides AB·CD + AD·BC = <b>${f2(rhs)}</b>. ` + (Math.abs(lhs - rhs) < 0.01 ? `Equal: ABCD is cyclic (<b>Ptolemy</b>).` : `AC·BD < AB·CD + AD·BC: D is ${f2(Math.abs(off))} ${off > 0 ? "outside" : "inside"} the circle, and equality holds only for cyclic quadrilaterals (Ptolemy's inequality). Drag D back to the circle; it snaps.`);
+        ["A", "B", "C", "D"].forEach(n => { handle(k, B, S.pts[n], n === "D" ? C.good : C.accent); ptLabel(k, B, S.pts[n], n, C.ink, 9, -9); });
+      } else if (S.show === "simson") {
+        circ(k, B, [0, 0], R, alpha(C.muted, 0.8), 1.4);
+        [[A, Bv], [Bv, Cv], [Cv, A]].forEach(([u, v]) => line(k, B, u, v, alpha(C.muted, 0.5), 1, [4, 4]));
+        poly(k, B, [A, Bv, Cv], alpha(C.data, 0.06), C.ink, 2);
+        const fs = [[Bv, Cv], [Cv, A], [A, Bv]].map(([u, v]) => foot(P, u, v));
+        fs.forEach(q => { seg(k, B, P, q, alpha(C.accent, 0.7), 1.2, [3, 3]); dot(k, ...B.P(q), 4.5, C.accent); });
+        const pa = Math.abs(triArea(...fs)), K = Math.abs(triArea(A, Bv, Cv)), op = Math.hypot(...P);
+        if (pa < 1e-3 * K) line(k, B, fs[0], Math.hypot(...sub(fs[1], fs[0])) > 1e-6 ? fs[1] : fs[2], C.good, 2.2);
+        else poly(k, B, fs, alpha(C.good, 0.25), C.good, 1.6);
+        txt = `the feet of the perpendiculars from P to the three side lines. ` + (pa < 1e-3 * K ? `P is on the circumcircle, so they are <b>collinear</b>: the Simson line (green).` : `P is off the circle, so they form a triangle of area ${f2(pa)}; the formula |R² − OP²|/(4R²)·[ABC] gives ${f2(Math.abs(R * R - op * op) / (4 * R * R) * K)}. Drag P onto the circle; it snaps.`);
+        ["A", "B", "C"].forEach(n => { handle(k, B, S.pts[n]); ptLabel(k, B, S.pts[n], n, C.ink, 9, -9); });
+        handle(k, B, P, C.good); ptLabel(k, B, P, "P", C.good, 9, -9);
+      } else {
+        S.pts.E = foot(S.pts.E, Bv, Cv); S.pts.F = foot(S.pts.F, Cv, A); S.pts.G = foot(S.pts.G, A, Bv);
+        const { E, F, G } = S.pts, c1 = circum(A, F, G), c2 = circum(Bv, G, E), c3 = circum(Cv, E, F);
+        [[A, Bv], [Bv, Cv], [Cv, A]].forEach(([u, v]) => line(k, B, u, v, alpha(C.muted, 0.5), 1, [4, 4]));
+        poly(k, B, [A, Bv, Cv], alpha(C.data, 0.06), C.ink, 2);
+        [[c1, C.accent], [c2, C.good], [c3, C.data]].forEach(([cc, col]) => cc && circ(k, B, cc.O, cc.r, col, 1.8));
+        let M = null;
+        if (c1 && c2) { const X = circInt(c1.O, c1.r, c2.O, c2.r); M = X.sort((u, v) => dist(u, G) - dist(v, G))[1] || null; }
+        if (M) { dot(k, ...B.P(M), 6, C.bad); ptLabel(k, B, M, "M", C.bad); }
+        txt = `points E, F, G on the side lines BC, CA, AB (drag them). The circles AFG, BGE, CEF ` + (M && c3 ? `all pass through <b>M</b>: the Miquel point. Distance from M to the third circle's centre minus its radius: ${f2(Math.abs(dist(M, c3.O) - c3.r))}.` : `are degenerate here.`);
+        ["A", "B", "C"].forEach(n => { handle(k, B, S.pts[n]); ptLabel(k, B, S.pts[n], n, C.ink, 9, -9); });
+        [["E", E], ["F", F], ["G", G]].forEach(([n, q]) => { handle(k, B, q, C.good); ptLabel(k, B, q, n, C.good, 9, -9); });
+      }
+      k.restore();
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- power of a point, radical axes, coaxal circles ----------
+  L.register("geo-radical", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { show: root.dataset.show || "three", r1: 1.6, r2: 1.2, r3: 1.0, pts: { O1: [-1.8, 0.6], O2: [1.7, 0.9], O3: [0.2, -1.6], P: [3.0, 1.8], Q: [-2.4, -0.6], X: [0.9, 1.3] } };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => {});
+    let B = null;
+    dragPts(cv, S, () => B, () => (S.show === "three" ? ["O1", "O2", "O3"] : S.show === "power" ? ["O1", "P", "Q"] : ["X"]));
+    const pw = (X, O, r) => dotp(sub(X, O), sub(X, O)) - r * r;
+    // the radical axis of (O1, r1), (O2, r2): 2(O2 − O1)·X = |O2|² − |O1|² − r2² + r1²
+    const axis = (O1, r1, O2, r2) => { const n = mul(sub(O2, O1), 2), c = dotp(O2, O2) - dotp(O1, O1) - r2 * r2 + r1 * r1, P0 = mul(n, c / dotp(n, n)); return [P0, add(P0, [-n[1], n[0]])]; };
+    function draw() {
+      show();
+      const { k, p } = full(cv); B = sq(p, 0, 0.2, 3.8, 12);
+      const { O1, O2, O3, P, Q, X } = S.pts;
+      clipBox(k, B);
+      let txt;
+      if (S.show === "three") {
+        const cs = [[O1, S.r1, C.accent], [O2, S.r2, C.good], [O3, S.r3, C.data]];
+        cs.forEach(([o, r, col]) => { circ(k, B, o, r, col, 2.2); dot(k, ...B.P(o), 3.5, col); });
+        const ax = [[0, 1], [1, 2], [2, 0]].map(([i, j]) => axis(cs[i][0], cs[i][1], cs[j][0], cs[j][1]));
+        ax.forEach(([u, v]) => line(k, B, u, v, alpha(C.ink, 0.7), 1.4, [6, 4]));
+        const Z = lineX(...ax[0], ...ax[1]);
+        if (Z && Math.hypot(...Z) > 40) txt = `the centres are nearly collinear, so the three radical axes are nearly parallel. They still meet in one point, but far off the picture, about ${f2(Math.hypot(...Z))} units away; with exactly collinear centres they would be parallel.`;
+        else if (Z) {
+          const w = pw(Z, O1, S.r1);
+          dot(k, ...B.P(Z), 6, C.bad); ptLabel(k, B, Z, "radical centre", C.bad, 8, -8);
+          if (w > 0) { circ(k, B, Z, Math.sqrt(w), alpha(C.bad, 0.8), 1.4, [3, 3]); cs.forEach(([o, r]) => { const d = dist(Z, o), t = Math.sqrt(Math.max(0, d * d - r * r)), ang0 = Math.atan2(o[1] - Z[1], o[0] - Z[0]) + Math.asin(Math.min(1, r / d)); seg(k, B, Z, add(Z, [t * Math.cos(ang0), t * Math.sin(ang0)]), alpha(C.bad, 0.8), 1.4); }); }
+          txt = `the three radical axes (dashed: where the powers to two circles are equal) <b>meet at one point</b>, the radical centre, whose powers to the circles are ${cs.map(([o, r]) => f2(pw(Z, o, r))).join(", ")}.` + (w > 0 ? ` It's outside all three, so its tangent lengths are equal (√power = ${f2(Math.sqrt(w))}), and the red dotted circle meets all three at right angles.` : ` It's inside the circles (negative power).`);
+        } else txt = "the centres are collinear: the radical axes are parallel and meet only at infinity.";
+        ["O1", "O2", "O3"].forEach((n, i) => handle(k, B, S.pts[n], cs[i][2]));
+      } else if (S.show === "power") {
+        const r = S.r1, d = dist(P, O1), w = pw(P, O1, r), u = unit(sub(Q, P));
+        circ(k, B, O1, r, C.data, 2.2); dot(k, ...B.P(O1), 3.5, C.data);
+        // the line PQ meets the circle at P + t u with t² + 2t u·(P − O) + w = 0
+        const bq = dotp(u, sub(P, O1)), disc = bq * bq - w;
+        line(k, B, P, Q, alpha(C.accent, 0.8), 1.6);
+        let txt1 = "the line PQ misses the circle.";
+        if (disc >= 0) { const t1 = -bq - Math.sqrt(disc), t2 = -bq + Math.sqrt(disc), X1 = add(P, mul(u, t1)), X2 = add(P, mul(u, t2)); [X1, X2].forEach(q => dot(k, ...B.P(q), 5, C.accent)); txt1 = `along PQ: PX·PY = ${f2(Math.abs(t1))} × ${f2(Math.abs(t2))} = <b>${f2(Math.abs(t1 * t2))}</b>`; }
+        if (w > 0) { const t = Math.sqrt(w), a0 = Math.atan2(O1[1] - P[1], O1[0] - P[0]) + Math.asin(r / d), T = add(P, [t * Math.cos(a0), t * Math.sin(a0)]); seg(k, B, P, T, C.good, 2.2); dot(k, ...B.P(T), 5, C.good); txt1 += `; tangent PT² = ${f2(t)}² = <b>${f2(w)}</b>`; }
+        else { const v = [-(O1[1] - P[1]), O1[0] - P[0]], uu = unit(v), h = Math.sqrt(-w); seg(k, B, add(P, mul(uu, h)), add(P, mul(uu, -h)), C.good, 2.2); txt1 += `; the chord through P perpendicular to OP has half-length ${f2(h)}, squared <b>${f2(-w)}</b>`; }
+        txt = `${txt1}. All equal |OP|² − r² = ${f2(d * d)} − ${f2(r * r)} = <b>${f2(w)}</b> in size: the <b>power</b> of P (negative inside the circle). Drag P, Q and the centre.`;
+        handle(k, B, O1, C.data); handle(k, B, P, C.ink); ptLabel(k, B, P, "P"); handle(k, B, Q, C.accent); ptLabel(k, B, Q, "Q", C.accent);
+      } else {
+        const U = [-1.5, 0], V = [1.5, 0];
+        for (let i = -4; i <= 4; i++) { const cy = i * 0.9, rr = Math.hypot(1.5, cy); circ(k, B, [0, cy], rr, alpha(C.data, 0.35), 1); }
+        for (const h of [1.7, 2.1, 2.8, 4.0, 6.0]) for (const sg of [1, -1]) circ(k, B, [sg * h, 0], Math.sqrt(h * h - 2.25), alpha(C.accent, 0.35), 1);
+        line(k, B, [0, -1], [0, 1], alpha(C.ink, 0.6), 1.2, [6, 4]);
+        const c1 = circum(U, V, X);
+        // the Apollonian circle through X: points with XU/XV fixed; centre on the x-axis at h with h² − r² = 2.25
+        const h = (dotp(X, X) + 2.25) / (2 * X[0] || 1e-9), ra = Math.sqrt(Math.max(0, h * h - 2.25));
+        if (c1) circ(k, B, c1.O, c1.r, C.data, 2.4);
+        if (Math.abs(X[0]) > 1e-3) circ(k, B, [h, 0], ra, C.accent, 2.4);
+        [U, V].forEach(q => dot(k, ...B.P(q), 5, C.ink));
+        const ang = c1 && Math.abs(X[0]) > 1e-3 ? Math.acos(Math.min(1, Math.abs(dotp(unit(sub(X, c1.O)), unit(sub(X, [h, 0])))))) : Math.PI / 2;
+        txt = `two coaxal families. Blue: every circle through U and V, with centres on the dashed line and radical axis UV. Orange: the circles of Apollonius {X : XU/XV = k}, with centres on line UV and the dashed line as their radical axis. Through X passes one circle of each family, and they cross at <b>${dg(ang)}</b>: the families are orthogonal. Here XU/XV = ${f2(dist(X, U) / dist(X, V))}.`;
+        handle(k, B, X, C.bad); ptLabel(k, B, X, "X", C.bad);
+      }
+      k.restore();
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- inversion: images of points, lines and circles; Steiner chains ----------
+  // image of the circle (c, s) under inversion in (O, r): {O, r} for a circle, {line: [p, q]} if the circle passes through O
+  const invCirc = (c, s, O, r) => {
+    const d = sub(c, O), q = dotp(d, d) - s * s;
+    if (Math.abs(q) < 1e-9) { const u = unit(d), p = add(O, mul(u, r * r / (2 * s))); return { line: [p, add(p, [-u[1], u[0]])] }; }
+    return { O: add(O, mul(d, r * r / q)), r: r * r * s / Math.abs(q) };
+  };
+  // image of the line pq: itself if it passes through O, otherwise a circle through O
+  const invLine = (p, q, O, r) => {
+    const F = foot(O, p, q), h = dist(O, F);
+    if (h < 1e-9) return { line: [p, q] };
+    const rr = r * r / (2 * h); return { O: add(O, mul(unit(sub(F, O)), rr)), r: rr };
+  };
+  const invPt = (P, O, r) => { const d = sub(P, O), q = dotp(d, d); return q < 1e-12 ? null : add(O, mul(d, r * r / q)); };
+
+  L.register("geo-inversion", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { show: root.dataset.show || "map", r: 1.6, s: 0.8, n: 6, t: 0, e: 0.45, pts: { O: [-0.4, 0.1], C: [1.7, 0.9], P: [-2.8, -1.7], Q: [1.2, -2.3], X: [0.7, 0.6] } };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    let B = null;
+    dragPts(cv, S, () => B, () => (S.show === "map" ? ["O", "C", "P", "Q", "X"] : []), n => {
+      // snap, so the special cases (a line or circle through O) can actually be reached by dragging
+      const { O, C: Cc, P, Q } = S.pts, F = foot(O, P, Q), dc = dist(O, Cc);
+      if (n === "O" && dist(O, F) < 0.12) S.pts.O = F;
+      else if (n === "O" && Math.abs(dc - S.s) < 0.1 && dc > 1e-6) S.pts.O = add(Cc, mul(unit(sub(O, Cc)), S.s));
+      else if (n === "C" && Math.abs(dc - S.s) < 0.1 && dc > 1e-6) S.pts.C = add(O, mul(unit(sub(Cc, O)), S.s));
+    });
+    const drawImg = (k, img, color, lw, dash) => { if (img.line) line(k, B, img.line[0], img.line[1], color, lw, dash); else circ(k, B, img.O, img.r, color, lw, dash); };
+    function draw() {
+      show(); { const o = root.querySelector('[data-out="n"]'); if (o) o.textContent = Math.round(S.n); }
+      const { k, p } = full(cv); B = sq(p, 0, 0, 3.6, 12);
+      clipBox(k, B);
+      let txt;
+      if (S.show === "map") {
+        const { O, C: Cc, P, Q, X } = S.pts, r = S.r, s = S.s;
+        circ(k, B, O, r, C.ink, 2, null, alpha(C.ink, 0.04));
+        // the circle and its image (blue), the line and its image (orange)
+        circ(k, B, Cc, s, C.data, 1.6);
+        const gi = invCirc(Cc, s, O, r); drawImg(k, gi, C.data, 2.6, [7, 4]);
+        line(k, B, P, Q, C.accent, 1.6);
+        const li = invLine(P, Q, O, r); drawImg(k, li, C.accent, 2.6, [7, 4]);
+        // a point and its inverse
+        const Xs = invPt(X, O, r);
+        if (Xs) { seg(k, B, O, dist(O, Xs) > dist(O, X) ? Xs : X, alpha(C.good, 0.7), 1.2, [3, 3]); dot(k, ...B.P(Xs), 5, C.good); ptLabel(k, B, Xs, "X*", C.good); }
+        const Cs = invPt(Cc, O, r);
+        if (Cs && !gi.line) { dot(k, ...B.P(Cs), 3.5, alpha(C.data, 0.7)); }
+        k.restore();
+        dot(k, ...B.P(O), 4, C.ink); handle(k, B, O, C.ink); ptLabel(k, B, O, "O", C.ink, 9, 14);
+        handle(k, B, Cc, C.data); handle(k, B, P, C.accent); handle(k, B, Q, C.accent); handle(k, B, X, C.good); ptLabel(k, B, X, "X", C.good);
+        const dX = dist(O, X), orth = Math.abs(dotp(sub(Cc, O), sub(Cc, O)) - r * r - s * s) < 0.08;
+        const gtxt = gi.line ? `passes through O, so its image is a <b>line</b>` : orth ? `meets ω at right angles, so it is mapped to <b>itself</b>` : `is mapped to the dashed circle of radius ${f2(gi.r)}; its centre is <b>not</b> the image of the old centre (small blue dot)`;
+        const ltxt = li.line ? `passes through O, so it is mapped to <b>itself</b>` : `misses O, so its image is a <b>circle through O</b> (dashed orange)`;
+        txt = `inversion in ω (radius ${f1(r)}): OX · OX* = ${f2(dX)} × ${f2(Xs ? dist(O, Xs) : 0)} = <b>${f2(dX * (Xs ? dist(O, Xs) : 0))}</b> = r². The blue circle ${gtxt}. The orange line ${ltxt}. Drag O, X, the blue centre and the two orange points.`;
+      } else {
+        // Steiner chain: a ring of n equal circles between concentric circles, inverted in a circle centred at K = (k, 0)
+        const n = Math.round(S.n), sn = Math.sin(Math.PI / n), a = (1 - sn) / (1 + sn), m = (1 + a) / 2, w = (1 - a) / 2, kk = 1.25 + 3.2 * (1 - S.e), K = [kk, 0];
+        const outer = invCirc([0, 0], 1, K, 1), inner = invCirc([0, 0], a, K, 1);
+        const sc = 2.9 / outer.r, map = z => mul(sub(z, outer.O), sc);
+        circ(k, B, [0, 0], 2.9, C.ink, 2.2, null, alpha(C.data, 0.05));
+        const ic = map(inner.O); circ(k, B, ic, inner.r * sc, C.ink, 2.2, null, C.panel);
+        const cols = [C.accent, C.good, C.data];
+        for (let i = 0; i < n; i++) {
+          const th = TAU * (i + S.t) / n, im = invCirc([m * Math.cos(th), m * Math.sin(th)], w, K, 1);
+          circ(k, B, map(im.O), im.r * sc, cols[i % (n % 2 ? 3 : 2)], 2, null, alpha(cols[i % (n % 2 ? 3 : 2)], 0.18));
+        }
+        k.restore();
+        txt = `a <b>Steiner chain</b> of ${n} circles, each tangent to both grey circles and to its two neighbours. Slide "rotate": every starting circle closes up into a chain, which is <b>Steiner's porism</b>. The reason: an inversion turns the two grey circles into concentric ones, where the chain is a ring of equal circles that obviously rotates. "Offset" moves the centre of that inversion.`;
+      }
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- projective techniques: cross-ratio, poles and polars, Pascal ----------
+  // cross-ratio (A, B; C, D) = (CA/CB)/(DA/DB) for four collinear points, with signed lengths
+  const crossR = (A, Bp, Cp, D) => { const d = sub(Bp, A), t = X => dotp(sub(X, A), d) / dotp(d, d), a = 0, b = 1, c = t(Cp), e = t(D); return ((c - a) / (c - b)) / ((e - a) / (e - b)); };
+  L.register("geo-projective", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const R = 2.2, on = t => [R * Math.cos(t), R * Math.sin(t)];
+    const S = { show: root.dataset.show || "cross", pts: {
+      A: [-2.6, -2.2], B: [-1.1, -2.2], Cq: [0.4, -2.2], D: [2.5, -2.2], V: [-0.6, 2.5], M1: [-3.2, 0.2], M2: [3.2, -0.9],
+      P: [3.0, 1.2], T: [-1.5, -0.3],
+      H1: on(2.8), H2: on(5.8), H3: on(0.6), H4: on(1.8), H5: on(5.1), H6: on(3.6) } };
+    wire(root, S, {}, () => {});
+    let B = null;
+    const names = () => (S.show === "cross" ? ["A", "B", "Cq", "D", "V", "M1", "M2"] : S.show === "polar" ? ["P", "T"] : ["H1", "H2", "H3", "H4", "H5", "H6"]);
+    dragPts(cv, S, () => B, names, n => {
+      if (["A", "B", "Cq", "D"].includes(n)) S.pts[n] = [S.pts[n][0], -2.2];
+      if (n[0] === "H" && n.length === 2) onCircle(S, [n], [0, 0], R)(n);
+    });
+    function draw() {
+      const { k, p } = full(cv); B = sq(p, 0, 0, 3.6, 12);
+      clipBox(k, B);
+      let txt;
+      if (S.show === "cross") {
+        const { A, B: Bp, Cq, D, V, M1, M2 } = S.pts, ps = [A, Bp, Cq, D], nm = ["A", "B", "C", "D"], cols = [C.accent, C.good, C.data, C.bad];
+        line(k, B, A, D, C.ink, 1.6); line(k, B, M1, M2, C.ink, 1.6);
+        const im = ps.map(X => lineX(V, X, M1, M2));
+        ps.forEach((X, i) => { line(k, B, V, X, alpha(cols[i], 0.55), 1.2); dot(k, ...B.P(X), 5, cols[i]); ptLabel(k, B, X, nm[i], cols[i], -4, 18); if (im[i]) { dot(k, ...B.P(im[i]), 5, cols[i]); ptLabel(k, B, im[i], nm[i] + "′", cols[i], 6, -8); } });
+        k.restore();
+        handle(k, B, V, C.ink); ptLabel(k, B, V, "V", C.ink); handle(k, B, M1, C.muted); handle(k, B, M2, C.muted);
+        ps.forEach((X, i) => handle(k, B, X, cols[i]));
+        const c1 = crossR(...ps), c2 = im.every(Boolean) ? crossR(...im) : NaN, harm = Math.abs(c1 + 1) < 0.02;
+        txt = `project A, B, C, D from V onto the second line. Lengths and ratios change, but the <b>cross-ratio</b> (A, B; C, D) = (CA/CB)/(DA/DB) does not: ${f2(c1)} before, <b>${isNaN(c2) ? "∞ (a point went to infinity)" : f2(c2)}</b> after.` + (harm ? ` It's −1: the four points are a <b>harmonic</b> range.` : ` Drag D until it reads −1 for a harmonic range.`) + ` Drag V, the points and the grey ends of the second line.`;
+      } else if (S.show === "polar") {
+        const { P, T } = S.pts, d = Math.hypot(...P);
+        circ(k, B, [0, 0], R, C.ink, 2, null, alpha(C.ink, 0.04)); dot(k, ...B.P([0, 0]), 3.5, C.ink);
+        if (d < 0.05) { k.restore(); out.innerHTML = "P is at the centre: its polar is the line at infinity. Drag P away."; handle(k, B, P, C.accent); return; }
+        const u = mul(P, 1 / d), Ps = mul(u, R * R / d), n = [-u[1], u[0]];
+        line(k, B, Ps, add(Ps, n), C.accent, 2.4);
+        seg(k, B, [0, 0], d > R * R / d ? P : Ps, alpha(C.muted, 0.8), 1, [3, 3]);
+        dot(k, ...B.P(Ps), 4, C.accent); ptLabel(k, B, Ps, "P*", C.accent, 8, 14);
+        if (d > R) { const h = Math.sqrt(R * R - (R * R / d) ** 2); [1, -1].forEach(sg => { const Tt = add(Ps, mul(n, sg * h)); seg(k, B, P, Tt, alpha(C.good, 0.9), 1.6); dot(k, ...B.P(Tt), 4.5, C.good); }); }
+        // a secant through P and T
+        const v = unit(sub(T, P)), bq = dotp(v, P), disc = bq * bq - (d * d - R * R);
+        line(k, B, P, T, alpha(C.data, 0.8), 1.4);
+        let ctext = "the blue line through P misses the circle; drag T.";
+        if (disc > 1e-6) {
+          const X = add(P, mul(v, -bq - Math.sqrt(disc))), Y = add(P, mul(v, -bq + Math.sqrt(disc))), Z = lineX(P, T, Ps, add(Ps, n));
+          [[X, "X"], [Y, "Y"]].forEach(([q, l]) => { dot(k, ...B.P(q), 5, C.data); ptLabel(k, B, q, l, C.data, -16, -8); });
+          if (Z) { dot(k, ...B.P(Z), 5.5, C.bad); ptLabel(k, B, Z, "Z", C.bad); ctext = `the blue line meets the circle at X, Y and the polar at Z, and (X, Y; P, Z) = <b>${f2(crossR(X, Y, P, Z))}</b>: P and Z are <b>harmonic conjugates</b> with respect to X, Y.`; }
+          else ctext = "the blue line is parallel to the polar: Z is at infinity, and P is the midpoint of XY.";
+        }
+        k.restore();
+        handle(k, B, P, C.accent); ptLabel(k, B, P, "P", C.accent); handle(k, B, T, C.data); ptLabel(k, B, T, "T", C.data);
+        txt = `the <b>polar</b> of P (orange) is the line through the inverse point P* perpendicular to OP. ` + (d > R ? `P is outside, so the polar is the chord joining the two tangent points (green). ` : d < R ? `P is inside, so the polar misses the circle. ` : `P is on the circle, so the polar is the tangent there. `) + ctext;
+      } else {
+        const { H1, H2, H3, H4, H5, H6 } = S.pts, hs = [H1, H2, H3, H4, H5, H6], nm = ["A", "B", "C", "D", "E", "F"];
+        circ(k, B, [0, 0], R, alpha(C.muted, 0.9), 1.4);
+        for (let i = 0; i < 6; i++) line(k, B, hs[i], hs[(i + 1) % 6], alpha(C.muted, 0.5), 1, [4, 4]);
+        poly(k, B, hs, alpha(C.data, 0.06), C.ink, 1.8);
+        const X = lineX(H1, H2, H4, H5), Y = lineX(H2, H3, H5, H6), Z = lineX(H3, H4, H6, H1);
+        const pts = [X, Y, Z].filter(Boolean);
+        if (pts.length >= 2) line(k, B, pts[0], pts[1], C.bad, 2.4);
+        [[X, "AB ∩ DE"], [Y, "BC ∩ EF"], [Z, "CD ∩ FA"]].forEach(([q, l]) => { if (q) { dot(k, ...B.P(q), 5.5, C.bad); ptLabel(k, B, q, l, C.bad); } });
+        k.restore();
+        hs.forEach((q, i) => { handle(k, B, q, C.accent); ptLabel(k, B, q, nm[i], C.ink, 9, -9); });
+        const off = X && Y && Z ? Math.abs(cross(sub(Y, X), sub(Z, X))) / Math.max(1e-9, dist(X, Y)) : NaN;
+        txt = `a hexagon ABCDEF inscribed in a circle (its sides may cross). The three intersections of opposite sides, AB ∩ DE, BC ∩ EF and CD ∩ FA, lie on one line, the <b>Pascal line</b> (red): the third point is ${isNaN(off) ? "at infinity here (two opposite sides are parallel)" : `<b>${f2(off)}</b> from the line through the other two`}. Drag the six points round the circle, in any order.`;
+      }
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

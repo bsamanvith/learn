@@ -320,4 +320,60 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- heat vs wave on a string with fixed ends, solved exactly by sine series ----------
+  L.register("pde-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eq: "heat", shape: "box", modes: 200, speed: 1 };
+    const show = knobs(root, S, 0);
+    const NM = 200, NQ = 2000;
+    const SHAPES = {
+      box: x => (x > 0.4 && x < 0.6 ? 1 : 0),
+      pluck: x => (x < 0.3 ? x / 0.3 : (1 - x) / 0.7),
+      bump: x => Math.exp(-((x - 0.3) ** 2) / (2 * 0.04 ** 2)),
+      two: x => Math.exp(-((x - 0.25) ** 2) / 0.002) - 0.6 * Math.exp(-((x - 0.7) ** 2) / 0.004),
+    };
+    let b = [], t = 0;
+    const coeffs = () => {
+      const f = SHAPES[S.shape]; b = [];
+      for (let n = 1; n <= NM; n++) { let s = 0; for (let i = 0; i < NQ; i++) { const x = (i + 0.5) / NQ; s += f(x) * Math.sin(n * Math.PI * x); } b.push(2 * s / NQ); }
+      t = 0;
+    };
+    coeffs();
+    wire(root, S, { restart: () => { t = 0; } }, key => { if (key === "shape") coeffs(); if (key === "eq") t = 0; show(); });
+    const D = 0.01, c = 0.5;
+    const amp = n => S.eq === "heat" ? Math.exp(-D * n * n * Math.PI * Math.PI * t) : Math.cos(c * n * Math.PI * t);
+    const xs = Array.from({ length: 401 }, (_, i) => i / 400);
+    const u = x => { let s = 0; for (let n = 1; n <= S.modes; n++) s += b[n - 1] * amp(n) * Math.sin(n * Math.PI * x); return s; };
+    function draw(dt) {
+      t += Math.min((dt || 0) / 1000, 0.05) * S.speed;
+      if (S.eq === "wave" && t > 40) t = 0;
+      if (S.eq === "heat" && t > 60) t = 0;
+      const { k, a, b: pb } = panes(cv, { frac: 0.58, wide: 0.44, narrow: 1.5 });
+      const A = boxIn(a, 0, 1, -1.25, 1.35, 34, 30, 10, 34);
+      axes(k, A, { xs: [0, 0.5, 1], ys: [-1, 0, 1], xl: "x", yl: "" });
+      const f0 = SHAPES[S.shape];
+      path(k, A, xs.map(x => [x, f0(x)]), alpha(C.muted, 0.6), 1.2, [4, 4]);
+      const U = xs.map(u);
+      k.save(); k.beginPath(); k.rect(A.left, A.top - 4, A.width, A.height + 8); k.clip();
+      path(k, A, xs.map((x, i) => [x, U[i]]), S.eq === "heat" ? C.accent : C.data, 2.4);
+      k.restore();
+      label(k, S.eq === "heat" ? "heat: uₜ = D uₓₓ, D = 0.01" : "wave: uₜₜ = c² uₓₓ, c = 0.5", A.left, A.top - 14, { size: 11, color: S.eq === "heat" ? C.accent : C.data });
+      label(k, "dashed: initial shape", A.left + A.width, A.top - 14, { size: 10, align: "right", color: C.muted });
+      // Right: mode amplitudes |bₙ Tₙ(t)| on a log scale.
+      const B = boxIn(pb, 0.5, 60.5, -6, 0.3, 42, 30, 10, 34);
+      axes(k, B, { xs: [1, 20, 40, 60], ys: [0, -2, -4, -6], fy: v => v === 0 ? "1" : `1e${v}`, xl: "mode n", yl: "", grid: true });
+      label(k, "|bₙ Tₙ(t)|, sine-mode amplitudes", B.left, B.top - 14, { size: 11 });
+      const bw = Math.max(1, B.width / 60 - 1.5);
+      for (let n = 1; n <= 60; n++) {
+        const v = Math.abs(b[n - 1] * amp(n)), lv = Math.max(-6, Math.log10(Math.max(v, 1e-9)));
+        if (v < 1e-9) continue;
+        k.fillStyle = n <= S.modes ? alpha(S.eq === "heat" ? C.accent : C.data, 0.8) : alpha(C.muted, 0.3);
+        k.fillRect(B.X(n) - bw / 2, B.Y(lv), bw, B.Y(-6) - B.Y(lv));
+      }
+      let mx = 0, en = 0; for (let i = 0; i < xs.length; i++) { mx = Math.max(mx, Math.abs(U[i])); en += U[i] * U[i] / (xs.length - 1); }
+      const note = S.eq === "heat" ? `mode n decays like e^(−Dn²π²t): mode 1 keeps ${fmt(Math.exp(-D * Math.PI ** 2 * t), 3)} of its start, mode 10 keeps ${Math.exp(-D * 100 * Math.PI ** 2 * t).toExponential(1)}` : `each mode just oscillates, cos(cnπt), so no detail is ever lost; the shape returns every 2/c = 4 time units`;
+      out.innerHTML = `t = ${fmt(t, 2)} · max |u| = <b>${fmt(mx, 3)}</b> · ∫u² dx = ${fmt(en, 4)} · ${note} · ${S.modes} of ${NM} modes kept${S.modes < 60 ? " (watch the Gibbs ripples at jumps)" : ""}`;
+    }
+    return { el: root, tick(dt) { draw(dt); } };
+  });
 })();

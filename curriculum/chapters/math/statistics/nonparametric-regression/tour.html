@@ -1,0 +1,80 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Nonparametrics</div>
+  <h1>Nonparametric regression</h1>
+  <p class="lede">How do you fit a curve when you don't know its shape? Average nearby responses, or fit a flexible spline and charge it for wiggling. This tour compares the smoothers, shows that each is a matrix acting on the data, chooses the smoothing by cross-validation, and fits several features at once with additive models.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <Ref to="math/statistics/linear-models">linear models</Ref>, <Ref to="math/statistics/density-estimation">density estimation</Ref> · <b>Helps:</b> <a href="/ml/classical/gaussian-processes/">Gaussian processes</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-flex" class="slide">
+    <h2>How flexible?</h2>
+    <p class="say">150 noisy points around $m(x) = \sin(12(x + 0.2))/(x + 0.2)$, a curve that swings fast on the left and slowly on the right. Fit a polynomial.</p>
+    <p class="q" data-step>Which degree?</p>
+    <p class="say" data-step>Degree 3 has error <b>1.63</b>: too stiff. Degree 20 has error <b>9.9</b>, with an error of 43 at one end. Degree 10 happens to work, but nothing told you to stop there. A smoothing spline with its penalty chosen by cross-validation gets <b>0.029</b>, using the equivalent of 12 parameters.</p>
+  </section>
+
+  <section id="tour-fit" class="slide">
+    <h2>Four smoothers, one knob each</h2>
+    <p class="say">Left: the data, the true curve (dashed) and a fit. Underneath, the weight each data point gets in the fitted value at $x_0$. Right: the cross-validation estimate of prediction error and the true error, against the fit's effective degrees of freedom. Put $x_0$ at the left edge and compare Nadaraya–Watson with local linear.</p>
+    <figure class="plate" data-scene="npfit">
+      <div class="stage">
+        <canvas aria-label="Left: a scatter of noisy data with the true regression curve and a fitted smoother, and below it the weights that the fitted value at a chosen point puts on each observation. Right: cross-validation error and true error against effective degrees of freedom"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="np-s">smoothing <input id="np-s" type="range" data-k="s" min="0" max="1" step="0.01"><output data-out="s"></output></label>
+            <label for="np-x0">point x₀ <input id="np-x0" type="range" data-k="x0" min="0" max="1" step="0.01"><output data-out="x0"></output></label>
+            <label for="np-n">sample size n <input id="np-n" type="range" data-k="n" min="50" max="400" step="25"><output data-out="n"></output></label>
+            <div class="seg" role="group" aria-label="Smoother" data-opt="kind"><button type="button" data-v="nw">kernel average</button><button type="button" data-v="ll">local linear</button><button type="button" data-v="spline">spline</button><button type="button" data-v="poly">polynomial</button></div>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">Local linear regression and the smoothing spline</div>
+      <div class="eq">$$\begin{gathered}\hat m(x) = \hat a\text{, where } (\hat a, \hat b) \text{ minimise}\\ \sum_iK_h(x_i - x)\big(y_i - a - b(x_i - x)\big)^2;\\ \hat m_\lambda \text{ minimises } \sum_i\big(y_i - g(x_i)\big)^2 + \lambda\int g''^2.\end{gathered}$$</div>
+      <p>The kernel average is biased by order $h$ at the edges, where all the neighbours lie on one side; fitting a local line removes that. The smoothing spline is a natural cubic spline with knots at the data, so it is a ridge regression on a spline basis.</p>
+    </div>
+  </section>
+
+  <section id="tour-choose" class="slide">
+    <h2>Every smoother is a matrix</h2>
+    <p class="say">Each fitted value is a weighted sum of the responses, so $\hat{\boldsymbol y} = S\boldsymbol y$. The trace of $S$ counts effective parameters: 40.6 for a local linear fit with $h = 0.01$ on the hook's data, 11.2 at $h = 0.04$, 3.8 at $h = 0.16$.</p>
+    <div class="result" data-step>
+      <div class="label">Cross-validation from one fit</div>
+      <div class="eq">$$\begin{gathered}\mathrm{CV} = \frac1n\sum_i\Big(\frac{y_i - \hat y_i}{1 - S_{ii}}\Big)^2,\\ \mathrm{GCV} = \frac{\frac1n\sum_i(y_i - \hat y_i)^2}{(1 - \operatorname{tr}S/n)^2}.\end{gathered}$$</div>
+      <p>Both estimate the error of predicting a new response. The best smoothing balances bias $\frac{h^2}{2}\sigma_K^2m''(x)$ against variance $\sigma^2R(K)/(nhp(x))$, so $h^* \propto n^{-1/5}$ and the error falls like $n^{-4/5}$, as for density estimation.</p>
+    </div>
+  </section>
+
+  <section id="tour-gam" class="slide">
+    <h2>Many features: additive models</h2>
+    <p class="say">A full smoother in $d$ dimensions has error of order $n^{-4/(4 + d)}$. An additive model $y = \alpha + g_1(x_1) + g_2(x_2) + \dots$ keeps each piece one-dimensional. Backfitting fits it by smoothing each feature's partial residual in turn. Raise the correlation between the features and count the sweeps.</p>
+    <figure class="plate" data-scene="npgam">
+      <div class="stage">
+        <canvas aria-label="Two panels of partial residuals, one for each feature, with the current backfitted component and the true component"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="np-rho">feature correlation <input id="np-rho" type="range" data-k="rho" min="0" max="0.95" step="0.05"><output data-out="rho"></output></label>
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="run">Run</button>
+            <button type="button" data-act="reset">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With four smooth features and 500 points, the additive fit's error is <b>0.014</b>; the best four-dimensional kernel smoother's is <b>0.146</b>. The price is that interactions must be added by hand.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Data $(0, 1), (1, 3)$ near the left edge, window $[-1, 1]$. Kernel average and local linear fit at 0?</summary><div><p>The average is 2; the local line $1 + 2x$ gives 1, the right value if $m$ is linear.</p></div></details>
+    <details><summary>2. A running mean of 5 neighbours on $n = 100$ points. Degrees of freedom?</summary><div><p>Each $S_{ii} = 1/5$, so $\operatorname{tr}S = 20$.</p></div></details>
+    <details><summary>3. What does a smoothing spline become as $\lambda \to \infty$?</summary><div><p>The least-squares line, whose curvature penalty is 0.</p></div></details>
+    <details><summary>4. Why does backfitting slow down when features are correlated?</summary><div><p>Each smooth absorbs part of the other feature's effect, and the correction shrinks by about $\rho^2$ per sweep.</p></div></details>
+    <p class="say">The Text tab has the bias derivations, the natural-spline theorem, the equivalent kernel, smoothing-parameter selection and the theory of backfitting.</p>
+  </section>
+</article>

@@ -112,4 +112,49 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && ep < EP) { acc += dt; while (acc > 60 && ep < EP) { acc -= 60; episode(); } } stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- DQN · the deadly triad in two states ----------
+  // Sutton and Barto's example: one weight w, two states with features 1 and 2, so values w and 2w.
+  // State 1 moves to state 2 with reward 0; state 2 ends the episode with reward 0. The truth is w = 0.
+  // Four ways to train it: off-policy semi-gradient TD (only the transition 1 → 2 is ever updated), the
+  // same with a target network copied every 50 updates, on-policy TD (both transitions, as they occur),
+  // and Monte Carlo (target = the return, 0). Each starts at w = 1; the plot shows log10 |w|.
+  L.register("triad", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { gamma: 0.9, alpha: 0.05, tween: null };
+    const show = knobs(root, S, 2);
+    const N = 400, K = 50;
+    const modes = [["off-policy TD", "data"], ["off-policy TD + target net", "muted"], ["on-policy TD", "accent"], ["Monte Carlo", "ink"]];
+    let runs, t = 0, key = "", acc = 0;
+    function compute() {
+      const g = S.gamma, a = S.alpha;
+      const off = [1], tgt = [1], on = [1], mc = [1]; let wT = 1, w1 = 1, w2 = 1, w3 = 1, w4 = 1;
+      for (let i = 1; i <= N; i++) {
+        w1 += a * (g * 2 * w1 - w1);                                   // only 1 → 2
+        w2 += a * (g * 2 * wT - w2); if (i % K === 0) wT = w2;          // target computed with a frozen copy
+        if (i % 2) w3 += a * (g * 2 * w3 - w3); else w3 += a * (0 - 2 * w3) * 2;   // 1 → 2, then 2 → end
+        if (i % 2) w4 += a * (0 - w4); else w4 += a * (0 - 2 * w4) * 2;            // return is 0 from both
+        off.push(w1); tgt.push(w2); on.push(w3); mc.push(w4);
+      }
+      runs = [off, tgt, on, mc];
+    }
+    function draw() {
+      const k2 = `${S.gamma}|${S.alpha}`; if (k2 !== key) { key = k2; compute(); t = 0; }
+      const P = panes(cv, { frac: 0.3, wide: 0.42, narrow: 1.2 }), k = P.k;
+      // left: the two states
+      const a = P.a, w = runs[0][t], cx = a.x + a.w / 2, y1 = a.y + a.h * 0.32, y2 = a.y + a.h * 0.72, r = Math.min(30, a.w / 6);
+      label(k, "off-policy run", a.x + 6, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      [[y1, "w", 1], [y2, "2w", 2]].forEach(([y, nm, f]) => { k.strokeStyle = C.ink; k.lineWidth = 1.5; k.beginPath(); k.arc(cx, y, r, 0, 2 * Math.PI); k.stroke(); label(k, nm, cx, y - 6, { align: "center", base: "middle", size: 13, color: C.ink }); label(k, Math.abs(f * w) < 1e5 ? fmt(f * w, 2) : (f * w).toExponential(1), cx, y + 10, { align: "center", base: "middle", size: 11 }); });
+      k.strokeStyle = C.ink; k.lineWidth = 1.5; k.beginPath(); k.moveTo(cx, y1 + r); k.lineTo(cx, y2 - r - 6); k.stroke(); arrowHead(k, cx, y2 - r, Math.PI / 2, 8, C.ink);
+      label(k, "r = 0", cx + 8, (y1 + y2) / 2, { size: 11, base: "middle" });
+      label(k, "target 2γw, but 2w itself is never corrected", a.x + a.w / 2, a.y + a.h - 6, { align: "center", size: 10.5 });
+      const B = boxIn(P.b, 0, N, -6, 12, 40, 26, 14, 34); axes(k, B, { xs: [0, 200, 400], ys: [-6, 0, 6, 12], xl: "updates →", grid: true });
+      label(k, "log₁₀ |w|  (the truth is w = 0)", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const lg = v => Math.max(-6, Math.min(12, Math.log10(Math.max(1e-300, Math.abs(v)))));
+      runs.forEach((arr, i) => { const col = C[modes[i][1]]; path(k, B, arr.slice(0, t + 1).map((v, j) => [j, lg(v)]), col, 2.2, i === 1 ? [5, 4] : null); label(k, modes[i][0], B.X(t) - 4, B.Y(lg(arr[t])) + (i === 3 ? 14 : -8), { align: "right", size: 11, color: col }); });
+      const f = 1 + S.alpha * (2 * S.gamma - 1);
+      out.innerHTML = `off-policy, each update multiplies w by 1 + α(2γ − 1) = <b>${fmt(f, 3)}</b>: ${f > 1 ? "it diverges whenever γ > 0.5, whatever α" : "it shrinks, since γ ≤ 0.5"} · a target network only slows it (the copies grow by 2γ) · on-policy, the update at state 2 pulls w back and TD converges · Monte Carlo is plain regression to 0`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < N) { acc += dt; while (acc > 12 && t < N) { acc -= 12; t++; } } stepTween(S, dt, show); draw(); } };
+  });
 })();

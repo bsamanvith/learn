@@ -1,4 +1,5 @@
-# Builds the Astro site in site/ and publishes it to GitHub Pages.
+# Checks the curriculum, builds the Astro site in site/ and publishes it to GitHub Pages.
+# On a pull request it runs the same checks and the build, without publishing.
 # One-time setup: Settings → Pages → Build and deployment → Source: "GitHub Actions".
 name: Deploy site
 
@@ -18,21 +19,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The curriculum's own tests: the graph package's unit tests, the tools' tests, the validator and types.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Validate the curriculum
+        run: pnpm validate
+      - name: Unit tests
+        run: pnpm test
+      - name: Type check
+        run: pnpm typecheck
+
   build:
+    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # full history: "Recently added" dates come from git
       - uses: pnpm/action-setup@v4
-        with:
-          version: 10
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: site/pnpm-lock.yaml
-      - run: pnpm -C site install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
+      - name: Build the graph (site/public/graph/)
+        run: pnpm graph
       - run: pnpm -C site build
       - name: Fail on broken maths
         run: "! grep -rl --include='*.html' 'katex-error' site/dist"

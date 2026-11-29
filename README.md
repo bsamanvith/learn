@@ -41,11 +41,14 @@ the site root (`/machine-learning/02-gradient-descent/`) and the site adds the `
 ## Run it locally
 
 ```
-pnpm -C site install
-pnpm -C site dev        # http://localhost:4321/learn/
+pnpm install            # once, at the top of the repo: installs the site, the tools and the graph package
+pnpm dev                # http://localhost:4321/learn/
+pnpm validate           # check the curriculum (ids, edges, cycles, completeness)
+pnpm test               # unit tests
 ```
 
-`pnpm -C site build` writes the static site to `site/dist/`.
+`pnpm build` validates, writes the graph and builds the static site into `site/dist/`.
+The curriculum's data format is described in [curriculum/README.md](curriculum/README.md).
 
 ## Publishing
 

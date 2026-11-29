@@ -1,0 +1,80 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>Graph search: finding your way</h1>
+  <p class="lede">A route planner, a maze, a build system and a chess program all solve the same problem: explore a graph from a start vertex, in a well-chosen order, until you reach what you want. The order is everything. This tour builds four orders, by layers, by depth, by cost and by cost plus a guess, and shows what each one guarantees.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/sorting-and-search">sorting and search</Ref>, <a href="/computing/data-structures/heaps-and-priority-queues/">priority queues</a> · <b>Next:</b> <a href="/computing/algorithms/minimum-spanning-trees/">minimum spanning trees</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-maze" class="slide">
+    <h2>One question, many graphs</h2>
+    <p class="say">A graph is vertices and edges: road junctions and roads, maze cells and open walls, files and "depends on" arrows, chess positions and legal moves. Most questions about them start the same way: what can I reach from here, and how cheaply?</p>
+    <p class="q" data-step>You stand at the entrance of a maze with a ball of string. What order of exploring guarantees you find the exit by the fewest moves?</p>
+    <p class="say" data-step>Explore in rings: everything one step away, then everything two steps away, and so on. The first time you touch the exit, no shorter route exists. That is <b>breadth-first search</b>.</p>
+  </section>
+
+  <section id="bfs-dfs" class="slide">
+    <h2>Two ways to walk: BFS and DFS</h2>
+    <div data-step><pre><code>def bfs(G, s):                    # a queue: first in, first out
+    dist, q = {s: 0}, deque([s])
+    while q:
+        u = q.popleft()
+        for v in G[u]:
+            if v not in dist:
+                dist[v] = dist[u] + 1; q.append(v)
+    return dist</code></pre></div>
+    <p class="say" data-step>BFS leaves the queue in order of distance, so <code>dist</code> is the true number of edges to each vertex. Swap the queue for a stack (or recursion) and you get <b>depth-first search</b>: it goes as deep as it can, then backs up. DFS doesn't find short paths, but its order of entering and leaving vertices exposes cycles, components and dependencies. Both touch each vertex and edge a constant number of times: $O(V + E)$.</p>
+  </section>
+
+  <section id="topo-sort" class="slide">
+    <h2>Putting dependencies in order</h2>
+    <p class="say">This site's chapters form a directed graph: an edge from A to B means "read A before B". A <b>topological order</b> lists the vertices so every edge points forward.</p>
+    <p class="say" data-step>Kahn's algorithm: repeatedly take a vertex with no remaining incoming edges, output it, and delete its edges. Or run DFS and list the vertices in reverse order of finishing: a vertex finishes only after everything it points to.</p>
+    <p class="q" data-step>When does no topological order exist?</p>
+    <p class="say" data-step>Exactly when the graph has a directed cycle: on a cycle some edge must point backwards. Kahn's algorithm detects it by getting stuck with vertices left over.</p>
+  </section>
+
+  <section id="dijkstra" class="slide">
+    <h2>Weighted edges: Dijkstra, then A*</h2>
+    <p class="say">Now cells cost different amounts: open ground costs 1, mud (dotted) costs 5. BFS counts steps, so it walks straight through mud. Try each search and compare the costs and the number of cells expanded.</p>
+    <figure class="plate" data-scene="cs-graph-search" data-alg="bfs">
+      <div class="stage">
+        <canvas aria-label="A grid maze from S to T with walls and mud cells. Expanded cells are shaded blue, brighter for the most recent; the final path is orange."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="alg" role="group" aria-label="Algorithm"><button type="button" data-v="bfs">BFS</button><button type="button" data-v="dfs">DFS</button><button type="button" data-v="dijkstra">Dijkstra</button><button type="button" data-v="astar">A*</button></div>
+            <button type="button" data-act="play" class="primary">Play</button>
+            <button type="button" data-act="finish">Finish</button>
+            <button type="button" data-act="maze">New maze</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step><b>Dijkstra</b> keeps a priority queue of tentative distances and always settles the closest unsettled vertex. With non-negative weights that distance can never improve later, so it is final: $O((V + E)\log V)$ with a binary heap. <b>A*</b> orders the queue by $g(v) + h(v)$, cost so far plus a guess of the cost to go. If the guess never overestimates, the answer stays optimal, and the search leans towards the goal.</p>
+  </section>
+
+  <section id="a-star" class="slide">
+    <h2>Why A* stays optimal</h2>
+    <p class="say">Here $h$ is the Manhattan distance to T: every move costs at least 1, so $h$ never overestimates. It is <b>admissible</b>.</p>
+    <p class="say" data-step>It is even <b>consistent</b>: $h(u) \le w(u, v) + h(v)$ for every edge. Then A* is exactly Dijkstra run on the reduced costs $w(u, v) - h(u) + h(v) \ge 0$, so it inherits Dijkstra's proof and settles every vertex at its true distance. On the sim's 60 × 40 grids it finds the same cost as Dijkstra every time while expanding about half as many cells.</p>
+    <p class="say" data-step>Triple the heuristic and it overestimates: the search becomes much faster, and its paths get longer, by up to half again in the sim. Optimality is exactly what admissibility buys.</p>
+  </section>
+
+  <section id="game-trees" class="slide">
+    <h2>When the graph fights back: game trees</h2>
+    <p class="say">In a two-player game, you pick the move with the best value, and your opponent the one with the worst for you. <b>Minimax</b> computes these values bottom-up through the tree of positions.</p>
+    <p class="say" data-step><b>Alpha–beta pruning</b> carries the best values each player is already guaranteed. Once a branch is provably worse than an option already in hand, its remaining children don't matter and are skipped. Searched in the best order, a tree with branching $b$ and depth $d$ needs only about $b^{d/2}$ leaf evaluations instead of $b^d$: on a 4-ary tree of depth 8, 511 instead of 65,536.</p>
+    <p class="say" data-step>Chess programs searched this way for fifty years. <Ref to="rl/planning/model-based-and-mcts">Monte Carlo tree search</Ref> replaces exhaustive values with sampled and learned ones, which is how AlphaZero searches.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why does BFS give shortest paths in edges but not in cost?</summary><div><p>It explores in order of the number of edges. A path with more edges can be cheaper when some edges are expensive, as the mud shows.</p></div></details>
+    <details><summary>2. What data structure turns BFS into Dijkstra?</summary><div><p>A priority queue keyed by tentative distance, in place of the FIFO queue.</p></div></details>
+    <details><summary>3. Give a heuristic that is admissible for every graph.</summary><div><p>$h = 0$. A* with it is Dijkstra.</p></div></details>
+    <details><summary>4. Does alpha–beta ever change the minimax value?</summary><div><p>No. It skips only subtrees that cannot affect the value at the root; the sim checks that both give the same answer.</p></div></details>
+    <p class="say">Next: <a href="/computing/algorithms/minimum-spanning-trees/">minimum spanning trees</a>, where Prim's algorithm is Dijkstra with a different key.</p>
+  </section>
+</article>

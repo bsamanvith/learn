@@ -83,6 +83,9 @@ export default function remarkLearn({ base = "" } = {}) {
     // KaTeX's blackboard font has no digits; draw the indicator 1 in bold instead.
     visit(tree, ["math", "inlineMath"], (m) => { m.value = m.value.replace(/\\mathbb\{1\}/g, "\\mathbf{1}"); });
     visit(tree, "html", (h) => {
+      // Raw HTML links and sources are written from the site root too.
+      const root = base.replace(/\/$/, "");
+      h.value = h.value.replace(/(href|src|data-src)="(\/(?!\/)[^"]*)"/g, (m, attr, url) => root && (url === root || url.startsWith(`${root}/`)) ? m : `${attr}="${root}${url}"`);
       // <Ref to="math/linalg/svd#eckart-young">…</Ref> becomes a link with a margin card, as in HTML texts.
       h.value = h.value
         .replace(/<Ref\s+to="([^"#]+)(?:#([^"]+))?"\s*>/g, (_, id, a) => `<a class="ref" href="${base.replace(/\/$/, "")}/${id}/${a ? `#${a}` : ""}" data-ref="${id}${a ? `#${a}` : ""}">`)

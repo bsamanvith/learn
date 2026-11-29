@@ -45,7 +45,12 @@ pnpm validate           # check the curriculum (ids, edges, cycles, completeness
 pnpm test               # unit tests
 ```
 
-`pnpm build` validates, writes the graph and builds the static site into `site/dist/`.
+`pnpm build` validates, writes the graph and builds the static site into `site/dist/`, then
+Pagefind indexes it for search. Search only works on a build (`pnpm dev` has none): to try it, run
+`pnpm build` and then `pnpm -C site preview`.
+
+The page anatomy, and three reference chapters that show it complete, are in
+[principles/page-anatomy.md](principles/page-anatomy.md).
 The curriculum's data format is described in [curriculum/README.md](curriculum/README.md).
 
 ## Publishing

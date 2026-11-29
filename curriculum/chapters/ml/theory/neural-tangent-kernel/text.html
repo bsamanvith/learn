@@ -1,0 +1,203 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>The neural tangent kernel</h1>
+  <p class="lede">Training a neural network is a non-convex optimisation over millions of parameters. Yet if you make the network wide enough, something unexpected happens: its parameters barely move, the network behaves like its own first-order Taylor expansion, and training becomes kernel regression with a kernel fixed at initialisation. That kernel is the neural tangent kernel. This chapter derives it for a two-layer network, checks numerically that wide networks really do become kernel machines, connects the random network at initialisation to a <Ref to="ml/classical/gaussian-processes">Gaussian process</Ref>, and then shows what the limit leaves out. Real networks learn their features, and that is what the NTK cannot do.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/classical/gaussian-processes">Gaussian processes</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels and RKHS</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="linearisation">
+    <h2>Linearising the network</h2>
+    <p>Let $f(\mathbf x; \boldsymbol\theta)$ be a network with parameters $\boldsymbol\theta \in \mathbb R^P$, initialised at $\boldsymbol\theta_0$. Near the initialisation, a first-order Taylor expansion in the <em>parameters</em> gives</p>
+    <div class="eq">$$f_{\text{lin}}(\mathbf x; \boldsymbol\theta) = f(\mathbf x; \boldsymbol\theta_0) + \nabla_{\boldsymbol\theta}f(\mathbf x; \boldsymbol\theta_0)^\top(\boldsymbol\theta - \boldsymbol\theta_0).$$</div>
+    <p>This is still nonlinear in $\mathbf x$, but it is <b>linear in the parameters</b>: a linear model whose features are the gradients $\boldsymbol\phi(\mathbf x) = \nabla_{\boldsymbol\theta}f(\mathbf x; \boldsymbol\theta_0)$. Fitting it with squared loss is a convex least-squares problem, which we understand completely.</p>
+    <p>Of course a network is not its linearisation in general. The surprise is that it becomes one as the width grows, if the weights are scaled the standard way. To see why, we first need the kernel that this linear model defines.</p>
+  </section>
+
+  <section id="ntk">
+    <h2>The tangent kernel</h2>
+    <p>Train on squared loss $L = \tfrac12\sum_i(f(\mathbf x_i) - y_i)^2$ by gradient flow, the small-step limit of gradient descent: $\dot{\boldsymbol\theta} = -\nabla_{\boldsymbol\theta}L = -\sum_i\nabla_{\boldsymbol\theta}f(\mathbf x_i)\,(f(\mathbf x_i) - y_i)$. How does the <em>function</em> change? By the chain rule, at any input $\mathbf x$,</p>
+    <div class="eq">$$\frac{d}{dt}f(\mathbf x) = \nabla_{\boldsymbol\theta}f(\mathbf x)^\top\dot{\boldsymbol\theta} = -\sum_i\Theta_t(\mathbf x, \mathbf x_i)\bigl(f(\mathbf x_i) - y_i\bigr), \qquad \Theta_t(\mathbf x, \mathbf x') = \nabla_{\boldsymbol\theta}f(\mathbf x)^\top\nabla_{\boldsymbol\theta}f(\mathbf x').$$</div>
+    <p>This is exact, for any network. $\Theta_t$ is the <b>neural tangent kernel</b> (Jacot, Gabriel and Hongler, 2018). It is a <Ref to="math/functional/kernels-and-rkhs">positive semidefinite kernel</Ref>, being a Gram matrix of feature vectors. It says how much a gradient step on example $\mathbf x_i$ moves the prediction at $\mathbf x$. In general $\Theta_t$ changes as $\boldsymbol\theta$ changes. If it stayed fixed at $\Theta_0$, the equation would be a linear ODE in function space, and training would be kernel regression.</p>
+    <p>For a two-layer network with $m$ hidden units in <b>NTK parameterisation</b>,</p>
+    <div class="eq">$$f(\mathbf x) = \frac{1}{\sqrt m}\sum_{j=1}^ma_j\,\sigma(\mathbf w_j^\top\mathbf x), \qquad a_j \sim \mathcal N(0, 1),\ \ \mathbf w_j \sim \mathcal N(0, I),$$</div>
+    <p>the gradients with respect to $a_j$ and $\mathbf w_j$ give</p>
+    <div class="eq">$$\Theta(\mathbf x, \mathbf x') = \frac1m\sum_{j=1}^m\Bigl[\sigma(\mathbf w_j^\top\mathbf x)\,\sigma(\mathbf w_j^\top\mathbf x') + a_j^2\,\sigma'(\mathbf w_j^\top\mathbf x)\,\sigma'(\mathbf w_j^\top\mathbf x')\,\mathbf x^\top\mathbf x'\Bigr].$$</div>
+    <p>The $1/\sqrt m$ in front of $f$ became $1/m$: the kernel is an <em>average</em> over neurons.</p>
+  </section>
+
+  <section id="infinite-width">
+    <h2>The infinite-width limit</h2>
+    <p>Two things happen as $m \to \infty$.</p>
+    <p><b>The kernel becomes deterministic.</b> An average of $m$ independent terms converges to its expectation by the law of large numbers, with fluctuations of order $1/\sqrt m$. For ReLU, the expectation has a closed form in terms of the angle $\varphi$ between $\mathbf x$ and $\mathbf x'$ (Cho and Saul's arc-cosine kernels):</p>
+    <div class="eq">$$\Theta_\infty(\mathbf x, \mathbf x') = \underbrace{\frac{\lVert\mathbf x\rVert\lVert\mathbf x'\rVert}{2\pi}\bigl(\sin\varphi + (\pi - \varphi)\cos\varphi\bigr)}_{\mathbb E[\sigma(\mathbf w^\top\mathbf x)\sigma(\mathbf w^\top\mathbf x')]} + \mathbf x^\top\mathbf x'\,\underbrace{\frac{\pi - \varphi}{2\pi}}_{\mathbb E[\sigma'\sigma']} .$$</div>
+    <p>The code compares the empirical kernel on 8 inputs with this formula. The relative error is 0.49 at width 10, 0.18 at 100, 0.014 at 10,000 and 0.0043 at 100,000, and the error times $\sqrt m$ stays between 1.3 and 2.3: the $1/\sqrt m$ rate.</p>
+    <p><b>The kernel stops moving during training.</b> The gradient with respect to one hidden unit carries a factor $1/\sqrt m$, so each weight moves by $O(1/\sqrt m)$, while the function moves by $O(1)$. Every neuron changes a little, and their combined effect fits the data. A kernel built from averages of slightly perturbed neurons changes by $O(1/\sqrt m)$ too. Training each network to zero loss on 8 points, the code measures:</p>
+    <div class="eq">$$\begin{array}{c|cccc} m &amp; 50 &amp; 500 &amp; 5{,}000 &amp; 50{,}000 \\ \hline \lVert\Delta\Theta\rVert/\lVert\Theta\rVert &amp; 0.265 &amp; 0.030 &amp; 0.0060 &amp; 0.0015 \\ \lVert\Delta W\rVert/\lVert W\rVert &amp; 0.255 &amp; 0.082 &amp; 0.026 &amp; 0.0085 \\ \max_x|f_{\text{net}} - f_{\text{kernel}}| &amp; 0.37 &amp; 0.12 &amp; 0.020 &amp; 0.0097 \end{array}$$</div>
+    <p>The last row compares the trained network on 200 test inputs with the kernel-regression prediction made from the initial network alone. At width 50,000 they agree to 0.01: <b>the trained wide network is a kernel machine</b>.</p>
+    <div class="result"><span class="label">Theorem</span><p><b>(Jacot et al. 2018; Lee et al. 2019; Du et al. 2019.)</b> For networks of fixed depth in NTK parameterisation, as all widths tend to infinity, $\Theta_t \to \Theta_\infty$ uniformly over training time. If $\Theta_\infty$ is positive definite on the training inputs, gradient flow drives the training loss to zero, and the network converges to
+    $$f_\infty(\mathbf x) = f_0(\mathbf x) + \Theta_\infty(\mathbf x, X)\,\Theta_\infty(X, X)^{-1}\bigl(\mathbf y - f_0(X)\bigr).$$</p></div>
+    <p>This was one of the first results to prove that gradient descent finds a global minimum of a non-convex neural network loss, in this regime. It also gives a concrete formula for what the network learns, which the rigour section derives.</p>
+  </section>
+
+  <section id="nngp">
+    <h2>Networks as Gaussian processes</h2>
+    <p>Before any training, a random wide network is already something familiar. The output $f_0(\mathbf x) = \frac{1}{\sqrt m}\sum_ja_j\sigma(\mathbf w_j^\top\mathbf x)$ is a sum of $m$ independent, identically distributed terms with mean 0, scaled by $1/\sqrt m$. By the multivariate central limit theorem, its values at any finite set of inputs become jointly Gaussian. So the random network <em>is</em> a <Ref to="ml/classical/gaussian-processes">Gaussian process</Ref>, with covariance</p>
+    <div class="eq">$$K(\mathbf x, \mathbf x') = \mathbb E\bigl[\sigma(\mathbf w^\top\mathbf x)\,\sigma(\mathbf w^\top\mathbf x')\bigr],$$</div>
+    <p>the <b>NNGP kernel</b>, which is the first term of $\Theta_\infty$. Neal proved this for one hidden layer in 1996. Lee et al. and Matthews et al. extended it to deep networks in 2018, with a layer-by-layer recursion for $K$. The code draws 4,000 networks of width 2,000 and measures the covariance of their outputs at two inputs: 0.495 and 0.428, against the kernel's 0.5 and 0.435.</p>
+    <p>The two kernels answer different questions. The NNGP kernel is the prior: training only the last layer of an infinitely wide network, or doing exact Bayesian inference, gives GP regression with $K$. The NTK is the dynamics: training all layers by gradient descent gives kernel regression with $\Theta$, which includes $K$ plus a term from the hidden weights' gradients.</p>
+  </section>
+
+  <section id="feature-learning">
+    <h2>Lazy versus rich regimes</h2>
+    <p>The NTK limit is a beautiful theorem about the wrong regime. In it, the hidden features $\sigma(\mathbf w_j^\top\mathbf x)$ are frozen at their random initial values. Training only adjusts how they are combined. Chizat, Oyallon and Bach (2019) called this <b>lazy training</b>. Everything that makes deep learning distinctive is absent from it: no edge detectors forming in the first layer, no representations that transfer to new tasks.</p>
+    <p>Lazy networks also do worse. Arora et al. (2019) computed the exact convolutional NTK on CIFAR-10. It reached 77% accuracy, far below the trained convolutional networks it is the limit of, which exceed 90%. Finite networks beat their own infinite-width kernel because they learn features.</p>
+    <p>The laziness comes from the scaling. In the <b>mean-field parameterisation</b> $f = \frac1m\sum_ja_j\sigma(\mathbf w_j^\top\mathbf x)$, with the learning rate scaled up by $m$ to compensate, each neuron moves by $O(1)$ at every width. The infinite-width limit is then a nonlinear evolution of the <em>distribution</em> of neurons (Mei, Montanari and Nguyen 2018; Chizat and Bach 2018). The code's last experiment trains this way. The relative weight change is 1.02, 0.99 and 1.04 at widths 50, 500 and 5,000. The features genuinely change, and keep changing as the network widens.</p>
+    <p>Yang and Hu's <b>μP</b> ("maximal update parameterisation", 2021) chooses the scale of every layer's initialisation and learning rate so that every layer learns features at every width. A practical bonus is that hyperparameters tuned on a small model transfer to a large one ("μTransfer"), which has been used to tune large language models cheaply. The NTK remains the right tool for questions about the lazy regime: convergence of very wide networks, the spectral bias of training, and the behaviour of fine-tuning, where weights do move little.</p>
+  </section>
+
+  <section id="gradient-flow">
+    <h2>Rigour: solving the training dynamics in function space</h2>
+    <p class="muted"><b>Depth D3.</b> Once the kernel is fixed, training reduces to a linear ODE that can be solved in closed form. The solution explains convergence, the final predictor, and which patterns are learned first.</p>
+    <p>Let $\Theta = \Theta_\infty$ be fixed and write $\mathbf u_t = f_t(X) \in \mathbb R^n$ for the predictions on the training inputs and $\mathbf r_t = \mathbf u_t - \mathbf y$ for the residuals. The function-space equation at the training inputs reads $\dot{\mathbf r}_t = -\Theta(X, X)\,\mathbf r_t$, so</p>
+    <div class="eq">$$\mathbf r_t = e^{-\Theta(X,X)\,t}\,\mathbf r_0 .$$</div>
+    <div class="result"><span class="label">Claim</span><p>If $\Theta(X, X) \succ 0$ with smallest eigenvalue $\lambda_{\min}$, the training loss decays like $e^{-2\lambda_{\min}t}$. The prediction at any $\mathbf x$ is
+    $$f_t(\mathbf x) = f_0(\mathbf x) - \Theta(\mathbf x, X)\,\Theta(X, X)^{-1}\bigl(I - e^{-\Theta(X,X)t}\bigr)\,\mathbf r_0,$$
+    which tends to the kernel-regression formula of the theorem as $t \to \infty$.</p></div>
+    <p><b>Proof.</b> Diagonalise $\Theta(X, X) = \sum_k\lambda_k\mathbf v_k\mathbf v_k^\top$. Then $\mathbf r_t = \sum_ke^{-\lambda_kt}(\mathbf v_k^\top\mathbf r_0)\mathbf v_k$, so $\lVert\mathbf r_t\rVert^2 \le e^{-2\lambda_{\min}t}\lVert\mathbf r_0\rVert^2$. For a general input, integrate $\frac{d}{dt}f_t(\mathbf x) = -\Theta(\mathbf x, X)\mathbf r_t$:</p>
+    <div class="eq">$$f_t(\mathbf x) - f_0(\mathbf x) = -\Theta(\mathbf x, X)\int_0^te^{-\Theta(X,X)s}\,ds\,\mathbf r_0 = -\Theta(\mathbf x, X)\,\Theta(X, X)^{-1}\bigl(I - e^{-\Theta(X,X)t}\bigr)\mathbf r_0 .$$</div>
+    <p>As $t \to \infty$ the exponential vanishes and $-\mathbf r_0 = \mathbf y - f_0(X)$. $\blacksquare$</p>
+    <p>Three consequences follow.</p>
+    <ul>
+      <li><b>Minimum norm again.</b> The limit is $f_0$ plus the minimum-RKHS-norm interpolant of the residual $\mathbf y - f_0(X)$ in the RKHS of $\Theta$. In parameter space, gradient descent on the linearised model from $\boldsymbol\theta_0$ converges to the interpolating parameters closest to $\boldsymbol\theta_0$, the same mechanism as minimum-norm least squares in the <a href="/ml/theory/double-descent/">double descent chapter</a>.</li>
+      <li><b>Spectral bias.</b> The residual's component along eigenvector $\mathbf v_k$ decays like $e^{-\lambda_kt}$. For typical inputs the large eigenvalues of the NTK belong to smooth, low-frequency functions. So wide networks fit the coarse structure first and the fine detail, including noise, last. Early stopping is therefore a spectral filter, like ridge with $\lambda \approx 1/t$.</li>
+      <li><b>Positive definiteness.</b> Jacot et al. showed that for non-polynomial activations and distinct inputs on the sphere, $\Theta_\infty(X, X)$ is positive definite. So zero training loss is guaranteed in the limit, and the convergence rate is set by $\lambda_{\min}$, which is how Du et al. (2019) proved global convergence for wide finite networks.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A two-layer ReLU network written in NumPy, with its empirical NTK and the analytic arc-cosine kernels. Four experiments:</p>
+    <ul>
+      <li>The concentration of the kernel at initialisation.</li>
+      <li>The NNGP covariance across random networks.</li>
+      <li>Training networks of increasing width and comparing them with kernel regression.</li>
+      <li>The same training in mean-field scaling, where the weights move by $O(1)$.</li>
+    </ul>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# A two-layer ReLU network in NTK scaling: f(x) = (1/√m) Σ_j a_j relu(w_j · x), all weights N(0, 1)
+def angle(X):
+    nX = np.linalg.norm(X, axis=1); c = np.clip(X @ X.T / np.outer(nX, nX), -1, 1); return np.arccos(c), np.outer(nX, nX)
+def nngp(X):                       # E[relu(w·x) relu(w·x')], the arc-cosine kernel of order 1
+    th, nn = angle(X); return nn / (2 * np.pi) * (np.sin(th) + (np.pi - th) * np.cos(th))
+def ntk(X):                        # gradient wrt a gives the NNGP term; gradient wrt w adds (x·x') E[relu'(w·x) relu'(w·x')]
+    th, _ = angle(X); return nngp(X) + (X @ X.T) * (np.pi - th) / (2 * np.pi)
+def init(m, d): return rng.normal(size=(m, d)), rng.normal(size=m)
+def forward(W, a, X): return np.maximum(X @ W.T, 0) @ a / np.sqrt(len(a))
+def emp_ntk(W, a, X):
+    m = len(a); H = X @ W.T; A = np.maximum(H, 0); D = (H &gt; 0) * a          # D_ij = a_j relu'(w_j · x_i)
+    return (A @ A.T + (D @ D.T) * (X @ X.T)) / m
+
+t = np.linspace(-np.pi, np.pi, 9)[:-1]; X = np.c_[np.cos(t), np.sin(t), np.ones_like(t)] / np.sqrt(2)   # 8 inputs, |x| = 1
+K = ntk(X)
+
+# 1. At initialisation the empirical NTK concentrates on the analytic one, with error ~ 1/√m
+print("width m   |Θ_m - Θ| / |Θ|  (relative Frobenius)   × √m")
+for m in [10, 100, 1000, 10000, 100000]:
+    e = np.mean([np.linalg.norm(emp_ntk(*init(m, 3), X) - K) / np.linalg.norm(K) for _ in range(5)])
+    print(f"{m:7d}   {e:.4f}                              {e * np.sqrt(m):.2f}")
+
+# 2. The NNGP: across random initialisations the outputs are Gaussian with covariance = the arc-cosine kernel
+outs = np.array([forward(*init(2000, 3), X[:2]) for _ in range(4000)])
+print(f"NNGP: empirical cov of (f(x1), f(x2)) = {np.round(np.cov(outs.T).ravel(), 3)}, kernel = {np.round(nngp(X[:2]).ravel(), 3)}")
+
+# 3. Train on 8 points by full-batch gradient descent; the kernel moves less as the network widens
+y = np.sin(2 * t) + 0.5 * np.cos(t)
+def train(m, steps=4000, lr=0.5):
+    W, a = init(m, 3); W0, a0 = W.copy(), a.copy(); K0 = emp_ntk(W, a, X); f0 = forward(W, a, X)
+    for _ in range(steps):
+        H = X @ W.T; A = np.maximum(H, 0); r = (A @ a / np.sqrt(m) - y) / len(y)
+        ga = A.T @ r / np.sqrt(m); gW = (((H &gt; 0) * a).T * r) @ X / np.sqrt(m)
+        a -= lr * ga; W -= lr * gW
+    dK = np.linalg.norm(emp_ntk(W, a, X) - K0) / np.linalg.norm(K0)
+    dW = np.linalg.norm(W - W0) / np.linalg.norm(W0)
+    loss = np.mean((forward(W, a, X) - y) ** 2) / 2
+    return W, a, W0, a0, K0, f0, dK, dW, loss
+Xt = np.c_[np.cos(tt := np.linspace(-np.pi, np.pi, 200)), np.sin(tt), np.ones_like(tt)] / np.sqrt(2)
+def kernel_pred(W0, a0, K0, f0):
+    # gradient flow on the linearised model ends at  f0(x) + Θ(x, X) Θ(X, X)^-1 (y - f0(X))
+    m = len(a0); Ht = Xt @ W0.T; Ax = np.maximum(X @ W0.T, 0); At = np.maximum(Ht, 0)
+    Kt = (At @ Ax.T + (((Ht &gt; 0) * a0) @ ((X @ W0.T &gt; 0) * a0).T) * (Xt @ X.T)) / m
+    return forward(W0, a0, Xt) + Kt @ np.linalg.solve(K0, y - f0)
+print("width m   train loss   kernel change |ΔΘ|/|Θ|   weight change |ΔW|/|W|   max |f_net - f_kernel| on 200 test inputs")
+for m in [50, 500, 5000, 50000]:
+    W, a, W0, a0, K0, f0, dK, dW, loss = train(m)
+    gap = np.max(np.abs(forward(W, a, Xt) - kernel_pred(W0, a0, K0, f0)))
+    print(f"{m:7d}   {'&lt; 1e-12' if loss &lt; 1e-12 else f'{loss:.1e}'}      {dK:.4f}                   {dW:.5f}                  {gap:.4f}")
+
+# 4. Mean-field scaling f = (1/m) Σ a_j relu(w_j·x), learning rate × m: the weights move by O(1) at every width
+print("width m   mean-field |ΔW|/|W|   train loss")
+for m in [50, 500, 5000]:
+    W, a = init(m, 3); W0 = W.copy()
+    for _ in range(4000):
+        H = X @ W.T; A = np.maximum(H, 0); r = (A @ a / m - y) / len(y)
+        a -= 0.5 * A.T @ r; W -= 0.5 * (((H &gt; 0) * a).T * r) @ X
+    print(f"{m:7d}   {np.linalg.norm(W - W0) / np.linalg.norm(W0):.4f}               {'&lt; 1e-12' if np.mean((np.maximum(X @ W.T, 0) @ a / m - y) ** 2) &lt; 1e-12 else 'not fitted'}")
+
+# width m   |Θ_m - Θ| / |Θ|  (relative Frobenius)   × √m
+#      10   0.4884                              1.54
+#     100   0.1787                              1.79
+#    1000   0.0737                              2.33
+#   10000   0.0144                              1.44
+#  100000   0.0043                              1.35
+# NNGP: empirical cov of (f(x1), f(x2)) = [0.495 0.428 0.428 0.492], kernel = [0.5   0.435 0.435 0.5  ]
+# width m   train loss   kernel change |ΔΘ|/|Θ|   weight change |ΔW|/|W|   max |f_net - f_kernel| on 200 test inputs
+#      50   &lt; 1e-12      0.2649                   0.25460                  0.3663
+#     500   &lt; 1e-12      0.0302                   0.08230                  0.1210
+#    5000   &lt; 1e-12      0.0060                   0.02576                  0.0204
+#   50000   &lt; 1e-12      0.0015                   0.00845                  0.0097
+# width m   mean-field |ΔW|/|W|   train loss
+#      50   1.0159               &lt; 1e-12
+#     500   0.9920               &lt; 1e-12
+#    5000   1.0426               &lt; 1e-12</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> For a linear model $f(\mathbf x) = \boldsymbol\theta^\top\boldsymbol\phi(\mathbf x)$, what is the NTK, and does it change during training?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the two-layer NTK formula above by differentiating $f$ with respect to $a_j$ and $\mathbf w_j$.</li>
+      <li><span class="tag core">core</span> Show that $\mathbb E[\sigma'(\mathbf w^\top\mathbf x)\sigma'(\mathbf w^\top\mathbf x')] = (\pi - \varphi)/(2\pi)$ for ReLU and $\mathbf w \sim \mathcal N(0, I)$. (Hint: it is the probability that a random hyperplane through the origin has both points on its positive side.)</li>
+      <li><span class="tag core">core</span> In NTK parameterisation, show that the gradient of $f$ with respect to one hidden weight vector $\mathbf w_j$ has size $O(1/\sqrt m)$. Why does that make each neuron's change during training $O(1/\sqrt m)$?</li>
+      <li><span class="tag core">core</span> Using the closed-form solution, show that stopping gradient flow at time $t$ shrinks the component of the fit along eigenvector $\mathbf v_k$ by the factor $1 - e^{-\lambda_kt}$. Compare with ridge regression's factor $\lambda_k/(\lambda_k + \lambda)$.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Why does the network's output at initialisation, $f_0$, appear in the infinite-width predictor? Propose a trick that removes it without changing the kernel. (Hint: two copies of the network with opposite signs.)</li>
+      <li><span class="tag hard">hard</span> Explain why the NTK regime cannot explain transfer learning, where features learned on one task help on another.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\nabla_{\boldsymbol\theta}f = \boldsymbol\phi(\mathbf x)$, so $\Theta(\mathbf x, \mathbf x') = \boldsymbol\phi(\mathbf x)^\top\boldsymbol\phi(\mathbf x')$, the ordinary feature kernel. It never changes, since the gradient doesn't depend on $\boldsymbol\theta$. A linear model is always "lazy"; the NTK theory says wide networks become linear models.</p>
+        <p><b>2.</b> $\partial f/\partial a_j = \sigma(\mathbf w_j^\top\mathbf x)/\sqrt m$ and $\nabla_{\mathbf w_j}f = a_j\sigma'(\mathbf w_j^\top\mathbf x)\mathbf x/\sqrt m$. The NTK sums the products of these over all parameters: $\frac1m\sum_j\sigma(\mathbf w_j^\top\mathbf x)\sigma(\mathbf w_j^\top\mathbf x') + \frac1m\sum_ja_j^2\sigma'(\mathbf w_j^\top\mathbf x)\sigma'(\mathbf w_j^\top\mathbf x')\mathbf x^\top\mathbf x'$.</p>
+        <p><b>3.</b> For ReLU, $\sigma'(u) = \mathbb 1[u &gt; 0]$. So the expectation is $P(\mathbf w^\top\mathbf x &gt; 0, \mathbf w^\top\mathbf x' &gt; 0)$. Project $\mathbf w$ onto the plane of $\mathbf x$ and $\mathbf x'$: its direction is uniform on the circle. Both inner products are positive when that direction lies within 90° of both vectors, an arc of angle $\pi - \varphi$ out of $2\pi$.</p>
+        <p><b>4.</b> $\lVert\nabla_{\mathbf w_j}f\rVert = |a_j||\sigma'|\lVert\mathbf x\rVert/\sqrt m = O(1/\sqrt m)$. The loss gradient is that times the residuals, which are $O(1)$, so $\dot{\mathbf w}_j = O(1/\sqrt m)$. Training reaches zero loss in $O(1)$ time, because the NTK is $O(1)$, so the total movement is $O(1/\sqrt m)$. Summed over $m$ neurons, $\lVert\Delta W\rVert = O(1)$ while $\lVert W\rVert = O(\sqrt m)$, matching the code's $1/\sqrt m$ trend in the relative weight change.</p>
+        <p><b>5.</b> $\mathbf u_t - \mathbf u_0 = (I - e^{-\Theta t})(\mathbf y - \mathbf u_0)$. Along $\mathbf v_k$ the factor is $1 - e^{-\lambda_kt}$. Ridge in the same basis gives $\lambda_k/(\lambda_k + \lambda)$. Both are near 1 for $\lambda_k \gg 1/t$ (or $\gg \lambda$) and near 0 for small $\lambda_k$, so early stopping at time $t$ acts like ridge with $\lambda \approx 1/t$.</p>
+        <p><b>6.</b> Training only fits the residual $\mathbf y - f_0(X)$. Away from the data, the random function $f_0$ survives, adding noise of the NNGP's variance to every prediction. The fix is to define $f(\mathbf x) = \frac{1}{\sqrt2}\bigl(g(\mathbf x; \boldsymbol\theta_1) - g(\mathbf x; \boldsymbol\theta_2)\bigr)$ with $\boldsymbol\theta_1 = \boldsymbol\theta_2$ at initialisation. Then $f_0 = 0$ exactly. The two halves start equal but are trained as separate parameters, so they diverge, and the tangent kernel is $\tfrac12(\Theta + \Theta) = \Theta$.</p>
+        <p><b>7.</b> In the limit the features, the gradients $\nabla_{\boldsymbol\theta}f(\mathbf x; \boldsymbol\theta_0)$, are fixed at random initialisation and don't depend on any data. Training on task A changes only the combination weights in a linear model, which carry no information useful for task B beyond what the random features already had. Transfer needs the features themselves to move towards useful representations, which only happens away from the lazy limit.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Jacot, Gabriel &amp; Hongler, "Neural tangent kernel: convergence and generalization in neural networks"</b> (NeurIPS, 2018). The paper that introduced the NTK.</li>
+      <li><b>Lee, Xiao, Schoenholz, Bahri, Novak, Sohl-Dickstein &amp; Pennington, "Wide neural networks of any depth evolve as linear models under gradient descent"</b> (NeurIPS, 2019). The linearisation, checked carefully in experiments.</li>
+      <li><b>Neal, <i>Bayesian Learning for Neural Networks</i></b> (1996), ch. 2, and <b>Lee et al., "Deep neural networks as Gaussian processes"</b> (ICLR, 2018).</li>
+      <li><b>Chizat, Oyallon &amp; Bach, "On lazy training in differentiable programming"</b> (NeurIPS, 2019). When and why networks are lazy.</li>
+      <li><b>Yang &amp; Hu, "Feature learning in infinite-width neural networks"</b> (ICML, 2021). The μP parameterisation, the alternative limit that learns features.</li>
+      <li><b>Arora, Du, Hu, Li, Salakhutdinov &amp; Wang, "On exact computation with an infinitely wide neural net"</b> (NeurIPS, 2019). The convolutional NTK and how it compares with trained networks.</li>
+    </ul>
+  </section>
+</article>

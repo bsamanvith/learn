@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Learning theory</div>
+  <h1>Infinitely wide networks are kernel machines</h1>
+  <p class="lede">Training a network is non-convex and opaque. Make it wide enough, though, and its weights barely move. The network then acts like its own first-order Taylor expansion, and gradient descent becomes kernel regression with a kernel fixed at initialisation. This tour derives that kernel, watches a network converge onto the kernel prediction as it widens, and then asks what the limit gives up: learning features.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/gaussian-processes">Gaussian processes</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels</Ref>, <Ref to="ml/nn/training-deep-networks">initialisation scaling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-kernel" class="slide">
+    <h2>How a gradient step moves the function</h2>
+    <p class="say">Train $f(\mathbf x; \boldsymbol\theta)$ on squared loss by gradient flow. By the chain rule, the prediction at any $\mathbf x$ moves as</p>
+    <div class="eq" data-step>$$\frac{d}{dt}f(\mathbf x) = -\sum_i\Theta_t(\mathbf x, \mathbf x_i)\bigl(f(\mathbf x_i) - y_i\bigr), \qquad \Theta_t(\mathbf x, \mathbf x') = \nabla_{\boldsymbol\theta}f(\mathbf x)^\top\nabla_{\boldsymbol\theta}f(\mathbf x').$$</div>
+    <p class="say" data-step>$\Theta_t$ is the <b>neural tangent kernel</b>: how much a step on example $\mathbf x_i$ moves the output at $\mathbf x$. This holds exactly, for any network. If $\Theta_t$ never changed, training would be a linear equation in function space, kernel regression.</p>
+  </section>
+
+  <section id="tour-limit" class="slide">
+    <h2>Width makes the kernel constant</h2>
+    <p class="say">For $f(\mathbf x) = \frac{1}{\sqrt m}\sum_ja_j\sigma(\mathbf w_j^\top\mathbf x)$ with standard Gaussian weights,</p>
+    <div class="eq" data-step>$$\Theta(\mathbf x, \mathbf x') = \frac1m\sum_{j=1}^m\Bigl[\sigma(\mathbf w_j^\top\mathbf x)\sigma(\mathbf w_j^\top\mathbf x') + a_j^2\sigma'(\mathbf w_j^\top\mathbf x)\sigma'(\mathbf w_j^\top\mathbf x')\,\mathbf x^\top\mathbf x'\Bigr] \ \xrightarrow{m\to\infty}\ \Theta_\infty(\mathbf x, \mathbf x').$$</div>
+    <p class="say" data-step>An average over neurons converges by the law of large numbers, with error $O(1/\sqrt m)$. During training each neuron moves only $O(1/\sqrt m)$, because its gradient carries that factor, so the kernel barely changes. The chapter's code measures the kernel's movement as 26% at width 50 and 0.15% at width 50,000.</p>
+  </section>
+
+  <section id="tour-train" class="slide">
+    <h2>Watch it happen</h2>
+    <p class="say">Train a two-layer ReLU network on 8 points (orange). Alongside it, run kernel regression with the network's <em>initial</em> tangent kernel, taking the same gradient steps (dashed teal). Change the width.</p>
+    <figure class="plate" data-scene="ntk-train">
+      <div class="stage">
+        <canvas aria-label="Eight data points. An orange curve is the network being trained, a dashed teal curve is kernel regression with the network's initial tangent kernel, and a dotted grey curve is the network at initialisation."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="nt-m">width m <input id="nt-m" type="range" data-k="lm" min="0.7" max="3.7" step="0.05"><output data-out="lm"></output></label>
+            <button type="button" data-act="train">Train again</button>
+            <button type="button" data-act="reseed">New initialisation</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>At width 10 the two curves part ways between the data points. At width 5,000 they are on top of each other all the way through training: the network <em>is</em> a kernel machine. Its final form is $f_\infty(\mathbf x) = f_0(\mathbf x) + \Theta(\mathbf x, X)\Theta(X, X)^{-1}(\mathbf y - f_0(X))$.</p>
+  </section>
+
+  <section id="tour-nngp" class="slide">
+    <h2>Before training: a Gaussian process</h2>
+    <p class="say">At initialisation, $f_0(\mathbf x)$ is a sum of $m$ independent terms scaled by $1/\sqrt m$. By the central limit theorem it is a <Ref to="ml/classical/gaussian-processes">Gaussian process</Ref>, with covariance</p>
+    <div class="eq" data-step>$$K(\mathbf x, \mathbf x') = \mathbb E\bigl[\sigma(\mathbf w^\top\mathbf x)\,\sigma(\mathbf w^\top\mathbf x')\bigr],$$</div>
+    <p class="say" data-step>the first term of $\Theta_\infty$. Neal proved it in 1996. The NNGP kernel is the prior over functions; the NTK is the training dynamics. The code's 4,000 random networks have output covariance 0.495 and 0.428, against the kernel's 0.5 and 0.435.</p>
+  </section>
+
+  <section id="tour-spectral" class="slide">
+    <h2>Rigour: the solution of training</h2>
+    <p class="say">With $\Theta$ fixed, the training residuals $\mathbf r_t = f_t(X) - \mathbf y$ obey $\dot{\mathbf r}_t = -\Theta(X, X)\mathbf r_t$, so</p>
+    <div class="eq" data-step>$$\mathbf r_t = e^{-\Theta(X,X)t}\,\mathbf r_0 = \sum_ke^{-\lambda_kt}(\mathbf v_k^\top\mathbf r_0)\,\mathbf v_k .$$</div>
+    <p class="say" data-step>If $\Theta(X, X) \succ 0$, the loss falls like $e^{-2\lambda_{\min}t}$, so wide networks reach zero training loss. Each eigendirection is learned at its own rate $\lambda_k$. Large eigenvalues go with smooth functions, so wide networks fit coarse structure first and noise last (<b>spectral bias</b>), and early stopping acts like ridge with $\lambda \approx 1/t$.</p>
+  </section>
+
+  <section id="tour-rich" class="slide">
+    <h2>What the limit leaves out</h2>
+    <p class="say">In the NTK limit the hidden features are frozen at random values. That is <b>lazy training</b>. It is a poor model of real networks: the exact convolutional NTK reaches 77% on CIFAR-10, while the trained networks it approximates exceed 90%.</p>
+    <p class="say" data-step>Scale differently, $f = \frac1m\sum_ja_j\sigma(\mathbf w_j^\top\mathbf x)$ with the step size multiplied by $m$ (the <b>mean-field</b> limit), and every neuron moves by $O(1)$ at every width: the features are learned. μP chooses each layer's scaling so all layers keep learning features, and lets hyperparameters transfer from small models to large ones. The playground shows neurons staying put or moving.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>The NTK $\nabla f(\mathbf x)^\top\nabla f(\mathbf x')$ governs how gradient descent moves the function.</li>
+      <li data-step>In the infinite-width limit with $1/\sqrt m$ scaling it is constant, and training is kernel regression with $\Theta_\infty$.</li>
+      <li data-step>At initialisation the network is a GP with the NNGP kernel. Training solves $\dot{\mathbf r} = -\Theta\mathbf r$, with spectral bias.</li>
+      <li data-step>The limit is lazy: features don't move. Real networks, and the mean-field and μP limits, learn features.</li>
+    </ul>
+  </section>
+
+</article>

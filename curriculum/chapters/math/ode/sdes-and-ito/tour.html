@@ -1,0 +1,101 @@
+<header class="lesson-head">
+  <div class="eyebrow">Differential equations · 4</div>
+  <h1>Stochastic differential equations and Itô calculus</h1>
+  <p class="lede">Add a random kick to every step of an ODE and you get an SDE: the language of diffusion models, Langevin sampling and stochastic gradient noise. The kicks are so rough that ordinary calculus breaks, and one new rule, $(dW)^2 = dt$, repairs it. This deck builds the rule, uses it to derive Itô's lemma, and solves the Ornstein–Uhlenbeck process that diffusion models run forwards.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Move the sliders in the lab.</span><span><b>Builds on:</b> <a href="/math/probability/brownian-motion/">Brownian motion</a>, <a href="/math/ode/odes-and-flows/">ODEs and flows</a> · <b>Feeds:</b> <a href="/math/ode/fokker-planck/">Fokker–Planck</a>, <a href="/ml/generative/score-and-guidance/">score-based diffusion</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>A chain rule that's off by t/2</h2>
+    <p class="say">For a smooth function with $w(0) = 0$, the chain rule gives $\int_0^T w\,dw = \frac12w(T)^2$. Try it on a Brownian path $W$: chop $[0, T]$ into small steps and add up $W(t_i)\,(W(t_{i+1}) - W(t_i))$.</p>
+    <p class="q" data-step>Over 20,000 simulated paths with $T = 1$, what is the average of that sum? The smooth answer predicts $\mathbb E[\frac12W_T^2] = \frac12$.</p>
+    <p class="say" data-step>About $0$. Path by path, the sum equals $\frac12W_T^2 - \frac12T$, not $\frac12W_T^2$. The missing $\frac12T$ is the whole subject of this deck: Brownian increments are so large that their squares add up to something that never goes away.</p>
+  </section>
+
+  <section id="definition" class="slide">
+    <h2>What an SDE means</h2>
+    <p class="say">An ODE step is $X_{k+1} = X_k + f(X_k)\Delta t$. An SDE adds a Gaussian kick whose <i>variance</i>, not size, is proportional to the step:</p>
+    <div class="eq">$$X_{k+1} = X_k + f(X_k, t_k)\,\Delta t + g(X_k, t_k)\,\sqrt{\Delta t}\;\xi_k, \qquad \xi_k \sim \mathcal N(0, 1)\ \text{independent}.$$</div>
+    <p class="say" data-step>Why $\sqrt{\Delta t}$? Independent variances add. Ten steps of size $\Delta t/10$ must have the same total randomness as one step of size $\Delta t$, which forces the standard deviation of a step to scale like $\sqrt{\Delta t}$. That is exactly a Brownian increment $\Delta W \sim \mathcal N(0, \Delta t)$ (<Ref to="math/probability/brownian-motion">Brownian motion</Ref>).</p>
+    <div class="result" data-step>
+      <div class="label">The SDE, as shorthand for the limit of these steps (Euler–Maruyama)</div>
+      <div class="eq">$$dX_t = f(X_t, t)\,dt + g(X_t, t)\,dW_t .$$</div>
+    </div>
+    <p class="say" data-step>$f$ is the <b>drift</b>, an ODE's field (<Ref to="math/ode/odes-and-flows">ODEs and flows</Ref>). $g$ is the <b>diffusion coefficient</b>, the size of the noise.</p>
+  </section>
+
+  <section id="quadratic-variation" class="slide">
+    <h2>The rule that changes everything: (dW)² = dt</h2>
+    <p class="say">Split $[0, T]$ into $n$ steps. Each $(\Delta W_i)^2$ has mean $\Delta t$ and variance $2\Delta t^2$. So their sum has mean $T$ and variance $2T\Delta t \to 0$:</p>
+    <div class="eq">$$\sum_i(\Delta W_i)^2 \;\longrightarrow\; T, \qquad\text{while}\qquad \sum_i\lvert\Delta W_i\rvert \approx n\sqrt{\tfrac{2\Delta t}{\pi}} \to \infty .$$</div>
+    <p class="say" data-step>With a million steps on $[0, 1]$: $\sum(\Delta W)^2 = 1.001$, but $\sum\lvert\Delta W\rvert = 798$. A Brownian path has infinite length, yet its squared increments add up to exactly the elapsed time, with no randomness left.</p>
+    <p class="say" data-step>For a smooth path $\sum(\Delta w)^2 \approx \sum\dot w^2\Delta t^2 \to 0$, which is why ordinary calculus can ignore second-order terms. Here we can't. The bookkeeping: $dt^2 = 0$, $dt\,dW = 0$, $(dW)^2 = dt$.</p>
+  </section>
+
+  <section id="ito-integral" class="slide">
+    <h2>The Itô integral</h2>
+    <p class="say">Define $\int_0^TH_t\,dW_t$ as the limit of sums $\sum_iH(t_i)\,(W_{t_{i+1}} - W_{t_i})$, with $H$ evaluated at the <b>left end</b> of each interval: you bet on the next increment using only what you know now.</p>
+    <ul class="say" data-step>
+      <li>Each term has mean zero (the increment is independent of $H(t_i)$), so the integral is a <b>martingale</b>: $\mathbb E\int H\,dW = 0$.</li>
+      <li>Cross terms vanish too, giving the <b>Itô isometry</b>: $\mathbb E\big[(\int H\,dW)^2\big] = \int\mathbb E[H_t^2]\,dt$.</li>
+    </ul>
+    <p class="say" data-step>For $H = W$: $\sum W_{t_i}\Delta W_i = \frac12W_T^2 - \frac12\sum(\Delta W_i)^2 \to \frac12W_T^2 - \frac12T$, by the rule on the last slide. Evaluating at the midpoint instead (Stratonovich) gives $\frac12W_T^2$ and the ordinary chain rule, but loses the martingale property. Machine learning and finance use Itô.</p>
+  </section>
+
+  <section id="ito-lemma" class="slide">
+    <h2>Itô's lemma: the chain rule, corrected</h2>
+    <p class="say">Let $Y = \varphi(X)$ with $dX = f\,dt + g\,dW$. Expand $\varphi$ to second order (<Ref to="math/calculus/taylor-series">Taylor series</Ref>) and keep everything of size $dt$:</p>
+    <div class="eq">$$dY = \varphi'(X)\,dX + \tfrac12\varphi''(X)\,(dX)^2, \qquad (dX)^2 = g^2(dW)^2 = g^2\,dt .$$</div>
+    <div class="result" data-step>
+      <div class="label">Itô's lemma</div>
+      <div class="eq">$$d\varphi(X_t) = \Big(\varphi'f + \tfrac12\varphi''g^2\Big)dt + \varphi'g\,dW_t .$$</div>
+    </div>
+    <p class="say" data-step>The extra $\frac12\varphi''g^2$ is the entire difference from ordinary calculus. Check it on the puzzle: $\varphi = x^2$, $X = W$ ($f = 0$, $g = 1$) gives $d(W^2) = dt + 2W\,dW$, so $\int W\,dW = \frac12W_T^2 - \frac12T$. ✓</p>
+    <p class="say" data-step>Stock prices: $dS = \mu S\,dt + \sigma S\,dW$. With $\varphi = \log$, $d\log S = (\mu - \frac12\sigma^2)dt + \sigma\,dW$, so $S_T = S_0e^{(\mu - \sigma^2/2)T + \sigma W_T}$. The mean grows at rate $\mu$, but the typical (median) path only at $\mu - \frac12\sigma^2$.</p>
+  </section>
+
+  <section id="ou" class="slide">
+    <h2>The Ornstein–Uhlenbeck process</h2>
+    <p class="say">A spring pulling back to 0, plus noise: $dX = -\theta X\,dt + \sigma\,dW$. Apply Itô's lemma to $e^{\theta t}X_t$ (no correction, since it is linear in $X$) and integrate:</p>
+    <div class="eq">$$X_t = e^{-\theta t}X_0 + \sigma\int_0^te^{-\theta(t-s)}dW_s \;\sim\; \mathcal N\Big(e^{-\theta t}X_0,\ \tfrac{\sigma^2}{2\theta}\big(1 - e^{-2\theta t}\big)\Big).$$</div>
+    <p class="q" data-step>Predict: what does the cloud of paths look like at large $t$, whatever $X_0$ was? Then set θ to 0.</p>
+    <figure class="plate" data-scene="sde-paths" data-step>
+      <div class="stage">
+        <canvas aria-label="Left: thirty Ornstein–Uhlenbeck paths with the exact mean and two-standard-deviation band. Right: a histogram of 1500 paths at the chosen time against the exact Gaussian density."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sd-th">pull θ <input id="sd-th" type="range" data-k="theta" min="0" max="3" step="0.05"><output data-out="theta"></output></label>
+            <label for="sd-si">noise σ <input id="sd-si" type="range" data-k="sigma" min="0.1" max="2" step="0.05"><output data-out="sigma"></output></label>
+            <label for="sd-x0">start X₀ <input id="sd-x0" type="range" data-k="x0" min="-3" max="3" step="0.1"><output data-out="x0"></output></label>
+            <label for="sd-dt">step Δt <input id="sd-dt" type="range" data-k="dt" min="0.005" max="0.5" step="0.005"><output data-out="dt"></output></label>
+            <label for="sd-tq">histogram at t <input id="sd-tq" type="range" data-k="tq" min="0" max="5" step="0.05"><output data-out="tq"></output></label>
+          </div>
+          <button type="button" data-act="resample">New paths</button>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Whatever the start, the law forgets it and settles to $\mathcal N(0, \sigma^2/2\theta)$. With $\theta = \frac\beta2$ and $\sigma = \sqrt\beta$ the stationary law is $\mathcal N(0, 1)$, and $X_t$ given $X_0$ is $\mathcal N(\sqrt{\bar\alpha_t}X_0, 1 - \bar\alpha_t)$ with $\bar\alpha_t = e^{-\beta t}$: the forward process of a diffusion model.</p>
+  </section>
+
+  <section id="numerics" class="slide">
+    <h2>Simulating SDEs, and an ODE with the same marginals</h2>
+    <p class="say">Euler–Maruyama is the definition run with a finite step. Its error depends on what you ask:</p>
+    <ul class="say" data-step>
+      <li><b>Strong</b> error, path by path, $\mathbb E\lvert X^h_T - X_T\rvert = O(h^{1/2})$: on GBM, quartering the step halves it ($0.025, 0.013, 0.0063, 0.0032$).</li>
+      <li><b>Weak</b> error, in distribution, $\lvert\mathbb E\varphi(X^h_T) - \mathbb E\varphi(X_T)\rvert = O(h)$: quartering the step quarters it.</li>
+    </ul>
+    <p class="say" data-step>Diffusion models only need the distribution. And for that there's a deterministic shortcut: the <b>probability-flow ODE</b>, $\dot{\mathbf x} = \mathbf f - \frac12g^2\nabla\log p_t(\mathbf x)$, moves every point so that the cloud has the same law as the SDE's at every time. It needs the <b>score</b> $\nabla\log p_t$, which is what a diffusion model learns (<Ref to="ml/generative/score-and-guidance">score-based diffusion</Ref>). The next chapter derives it.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Write the Euler–Maruyama step for $dX = f\,dt + g\,dW$.</summary><div><p>$X_{k+1} = X_k + f\Delta t + g\sqrt{\Delta t}\,\xi_k$, $\xi_k \sim \mathcal N(0, 1)$.</p></div></details>
+    <details><summary>2. Use Itô's lemma to find $d(W_t^3)$.</summary><div><p>$\varphi = x^3$, $\varphi' = 3x^2$, $\varphi'' = 6x$: $d(W^3) = 3W\,dt + 3W^2\,dW$.</p></div></details>
+    <details><summary>3. What is the stationary distribution of $dX = -2X\,dt + dW$?</summary><div><p>$\mathcal N(0, \sigma^2/2\theta) = \mathcal N(0, \frac14)$.</p></div></details>
+    <details><summary>4. Why is $\mathbb E\int_0^TW\,dW = 0$ while $\mathbb E[\frac12W_T^2] = \frac T2$?</summary><div><p>Itô integrals are martingales with mean zero; the difference is the $\frac12T$ from $(dW)^2 = dt$.</p></div></details>
+    <p class="say">Next: <a href="/math/ode/fokker-planck/">the Fokker–Planck equation</a>, how the density of an SDE evolves. Deeper: Särkkä and Solin, <i>Applied Stochastic Differential Equations</i>, ch. 3–4.</p>
+  </section>
+</article>

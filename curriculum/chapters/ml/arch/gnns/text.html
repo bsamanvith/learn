@@ -1,0 +1,186 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Architectures</div>
+  <h1>Graph neural networks</h1>
+  <p class="lede">Molecules, road networks, citation graphs, social networks and meshes have no natural order of their nodes, so a network that reads them must not depend on one. Graph neural networks get this by construction: every node is updated from an order-free summary of its neighbours. This chapter derives that rule from the symmetry, builds graph convolutions from the graph Laplacian, proves exactly how far message passing can tell graphs apart, proves why stacking too many layers smooths every node into the same vector, and shows that a transformer is a graph network on the complete graph.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="math/discrete/spectral-graph-theory">spectral graph theory</Ref></span><span><b>Compare:</b> <Ref to="ml/arch/transformer">the transformer</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="permutation">
+    <h2>Permutation equivariance</h2>
+    <p>A graph with $n$ nodes is stored as an adjacency matrix $A \in \{0, 1\}^{n\times n}$ and a feature matrix $X \in \mathbb R^{n\times d}$, one row per node. The numbering of the nodes is arbitrary: relabelling them by a permutation matrix $P$ gives $(PAP^\top, PX)$, the same graph. So a layer $f$ that outputs one vector per node should satisfy</p>
+    <div class="eq">$$f(PAP^\top, PX) = P\,f(A, X) \quad\text{for every permutation } P \qquad\text{(equivariance)},$$</div>
+    <p>and a function that outputs one vector for the whole graph should satisfy $g(PAP^\top, PX) = g(A, X)$ (invariance). An MLP on the flattened $A$ fails both, and would have to learn the same function $n!$ times over.</p>
+    <p>The simplest equivariant layers treat every node with the <b>same</b> function of its own features and an <b>order-free</b> summary of its neighbours' features. A sum, mean or maximum over a set doesn't depend on the order of the set's elements, and applying the same function to every node commutes with relabelling. The code checks a GCN layer: relabelling the input relabels the output, with error exactly 0.</p>
+  </section>
+
+  <section id="message-passing">
+    <h2>Message passing</h2>
+    <p>The general form, from Gilmer et al. (2017): each node $v$ has a state $\mathbf h_v$, and one layer computes</p>
+    <div class="eq">$$\mathbf m_v = \bigoplus_{u\in\mathcal N(v)}\psi(\mathbf h_u, \mathbf h_v, \mathbf e_{uv}), \qquad \mathbf h_v \leftarrow \phi(\mathbf h_v, \mathbf m_v),$$</div>
+    <p>where $\psi$ computes a <b>message</b> along each edge (possibly using edge features $\mathbf e_{uv}$), $\bigoplus$ is a permutation-invariant <b>aggregation</b> (sum, mean, max) and $\phi$ is the <b>update</b>, usually small MLPs shared by all nodes and edges. After $k$ layers, $\mathbf h_v$ depends on exactly the nodes within $k$ hops: its <b>receptive field</b>. A graph-level output pools the final node states with another invariant aggregation, such as a sum.</p>
+    <p>The cost is one message per edge per layer, $O(|E|d^2)$ for a layer with $d$-dimensional MLPs, so message passing scales to sparse graphs with millions of edges. In code it is a gather (read $\mathbf h_u$ for every edge's source), a message computation, and a scatter-add (sum messages into their targets): the same <a href="/computing/autodiff/tiny-autograd/#adjoint-pairs">adjoint pair</a> that autodiff uses for indexing.</p>
+    <p>The choice of aggregation matters. A <b>mean</b> forgets how many neighbours there are (a node with one neighbour of type A looks like one with ten); a <b>max</b> forgets multiplicities altogether; a <b>sum</b> keeps the whole multiset, which is why it is the most expressive, as the expressivity section proves.</p>
+  </section>
+
+  <section id="gcn">
+    <h2>Graph convolutions</h2>
+    <p>On a grid, a convolution is a filter that is the same at every position. On a graph there are no positions, but there is still a notion of frequency. The <Ref to="math/discrete/spectral-graph-theory">normalised Laplacian</Ref> $\mathcal L = I - D^{-1/2}AD^{-1/2}$ is symmetric with eigenvalues in $[0, 2]$, $\mathcal L = U\Lambda U^\top$; eigenvectors with small eigenvalues vary slowly across edges (low frequencies), and those with large eigenvalues alternate (high frequencies). A <b>spectral filter</b> multiplies each frequency by $\theta(\lambda)$:</p>
+    <div class="eq">$$\mathbf x \mapsto U\theta(\Lambda)U^\top\mathbf x .$$</div>
+    <p>Computing $U$ costs $O(n^3)$ and the filter isn't local. Choose $\theta$ a polynomial of degree $K$ instead: then $U\theta(\Lambda)U^\top = \theta(\mathcal L)$, which needs only $K$ sparse multiplications by $\mathcal L$ and mixes only nodes within $K$ hops (Defferrard et al., 2016, using Chebyshev polynomials). Kipf and Welling (2017) took $K = 1$, $\theta(\lambda) = w(2 - \lambda)$, which gives $w(I + D^{-1/2}AD^{-1/2})$. The eigenvalues of $I + D^{-1/2}AD^{-1/2}$ lie in $[0, 2]$, so repeated layers can blow up; their <b>renormalisation trick</b> adds self-loops before normalising, $\tilde A = A + I$, $\tilde D = \operatorname{diag}(\tilde A\mathbf 1)$:</p>
+    <div class="result">
+      <div class="label">GCN layer (Kipf &amp; Welling, 2017)</div>
+      <p>$$H \leftarrow \sigma\bigl(\hat AHW\bigr), \qquad \hat A = \tilde D^{-1/2}\tilde A\tilde D^{-1/2} .$$</p>
+    </div>
+    <p>Node by node, $\mathbf h_v \leftarrow \sigma\bigl(\sum_{u\in\mathcal N(v)\cup\{v\}}\frac{1}{\sqrt{\tilde d_u\tilde d_v}}W^\top\mathbf h_u\bigr)$: message passing with fixed, degree-normalised weights. $\hat A$ is a <b>low-pass filter</b>: its eigenvalues lie in $(-1, 1]$, with 1 on the smoothest signal. Multiplying by it averages each node with its neighbours.</p>
+    <p>That is exactly why it helps when neighbours tend to share labels (<b>homophily</b>). In the code, a stochastic block model has 3 communities of 60 nodes, features that carry a weak class signal under heavy noise, and only 15 labelled nodes. Softmax regression on the raw features gets 67% test accuracy; on $\hat AX$ it gets 94%, because averaging over neighbours from the same community cancels noise. Graph attention networks (Veličković et al., 2018) replace the fixed weights $1/\sqrt{\tilde d_u\tilde d_v}$ with learned attention scores.</p>
+  </section>
+
+  <section id="expressivity">
+    <h2>Expressivity and Weisfeiler–Lehman</h2>
+    <p>Can message passing tell any two different graphs apart? No, and there is a precise answer. The <b>1-dimensional Weisfeiler–Lehman test</b> (1-WL, 1968) colours graphs by refinement: start with every node the same colour; each round, give each node a new colour determined by its old colour and the <b>multiset</b> of its neighbours' colours; stop when the partition stops changing. If two graphs end with different colour histograms, they are not isomorphic. If the histograms agree, the test is inconclusive.</p>
+    <p>Two disjoint triangles and a hexagon both have every node of degree 2. Every node sees two neighbours of the same colour, every round, in both graphs, so 1-WL never separates them (the code prints identical colourings), even though one graph has two triangles and the other none. Neither can any message-passing network.</p>
+    <div class="result">
+      <div class="label">Theorem (Xu et al., 2019; Morris et al., 2019)</div>
+      <p>(a) If 1-WL gives two nodes the same colour after $k$ rounds, every $k$-layer message-passing network gives them the same state. (b) A message-passing network with sum aggregation and injective update functions assigns the same states as 1-WL's colours, so it distinguishes exactly the graphs 1-WL distinguishes.</p>
+    </div>
+    <p><i>Proof of (a)</i>, by induction on $k$. At $k = 0$ all nodes have the same colour and, with no input features, the same state. Suppose it holds for $k$. If $v$ and $w$ get the same colour at round $k + 1$, they had the same colour at round $k$ and the same multiset of neighbour colours. By the induction hypothesis, equal colours mean equal states, so $\mathbf h_v = \mathbf h_w$ and the multisets of neighbour <i>states</i> are equal. A message-passing layer computes the new state from the old state and a function of the neighbour multiset, so the new states are equal. (With input features, start 1-WL from colours that encode the features.) $\blacksquare$</p>
+    <p><i>Idea of (b).</i> If every layer maps (state, multiset of neighbour states) injectively, distinct colours stay distinct. For multisets drawn from a countable set there is a function $g$ with $\sum_{x\in S}g(x)$ injective on finite multisets (enumerate the countable set as $x_1, x_2, \dots$ and let $g(x_i) = N^{-i}$, with $N$ larger than any multiplicity: the sum is a base-$N$ expansion whose digits are the counts). Means and maxima are not injective on multisets, which is why the Graph Isomorphism Network (GIN) uses sums followed by an MLP, $\mathbf h_v \leftarrow \operatorname{MLP}\bigl((1 + \epsilon)\mathbf h_v + \sum_{u\in\mathcal N(v)}\mathbf h_u\bigr)$.</p>
+    <p>To go beyond 1-WL you must break the symmetry that makes the triangle and the hexagon look alike: add features such as node degrees or counts of small cycles, random node identifiers, positional encodings from Laplacian eigenvectors, or message passing on tuples of nodes ($k$-WL), at higher cost.</p>
+  </section>
+
+  <section id="oversmoothing">
+    <h2>Rigour: why deep graph networks oversmooth</h2>
+    <p class="muted"><b>Depth D3.</b> On images, depth helps; on graphs, stacking many convolutions makes every node look the same. Here is the theorem for the linear part of a GCN, and the code's measurement of it.</p>
+    <p>Let the graph be connected, with self-loops added, and $\hat A = \tilde D^{-1/2}\tilde A\tilde D^{-1/2}$. Then $\hat A$ is symmetric, so $\hat A = \sum_i\mu_i\mathbf u_i\mathbf u_i^\top$ with orthonormal $\mathbf u_i$.</p>
+    <p><b>Lemma.</b> The eigenvalues satisfy $-1 &lt; \mu_i \le 1$, and $\mu_1 = 1$ is simple, with eigenvector $\mathbf u_1 = \tilde D^{1/2}\mathbf 1/\|\tilde D^{1/2}\mathbf 1\|$. <i>Proof:</i> $\hat A\tilde D^{1/2}\mathbf 1 = \tilde D^{-1/2}\tilde A\mathbf 1 = \tilde D^{-1/2}\tilde D\mathbf 1 = \tilde D^{1/2}\mathbf 1$, so 1 is an eigenvalue. $\hat A$ is similar to the random-walk matrix $\tilde D^{-1}\tilde A$, which is stochastic, so every eigenvalue has $|\mu| \le 1$. Because $\tilde A$ has positive diagonal and the graph is connected, $\tilde D^{-1}\tilde A$ is irreducible and aperiodic, and Perron–Frobenius makes 1 a simple eigenvalue and the only one of modulus 1, so $-1$ is excluded. $\blacksquare$</p>
+    <div class="result">
+      <div class="label">Oversmoothing theorem</div>
+      <p>$\hat A^k \to \mathbf u_1\mathbf u_1^\top$ as $k \to \infty$, with $\|\hat A^k - \mathbf u_1\mathbf u_1^\top\|_2 = \lambda^k$, where $\lambda = \max_{i\ge2}|\mu_i| &lt; 1$. So $\hat A^kX \to \mathbf u_1(\mathbf u_1^\top X)$: every node's row converges to the same vector $\mathbf u_1^\top X$, scaled by $\sqrt{\tilde d_v}$, whatever the features were.</p>
+    </div>
+    <p><i>Proof:</i> $\hat A^k = \sum_i\mu_i^k\mathbf u_i\mathbf u_i^\top$, and the difference from the first term is $\sum_{i\ge2}\mu_i^k\mathbf u_i\mathbf u_i^\top$, a symmetric matrix with eigenvalues $\mu_i^k$, whose norm is $\lambda^k$. $\blacksquare$</p>
+    <p>The limit carries no information except degrees: rows are proportional to $\sqrt{\tilde d_v}$, so nodes in different communities become indistinguishable. The rate is set by the spectral gap $1 - \lambda$, which is small exactly when the graph has well-separated communities, so on such graphs the information survives for a while. The code shows all three regimes: 67% accuracy with no propagation, 94–95% after 1 to 4 hops, 92% at 16, and 39% (chance is 33%) at 64 hops, while the mean distance of a node from the average node falls from 10.5 to 0.34. Weights and ReLUs between layers don't escape this in general (Oono &amp; Suzuki, 2020, prove a similar decay for GCNs with ReLU when the weights are not too large), which is why most practical GNNs have 2 to 4 layers, and deeper ones add residual connections or normalisation.</p>
+  </section>
+
+  <section id="transformers-as-gnns">
+    <h2>Transformers are GNNs</h2>
+    <p>Self-attention computes, for each token $v$, $\mathbf h_v \leftarrow \sum_ua_{vu}W_V\mathbf h_u$ with $a_{vu} = \operatorname{softmax}_u(\mathbf h_v^\top W_QW_K^\top\mathbf h_u/\sqrt d)$. That is message passing on the <b>complete graph</b>: every node sends a message to every other, and the aggregation weights are computed from the endpoints, as in graph attention. The <Ref to="ml/arch/transformer">transformer</Ref> differs from a GNN in two ways that matter. Its graph is complete, so one layer reaches everything (no oversmoothing from limited receptive fields, but $O(n^2)$ cost), and it is told the order through positional encodings, breaking the permutation symmetry on purpose. The causal mask makes the graph a directed one, from each token to every token before it.</p>
+    <p>Going the other way, <b>graph transformers</b> run attention over all nodes of a graph and inject the structure as a bias on the attention scores, such as shortest-path distances or Laplacian-eigenvector positional encodings. AlphaFold 2's Evoformer is, in this language, attention over a graph of residue pairs with triangle-shaped updates that let each pair talk to the pairs it forms triangles with.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Checks that a GCN layer is permutation equivariant, runs 1-WL colour refinement on two triangles and a hexagon, and measures semi-supervised node classification on a stochastic block model with features propagated $k$ hops, $\hat A^kX$, followed by softmax regression (the "simplified graph convolution" of Wu et al., 2019).</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def gcn_norm(A):
+    """Â = D̃^(-1/2) (A + I) D̃^(-1/2), the GCN propagation matrix."""
+    At = A + np.eye(len(A)); d = At.sum(1)
+    return At / np.sqrt(np.outer(d, d))
+
+# 1. A GCN layer is permutation equivariant: relabel the nodes and the output is relabelled the same way
+n = 6
+A = np.triu((rng.random((n, n)) &lt; 0.5).astype(float), 1); A = A + A.T
+X = rng.normal(size=(n, 3)); W = rng.normal(size=(3, 2))
+layer = lambda A, X: np.maximum(gcn_norm(A) @ X @ W, 0)
+P = np.eye(n)[rng.permutation(n)]
+print("equivariance error:", np.abs(layer(P @ A @ P.T, P @ X) - P @ layer(A, X)).max())
+
+# 2. The Weisfeiler-Lehman test cannot tell two triangles from a hexagon
+def wl_colours(A, rounds=3):
+    c = [0] * len(A)
+    for _ in range(rounds):
+        sig = [(c[v], tuple(sorted(c[u] for u in np.flatnonzero(A[v])))) for v in range(len(A))]
+        table = {s: i for i, s in enumerate(sorted(set(sig)))}
+        c = [table[s] for s in sig]
+    return sorted(c)
+def cycle(k):
+    C = np.zeros((k, k))
+    for i in range(k): C[i, (i + 1) % k] = C[(i + 1) % k, i] = 1
+    return C
+two_triangles = np.block([[cycle(3), np.zeros((3, 3))], [np.zeros((3, 3)), cycle(3)]])
+hexagon = cycle(6)
+print("WL colours, two triangles:", wl_colours(two_triangles), " hexagon:", wl_colours(hexagon))
+print("triangles (trace A^3 / 6):", int(np.trace(np.linalg.matrix_power(two_triangles, 3)) / 6), "vs", int(np.trace(np.linalg.matrix_power(hexagon, 3)) / 6))
+
+# 3. Semi-supervised node classification on a stochastic block model
+k, m = 3, 60                                     # 3 communities of 60 nodes
+y = np.repeat(np.arange(k), m); N = k * m
+p_in, p_out = 0.10, 0.01
+prob = np.where(y[:, None] == y[None, :], p_in, p_out)
+A = np.triu((rng.random((N, N)) &lt; prob).astype(float), 1); A = A + A.T
+means = rng.normal(size=(k, 16))
+X = means[y] + 2.5 * rng.normal(size=(N, 16))   # features: weak class signal, lots of noise
+train = np.concatenate([rng.choice(np.flatnonzero(y == c), 5, replace=False) for c in range(k)])
+test = np.setdiff1d(np.arange(N), train)
+
+def softmax_regression(F, steps=500, lr=0.5, lam=1e-2):
+    F = (F - F[train].mean(0)) / (F[train].std(0) + 1e-9)
+    Wt = np.zeros((F.shape[1], k))
+    for _ in range(steps):
+        Z = F[train] @ Wt; Z -= Z.max(1, keepdims=True); Pr = np.exp(Z); Pr /= Pr.sum(1, keepdims=True)
+        Pr[np.arange(len(train)), y[train]] -= 1
+        Wt -= lr * (F[train].T @ Pr / len(train) + lam * Wt)
+    return ((F @ Wt).argmax(1)[test] == y[test]).mean()
+
+Ah = gcn_norm(A); F = X.copy()
+print(f"15 labelled nodes out of {N}; test accuracy of softmax regression on propagated features Â^k X:")
+for hops in range(0, 65):
+    if hops in (0, 1, 2, 4, 8, 16, 64):
+        spread = np.linalg.norm(F - F.mean(0), axis=1).mean()
+        print(f"  k = {hops:2d}: accuracy {softmax_regression(F):.3f}   mean distance from the average node {spread:.4f}")
+    F = Ah @ F
+
+# equivariance error: 0.0
+# WL colours, two triangles: [0, 0, 0, 0, 0, 0]  hexagon: [0, 0, 0, 0, 0, 0]
+# triangles (trace A^3 / 6): 2 vs 0
+# 15 labelled nodes out of 180; test accuracy of softmax regression on propagated features Â^k X:
+#   k =  0: accuracy 0.673   mean distance from the average node 10.5106
+#   k =  1: accuracy 0.939   mean distance from the average node 4.4031
+#   k =  2: accuracy 0.945   mean distance from the average node 2.9188
+#   k =  4: accuracy 0.939   mean distance from the average node 1.8392
+#   k =  8: accuracy 0.915   mean distance from the average node 1.0029
+#   k = 16: accuracy 0.915   mean distance from the average node 0.4671
+#   k = 64: accuracy 0.388   mean distance from the average node 0.3402</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Show that $f(A, X) = AXW$ is permutation equivariant, and that $g(A, X) = \mathbf 1^\top AXW$ is invariant.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Give two nodes in two different graphs whose neighbourhoods a mean aggregator can't tell apart but a sum aggregator can. Do the same for max versus sum.</li>
+      <li><span class="tag core">core</span> Write $\hat A$ for a path on 3 nodes (with self-loops) and check that $\tilde D^{1/2}\mathbf 1$ is an eigenvector with eigenvalue 1.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $\theta(\mathcal L) = w(2I - \mathcal L)$ equals $w(I + D^{-1/2}AD^{-1/2})$, and find its eigenvalue range. Why can stacking such layers blow up, and how do self-loops fix it?</li>
+      <li><span class="tag core">core</span> Run 1-WL by hand on a path with 4 nodes. How many colours are there at the end? Which nodes share a colour?</li>
+      <li><span class="tag hard">hard</span> For the complete graph $K_n$ with self-loops, find all eigenvalues of $\hat A$. After how many GCN propagations is every node identical?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that 1-WL cannot distinguish any two $r$-regular graphs on the same number of nodes, and conclude that no message-passing network without extra features can count triangles.</li>
+      <li><span class="tag hard">hard</span> Show that self-attention without positional encodings is a message-passing layer on the complete graph with self-loops, and is therefore no more expressive than 1-WL on that graph. What does that say about a transformer without positions run on a set?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $f(PAP^\top, PX) = PAP^\top PXW = PAXW = Pf(A, X)$ since $P^\top P = I$. Then $\mathbf 1^\top P = \mathbf 1^\top$, so $g(PAP^\top, PX) = \mathbf 1^\top PAXW = g(A, X)$.</p>
+        <p><b>2.</b> A node with one neighbour of feature $a$ versus a node with two neighbours both of feature $a$: the mean is $a$ for both, the sum is $a$ versus $2a$. For max: neighbours $\{a, b\}$ versus $\{a, a, b\}$ with $a &lt; b$ give max $b$ both times, but sums $a + b$ and $2a + b$.</p>
+        <p><b>3.</b> $\tilde A = \begin{pmatrix}1&amp;1&amp;0\\1&amp;1&amp;1\\0&amp;1&amp;1\end{pmatrix}$, $\tilde d = (2, 3, 2)$. $\hat A_{ij} = \tilde A_{ij}/\sqrt{\tilde d_i\tilde d_j}$. With $\mathbf s = (\sqrt2, \sqrt3, \sqrt2)$: $(\hat A\mathbf s)_i = \sum_j\tilde A_{ij}/\sqrt{\tilde d_i} = \tilde d_i/\sqrt{\tilde d_i} = \sqrt{\tilde d_i}$.</p>
+        <p><b>4.</b> $2I - \mathcal L = 2I - I + D^{-1/2}AD^{-1/2}$. Eigenvalues of $\mathcal L$ lie in $[0, 2]$, so those of $I + D^{-1/2}AD^{-1/2}$ lie in $[0, 2]$; repeated application can multiply a component by up to $2^k$. With self-loops, $\hat A$ has eigenvalues in $(-1, 1]$, so nothing grows.</p>
+        <p><b>5.</b> Round 1 splits by degree: the ends (degree 1) and the middles (degree 2). Round 2: each end sees one middle, each middle sees one end and one middle; nothing new splits. Two colours: $\{1, 4\}$ and $\{2, 3\}$, which are exactly the orbits of the path's mirror symmetry.</p>
+        <p><b>6.</b> $\tilde A = J$ (all ones), $\tilde d = n$, $\hat A = J/n$, a projection with eigenvalues 1 (once) and 0 ($n - 1$ times). After a single propagation every row equals the mean of all rows.</p>
+        <p><b>7.</b> Induction: all nodes start with one colour, and if all nodes share a colour then each sees a multiset of $r$ copies of that colour, so they all get the same new colour. The histograms are therefore identical at every round. By part (a) of the theorem, every message-passing network gives every node in both graphs the same state, so any graph-level readout is the same; two triangles and a hexagon (both 2-regular) have 2 and 0 triangles.</p>
+        <p><b>8.</b> Each node's new state is $\sum_ua_{vu}W_V\mathbf h_u$ with $a_{vu}$ a function of $\mathbf h_v$ and $\mathbf h_u$ normalised over all $u$: a function of $\mathbf h_v$ and the multiset $\{\mathbf h_u\}$ over all nodes, which is message passing on the complete graph with self-loops, so part (a) applies. On the complete graph 1-WL only sees the multiset of features, so a transformer without positions is a function of the set of its inputs, which is what makes it a good set model and a useless sequence model.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>William Hamilton, <i>Graph Representation Learning</i></b> (2020, free online), ch. 5–7. Message passing, GCNs and the theory, clearly.</li>
+      <li><b>Bronstein, Bruna, Cohen &amp; Veličković, "Geometric deep learning: grids, groups, graphs, geodesics and gauges"</b> (2021). Equivariance as the organising principle of architectures.</li>
+      <li><b>Kipf &amp; Welling, "Semi-supervised classification with graph convolutional networks"</b> (ICLR, 2017).</li>
+      <li><b>Xu, Hu, Leskovec &amp; Jegelka, "How powerful are graph neural networks?"</b> (ICLR, 2019). The 1-WL bound and GIN.</li>
+      <li><b>Gilmer et al., "Neural message passing for quantum chemistry"</b> (ICML, 2017). The message-passing framework.</li>
+      <li><b>Oono &amp; Suzuki, "Graph neural networks exponentially lose expressive power for node classification"</b> (ICLR, 2020). Oversmoothing with nonlinearities.</li>
+    </ul>
+  </section>
+</article>

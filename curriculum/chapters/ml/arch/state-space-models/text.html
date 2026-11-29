@@ -1,0 +1,185 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Architectures</div>
+  <h1>State-space models: S4 and Mamba</h1>
+  <p class="lede">Attention compares every token with every other, so its cost grows with the square of the sequence length. A <b>state-space model</b> keeps a fixed-size state and updates it with a <i>linear</i> recurrence, so it runs in linear time and constant memory per step at inference, and, because the recurrence is linear, it can still be trained in parallel, either as one long convolution or as a parallel scan. This chapter derives the three ways to compute the same model, shows how HiPPO designs a state that remembers a whole history, how S4 made the idea work on long sequences, why Mamba made the dynamics depend on the input, and how that turns out to be a form of attention.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/rnns">RNNs</Ref>, <Ref to="math/ode/odes-and-flows">linear ODEs</Ref>, <Ref to="math/fourier/convolution-theorem">the convolution theorem</Ref></span><span><b>Compare:</b> <Ref to="ml/arch/transformer">the transformer</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="linear-rnn">
+    <h2>Linear recurrences</h2>
+    <p>Start in continuous time, with an input signal $x(t)$, a state $\mathbf h(t) \in \mathbb R^N$ and an output $y(t)$:</p>
+    <div class="eq">$$\mathbf h'(t) = A\mathbf h(t) + \mathbf Bx(t), \qquad y(t) = \mathbf C^\top\mathbf h(t) .$$</div>
+    <p>This is the classical state-space model of control theory, a <Ref to="math/ode/odes-and-flows">linear ODE</Ref> driven by the input. To apply it to a sequence $x_1, x_2, \dots$ sampled with step $\Delta$, hold $x$ constant over each step and solve the ODE exactly over the step (<b>zero-order hold</b>):</p>
+    <div class="eq">$$\mathbf h_t = \bar A\mathbf h_{t-1} + \bar{\mathbf B}x_t, \qquad y_t = \mathbf C^\top\mathbf h_t, \qquad \bar A = e^{\Delta A}, \quad \bar{\mathbf B} = A^{-1}(e^{\Delta A} - I)\mathbf B .$$</div>
+    <p>That is an <Ref to="ml/arch/rnns">RNN</Ref> with no nonlinearity in the state update. Losing the nonlinearity sounds like a heavy price, but it buys three things. Stability is easy to control (the eigenvalues of $\bar A$ are $e^{\Delta\lambda}$, inside the unit circle whenever $\operatorname{Re}\lambda &lt; 0$). The step size $\Delta$ is an interpretable knob: a small $\Delta$ means "this input barely changes the state", a large one "reset to this input". And the whole output sequence can be computed in parallel. Unrolling the recurrence from $\mathbf h_0 = \mathbf 0$,</p>
+    <div class="eq">$$y_t = \sum_{s=1}^{t}\mathbf C^\top\bar A^{t-s}\bar{\mathbf B}\,x_s = \sum_{k=0}^{t-1}K_k\,x_{t-k}, \qquad K_k = \mathbf C^\top\bar A^k\bar{\mathbf B} .$$</div>
+    <p>The model is a <b>convolution</b> with a kernel $K$ as long as the sequence. Compute $K$ once and use the <Ref to="math/fourier/convolution-theorem">convolution theorem</Ref>: FFT the kernel and the input, multiply, invert, in $O(T\log T)$ for the whole sequence. At inference, use the recurrence instead: $O(N)$ work and memory per new token, however long the history. The code runs both on 2,048 steps of a 16-dimensional diagonal SSM and gets the same outputs to $10^{-14}$, along with a third method, the parallel scan, described in the rigour section.</p>
+    <p>Real models stack these: each of $D$ channels of the input gets its own SSM, and the layers are interleaved with linear mixing across channels, gating and normalisation, like the MLP blocks of a transformer.</p>
+  </section>
+
+  <section id="hippo">
+    <h2>Long memory by design: HiPPO</h2>
+    <p>What should $A$ be? A random stable $A$ forgets exponentially fast, which is the old problem of <Ref to="ml/arch/rnns">RNNs</Ref>. HiPPO (Gu et al., 2020) asked a different question: which linear dynamics make the state an <b>optimal summary of the entire history</b>? Fix a measure over the past, say uniform on $[0, t]$, and ask that $\mathbf h(t)$ hold the coefficients of the best approximation of $x$ on $[0, t]$ by polynomials of degree below $N$. With Legendre polynomials rescaled to $[0, t]$ this works out, by differentiating the projection in $t$, to an ODE of exactly the state-space form:</p>
+    <div class="eq">$$\mathbf h'(t) = \frac1t\bigl(A\mathbf h(t) + \mathbf Bx(t)\bigr), \qquad A_{nk} = -\begin{cases}\sqrt{(2n+1)(2k+1)} &amp; n &gt; k\\ n + 1 &amp; n = k\\ 0 &amp; n &lt; k\end{cases}, \qquad B_n = \sqrt{2n + 1} .$$</div>
+    <p>This is <b>HiPPO-LegS</b> ("scaled Legendre"). Its state at time $t$ is a compressed picture of everything seen so far, and the history can be read back as $x(s) \approx \sum_nh_n(t)\sqrt{2n+1}\,P_n(2s/t - 1)$. The code streams a signal through it and reconstructs the whole history from the final state alone: the RMS error is 0.24 with $N = 8$, 0.11 with 16 and 0.04 with 32. (The signal has a jump halfway, which polynomials approximate slowly; smooth signals converge much faster.) The "hippo memory" playground lets you watch the reconstruction as the signal streams in.</p>
+    <p>The $1/t$ makes LegS time-varying. S4 uses the same $A$ as a fixed, time-invariant matrix with a learned step $\Delta$, which behaves like a memory over a window of about $1/\Delta$ steps; that turned out to be the important ingredient.</p>
+  </section>
+
+  <section id="s4">
+    <h2>S4</h2>
+    <p>S4 (Gu, Goel &amp; Ré, 2022) made deep SSMs work on long sequences. Its difficulty was computing the kernel $K_k = \mathbf C^\top\bar A^k\bar{\mathbf B}$ for $k$ up to $T$ when $A$ is a dense $N\times N$ matrix: naive powers cost $O(N^2T)$ and are numerically unstable for the HiPPO matrix. The fix was structural. The HiPPO matrix is <b>normal plus low rank</b>, $A = V\Lambda V^* - \mathbf P\mathbf Q^*$, so it can be diagonalised stably up to a rank-1 correction. For such <b>diagonal plus low-rank</b> matrices, the generating function of the kernel at the roots of unity reduces to a Cauchy matrix–vector product plus a Woodbury correction, and an inverse FFT recovers $K$, in about $O((N + T)\log^2(N + T))$.</p>
+    <p>On the Long Range Arena benchmark, with sequences of 1,000 to 16,000 elements, S4 was the first model to solve the Path-X task (a 16,384-pixel image read one pixel at a time) at all; every transformer variant had scored at chance. Simplifications followed quickly: <b>S4D</b> drops the low-rank part and uses a purely diagonal complex $A$ with HiPPO-inspired initial eigenvalues, so $K_k = \sum_nC_n\bar\lambda_n^k\bar B_n$ is a Vandermonde product; it performs about as well. The code's SSM is of this kind.</p>
+  </section>
+
+  <section id="selective">
+    <h2>Selectivity: Mamba</h2>
+    <p>S4 is <b>time-invariant</b>: the same $\bar A$, $\bar{\mathbf B}$, $\mathbf C$ at every step. That is what makes it a convolution, and it is also its weakness. A convolution's response to a token depends only on how long ago it was, never on what the token was. So it can't do <b>selective copying</b>: remember the few tokens that matter, ignore the filler between them, and recall them later. The code makes the point with a one-dimensional state: after a token is written, an LTI state with decay 0.9 keeps $3.5\times10^{-2}$ of it after 10 filler tokens and $7\times10^{-11}$ after 200, while a state that simply doesn't update on fillers keeps all of it.</p>
+    <p>Mamba (Gu &amp; Dao, 2023) makes $\Delta$, $\mathbf B$ and $\mathbf C$ functions of the current input:</p>
+    <div class="eq">$$\Delta_t = \operatorname{softplus}(\mathbf w_\Delta^\top\mathbf x_t + b), \quad \mathbf B_t = W_B\mathbf x_t, \quad \mathbf C_t = W_C\mathbf x_t, \qquad \mathbf h_t = e^{\Delta_tA}\mathbf h_{t-1} + \Delta_t\mathbf B_tx_t .$$</div>
+    <p>A large $\Delta_t$ means "overwrite the state with this token"; $\Delta_t \to 0$ means "ignore this token and keep the state". This is the gating of an LSTM or GRU, recovered in a linear model: the selective SSM with $N = 1$ and $A = -1$ is exactly a gated update $h_t = (1 - g_t)h_{t-1} + g_tx_t$ with $g_t \approx \Delta_t$ for small $\Delta_t$.</p>
+    <p>The price is that the model is no longer a convolution: there is no single kernel. Mamba computes the recurrence with a <b>parallel scan</b> instead, written as one GPU kernel that keeps the expanded state ($D\times N$ per token) in fast on-chip memory and never writes it to main memory, recomputing it in the backward pass. The resulting models match transformers of the same size on language modelling up to a few billion parameters, with generation cost per token that doesn't grow with context, though pure SSMs remain weaker at exact recall from far back in the context, and many recent large models are hybrids that interleave a few attention layers with many SSM layers.</p>
+  </section>
+
+  <section id="ssd">
+    <h2>State-space duality</h2>
+    <p>Unroll a selective SSM with a scalar decay $A_t = a_tI$ (Mamba-2's restriction):</p>
+    <div class="eq">$$y_t = \sum_{s\le t}\mathbf C_t^\top\Bigl(\prod_{r=s+1}^{t}a_r\Bigr)\mathbf B_s\,x_s = \sum_{s\le t}\underbrace{L_{ts}}_{\prod_{r=s+1}^ta_r}\,(\mathbf C_t^\top\mathbf B_s)\,x_s .$$</div>
+    <p>In matrix form, $\mathbf y = (L\odot CB^\top)\,\mathbf x$, where $L$ is lower-triangular with entries $L_{ts} = a_{s+1}\cdots a_t$. Compare causal <Ref to="ml/arch/transformer">attention</Ref>, $\mathbf y = (M\odot QK^\top)V$ with a causal mask $M$, but with the softmax removed: $\mathbf C$ plays the query, $\mathbf B$ the key, $x$ the value, and the mask is not 0/1 but a learned, input-dependent <b>decay</b>. Dao and Gu (2024) call this <b>state-space duality</b>: the same model computed two ways. Quadratically, as masked attention, which uses fast matrix multiplies and suits short chunks; and linearly, as a recurrence, which suits long sequences. Mamba-2 splits the sequence into chunks and uses the quadratic form inside each chunk and the recurrence between them, which is 2–8 times faster than Mamba's scan. The <b>semiseparable</b> structure of $L\odot CB^\top$ (every submatrix below the diagonal has rank at most $N$) is what makes both forms exist.</p>
+    <p>Seen from the other side, this places SSMs in the family of <b>linear attention</b>: drop the softmax from attention and $\sum_{s\le t}(\mathbf q_t^\top\mathbf k_s)\mathbf v_s = \mathbf q_t^\top\bigl(\sum_{s\le t}\mathbf k_s\mathbf v_s^\top\bigr)$, a recurrence on a $d\times d$ state. Softmax attention can look up any past token exactly; a linear model must squeeze the past into a fixed state, and selectivity is how it decides what to squeeze in.</p>
+  </section>
+
+  <section id="three-ways">
+    <h2>Rigour: one model, three computations</h2>
+    <p class="muted"><b>Depth D3.</b> The recurrence, the convolution and the parallel scan compute the same outputs. Here are the proofs, and why the scan needs only $\lceil\log_2T\rceil$ parallel rounds.</p>
+    <p><b>Recurrence equals convolution</b> (time-invariant case). By induction on $t$, $\mathbf h_t = \sum_{s=1}^t\bar A^{t-s}\bar{\mathbf B}x_s$: true for $t = 1$, and $\bar A\mathbf h_{t-1} + \bar{\mathbf B}x_t = \sum_{s&lt;t}\bar A^{t-s}\bar{\mathbf B}x_s + \bar{\mathbf B}x_t$. Applying $\mathbf C^\top$ gives $y_t = \sum_{k=0}^{t-1}K_kx_{t-k}$. $\blacksquare$ The causal convolution of two length-$T$ sequences equals the first $T$ entries of their circular convolution after zero-padding both to length $2T$, which the FFT computes in $O(T\log T)$; that is what <code>run_convolution</code> does.</p>
+    <p><b>The scan.</b> Write step $t$ as the affine map $\varphi_t(\mathbf h) = \bar A_t\mathbf h + \mathbf b_t$ with $\mathbf b_t = \bar{\mathbf B}_tx_t$, allowing everything to depend on $t$ (so this covers Mamba). Then $\mathbf h_t = \varphi_t\circ\cdots\circ\varphi_1(\mathbf 0)$. Represent $\varphi$ by the pair $(\bar A, \mathbf b)$; composition is</p>
+    <div class="eq">$$(\bar A_2, \mathbf b_2)\bullet(\bar A_1, \mathbf b_1) = (\bar A_2\bar A_1,\ \bar A_2\mathbf b_1 + \mathbf b_2),$$</div>
+    <p>since $\varphi_2(\varphi_1(\mathbf h)) = \bar A_2\bar A_1\mathbf h + \bar A_2\mathbf b_1 + \mathbf b_2$.</p>
+    <div class="result">
+      <div class="label">Lemma</div>
+      <p>$\bullet$ is associative. Hence all prefix compositions $\Phi_t = \varphi_t\bullet\cdots\bullet\varphi_1$ can be computed in $\lceil\log_2T\rceil$ rounds of parallel work.</p>
+    </div>
+    <p><i>Proof.</i> Function composition is associative, and $\bullet$ is function composition written in coordinates; or check directly that both bracketings of three maps give $(\bar A_3\bar A_2\bar A_1,\ \bar A_3\bar A_2\mathbf b_1 + \bar A_3\mathbf b_2 + \mathbf b_3)$. For the rounds: after round $r$ of the doubling scheme, element $t$ holds the composition of the $\min(t, 2^r)$ maps ending at $t$; round $r + 1$ composes it with the element $2^r$ positions earlier, which holds the $2^r$ maps before those, by associativity. After $\lceil\log_2T\rceil$ rounds every element holds its full prefix. $\blacksquare$ The code's <code>run_scan</code> does exactly this, 11 rounds for $T = 2048$, and matches the recurrence to $10^{-14}$. This simple scheme does $O(T\log T)$ total work; Blelloch's work-efficient scan does $O(T)$ work in $O(\log T)$ depth, which is what Mamba's kernel is based on.</p>
+    <p>The same lemma is why a nonlinear RNN can't be parallelised this way: $\mathbf h_t = \tanh(W\mathbf h_{t-1} + U\mathbf x_t)$ composes maps that are not affine, and compositions of such maps have no fixed-size representation, so there is nothing finite to combine.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A diagonal SSM run as a recurrence, as an FFT convolution and as a parallel scan; HiPPO-LegS memory reconstructing a whole signal from its final state; and the selective-copying problem in one dimension.</p>
+<pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# 1. One diagonal SSM, three ways to run it. Continuous: h' = a h + b x, y = Re(c h), per channel of the state.
+N, T = 16, 2048
+a = -np.exp(rng.normal(-1, 0.5, N)) + 1j * np.pi * np.arange(N)       # stable: Re a &lt; 0 (S4D-Lin style)
+b = np.ones(N, complex); c = rng.normal(size=N) + 1j * rng.normal(size=N)
+dt = 0.01
+A_bar = np.exp(dt * a); B_bar = (A_bar - 1) / a * b                     # zero-order hold
+x = rng.normal(size=T)
+
+def run_recurrent(x):
+    h = np.zeros(N, complex); y = np.empty(len(x))
+    for t, xt in enumerate(x):                                          # T sequential steps
+        h = A_bar * h + B_bar * xt
+        y[t] = (c * h).sum().real
+    return y
+
+def run_convolution(x):
+    K = (c[None, :] * A_bar[None, :] ** np.arange(len(x))[:, None] * B_bar[None, :]).sum(1).real   # K_k = Re(c Ā^k B̄)
+    L = 2 * len(x)
+    return np.fft.irfft(np.fft.rfft(K, L) * np.fft.rfft(x, L), L)[:len(x)]
+
+def run_scan(x):
+    # Each step is the affine map h -&gt; A_bar h + B_bar x_t. Composing two such maps is associative,
+    # so all prefixes can be combined in log2(T) rounds of doubling (a Hillis-Steele scan).
+    Aa = np.tile(A_bar, (len(x), 1)); Bb = B_bar[None, :] * x[:, None]
+    shift, rounds = 1, 0
+    while shift &lt; len(x):
+        A_prev = np.vstack([np.ones((shift, N)), Aa[:-shift]]); B_prev = np.vstack([np.zeros((shift, N)), Bb[:-shift]])
+        Bb = Aa * B_prev + Bb; Aa = Aa * A_prev                          # (A2, B2) ∘ (A1, B1) = (A2 A1, A2 B1 + B2)
+        shift *= 2; rounds += 1
+    return (c[None, :] * Bb).sum(1).real, rounds
+
+y1 = run_recurrent(x); y2 = run_convolution(x); y3, rounds = run_scan(x)
+print(f"T = {T}: recurrence vs FFT convolution max diff {np.abs(y1 - y2).max():.1e}, vs parallel scan {np.abs(y1 - y3).max():.1e} ({rounds} parallel rounds)")
+
+# 2. HiPPO-LegS: N numbers that summarise the whole history f(s), 0 &lt;= s &lt;= t, in Legendre polynomials
+def hippo_legs(N):
+    n = np.arange(N); q = np.sqrt(2 * n + 1)
+    A = -np.tril(np.outer(q, q), -1) - np.diag(n + 1)
+    return A, q.copy()
+
+def legs_reconstruct(f, N, T=4000):
+    A, B = hippo_legs(N); I = np.eye(N); cst = np.zeros(N)
+    for k in range(1, T + 1):                                           # bilinear step for c' = (A c + B f)/t
+        M = I - A / (2 * k)
+        cst = np.linalg.solve(M, (I + A / (2 * k)) @ cst + B * f(k / T) / k)
+    s = np.linspace(0, 1, 400)
+    P = np.polynomial.legendre.legvander(2 * s - 1, N - 1) * np.sqrt(2 * np.arange(N) + 1)
+    return np.sqrt(np.mean((P @ cst - f(s)) ** 2))
+
+f = lambda s: np.sin(12 * s) + 0.5 * np.cos(31 * s) * (s &gt; 0.5)
+for n_state in (8, 16, 32, 64):
+    print(f"HiPPO-LegS with N = {n_state:2d}: RMS error reconstructing the whole history from the final state = {legs_reconstruct(f, n_state):.4f}")
+
+# 3. Why selectivity: remember one token across a run of filler tokens
+def remember(fillers, selective):
+    h, decay = 0.0, 0.9
+    for tok in [1.0] + [0.0] * fillers:                                 # the important token, then fillers
+        keep = 1.0 if (selective and tok == 0.0) else decay             # selective: Δ = 0 on fillers, so the state is held
+        h = keep * h + (1 - keep) * tok if selective else decay * h + (1 - decay) * tok
+    return h
+for gap in (1, 10, 50, 200):
+    print(f"after {gap:3d} fillers: LTI state {remember(gap, False):.2e}   selective state {remember(gap, True):.2e}")
+
+# T = 2048: recurrence vs FFT convolution max diff 1.2e-14, vs parallel scan 9.7e-15 (11 parallel rounds)
+# HiPPO-LegS with N =  8: RMS error reconstructing the whole history from the final state = 0.2373
+# HiPPO-LegS with N = 16: RMS error reconstructing the whole history from the final state = 0.1055
+# HiPPO-LegS with N = 32: RMS error reconstructing the whole history from the final state = 0.0375
+# HiPPO-LegS with N = 64: RMS error reconstructing the whole history from the final state = 0.0248
+# after   1 fillers: LTI state 9.00e-02   selective state 1.00e-01
+# after  10 fillers: LTI state 3.49e-02   selective state 1.00e-01
+# after  50 fillers: LTI state 5.15e-04   selective state 1.00e-01
+# after 200 fillers: LTI state 7.06e-11   selective state 1.00e-01</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> For a scalar SSM with $A = -1$, $B = C = 1$ and step $\Delta$, compute $\bar A$, $\bar B$ and the kernel $K_k$. What is $\sum_kK_k$, and why?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Compare the costs of a transformer and an SSM for generating token $T + 1$ given $T$ tokens of context: compute per token and memory carried, as functions of $T$, $D$ and $N$.</li>
+      <li><span class="tag core">core</span> Show that if every eigenvalue of $A$ has negative real part then every eigenvalue of $\bar A = e^{\Delta A}$ lies strictly inside the unit circle, for every $\Delta &gt; 0$. What goes wrong with the forward-Euler discretisation $\bar A = I + \Delta A$?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Explain in one paragraph why a time-invariant SSM can't solve selective copying, and how an input-dependent $\Delta_t$ fixes it.</li>
+      <li><span class="tag core">core</span> Write the matrix $L$ of state-space duality for $T = 4$ and decays $a_1, \dots, a_4$. What is $L$ when all $a_t = 1$, and which known model does the SSM become?</li>
+      <li><span class="tag hard">hard</span> Show that for a diagonal $A = \operatorname{diag}(\lambda_n)$ the kernel's generating function $\sum_{k=0}^{T-1}K_kz^k$ equals $\sum_n C_n\bar B_n\frac{1 - \bar\lambda_n^Tz^T}{1 - \bar\lambda_nz}$, and explain how evaluating it at the $T$-th roots of unity and inverting an FFT gives the kernel.</li>
+      <li><span class="tag hard">hard</span> Prove that every submatrix of $L\odot CB^\top$ taken from rows $\ge j$ and columns $&lt; j$ has rank at most $N$.</li>
+      <li><span class="tag hard">hard</span> Mamba's selective SSM with $N = 1$, $A = -1$: show that $h_t = e^{-\Delta_t}h_{t-1} + \Delta_tB_tx_t$ and, for small $\Delta_t$, relate it to a GRU-style update $h_t = (1 - g_t)h_{t-1} + g_t\tilde x_t$.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $\bar A = e^{-\Delta}$, $\bar B = (e^{-\Delta} - 1)/(-1) = 1 - e^{-\Delta}$, $K_k = (1 - e^{-\Delta})e^{-k\Delta}$. The geometric sum is $\sum_kK_k = 1$: the steady-state response to a constant input $x = 1$ is $h' = -h + 1 = 0$ at $h = 1$, so the gain is 1, and zero-order hold preserves it exactly.</p>
+        <p><b>2.</b> Transformer: attention over $T$ cached keys and values, $O(TD)$ per layer per token, with a KV cache of $2TD$ numbers per layer, both growing with $T$. SSM: one state update, $O(DN)$ per layer per token, with a state of $DN$ numbers, both independent of $T$.</p>
+        <p><b>3.</b> If $A = V\Lambda V^{-1}$ (or via the Jordan form), $e^{\Delta A}$ has eigenvalues $e^{\Delta\lambda}$ with modulus $e^{\Delta\operatorname{Re}\lambda} &lt; 1$. Forward Euler gives eigenvalues $1 + \Delta\lambda$, which leave the unit disc when $\Delta$ is large (for real $\lambda$, once $\Delta &gt; 2/|\lambda|$), so the discrete model can be unstable even though the ODE is stable.</p>
+        <p><b>4.</b> A time-invariant SSM is a convolution: the contribution of $x_s$ to $y_t$ is $K_{t-s}x_s$, a fixed function of the lag. Whether a token matters depends on its content, and the gap to the query varies, so no fixed kernel can give the important tokens weight 1 and the fillers weight 0 at every lag. With $\Delta_t$ depending on $x_t$, filler tokens can set $\Delta_t \approx 0$ (state unchanged) and important ones a large $\Delta_t$ (state overwritten), so what is remembered depends on content.</p>
+        <p><b>5.</b> $L = \begin{pmatrix}1&amp;&amp;&amp;\\a_2&amp;1&amp;&amp;\\a_2a_3&amp;a_3&amp;1&amp;\\a_2a_3a_4&amp;a_3a_4&amp;a_4&amp;1\end{pmatrix}$ (the $a_1$ never appears, since $\mathbf h_0 = \mathbf 0$). With all $a_t = 1$, $L$ is the all-ones lower triangle, and the model is causal linear attention without decay, $y_t = \sum_{s\le t}(\mathbf C_t^\top\mathbf B_s)x_s$.</p>
+        <p><b>6.</b> $K_k = \sum_nC_n\bar\lambda_n^k\bar B_n$, so $\sum_{k&lt;T}K_kz^k = \sum_nC_n\bar B_n\sum_{k&lt;T}(\bar\lambda_nz)^k$, a geometric series. At $z = \omega^j$ with $\omega^T = 1$, $z^T = 1$, so the generating function costs $O(N)$ per point, $O(NT)$ for all $T$ points (S4 does it faster as a Cauchy product), and the values at roots of unity are the discrete Fourier transform of $K$, which an inverse FFT turns back into $K$.</p>
+        <p><b>7.</b> For $t \ge j &gt; s$, $L_{ts} = (a_{j}\cdots a_t)(a_{s+1}\cdots a_{j-1})$, which factors as $u_tv_s$. So the block is $\operatorname{diag}(\mathbf u)\,C_{\ge j}B_{&lt;j}^\top\operatorname{diag}(\mathbf v)$, and $C_{\ge j}B_{&lt;j}^\top$ is a product through an $N$-dimensional space, so its rank is at most $N$.</p>
+        <p><b>8.</b> With $A = -1$, $\bar A = e^{-\Delta_t}$, and zero-order hold gives $\bar B = 1 - e^{-\Delta_t} \approx \Delta_t$ (Mamba uses the simpler $\Delta_tB_t$). So $h_t = e^{-\Delta_t}h_{t-1} + (1 - e^{-\Delta_t})B_tx_t$, which is $(1 - g_t)h_{t-1} + g_t\tilde x_t$ with $g_t = 1 - e^{-\Delta_t}$ and $\tilde x_t = B_tx_t$: a GRU-style gate, with $g_t \approx \Delta_t$ when $\Delta_t$ is small.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Gu, Dao, Ermon, Rudra &amp; Ré, "HiPPO: recurrent memory with optimal polynomial projections"</b> (NeurIPS, 2020).</li>
+      <li><b>Gu, Goel &amp; Ré, "Efficiently modeling long sequences with structured state spaces"</b> (ICLR, 2022). S4.</li>
+      <li><b>Gu &amp; Dao, "Mamba: linear-time sequence modeling with selective state spaces"</b> (2023).</li>
+      <li><b>Dao &amp; Gu, "Transformers are SSMs: generalized models and efficient algorithms through structured state space duality"</b> (ICML, 2024). Mamba-2.</li>
+      <li><b>Sasha Rush, "The annotated S4"</b> (blog). S4 in JAX, line by line.</li>
+      <li><b>Blelloch, "Prefix sums and their applications"</b> (1990). The parallel scan.</li>
+    </ul>
+  </section>
+</article>

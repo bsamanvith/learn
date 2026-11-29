@@ -1,0 +1,76 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Bayesian modelling</div>
+  <h1>Hierarchical Bayesian models</h1>
+  <p class="lede">Groups that are similar but not identical should learn from each other, by an amount the data decide. A hierarchical model gives each group its own parameter, draws those parameters from a population with unknown spread, and puts a prior on the spread. This tour works through the eight schools, then shows why the obvious way to sample such a model gets stuck.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <Ref to="math/statistics/conjugate-priors">conjugate priors</Ref>, <Ref to="math/statistics/mcmc">MCMC</Ref> · <b>Feeds:</b> <a href="/math/statistics/mixed-effects-models/">mixed-effects models</a>, <a href="/math/statistics/bayesian-nonparametrics/">Bayesian nonparametrics</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-schools" class="slide">
+    <h2>Eight schools</h2>
+    <p class="say">Eight high schools each ran a randomised trial of SAT coaching. School A estimated an effect of 28 points (standard error 15); the others range from −3 to 18.</p>
+    <p class="q" data-step>What is the effect in school A?</p>
+    <p class="say" data-step>Alone: 28, with a 95% interval from −1 to 57. Pooled with the others: 7.7 ± 4.1, the same for every school. The hierarchical model: about <b>11</b>, with posterior sd 8. School A's estimate is noisy, and the other seven say effects are usually near 8, but not necessarily identical.</p>
+  </section>
+
+  <section id="tour-pool" class="slide">
+    <h2>A dial between two extremes</h2>
+    <p class="say">Let the true effects be $\theta_j \sim N(\mu, \tau^2)$. The population sd $\tau$ is a dial: 0 pools completely, $\infty$ not at all. Turn it and watch the eight estimates.</p>
+    <figure class="plate" data-scene="hmpool">
+      <div class="stage">
+        <canvas aria-label="Left: the conditional posterior mean of each school's effect as a function of the population standard deviation tau, converging to 7.7 at tau zero. Right: the posterior density of tau"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="hm-tau">population sd τ <input id="hm-tau" type="range" data-k="tau" min="0" max="30" step="0.5"><output data-out="tau"></output></label>
+            <div class="seg" role="group" aria-label="Prior on tau" data-opt="prior"><button type="button" data-v="unif">uniform prior</button><button type="button" data-v="hc">half-Cauchy(0, 25)</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <div class="result" data-step>
+      <div class="label">Partial pooling</div>
+      <div class="eq">$$\begin{gathered}\mathbb E[\theta_j \mid \mu, \tau, y] = (1 - B_j)\,y_j + B_j\,\mu,\\ B_j = \frac{\sigma_j^2}{\sigma_j^2 + \tau^2}.\end{gathered}$$</div>
+      <p>Noisy schools are pulled hardest. The data don't pin $\tau$ down: its posterior peaks at 0 with median 5.2 and 95% point 17. The hierarchical answer averages over it, instead of plugging in the empirical Bayes estimate, which here is 0.</p>
+    </div>
+  </section>
+
+  <section id="tour-exchange" class="slide">
+    <h2>Why a common prior?</h2>
+    <p class="say">Before seeing the data, nothing distinguishes school A from school B. Beliefs symmetric under relabelling are called exchangeable.</p>
+    <div class="result" data-step>
+      <div class="label">de Finetti's theorem</div>
+      <div class="eq">$$P(x_1, \dots, x_n) = \int\prod_{i=1}^np(x_i \mid \phi)\,dG(\phi)$$</div>
+      <p>An infinite exchangeable sequence is a mixture of iid sequences: "independent given an unknown parameter, with a prior on the parameter" is what exchangeability means. If groups differ in known ways, put that in the model and require exchangeability only of the rest.</p>
+    </div>
+    <p class="say" data-step>The prior on $\tau$ matters when there are few groups. $p(\tau) \propto 1/\tau$ gives an improper posterior, because "all schools equal" fits the data well; use a uniform or half-Cauchy prior on $\tau$ itself.</p>
+  </section>
+
+  <section id="tour-funnel" class="slide">
+    <h2>The funnel</h2>
+    <p class="say">Sample the posterior with Gibbs. In the centred form we update $\theta$ given $\tau$, then $\tau$ given $\theta$. When the $\theta_j$ happen to be close, $\tau$ is drawn small, which pulls them closer still. Compare with the non-centred form $\theta_j = \mu + \tau\eta_j$.</p>
+    <figure class="plate" data-scene="hmfunnel">
+      <div class="stage">
+        <canvas aria-label="Left: posterior draws of school A's effect against tau on a log scale, forming a funnel. Right: the trace of tau over iterations"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Parameterisation" data-opt="param"><button type="button" data-v="centred">centred</button><button type="button" data-v="noncentred">non-centred</button></div>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Over 20,000 iterations the effective sample size for $\tau$ is about 950 centred and 7,000 non-centred. Hamiltonian Monte Carlo fails more visibly on the centred funnel, with divergent transitions. Non-centre when each group's data are weak; centre when they are strong.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. With $\tau = 10$, $\mu = 7.7$, what is school A's estimate?</summary><div><p>$B_A = 225/325 = 0.69$; estimate $0.31 \times 28 + 0.69 \times 7.7 = 13.9$.</p></div></details>
+    <details><summary>2. Which school is shrunk most?</summary><div><p>The one with the largest standard error (C, then H and A).</p></div></details>
+    <details><summary>3. What does the hierarchical model add over empirical Bayes?</summary><div><p>It averages over the posterior of $\tau$, so its uncertainty includes not knowing the population spread.</p></div></details>
+    <details><summary>4. What is the probability that school A has the largest effect?</summary><div><p>About 0.25; G has 0.20. Shrinkage changes estimates, but rankings stay uncertain.</p></div></details>
+    <p class="say">Next: <a href="/math/statistics/mixed-effects-models/">mixed-effects models</a>, the same structure fitted by maximum likelihood. De Finetti's theorem, hyperpriors and the sampler comparison are in the Text tab.</p>
+  </section>
+</article>

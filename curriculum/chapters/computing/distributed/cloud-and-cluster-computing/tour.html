@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>The data centre is the computer</h1>
+  <p class="lede">A search query, a video stream or a model training run uses hundreds or thousands of machines at once. Companies run their data centres like one giant computer: a scheduler decides where each program runs, a storage service holds the data, and capacity grows and shrinks with demand. At this scale something is always broken or slow. This tour shows how such clusters are run, and the arithmetic that makes rare problems common.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/virtualisation-and-containers#containers">containers</Ref>, <Ref to="computing/distributed/distributed-systems-basics#failure-models">failures</Ref> · <b>Used in:</b> <Ref to="computing/systems/parallelism#data-parallel">training on clusters</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-scheduler" class="slide">
+    <h2>A scheduler places the work</h2>
+    <p class="say">You don't choose machines in a cluster. You submit a job, say "50 copies of this container, each with 2 CPUs and 4 GB", and a <b>cluster scheduler</b> (Google's Borg, Kubernetes, Slurm on supercomputers) finds room for it, restarts copies that die, and moves them when machines are drained.</p>
+    <p class="say" data-step>Fitting tasks onto as few machines as possible is <b>bin packing</b>, which is NP-hard, so schedulers use heuristics. In the code, 200 random jobs needing 61.7 machines' worth of CPU fit on 64 machines with first fit, and 63 if the biggest go first; no packing can use fewer than 62.</p>
+  </section>
+
+  <section id="tour-storage" class="slide">
+    <h2>Storage as a service</h2>
+    <p class="say">Data lives in <b>object stores</b> such as Amazon S3: put a blob under a key, get it back by key, over HTTP. There are no directories to lock and no edits in place, which is what lets them hold trillions of objects.</p>
+    <p class="say" data-step>Durability comes from redundancy. Three copies cost 3x the space. An <b>erasure code</b> cuts the data into 6 pieces and adds 3 parity pieces, any 6 of which rebuild it; it survives three losses, like three copies, at 1.5x the space. With each disk failing with probability 1% before repair, both lose data about once in a million repair windows.</p>
+  </section>
+
+  <section id="tour-elastic" class="slide">
+    <h2>Rent by the second</h2>
+    <p class="say">In the cloud, servers are rented by the second, so a service can run 10 servers at night and 200 at noon. An <b>autoscaler</b> watches load or latency and adds or removes servers.</p>
+    <p class="say" data-step>Bigger pools are more efficient. In the code, keeping the mean queueing delay under 10 ms for 50 ms requests needs 7 servers at 100 requests a second (71% busy) but only 84 at 1,600 a second (95% busy): with more servers, an idle one is almost always free for the next request.</p>
+  </section>
+
+  <section id="tour-tail" class="slide">
+    <h2>The tail at scale</h2>
+    <p class="say">A web search asks hundreds of servers, each holding a slice of the index, and must wait for all of them. If each is slow just 1% of the time (a garbage-collection pause, a busy disk), how often is the whole request slow? Change the fan-out.</p>
+    <figure class="plate" data-scene="cloud-tail">
+      <div class="stage">
+        <canvas aria-label="The probability that a request waits for at least one slow server, against the number of servers it fans out to on a log scale: a red curve rising to nearly 100%, and a green curve, with hedged requests, staying low much longer."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="tail-n">servers <input id="tail-n" type="range" data-k="ln" min="0" max="4" step="0.05"><output data-out="ln"></output></label>
+            <label for="tail-p">slow <input id="tail-p" type="range" data-k="p" min="0.1" max="5" step="0.1"><output data-out="p"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With 100 servers, 63% of requests hit a slow one. A <b>hedged request</b> sends a second copy of any sub-request that hasn't answered by the 95th-percentile time, and takes the first reply. In the code that cuts the 99th-percentile latency from 1,000 ms to about 100 ms, for about 6% extra load.</p>
+  </section>
+
+  <section id="tour-checkpoint" class="slide">
+    <h2>Save often, but not too often</h2>
+    <p class="say">A training run on thousands of GPUs sees a failure every few hours, since each of a thousand machines contributes its own. The job saves a <b>checkpoint</b> periodically and restarts from the latest after a crash.</p>
+    <p class="say" data-step>Checkpointing every $\tau$ minutes, at cost $d$ each, with a failure every $M$ minutes on average, wastes about $d/\tau$ writing checkpoints plus $\tau/(2M)$ redoing lost work. The best interval is $\sqrt{2dM}$: two hours for a 5-minute checkpoint and a failure a day. The playground lets you try others.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why does tail latency matter more as fan-out grows?</summary><p>A request waits for the slowest of its $n$ sub-requests, so it is slow with probability $1 - (1 - p)^n$, which approaches 1 as $n$ grows even for small $p$.</p></details>
+    <details><summary>How does a (6, 3) erasure code compare with three replicas?</summary><p>Both survive any three lost pieces; the code needs 1.5 times the data's size, replicas 3 times, but rebuilding a lost piece reads six others.</p></details>
+    <details><summary>If checkpoints get twice as expensive, how does the best interval change?</summary><p>It grows by $\sqrt 2$, since $\tau^* = \sqrt{2dM}$, and the wasted fraction also grows by $\sqrt 2$.</p></details>
+    <p class="say">Next: <a href="/computing/security/security-principles/">security principles</a>, since a shared cluster must also keep its tenants apart.</p>
+  </section>
+
+</article>

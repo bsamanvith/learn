@@ -440,4 +440,54 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Imitation · compounding error, behaviour cloning against DAgger ----------
+  // The chapter's road: lanes −10..10, the expert steers to the centre, a learned policy errs with
+  // probability ε in lanes it has labels for and drifts outwards to the ditch in lanes it has none for.
+  // Behaviour cloning has labels only for the centre (the expert never leaves it); DAgger has labels for
+  // every lane its own runs reached. Exact distributions over lanes, propagated step by step.
+  L.register("compounding", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eps: 0.02, T: 200, tween: null };
+    const show = knobs(root, S, 3);
+    const K = 10, n = 2 * K + 1;
+    let key = "", runs;
+    function simulate(labelled, eps, T) {
+      let p = new Array(n).fill(0); p[K] = 1; const P = [p], cost = [0];
+      for (let t = 0; t < T; t++) {
+        const q = new Array(n).fill(0);
+        for (let i = 0; i < n; i++) {
+          if (!p[i]) continue;
+          const lane = i - K, good = -Math.sign(lane), mv = (a, pa) => { q[Math.min(n - 1, Math.max(0, i + a))] += p[i] * pa; };
+          if (labelled[i]) [-1, 0, 1].forEach(a => mv(a, a === good ? 1 - eps : eps / 2)); else mv(Math.sign(lane), 1);
+        }
+        cost.push(cost[t] + 1 - p[K]); p = q; P.push(p);
+      }
+      return { P, cost };
+    }
+    function draw() {
+      const eps = S.eps, T = Math.round(S.T), k2 = `${eps}|${T}`;
+      if (k2 !== key) { key = k2; const bcL = new Array(n).fill(false); bcL[K] = true; const all = new Array(n).fill(true); runs = [simulate(bcL, eps, T), simulate(all, eps, T)]; }
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2 }), k = P.k, a = P.a;
+      label(k, "behaviour cloning: where the car is (lane against time)", a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const gx = a.x + 34, gy = a.y + 24, gw = a.w - 44, gh = a.h - 58, cw = gw / T, ch = gh / n;
+      for (let t = 0; t <= T; t += Math.max(1, Math.floor(T / 200))) for (let i = 0; i < n; i++) {
+        const v = runs[0].P[t][i]; if (v < 1e-4) continue;
+        k.fillStyle = alpha(i === K ? C.accent : C.data, Math.min(1, 0.15 + 0.85 * Math.sqrt(v))); k.fillRect(gx + t * cw, gy + i * ch, Math.max(cw * Math.max(1, Math.floor(T / 200)), 1), ch);
+      }
+      k.strokeStyle = C.muted; k.lineWidth = 1; k.strokeRect(gx, gy, gw, gh);
+      label(k, "ditch", gx - 4, gy + ch / 2, { align: "right", base: "middle", size: 10 }); label(k, "centre", gx - 4, gy + (K + 0.5) * ch, { align: "right", base: "middle", size: 10 }); label(k, "ditch", gx - 4, gy + gh - ch / 2, { align: "right", base: "middle", size: 10 });
+      label(k, "time →", gx + gw, gy + gh + 16, { align: "right", size: 11 });
+      const ymax = Math.max(runs[0].cost[T], 1) * 1.05, B = boxIn(P.b, 0, T, 0, ymax, 44, 26, 14, 34);
+      axes(k, B, { xs: [0, Math.round(T / 2), T], ys: [0, +fmt(ymax / 2, 0), +fmt(ymax, 0)], fy: v => fmt(v, 0), xl: "steps T →", grid: true });
+      label(k, "expected steps off the centre lane", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      path(k, B, runs[0].cost.map((c, t) => [t, c]), C.data, 2.2);
+      path(k, B, runs[1].cost.map((c, t) => [t, c]), C.accent, 2.2);
+      path(k, B, runs[0].cost.map((_, t) => [t, Math.min(ymax, eps * t * t / 2)]), C.muted, 1.5, [5, 4]);
+      label(k, "behaviour cloning", B.X(T) - 4, B.Y(runs[0].cost[T]) + 14, { align: "right", size: 11, color: C.data });
+      label(k, "DAgger", B.X(T) - 4, B.Y(runs[1].cost[T]) - 8, { align: "right", size: 11, color: C.accent });
+      label(k, "εT²/2", B.X(T * 0.55), B.Y(Math.min(ymax, eps * (T * 0.55) ** 2 / 2)) - 8, { size: 11, color: C.muted });
+      out.innerHTML = `T = ${T}, ε = ${fmt(eps, 3)} · behaviour cloning <b>${fmt(runs[0].cost[T], 1)}</b> steps off the centre (εT²/2 = ${fmt(eps * T * T / 2, 1)}) · DAgger <b>${fmt(runs[1].cost[T], 1)}</b> (εT = ${fmt(eps * T, 1)}) · one mistake sends the cloned policy into lanes it never saw, and it never comes back`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

@@ -1,0 +1,160 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Decoding and sampling</h1>
+  <p class="lede">A language model defines a distribution over sequences, one conditional at a time. Decoding is the procedure that turns it into one output. This chapter treats the main procedures precisely: exact sampling and the Gumbel-max trick; temperature, with a proof that it trades entropy monotonically; truncation by top-k, top-p and min-p, and what it costs in KL; greedy and beam search, and why the most likely sequence is usually the wrong target; repetition and degeneration; and constrained decoding, where masking invalid tokens turns out not to be the same as conditioning on validity.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/language-modelling">language modelling</Ref></span><span><b>Useful:</b> <Ref to="math/information/entropy-and-kl">entropy and KL divergence</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>In 2019 Felix Stahlberg and Bill Byrne did something nobody had bothered to do for neural machine translation: instead of running beam search, they found the single most probable translation exactly, with a depth-first search clever enough to finish. For 51.8% of the sentences in their test set, the most probable translation was the empty string.</p>
+    <p>The model was not broken. It translated well under beam search. But "the output the model thinks most likely" and "a good output" were simply different things, and beam search worked partly <i>because</i> it failed to find the most likely answer. This chapter is about what decoding should aim for and how each standard method behaves, with the tour's ten-token example and the playground's tree model as running examples.</p>
+  </section>
+
+  <section id="setup">
+    <h2>The setting</h2>
+    <p>The model gives, for every prefix $y_{&lt;t}$, logits $\mathbf z\in\mathbb R^V$ and next-token probabilities $p(i\mid y_{&lt;t}) = e^{z_i}/\sum_je^{z_j}$. A sequence ending with the end-of-sequence token at step $n$ has probability $p(y) = \prod_{t=1}^np(y_t\mid y_{&lt;t})$. A <b>decoding rule</b> maps the model to a (possibly random) output. The two families are <b>sampling</b>, which draws from $p$ or from a modified version of it, and <b>search</b>, which tries to find a high-scoring sequence.</p>
+    <p>Our running next-token example has ten candidate tokens with logits and probabilities</p>
+    <div class="eq">$$\begin{aligned}\mathbf z &amp;= (3,\ 2.5,\ 2,\ 1,\ 0.5,\ 0,\ -0.5,\ -1,\ -2,\ -3),\\ \mathbf p &amp;= (0.435,\ 0.264,\ 0.160,\ 0.059,\ 0.036,\ 0.022,\ 0.013,\ 0.008,\ 0.003,\ 0.001).\end{aligned}$$</div>
+  </section>
+
+  <section id="gumbel-max">
+    <h2>Sampling exactly: the Gumbel-max trick</h2>
+    <p>The obvious sampler draws $u\sim U(0,1)$ and returns the first $k$ with $\sum_{i\le k}p_i \ge u$. It needs the normalised probabilities. There is a sampler that works with the logits directly, and it is the key to several later ideas.</p>
+    <div class="result"><span class="label">Theorem 1 (Gumbel-max)</span>
+      <p>Let $G_1, \dots, G_V$ be independent standard Gumbel variables, $G_i = -\log(-\log U_i)$ with $U_i\sim U(0,1)$. Then $P\big(\arg\max_i(z_i + G_i) = k\big) = e^{z_k}/\sum_je^{z_j}$.</p>
+    </div>
+    <p><b>Proof.</b> A standard Gumbel has CDF $F(g) = e^{-e^{-g}}$ and density $f(g) = e^{-g}e^{-e^{-g}}$. Index $k$ wins when $z_i + G_i &lt; z_k + G_k$ for all $i\ne k$. Conditioning on $G_k = g$,</p>
+    <div class="eq">$$P(k\text{ wins}) = \int f(g)\prod_{i\ne k}F(z_k - z_i + g)\,dg = \int e^{-g}\exp\Big(-e^{-g}\sum_ie^{z_i - z_k}\Big)dg,$$</div>
+    <p>since the $i = k$ factor $e^{-e^{-g}}$ from $f$ joins the product. Substitute $s = e^{-g}$, $ds = -e^{-g}dg$: the integral is $\int_0^\infty e^{-sA}ds = 1/A$ with $A = \sum_ie^{z_i - z_k}$, which is $e^{z_k}/\sum_ie^{z_i}$. $\blacksquare$</p>
+    <p>Two consequences. First, sampling is "argmax of noisy logits": a perturbed greedy decoder. Second, the indices of the $m$ largest $z_i + G_i$ are a sample of $m$ tokens without replacement, in the order of sequential sampling without replacement (Kool, van Hoof and Welling, 2019, who used it for stochastic beam search). The chapter's code checks both: over 400,000 draws the frequencies match $\mathbf p$ to within 0.001, and the probability that the first two draws are token 1 then token 2 is $p_1p_2/(1 - p_1) = 0.203$.</p>
+  </section>
+
+  <section id="temperature-and-truncation">
+    <h2>Temperature and truncation</h2>
+    <p><b>Temperature.</b> Sampling at temperature $T&gt;0$ uses $p_T(i)\propto e^{z_i/T}\propto p(i)^{1/T}$. As $T\to0$ it concentrates on the argmax; as $T\to\infty$ it tends to uniform. In between:</p>
+    <div class="result"><span class="label">Theorem 2 (temperature trades entropy monotonically)</span>
+      <p>$H(p_T)$ is non-decreasing in $T$, strictly increasing unless all logits are equal, with $\dfrac{dH}{dT} = \dfrac{\operatorname{Var}_{p_T}(z)}{T^3}$.</p>
+    </div>
+    <p><b>Proof.</b> Write $\beta = 1/T$ and $A(\beta) = \log\sum_ie^{\beta z_i}$. Then $\log p_\beta(i) = \beta z_i - A(\beta)$, so $H = A(\beta) - \beta\,\mathbb E_\beta[z]$. The standard exponential-family identities are $A'(\beta) = \mathbb E_\beta[z]$ and $\frac{d}{d\beta}\mathbb E_\beta[z] = \operatorname{Var}_\beta(z)$. So $\frac{dH}{d\beta} = \mathbb E_\beta[z] - \mathbb E_\beta[z] - \beta\operatorname{Var}_\beta(z) = -\beta\operatorname{Var}_\beta(z)$, and $\frac{dH}{dT} = \frac{dH}{d\beta}\cdot(-\beta^2) = \beta^3\operatorname{Var}_\beta(z)$. $\blacksquare$</p>
+    <p>For the running example the entropy is 1.34, 1.72, 2.16, 2.61 and 3.09 bits at $T = 0.5, 0.7, 1, 1.5, 3$. There is also a clean characterisation: among all distributions $q$ with the same expected log-probability $\mathbb E_q[\log p] = c$, the tempered $p_T$ (for the $T$ that achieves $c$) has the largest entropy. That follows from maximising $H(q)$ with Lagrange multipliers for $\sum q = 1$ and $\mathbb E_q\log p = c$, whose stationarity condition $-\log q_i - 1 + \lambda + \mu\log p_i = 0$ gives $q\propto p^\mu$. So temperature is the least-committal way to dial how probable, on average, the output should be.</p>
+    <p><b>Truncation.</b> A model's probabilities for unlikely tokens are its least reliable estimates, and over a long output the tail is visited constantly: with tail mass 0.0825 per step, a 100-token answer avoids it with probability $(1 - 0.0825)^{100}\approx 0.0002$. Truncation samples from $p$ restricted to a set $S$ and renormalised, $q = p\,\mathbf 1_S/p(S)$:</p>
+    <ul>
+      <li><b>top-k</b>: $S$ is the $k$ most probable tokens (Fan, Lewis and Dauphin, 2018);</li>
+      <li><b>top-p</b> or nucleus: the smallest prefix of tokens in decreasing probability with $p(S)\ge p$ (Holtzman et al., 2020);</li>
+      <li><b>min-p</b>: $S = \{i: p_i\ge p_\text{min}\cdot\max_jp_j\}$ (Nguyen et al., 2024), which keeps few tokens when the model is confident and many when it is not.</li>
+    </ul>
+    <div class="result"><span class="label">Proposition 3 (the cost of truncation)</span>
+      <p>For $q = p\,\mathbf 1_S/p(S)$, $\mathrm{KL}(q\,\Vert\,p) = -\log p(S)$, and $q$ is the distribution supported on $S$ closest to $p$ in this divergence.</p>
+    </div>
+    <p><b>Proof.</b> $\mathrm{KL}(q\Vert p) = \sum_{i\in S}\frac{p_i}{p(S)}\log\frac{1}{p(S)} = -\log p(S)$. For any $r$ supported on $S$, $\mathrm{KL}(r\Vert p) = \sum_{i\in S}r_i\log\frac{r_i}{q_ip(S)} = \mathrm{KL}(r\Vert q) - \log p(S)\ge -\log p(S)$. $\blacksquare$</p>
+    <p>In the running example top-p 0.9 keeps 4 tokens holding 0.918 of the mass, a divergence of $-\ln0.918 = 0.086$ nats; min-p 0.1 happens to keep the same 4; top-k 3 keeps 0.859. The difference between the rules appears when the distribution's shape changes from step to step, which a fixed $k$ ignores. At high temperature, min-p is particularly useful: tempering flattens the distribution and lets the tail back in, while min-p's threshold relative to the top token cuts it again.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: temperature then truncation</h2>
+    <p>Order matters. Take the running example at $T = 0.7$ and then top-p 0.9.</p>
+    <ol>
+      <li>Tempered probabilities $\propto p_i^{1/0.7}$: the top token rises from 0.435 to 0.544; entropy falls from 2.16 to 1.72 bits.</li>
+      <li>Tempered probabilities in order: 0.544, 0.266, 0.130, …, with cumulative mass 0.544, 0.810, 0.940, so top-p 0.9 keeps 3 tokens (at $T = 1$ it kept 4).</li>
+      <li>Renormalised over those three, the top token has $0.544/0.940 = 0.579$.</li>
+    </ol>
+    <p>Applying truncation first and temperature second can give a different set. Libraries differ in which order they use, which is one reason the same "settings" give different text in different systems. Set the tour's figure to $T = 0.7$ and top-p 0.9 to see the three survivors.</p>
+  </section>
+
+  <section id="greedy-and-beam-search">
+    <h2>Greedy and beam search</h2>
+    <p>Search tries to approximate the <b>maximum a posteriori</b> (MAP) output $\arg\max_y p(y)$. Exhaustive search is hopeless ($V^n$ sequences), so in practice:</p>
+    <ul>
+      <li><b>Greedy</b> decoding takes $y_t = \arg\max_i p(i\mid y_{&lt;t})$ at every step.</li>
+      <li><b>Beam search</b> with width $k$ keeps the $k$ highest-probability partial sequences. At each step it scores every one-token extension of each, keeps the best $k$, moves those that ended into a pool of finished hypotheses, and stops when none are left alive. Width 1 is greedy.</li>
+    </ul>
+    <p>Neither finds the MAP in general. The playground's tree model shows all the ways they differ. Its first-token distribution is (a 0.40, b 0.25, end 0.35); after "a" it is (0.30, 0.30, 0.40); after "b" (0.80, 0.15, 0.05); after "ba" end has 0.90. Then:</p>
+    <ul>
+      <li>Greedy goes "a" then end: <b>"a"</b>, probability $0.40\times0.40 = 0.16$.</li>
+      <li>The MAP is the <b>empty sequence</b>, with 0.35. Beam width 2 finds it, because "end" is the second-best first step.</li>
+      <li>"ba" has $0.25\times0.80\times0.90 = 0.18$, more than greedy's answer, but greedy never looks at "b".</li>
+    </ul>
+    <p><b>Why the mode is a bad target.</b> Per-token log-probability concentrates. If tokens behaved like independent draws with entropy $H$ per token, the asymptotic equipartition property would give $-\frac1n\log p(Y)\to H$ for a sample $Y$: typical outputs have probability about $2^{-nH}$. The single most likely sequence has probability $\prod_t\max_ip_t(i)$, exponentially larger, and is therefore wildly atypical: it is the text the model finds least surprising, which humans find dull. Human-written text, scored by a model, sits near the typical per-token log-probability, not near its maximum (Holtzman et al., 2020; Meister et al.'s "locally typical sampling", 2023). And because every token multiplies by $p&lt;1$, the mode is biased towards short outputs.</p>
+    <p><b>Length normalisation</b> ranks finished hypotheses by $\log p(y)/|y|^\alpha$ instead of $\log p(y)$, counting the end token in $|y|$. In the tree, with $\alpha = 0.5$: the empty sequence scores $\ln0.35/1 = -1.05$, "a" scores $\ln0.16/\sqrt2 = -1.30$, and "ba" scores $\ln0.18/\sqrt3 = -0.99$, so beam search returns "ba". For translation and summarisation, where there is one right answer, beam search with length normalisation (and a width of 4 or 5) remains strong. Larger beams often get <i>worse</i> (Koehn and Knowles, 2017, the "beam search curse"), because they find more of the short, high-probability outputs the model shouldn't prefer. For open-ended generation, sampling wins.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: low temperature</h2>
+    <p>Complete the steps for $T = 0.5$ on the running example.</p>
+    <ol>
+      <li>$p_{0.5}(i)\propto p_i^{\,\underline{\quad}}$, so the top token's probability is $0.435^2/\sum_jp_j^2 = \underline{\quad}$.</li>
+      <li>Entropy at $T = 0.5$: $\underline{\quad}$ bits. By Theorem 2 it must be $\underline{\quad}$ (larger/smaller) than at $T = 0.7$.</li>
+      <li>With top-p 0.9 after tempering, how many tokens survive?</li>
+    </ol>
+    <details><summary>Answers</summary><p>(1) Power 2; $\sum_jp_j^2 = 0.290$, so $0.189/0.290 = 0.653$. (2) 1.34 bits, smaller than 1.72. (3) The tempered probabilities are 0.653, 0.240, 0.088, …; cumulative 0.653, 0.893, 0.981, so 3 tokens.</p></details>
+  </section>
+
+  <section id="repetition-and-degeneration">
+    <h2>Repetition and degeneration</h2>
+    <p>Greedy and beam decoding of open-ended text degenerate: within a few hundred tokens they lock into repeating a sentence or a phrase. Holtzman et al. (2020) showed the effect for GPT-2, and Xu et al. (2022) measured why: the probability a model assigns to repeating a sentence <i>increases</i> with the number of times it has already been repeated, approaching 1. Copying is one of the first things transformers learn (induction heads, in <a href="/ml/interp/circuits/">circuits</a>), and in a loop every repetition is evidence that the next token is another repetition.</p>
+    <p>A simple model makes the decoding consequence precise. Suppose that once inside a loop, the model puts probability $1 - \varepsilon_r$ on continuing it after $r$ repetitions, with $\varepsilon_r$ decreasing. Greedy decoding continues forever as soon as $1 - \varepsilon_r &gt; 1/2$. Sampling escapes at step $r$ with probability $\varepsilon_r$, so the expected number of further repetitions is finite only if $\sum_r\prod_{s\le r}(1 - \varepsilon_s)$ converges; when $\varepsilon_r$ falls fast enough, even sampling gets stuck, which is why loops still appear at low temperature.</p>
+    <p>The fixes act on different levels. <b>Repetition penalties</b> (Keskar et al., 2019) divide positive logits of already-generated tokens by $\theta\approx1.2$ (and multiply negative ones), and <b>frequency and presence penalties</b> subtract a multiple of the count or of an indicator. These are crude: they also penalise legitimate repeats like a variable name in code. <b>Contrastive search</b> (Su et al., 2022) scores candidates by probability minus their similarity to the existing context. And training-side fixes such as unlikelihood training, deduplicated data and RL fine-tuning reduce the tendency at the source; modern chat models loop far less than GPT-2 did, though they still loop at temperature 0 on long outputs.</p>
+  </section>
+
+  <section id="constrained-and-structured-decoding">
+    <h2>Constrained and structured decoding</h2>
+    <p>Applications often need outputs in a formal language $\mathcal L$: valid JSON matching a schema, a regular expression, code that parses. <b>Constrained decoding</b> runs an automaton for $\mathcal L$ alongside the model and, at each step, sets to $-\infty$ the logits of tokens that would make the prefix impossible to complete within $\mathcal L$. For regular languages, Willard and Louf (2023, the Outlines library) compile the expression into a finite automaton and precompute, for every automaton state, which vocabulary tokens (multi-character strings) keep it alive, so masking costs a table lookup per step. Context-free grammars need a pushdown automaton, made fast by caching context-independent tokens (XGrammar, 2024).</p>
+    <p>Masking guarantees validity. It does not give the model's distribution conditioned on validity. Write $v(y_{\le t}) = P(\text{a completion of } y_{\le t}\text{ lies in }\mathcal L)$ under the model.</p>
+    <div class="result"><span class="label">Proposition 4 (masking is not conditioning)</span>
+      <p>The model's distribution conditioned on $y\in\mathcal L$ has next-token probabilities $p(y_t\mid y_{&lt;t}, \mathcal L)\propto p(y_t\mid y_{&lt;t})\,v(y_{\le t})$. Masked decoding uses $p(y_t\mid y_{&lt;t})\,\mathbf 1[v(y_{\le t}) &gt; 0]$. The two agree at every step if and only if $v$ is constant over the allowed next tokens at every prefix.</p>
+    </div>
+    <p><b>Proof.</b> By Bayes, $p(y_t\mid y_{&lt;t}, y\in\mathcal L) = p(y_t\mid y_{&lt;t})\,P(\mathcal L\mid y_{\le t})/P(\mathcal L\mid y_{&lt;t})$, and the denominator doesn't depend on $y_t$. After renormalisation this equals the masked distribution iff $v(y_{\le t})$ is the same positive number for every allowed $y_t$. $\blacksquare$</p>
+    <p>The tour's example makes the gap concrete: "x" (0.9) or "y" (0.1), then "y" with 0.01 after "x" and 0.5 after "y", with only strings ending in "y" valid. Masking yields "xy" with probability 0.9. Conditioning yields "xy" with $0.009/0.059 = 0.15$ and "yy" with 0.85. Masking commits to prefixes the model expected to fail, then forces them through. In practice the distortion shows up as odd field values or degraded answers; Tam et al. (2024) found that strict format constraints can lower reasoning accuracy, and a common remedy is to let the model reason freely and constrain only the final answer. Exact conditioning needs estimates of $v$, for instance by sampling completions, which is the idea behind sequential Monte Carlo approaches to constrained generation.</p>
+    <p>One more trap: <b>token boundaries</b>. If a prompt ends mid-word, or a constraint forces a particular split of a string into tokens, the model sees a tokenisation it never saw in training. "Token healing" backs up one token and constrains the next one to start with the removed characters.</p>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <details><summary>Why does adding Gumbel noise to the logits and taking the argmax sample from the softmax?</summary><p>Integrating over the winner's noise, $P(k\text{ wins}) = \int e^{-g}\exp(-e^{-g}\sum_ie^{z_i - z_k})\,dg = e^{z_k}/\sum_ie^{z_i}$.</p></details>
+    <details><summary>What is $\mathrm{KL}(q\Vert p)$ when $q$ is $p$ truncated to a set with mass 0.8?</summary><p>$-\ln0.8 = 0.223$ nats.</p></details>
+    <details><summary>Greedy decoding is beam search with width…?</summary><p>One.</p></details>
+    <details><summary>When does masking give the same distribution as conditioning on validity?</summary><p>Only when, at every prefix, every allowed next token leaves the same probability of a valid completion.</p></details>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"Temperature 0 is the model's best answer."</b> It is greedy decoding, which is neither the MAP nor a good sample; for reasoning tasks, sampling several answers and voting (<a href="/ml/llm/inference/test-time-compute/">test-time compute</a>) often beats it.</li>
+      <li><b>Assuming temperature 0 is deterministic.</b> Ties, nondeterministic GPU reductions and batch-dependent kernels can change the argmax between runs.</li>
+      <li><b>Wider beams are better.</b> Beyond about 5, quality usually falls: larger beams find shorter, blander, higher-probability outputs.</li>
+      <li><b>Treating truncation settings as portable.</b> Libraries apply temperature, penalties and truncation in different orders, with different conventions for ties.</li>
+      <li><b>Assuming constrained output is the model's best valid output.</b> It is the model's output steered step by step, which can be far from its conditional distribution.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/decoding-and-sampling.py</code> recomputes the temperature and truncation numbers and checks Theorem 2 on a grid of temperatures; verifies the Gumbel-max trick and Gumbel-top-k by simulation; runs greedy, beam and exact MAP search on the tree model, with and without length normalisation; and computes the masking-versus-conditioning example. The playground draws the tree and runs beam search on it live.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/decoding-and-sampling/scenes/beam-lab.html">Beam search lab: greedy, beam and the most likely sequence</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/language-modelling">Language modelling</Ref> trains the conditionals that decoding uses.</li>
+      <li>↔ <Ref to="math/information/entropy-and-kl">Entropy and KL</Ref> measure what temperature and truncation do.</li>
+      <li>→ <a href="/ml/llm/inference/speculative-decoding/">Speculative decoding</a> samples from exactly these distributions faster; <a href="/ml/llm/inference/test-time-compute/">test-time compute</a> builds best-of-N and voting on top of sampling.</li>
+      <li>→ <a href="/ml/llm/inference/inference-pipeline/">The inference pipeline</a> costs out the forward pass behind every decoding step.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Holtzman, Buys, Du, Forbes and Choi, <i>The Curious Case of Neural Text Degeneration</i> (2020): degeneration, the tail, and nucleus sampling.</li>
+      <li>Stahlberg and Byrne, <i>On NMT Search Errors and Model Errors: Cat Got Your Tongue?</i> (2019): exact search and the empty translation.</li>
+      <li>Kool, van Hoof and Welling, <i>Stochastic Beams and Where to Find Them</i> (2019): Gumbel-top-k and sampling without replacement.</li>
+      <li>Willard and Louf, <i>Efficient Guided Generation for Large Language Models</i> (2023): constrained decoding with automata over the vocabulary.</li>
+      <li>Nguyen et al., <i>Turning Up the Heat: Min-p Sampling</i> (2024): min-p and high-temperature sampling.</li>
+    </ul>
+  </section>
+
+</article>

@@ -1,0 +1,149 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>The KV cache: MQA, GQA, MLA and cache compression</h1>
+  <p class="lede">Every fast language model keeps a cache of the keys and values it has already computed. This chapter proves that caching is exact, counts what it saves and what it costs, and then derives the four families of ways to shrink it: sharing key–value heads (multi-query and grouped-query attention), caching a low-rank latent instead of the keys (DeepSeek's multi-head latent attention, with the absorption trick that makes it fast), keeping only a window of recent tokens plus "attention sinks", and evicting tokens by score. The first two are exact rewrites of the model's architecture; the last two change what the model computes.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/llm/efficiency">making LLMs efficient</Ref> (overview)</span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Llama 3 70B in 16-bit precision is 141 GB of weights. Serve 32 users with 32,768-token conversations and you need another 344 GB just to remember what they said. DeepSeek-V3 is nearly ten times larger, 671 billion parameters, yet the same 32 conversations would take only 74 GB of cache. How can a model ten times bigger remember the same conversations in a fifth of the memory, without forgetting anything?</p>
+    <p>The answer goes through the structure of attention: what exactly needs to be remembered about a past token, and how many different things each attention head needs to know about it.</p>
+  </section>
+
+  <section id="caching-keys-and-values">
+    <h2>Caching keys and values</h2>
+    <p>Write $\mathbf h^\ell_j$ for the hidden state at position $j$ entering layer $\ell$, and $\mathbf k^\ell_j = W_K^\ell\,\mathrm{norm}(\mathbf h^\ell_j)$, $\mathbf v^\ell_j = W_V^\ell\,\mathrm{norm}(\mathbf h^\ell_j)$ for its keys and values (all heads together). Causal attention at position $i$ uses $\mathbf q^\ell_i$ and the keys and values at positions $j\le i$.</p>
+    <div class="result"><span class="label">Proposition 1 (causal states don't change)</span>
+      <p>In a causal transformer, for every layer $\ell$ and position $j$, $\mathbf h^\ell_j$, $\mathbf k^\ell_j$ and $\mathbf v^\ell_j$ are functions of the tokens $x_1, \dots, x_j$ only. Hence appending tokens never changes them, and decoding with cached keys and values computes exactly the same outputs as recomputing the whole prefix.</p>
+    </div>
+    <p><b>Proof.</b> Induction on $\ell$. For $\ell = 1$, $\mathbf h^1_j$ is the embedding of $x_j$ (plus a position-dependent term). Suppose $\mathbf h^\ell_{j'}$ depends only on $x_{1..j'}$ for all $j'$. Then $\mathbf k^\ell_{j'}, \mathbf v^\ell_{j'}$ do too, and the attention output at $j$ is a function of $\mathbf q^\ell_j$ and $\{\mathbf k^\ell_{j'}, \mathbf v^\ell_{j'}\}_{j'\le j}$, all functions of $x_{1..j}$. The residual addition and the position-wise MLP preserve this, so $\mathbf h^{\ell+1}_j$ depends only on $x_{1..j}$. Rotary position embeddings rotate $\mathbf q_j$ and $\mathbf k_j$ by angles that depend on $j$ alone, so they don't break the argument. $\blacksquare$</p>
+    <p>A decode step therefore runs each layer for one position: it computes the new token's $\mathbf q, \mathbf k, \mathbf v$, appends $\mathbf k, \mathbf v$ to the layer's cache, and attends over the cache. The chapter's code builds a three-layer causal transformer in NumPy and checks that ten greedy decoding steps with the cache match full recomputation to $10^{-10}$.</p>
+    <p><b>What it saves.</b> Without a cache, step $i$ after a $P$-token prompt is a prefill over $P + i$ tokens. The linear layers then cost $\sum_{i=0}^{n-1}2N(P + i) = 2N\big(nP + n(n-1)/2\big)$ FLOPs for $n$ output tokens, against $2Nn$ with the cache: a factor of $P + (n-1)/2$. For $P = n = 1000$ that is about 1,500. Attention is quadratic in context either way, but without the cache each step would also recompute all the earlier positions' attention, making the total cubic.</p>
+    <p><b>What it costs.</b> Memory, and memory traffic. Every decode step reads every cached key and value once. That read is not shared across a batch, which is why, as the <Ref to="ml/llm/inference/inference-pipeline">previous chapter</Ref> proved, long-context decode stays bandwidth bound however large the batch.</p>
+  </section>
+
+  <section id="cache-size-arithmetic">
+    <h2>Cache size arithmetic</h2>
+    <p><b>Definition.</b> With $n_\text{layer}$ layers, $n_\text{kv}$ key–value heads of size $d_h$, and $c$ bits per stored number, the cache costs</p>
+    <div class="eq">$$\kappa = 2\,n_\text{layer}\,n_\text{kv}\,d_h\cdot\frac{c}{8}\ \text{bytes per token},\qquad M_\text{KV} = \kappa\sum_{\text{sequences}}(\text{tokens so far}).$$</div>
+    <p>The factor 2 counts keys and values. The batch enters linearly, as does context, so the product $B\times t$ (the total number of live tokens on the server) is what matters.</p>
+    <div class="eq">$$\begin{array}{l|c|c|c} \text{model (16-bit cache)} &amp; \text{attention} &amp; \text{KiB per token} &amp; 32 \text{ users} \times 32\text{k tokens} \\ \hline \text{Llama 2 7B} &amp; \text{MHA, 32 heads} &amp; 512 &amp; 550 \text{ GB} \\ \text{Llama 3 8B} &amp; \text{GQA, 8 KV heads} &amp; 128 &amp; 137 \text{ GB} \\ \text{Llama 3 70B} &amp; \text{GQA, 8 KV heads} &amp; 320 &amp; 344 \text{ GB} \\ \text{Llama 3 405B} &amp; \text{GQA, 8 KV heads} &amp; 504 &amp; 541 \text{ GB} \\ \text{DeepSeek-V3 671B} &amp; \text{MLA, } d_c = 512,\ d_R = 64 &amp; 68.6 &amp; 74 \text{ GB} \end{array}$$</div>
+    <p>Three things stand out. A 7B model with full multi-head attention has a bigger cache per token than a 405B model with grouped-query attention. The cache scales with depth and KV heads, not with total parameters. And latent attention is in a different league.</p>
+  </section>
+
+  <section id="worked">
+    <h2>Worked example: how many users fit?</h2>
+    <p>An 8B-shaped model (32 layers, 32 query heads of 128) in bfloat16 on one 80 GB H100, 8,192-token contexts, with 5 GB reserved for activations and workspace.</p>
+    <ol>
+      <li>Free memory: $80 - 16.06 - 5 = 58.9$ GB.</li>
+      <li>Multi-head ($n_\text{kv} = 32$): $\kappa = 2\times32\times32\times128\times2 = 512$ KiB; one sequence is $8192\times512$ KiB $= 4.29$ GB; <b>13 sequences</b>.</li>
+      <li>Grouped-query, $n_\text{kv} = 8$: 128 KiB, 1.07 GB per sequence, <b>54 sequences</b>.</li>
+      <li>Multi-query, $n_\text{kv} = 1$: 16 KiB, 0.13 GB per sequence, <b>439 sequences</b>.</li>
+    </ol>
+    <p>Recall from the previous chapter that decode throughput is roughly proportional to batch size while bandwidth bound. Going from multi-head to grouped-query attention therefore buys about $4\times$ the throughput at this context, before counting that each step also reads $4\times$ fewer cache bytes.</p>
+  </section>
+
+  <section id="mqa-and-gqa">
+    <h2>Multi-query and grouped-query attention</h2>
+    <p><b>Definition.</b> In <b>grouped-query attention</b> (GQA) with $n_h$ query heads and $n_\text{kv}$ key–value heads, $g = n_h/n_\text{kv}$, query head $h$ uses key–value head $\lfloor h/g\rfloor$:</p>
+    <div class="eq">$$\mathbf o^{(h)}_i = \sum_{j\le i}\operatorname{softmax}_j\!\Big(\tfrac{1}{\sqrt{d_h}}\,\mathbf q^{(h)\top}_i\mathbf k^{(\lfloor h/g\rfloor)}_j\Big)\,\mathbf v^{(\lfloor h/g\rfloor)}_j.$$</div>
+    <p>$g = 1$ is ordinary multi-head attention (MHA); $g = n_h$ is <b>multi-query attention</b> (MQA), proposed by Shazeer (2019) exactly to cut decode memory traffic.</p>
+    <div class="result"><span class="label">Proposition 2 (what grouping buys)</span>
+      <p>Compared with MHA of the same query heads, GQA divides the cache and the bytes read per decode step by $g$, leaves the attention FLOPs unchanged, and so multiplies the decode-time arithmetic intensity of attention by $g$: it is exactly $g$ FLOPs per byte with a 16-bit cache.</p>
+    </div>
+    <p><b>Proof.</b> Per cached token and layer, attention does $4d_h$ FLOPs for each query head (a dot product with the key and an axpy with the value), $4n_hd_h$ in all, whatever $g$. The bytes are $2n_\text{kv}d_h\times2 = 4n_hd_h/g$. The ratio is $g$. $\blacksquare$</p>
+    <p><b>Quality.</b> MQA saves the most but costs quality and can destabilise training. Ainslie et al. (2023) showed that GQA with 8 KV heads gets close to MHA quality at close to MQA speed, and it has been the default for open models since (Llama 2 70B, Llama 3, Mistral, Qwen). They also showed how to <b>uptrain</b>: convert an MHA checkpoint by mean-pooling the key and value projections of each group, $W_K^{(\text{group }m)} = \frac1g\sum_{h\in m}W_K^{(h)}$, and continue pretraining for about 5% of the original compute. Mean-pooling beat keeping a single head or initialising randomly, as you'd expect from keeping the most information from each group.</p>
+  </section>
+
+  <section id="latent-attention">
+    <h2>Multi-head latent attention</h2>
+    <p>GQA forces heads to share. Multi-head latent attention (MLA), introduced in DeepSeek-V2 and used in DeepSeek-V3, keeps every head distinct but stores a compressed summary of each token, from which all heads' keys and values are linear functions.</p>
+    <p><b>Definition (without positions).</b> For each token and layer, cache the latent $\mathbf c_j = W_{DKV}\mathbf h_j\in\mathbb R^{d_c}$. Head $h$'s key and value are $\mathbf k^{(h)}_j = W^{(h)}_{UK}\mathbf c_j$ and $\mathbf v^{(h)}_j = W^{(h)}_{UV}\mathbf c_j$, with $W^{(h)}_{UK}, W^{(h)}_{UV}\in\mathbb R^{d_h\times d_c}$. DeepSeek-V3 has $n_h = 128$ heads of $d_h = 128$ and $d_c = 512$, so the stacked keys $K = CW_{UK}^\top$ of all 128 heads, 16,384 numbers per token, have rank at most 512.</p>
+    <p>Materialising $n_h\times t$ keys and values from the latents at every step would be prohibitively expensive. The trick is that we never need them.</p>
+    <div class="result"><span class="label">Proposition 3 (absorption)</span>
+      <p>For every head, $\mathbf q^{(h)\top}\mathbf k^{(h)}_j = \tilde{\mathbf q}^{(h)\top}\mathbf c_j$ with $\tilde{\mathbf q}^{(h)} = W^{(h)\top}_{UK}\mathbf q^{(h)}\in\mathbb R^{d_c}$, and the attention output projected by $W_O^{(h)}$ is $W^{(h)}_O W^{(h)}_{UV}\sum_j a^{(h)}_j\mathbf c_j$. So decode can attend directly over the cached latents, and $W_{UK}$ can be folded into the query projection and $W_{UV}$ into the output projection.</p>
+    </div>
+    <p><b>Proof.</b> $\mathbf q^\top(W_{UK}\mathbf c) = (W_{UK}^\top\mathbf q)^\top\mathbf c$ by associativity of matrix products. For the values, $\sum_j a_j W_{UV}\mathbf c_j = W_{UV}\sum_j a_j\mathbf c_j$ by linearity, and then $W_O^{(h)}W_{UV}^{(h)}$ is one fixed $d\times d_c$ matrix. If the query is itself $W^{(h)}_{UQ}\mathbf c^Q_i$, then $W^{(h)\top}_{UK}W^{(h)}_{UQ}$ is one fixed matrix too. $\blacksquare$</p>
+    <p><b>Positions.</b> Rotary embeddings multiply queries and keys by position-dependent rotations, $\mathbf q_i^\top R_i^\top R_j\mathbf k_j$. A rotation between $W_{UK}$ and $\mathbf c_j$ that depends on $j$ can't be folded into a fixed matrix, so MLA <b>decouples</b> position: each head's score is $\mathbf q^{C\top}\mathbf k^C_j + \mathbf q^{R\top}\mathbf k^R_j$, where the content part uses the latent as above and $\mathbf k^R_j = \mathrm{RoPE}_j(W_{KR}\mathbf h_j)\in\mathbb R^{d_R}$ is one small key shared by all heads. The cache holds $\mathbf c_j$ and $\mathbf k^R_j$: $d_c + d_R = 576$ numbers per token and layer, $61\times576\times2$ B $= 68.6$ KiB per token for DeepSeek-V3. Plain MHA with the same heads would store $2\times128\times128 = 32{,}768$ numbers per layer, about 57 times more.</p>
+    <div class="result"><span class="label">Proposition 4 (decode intensity of MLA)</span>
+      <p>With a 16-bit cache, MLA's attention at decode does $\dfrac{n_h(2d_c + d_R)}{d_c + d_R}$ FLOPs per cached byte, about 242 for DeepSeek-V3, close to an H100's ridge of 295.</p>
+    </div>
+    <p><b>Proof.</b> Per cached token and layer, each head does a dot product of length $d_c + d_R$ ($2(d_c + d_R)$ FLOPs) and accumulates a $d_c$-vector ($2d_c$). Over $n_h$ heads that is $2n_h(2d_c + d_R)$ FLOPs, against $2(d_c + d_R)$ bytes. $\blacksquare$</p>
+    <p>So MLA attacks the cache from both sides: it is smaller, and every byte read is used by all 128 heads. Decode attention moves from deep in the bandwidth-bound region (intensity 1 for MHA, 4 for GQA-8) to nearly compute bound.</p>
+    <div class="result"><span class="label">Proposition 5 (GQA is a special case of MLA)</span>
+      <p>Ignoring positions, any GQA layer with $n_\text{kv}$ key–value heads can be written exactly as an MLA layer with $d_c = 2n_\text{kv}d_h$, the same cache size.</p>
+    </div>
+    <p><b>Proof.</b> Let $\mathbf c_j = (\mathbf k^{(1)}_j, \dots, \mathbf k^{(n_\text{kv})}_j, \mathbf v^{(1)}_j, \dots, \mathbf v^{(n_\text{kv})}_j)$, a linear function of $\mathbf h_j$, and let $W^{(h)}_{UK}$ and $W^{(h)}_{UV}$ be the 0/1 matrices that select the key and value blocks of group $\lfloor h/g\rfloor$. $\blacksquare$</p>
+    <p>MLA at equal cache size is therefore at least as expressive as GQA, and it can use its latent dimensions more flexibly than fixed head groups; this is the basis of recent work converting GQA checkpoints into MLA (TransMLA, 2025). Whether it is better in practice is an empirical matter, and DeepSeek-V2's ablations found MLA matching or beating MHA while caching far less.</p>
+  </section>
+
+  <section id="faded">
+    <h2>Faded example: DeepSeek-V3's cache</h2>
+    <p>DeepSeek-V3 has 61 layers, $d_c = 512$ and $d_R = 64$, and stores its cache in 16 bits.</p>
+    <ol>
+      <li>Numbers per token and layer: $\underline{\quad}$. Bytes per token: $\underline{\quad}$ KiB.</li>
+      <li>32 users × 32,768 tokens: $\underline{\quad}$ GB.</li>
+      <li>The weights are 671 GB in FP8. On eight 80 GB H100s, does the model fit at all?</li>
+    </ol>
+    <details><summary>Answers</summary><p>(1) 576; $61\times576\times2 = 70{,}272$ B $= 68.6$ KiB. (2) $32\times32768\times70{,}272$ B $= 73.7$ GB. (3) No: $8\times80 = 640$ GB is less than 671 GB before any cache. DeepSeek-V3 is served on 141 GB H200s or across two nodes, which is where the expert parallelism of <a href="/ml/llm/inference/moe-inference/">mixture-of-experts serving</a> comes in.</p></details>
+  </section>
+
+  <section id="windows-sinks-and-eviction">
+    <h2>Windows, sinks and eviction</h2>
+    <p>The remaining methods bound the cache by discarding tokens. They change the function the model computes, so they need either training with the same pattern or evidence that the discarded tokens didn't matter.</p>
+    <p><b>Sliding-window attention</b> lets position $i$ attend to $j\in(i - w, i]$ only, so each layer's cache holds at most $w$ tokens and can be a ring buffer. Mistral 7B uses $w = 4096$. Information still propagates further: position $i$ in layer $\ell + 1$ sees layer-$\ell$ states that themselves summarised the previous $w$, so after $L$ layers the receptive field is $L(w - 1) + 1$ tokens, about 131,000 for Mistral's 32 layers. Whether a model actually transmits a specific fact that far is another matter. Several recent models (Gemma 2 and 3, gpt-oss) alternate windowed and global layers so that most layers have small caches and a few see everything.</p>
+    <p><b>Attention sinks.</b> Xiao et al. (2023) noticed that a model run with a plain sliding window collapses (perplexity explodes) as soon as the very first tokens leave the window, even though those tokens carry little meaning. The reason is the softmax: weights must sum to 1, and a head that has nothing useful to attend to dumps its weight somewhere. Training teaches heads to use the initial tokens, which every position can see, as that dump. Remove them and the softmax renormalises over the remaining tokens, changing every head's output. <b>StreamingLLM</b> keeps the first 4 tokens plus a window of recent ones (and assigns positions within the cache rather than in the original text), and streams millions of tokens with stable perplexity. A window of 4,096 plus 4 sinks at 32,768 tokens is 12.5% of the full cache. Sinks also suggest a training fix: give the softmax an explicit "no-op" option, a learnable sink logit or a dedicated sink token.</p>
+    <p><b>Score-based eviction.</b> H2O ("heavy hitters") keeps the recent tokens plus the tokens with the largest accumulated attention scores; SnapKV picks which prompt tokens to keep using the attention of the last few prompt positions, which act as a probe for what the question needs. Both work well on summarisation-like tasks and poorly on "needle" retrieval, where the one token you need may have received little attention until it was asked for. Quantising the cache instead of dropping tokens, the subject of <a href="/ml/llm/inference/activation-and-kv-quantisation/">activation and KV quantisation</a>, is often the better trade.</p>
+  </section>
+
+  <section id="quick">
+    <h2>Quick checks</h2>
+    <details><summary>Bytes per token for 40 layers, 8 KV heads of 128, at 8 bits?</summary><p>$2\times40\times8\times128\times1 = 81{,}920$ B = 80 KiB.</p></details>
+    <details><summary>Does GQA change attention FLOPs at decode?</summary><p>No: every query head still takes a dot product with each cached key and accumulates the values. It changes the bytes read, by $1/g$.</p></details>
+    <details><summary>Why can't rotary embeddings be absorbed in MLA?</summary><p>The rotation depends on the key's position $j$, so $W_{UK}^\top R_j$ differs per token and can't be precomputed as one matrix; MLA adds a separate small rotary key shared across heads.</p></details>
+    <details><summary>What goes wrong when a sliding window drops the first tokens?</summary><p>Heads that learned to park attention on them (attention sinks) have their softmax renormalised over other tokens, perturbing every layer; perplexity explodes.</p></details>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Thinking the cache scales with parameters.</b> It scales with layers × KV heads × head size. A model with more, wider MLPs and the same attention has the same cache.</li>
+      <li><b>Thinking GQA is lossless.</b> It is an architecture change, exact only for a model trained (or uptrained) that way. Converting a trained MHA model to GQA without uptraining loses quality.</li>
+      <li><b>Thinking MLA trades quality for memory like eviction does.</b> MLA's keys are an exact low-rank parametrisation learned in pretraining; the cache is exact for that model. Eviction and windows (applied after training) are approximations.</li>
+      <li><b>Reading "context window 128k" as "the model uses 128k tokens of information".</b> With sliding windows and eviction it may not attend to most of them; long-context benchmarks (<a href="/ml/llm/long-context/">long context</a>) test what is actually used.</li>
+      <li><b>Forgetting the batch.</b> A cache that's small per token is still $B\times t\times\kappa$. Shrinking $\kappa$ mainly buys a bigger batch, and the throughput comes from that.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/kv-cache.py</code> (1) builds a small causal transformer and checks cached decoding against full recomputation; (2) computes the FLOPs saved and the cache table above; (3) checks MLA's absorption identity numerically and computes the decode intensities of MHA, GQA, MQA and MLA; (4) mean-pools MHA heads into GQA heads; (5) computes the sliding-window fraction. The playground's budget calculator lets you try real model shapes against GPU memory.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/kv-cache/scenes/kv-budget.html">KV cache budget: real models against GPU memory</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/attention">Attention</Ref> defines the keys and values being cached; <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref> showed why reading them dominates long-context decode.</li>
+      <li>← <Ref to="ml/llm/efficiency">Making LLMs efficient</Ref> introduced the cache and GQA in one section.</li>
+      <li>↔ <Ref to="math/linalg/low-rank-approximation">Low-rank approximation</Ref>: MLA's latent is a learned low-rank factorisation $K = CW_{UK}^\top$ of the keys.</li>
+      <li>→ <Ref to="ml/llm/long-context">Long context</Ref>: cache memory is the practical limit on context length.</li>
+      <li>→ <a href="/ml/llm/inference/paged-attention/">Paged attention</a> manages the cache's memory; <a href="/ml/llm/inference/activation-and-kv-quantisation/">KV quantisation</a> shrinks its numbers.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Shazeer, <i>Fast Transformer Decoding: One Write-Head is All You Need</i> (2019): multi-query attention and the bandwidth argument, in six pages.</li>
+      <li>Ainslie et al., <i>GQA</i> (2023): grouped-query attention and uptraining by mean-pooling.</li>
+      <li>DeepSeek-AI, <i>DeepSeek-V2</i> (2024), §2.1: multi-head latent attention, absorption and decoupled RoPE, with the ablations.</li>
+      <li>Xiao et al., <i>Efficient Streaming Language Models with Attention Sinks</i> (2023): why windows collapse and the four-token fix.</li>
+      <li>Zhang et al., <i>H2O</i> (2023), and Li et al., <i>SnapKV</i> (2024): score-based eviction.</li>
+    </ul>
+  </section>
+
+</article>

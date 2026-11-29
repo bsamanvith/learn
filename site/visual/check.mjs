@@ -74,6 +74,8 @@ function inspect() {
     if (!n.textContent.trim()) continue;
     const el = n.parentElement;
     if (!el || skip(el) || !visible(el)) continue;
+    let pin = null;
+    for (let e = el; e && e !== document.body; e = e.parentElement) if (/sticky|fixed/.test(getComputedStyle(e).position)) { pin = e; break; }
     const range = document.createRange();
     range.selectNodeContents(n);
     // Clip each line to its scrolling/clamping ancestors (line-clamp, overflow: hidden): hidden lines don't count.
@@ -86,7 +88,7 @@ function inspect() {
       let l = r0.left, t = r0.top, rr = r0.right, b = r0.bottom;
       for (const c of clips) { l = Math.max(l, c.left); t = Math.max(t, c.top); rr = Math.min(rr, c.right); b = Math.min(b, c.bottom); }
       if (rr - l < 2 || b - t < 2) continue;
-      boxes.push({ el, r: { x: l + scrollX, y: t + scrollY, w: rr - l, h: b - t }, text: n.textContent.trim().slice(0, 40) });
+      boxes.push({ el, pin, r: { x: l + scrollX, y: t + scrollY, w: rr - l, h: b - t }, text: n.textContent.trim().slice(0, 40) });
     }
     const fs = parseFloat(getComputedStyle(el).fontSize);
     const svg = el.closest("svg");
@@ -108,6 +110,8 @@ function inspect() {
   for (const ids of grid.values()) for (let a = 0; a < ids.length; a++) for (let b = a + 1; b < ids.length; b++) {
     const A = boxes[ids[a]], B = boxes[ids[b]];
     if (A.el === B.el || A.el.contains(B.el) || B.el.contains(A.el)) continue;
+    // Sticky bars float over the page by design once it scrolls; only overlaps within one layer count.
+    if (A.pin !== B.pin) continue;
     const ix = Math.min(A.r.x + A.r.w, B.r.x + B.r.w) - Math.max(A.r.x, B.r.x);
     const iy = Math.min(A.r.y + A.r.h, B.r.y + B.r.h) - Math.max(A.r.y, B.r.y);
     // Line boxes of adjacent lines touch; demand a real overlap of a third of the smaller box.
@@ -115,6 +119,16 @@ function inspect() {
     const k = [ids[a], ids[b]].sort().join();
     if (seen.has(k)) continue; seen.add(k);
     problems.push({ kind: "overlapping-text", detail: `"${A.text}" overlaps "${B.text}"` });
+  }
+  // Sticky bars: the header stays one line on wide screens, and nothing sticky starts underneath it.
+  const head = document.querySelector(".site-header");
+  if (head && getComputedStyle(head).position === "sticky") {
+    const hb = head.getBoundingClientRect();
+    if (vw > 1000 && hb.height > 72) problems.push({ kind: "sticky-overlap", detail: `the site header wraps to ${Math.round(hb.height)}px tall` });
+    for (const el of document.querySelectorAll(".ch-tabs, .ix-sub")) {
+      const s = getComputedStyle(el);
+      if (s.position === "sticky" && parseFloat(s.top) < hb.height - 1 && visible(el)) problems.push({ kind: "sticky-overlap", detail: `${el.className} sticks at ${s.top}, under a ${Math.round(hb.height)}px header` });
+    }
   }
   // Clipped text: boxes that hide overflowing text without an ellipsis.
   for (const el of document.querySelectorAll("body *")) {
@@ -151,6 +165,17 @@ for (const pg of PAGES) {
     for (const st of pg.steps ?? []) {
       try {
         if (st.click) { await page.click(st.click, { timeout: 3000 }); await page.waitForTimeout(st.wait ?? 300); }
+        if (st.clear) {
+          // { clear: selector }: after a jump, the element's top sits below every sticky bar.
+          await page.waitForTimeout(st.wait ?? 2000);
+          const r = await page.evaluate((sel) => {
+            const el = document.querySelector(sel); if (!el) return "missing";
+            const top = el.getBoundingClientRect().top;
+            const cover = Math.max(0, ...[...document.querySelectorAll(".site-header, .ch-tabs")].filter((b) => /sticky|fixed/.test(getComputedStyle(b).position)).map((b) => b.getBoundingClientRect().bottom));
+            return top >= cover - 1 && top < innerHeight / 2 ? "" : `top ${Math.round(top)}px, sticky bars end at ${Math.round(cover)}px`;
+          }, st.clear);
+          if (r) acted.push({ kind: "interaction", detail: `${st.clear}: ${r}` });
+        }
         if (st.visible && !(await page.locator(st.visible).first().isVisible())) acted.push({ kind: "interaction", detail: `${st.visible} is not visible after ${JSON.stringify(pg.steps.filter((x) => x.click).map((x) => x.click))}` });
       } catch (e) { acted.push({ kind: "interaction", detail: String(e.message).split("\n")[0].slice(0, 160) }); }
     }

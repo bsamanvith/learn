@@ -1,0 +1,219 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Numerical methods</div>
+  <h1>Floating point and numerical stability</h1>
+  <p class="lede">A computer stores a real number in 16, 32 or 64 bits, so almost every arithmetic operation rounds. One rounding is harmless. Millions of them, or one at the wrong moment, can wipe out every correct digit: a variance comes out negative, a softmax overflows, a derivative estimate becomes noise. This chapter explains how floating-point numbers are built, the one rule they obey, where accuracy gets lost, the standard fixes used in every ML library, and how backward error analysis turns "it rounds a bit" into a guarantee.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/algorithms/complexity">operation counts</Ref>; a little calculus · <b>Used in:</b> <Ref to="computing/systems/mixed-precision">mixed-precision training</Ref>, <Ref to="ml/classical/softmax-regression">softmax</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="format">
+    <h2>The IEEE 754 format</h2>
+    <p>A floating-point number is written in binary scientific notation:</p>
+    $$x = (-1)^s \times 1.f_1f_2\dots f_p \times 2^{e}, \qquad e_{\min} \le e \le e_{\max} .$$
+    <p>The <b>sign</b> $s$ takes one bit. The <b>exponent</b> $e$ is stored with a bias, so that it fits in an unsigned field. The <b>significand</b> $1.f_1\dots f_p$ has an implicit leading 1, which costs no storage, followed by $p$ stored fraction bits. The 1985 IEEE 754 standard fixed these layouts, and every modern processor follows it:</p>
+    <table>
+      <thead><tr><th>format</th><th>bits (sign, exponent, fraction)</th><th>unit roundoff $u = 2^{-(p+1)}$</th><th>largest</th><th>decimal digits</th></tr></thead>
+      <tbody>
+        <tr><td>float64 (double)</td><td>1, 11, 52</td><td>$1.1\times10^{-16}$</td><td>$1.8\times10^{308}$</td><td>≈ 16</td></tr>
+        <tr><td>float32 (single)</td><td>1, 8, 23</td><td>$6.0\times10^{-8}$</td><td>$3.4\times10^{38}$</td><td>≈ 7</td></tr>
+        <tr><td>float16 (half)</td><td>1, 5, 10</td><td>$4.9\times10^{-4}$</td><td>65,504</td><td>≈ 3</td></tr>
+        <tr><td>bfloat16</td><td>1, 8, 7</td><td>$3.9\times10^{-3}$</td><td>$3.4\times10^{38}$</td><td>≈ 2–3</td></tr>
+      </tbody>
+    </table>
+    <p>bfloat16 keeps float32's 8 exponent bits and drops 16 fraction bits. It has float32's range and very little precision, a trade that suits neural-network training, where overflow is fatal and small relative errors are not. The exponent's extreme values are reserved. All-zeros encodes zero and the <b>subnormal</b> numbers $0.f\times2^{e_{\min}}$, which fill the gap below the smallest normal number. All-ones encodes $\pm\infty$ and NaN ("not a number", e.g. $0/0$).</p>
+    <p>The consequence that matters most: the representable numbers are <b>not evenly spaced</b>. Between $2^e$ and $2^{e+1}$ there are exactly $2^p$ of them, spaced $2^{e-p}$ apart. Each power of two doubles the gap, so the <em>absolute</em> spacing grows with the size of the number, while the <em>relative</em> spacing stays about $2^{-p}$. In float64, consecutive numbers near 1 differ by $2.2\times10^{-16}$, near $10^8$ by $1.5\times10^{-8}$, and near $10^{16}$ by 2: there, $10^{16} + 1$ cannot be represented.</p>
+  </section>
+
+  <section id="rounding">
+    <h2>Rounding and machine epsilon</h2>
+    <p>A real number $x$ inside the range is replaced by the nearest float $\mathrm{fl}(x)$, with ties going to the float with an even last bit. Since neighbours near $x$ are at most $2^{-p}|x|$ apart, the nearest is within half that:</p>
+    <div class="result"><span class="label">The fundamental axiom</span><p>For every real $x$ in range, $\mathrm{fl}(x) = x(1 + \delta)$ with $|\delta| \le u = 2^{-(p+1)}$. IEEE 754 also requires each of $+, -, \times, \div, \sqrt{\ }$ to be <b>correctly rounded</b>: for floats $a, b$,
+    $$\mathrm{fl}(a \circ b) = (a \circ b)(1 + \delta), \qquad |\delta| \le u .$$</p></div>
+    <p>Each single operation is as accurate as it could possibly be. The trouble is in combinations. <b>Machine epsilon</b> $\varepsilon_{\text{mach}} = 2u = 2^{-p}$ is the gap from 1 to the next float; numpy's <code>finfo(float).eps</code> reports $2.2\times10^{-16}$.</p>
+    <p>Two familiar surprises follow at once. $0.1$ has an infinite binary expansion $0.000110011\ldots_2$, so it is stored inexactly, and $0.1 + 0.2$ prints as $0.30000000000000004$. And floating-point addition is not associative: $(0.1 + 0.2) + 0.3 = 0.6000000000000001$ but $0.1 + (0.2 + 0.3) = 0.6$. Compilers must not reorder sums unless told they may, and a parallel reduction on a GPU, which adds in a different order each time, can give slightly different answers from run to run.</p>
+    <p>Rounding errors in a long sum add up. Summing $n$ numbers one at a time gives an error that can grow like $nu\sum|x_i|$ (proved below). <b>Pairwise summation</b>, which adds in a balanced tree, grows only like $u\log_2n\sum|x_i|$; numpy's <code>sum</code> uses it. On 200,000 float32 normals the code finds a sequential error of $7\times10^{-4}$ and a pairwise error of $4\times10^{-5}$. <b>Kahan's compensated summation</b> carries the lost low-order bits in a second variable and does better still.</p>
+  </section>
+
+  <section id="cancellation">
+    <h2>Catastrophic cancellation</h2>
+    <p>Subtraction of two floats is exact when they are within a factor of two of each other (Sterbenz's lemma). So subtraction itself does no harm. The harm is that it exposes errors already present. If $\hat a = a(1 + \delta_1)$ and $\hat b = b(1 + \delta_2)$ carry earlier rounding errors, then</p>
+    $$\frac{|(\hat a - \hat b) - (a - b)|}{|a - b|} = \frac{|a\delta_1 - b\delta_2|}{|a - b|} \le u\,\frac{|a| + |b|}{|a - b|} .$$
+    <p>When $a \approx b$, the factor $(|a| + |b|)/|a - b|$ is huge. The leading digits cancel and the rounding noise in the trailing digits becomes the answer. This is <b>catastrophic cancellation</b>.</p>
+    <p>The textbook example is the one-pass variance formula $\operatorname{Var}(x) = \overline{x^2} - \bar x^2$. For data $10^9 + \mathcal N(0, 1)$ both terms are about $10^{18}$, where float64 spacing is 128, and their difference should be 1. The code gets $-128$: a negative variance. The two-pass formula $\frac1n\sum(x_i - \bar x)^2$ subtracts first, while the numbers are still accurate, and gets 0.9970. <b>Welford's algorithm</b> updates a running mean and sum of squared deviations in one pass and is just as accurate.</p>
+    <p>Cancellation can usually be removed by rewriting the formula. For small $h$, $1 - \cos h$ cancels completely once $h &lt; 10^{-8}$; the identity $1 - \cos h = 2\sin^2(h/2)$ has no subtraction and stays accurate. The roots of $x^2 + bx + c$ are computed stably as $x_1 = (-b - \operatorname{sign}(b)\sqrt{b^2 - 4c})/2$ and $x_2 = c/x_1$, which avoids subtracting nearly equal numbers.</p>
+  </section>
+
+  <section id="stable-tricks">
+    <h2>Stable formulas</h2>
+    <p>ML code is full of exponentials and logarithms, which overflow and underflow easily. A handful of standard rewrites covers most cases.</p>
+    <p><b>Log-sum-exp.</b> $\log\sum_ie^{z_i}$ overflows when some $z_i &gt; 709$ in float64, or $&gt; 88$ in float32. Subtracting the maximum $m = \max_iz_i$ changes nothing mathematically and makes every exponent $\le 0$:</p>
+    $$\log\sum_ie^{z_i} = m + \log\sum_ie^{z_i - m} .$$
+    <p>On $z = (1000, 1001, 1002)$ the naive formula returns $\infty$ and the shifted one $1002.4076$. The same shift gives the stable <b>softmax</b>, $e^{z_i - m}/\sum_je^{z_j - m}$: the largest term is exactly 1, so the denominator is at least 1.</p>
+    <p><b>Fused cross-entropy.</b> Computing $-\log\operatorname{softmax}(z)_y$ in two steps fails when the probability underflows. In float32 with logits $(60, 0, -60)$ and true class 3, $p_3 = e^{-120}$ rounds to 0 and $-\log p_3 = \infty$. Written as one formula,</p>
+    $$-\log\operatorname{softmax}(z)_y = \operatorname{logsumexp}(z) - z_y = 120,$$
+    <p>nothing underflows. This is why frameworks provide <code>cross_entropy(logits, y)</code> and <code>log_softmax</code>, and why you should pass them logits rather than probabilities.</p>
+    <p><b>log1p and expm1.</b> For tiny $x$, $1 + x$ rounds away most of $x$, so <code>log(1 + 1e-12)</code> returns $1.000089\times10^{-12}$, wrong in the fifth digit. The library function <code>log1p(x)</code> computes $\log(1 + x)$ directly and returns $1.000000\times10^{-12}$. Likewise $e^x - 1$ cancels for small $x$ (the code finds $1.11\times10^{-15}$ for $x = 10^{-15}$), and <code>expm1</code> gets it right. Sigmoid and softplus have the same kind of stable forms: $\log(1 + e^z) = \max(z, 0) + \operatorname{log1p}(e^{-|z|})$.</p>
+    <p><b>Mixed precision</b> follows the same logic. bfloat16 has 8 bits of significand, so products are computed in low precision but accumulated in float32, and gradients that would underflow float16 are rescaled first; see <Ref to="computing/systems/mixed-precision">mixed-precision training</Ref>.</p>
+  </section>
+
+  <section id="backward-stability">
+    <h2>Backward stability and conditioning</h2>
+    <p>An algorithm computes $\hat y = \hat f(x)$ in place of $y = f(x)$. Its <b>forward error</b> is $|\hat y - y|/|y|$. Asking for a small forward error mixes two things. One is the algorithm. The other is the problem, which may magnify any change in its input however it is computed. Separating them is the central idea of numerical analysis.</p>
+    <div class="result"><span class="label">Definitions</span><p>The <b>condition number</b> of $f$ at $x$ is the worst-case magnification of relative input changes, $\kappa(x) = \lim_{\epsilon\to0}\sup_{|\Delta x| \le \epsilon|x|}\frac{|f(x + \Delta x) - f(x)|/|f(x)|}{|\Delta x|/|x|}$, which for differentiable $f$ is $|xf'(x)/f(x)|$. An algorithm is <b>backward stable</b> if for every $x$ its output is the exact answer to a nearby problem: $\hat f(x) = f(x + \Delta x)$ with $|\Delta x| \le cu|x|$ for a modest constant $c$.</p></div>
+    <p>Combining them gives the rule of thumb that governs all of numerical linear algebra:</p>
+    $$\text{forward error} \ \lesssim\ \kappa \times \text{backward error} .$$
+    <p>A backward-stable algorithm loses only the digits that the problem's conditioning forces it to lose. Solving the Hilbert system $Hx = b$ with LU and pivoting shows this. The backward error stays below $10^{-15}$ at every size, but the forward error tracks $\kappa\,u$: $3\times10^{-14}$ when $\kappa = 1.6\times10^4$, $7\times10^{-8}$ when $\kappa = 1.5\times10^{10}$, and $0.13$ when $\kappa = 1.6\times10^{16}$. The algorithm did its job; at $n = 12$ the problem has no correct digits to give. Matrix condition numbers are developed in <a href="/math/linalg/conditioning-and-norms/">conditioning and norms</a>.</p>
+    <p>Two practical lessons follow. When a result is inaccurate, first estimate the conditioning: if $\kappa u$ is large, a better algorithm cannot help, and the problem must be reformulated (by regularising, changing variables or rescaling). And prefer algorithms with a backward-stability proof, such as Householder QR, LU with partial pivoting or pairwise summation, to ones without, such as the normal equations or the one-pass variance.</p>
+  </section>
+
+  <section id="error-analysis">
+    <h2>Rigour: error analysis of summation</h2>
+    <p class="muted"><b>Depth D3.</b> Here is backward error analysis carried out completely for the simplest algorithm, and the classic bound that results.</p>
+    <p>Recursive summation computes $s_1 = x_1$, $\hat s_k = \mathrm{fl}(\hat s_{k-1} + x_k)$. By the fundamental axiom, $\hat s_k = (\hat s_{k-1} + x_k)(1 + \delta_k)$ with $|\delta_k| \le u$. Unrolling,</p>
+    $$\hat s_n = x_1\prod_{k=2}^n(1 + \delta_k) + x_2\prod_{k=2}^n(1 + \delta_k) + x_3\prod_{k=3}^n(1 + \delta_k) + \dots + x_n(1 + \delta_n) .$$
+    <div class="result"><span class="label">Lemma</span><p>If $|\delta_k| \le u$ and $nu &lt; 1$, then $\prod_{k=1}^n(1 + \delta_k)^{\pm1} = 1 + \theta_n$ with $|\theta_n| \le \gamma_n := \dfrac{nu}{1 - nu}$.</p></div>
+    <p><em>Proof.</em> By induction on $n$. For one factor, $|\delta| \le u \le \gamma_1$, and $(1 + \delta)^{-1} = 1 - \delta/(1 + \delta)$ with $|\delta/(1 + \delta)| \le u/(1 - u) = \gamma_1$. Suppose the claim holds for $n - 1$ factors, and multiply by one more, $(1 + \theta_{n-1})(1 + \alpha)$ with $|\alpha| \le \gamma_1$. Then $|\theta_n| \le \gamma_{n-1} + \gamma_1 + \gamma_{n-1}\gamma_1$, and a short calculation shows this is at most $\gamma_n$. ∎</p>
+    <div class="result"><span class="label">Theorem</span><p>Recursive summation is backward stable: $\hat s_n = \sum_ix_i(1 + \eta_i)$ with $|\eta_1|, |\eta_2| \le \gamma_{n-1}$ and $|\eta_i| \le \gamma_{n-i+1}$ for $i \ge 3$. Consequently
+    $$\Bigl|\hat s_n - \sum_ix_i\Bigr| \le \gamma_{n-1}\sum_i|x_i| \approx (n - 1)u\sum_i|x_i| .$$</p></div>
+    <p>The backward error is tiny: the computed sum is the exact sum of inputs each perturbed by a relative $\gamma_{n-1}$. The forward relative error is that backward error times the condition number of summation, $\kappa = \sum|x_i|/|\sum x_i|$. When all $x_i$ have one sign, $\kappa = 1$ and the sum is accurate. When they nearly cancel, $\kappa$ is large and no reordering can rescue it. The analysis also shows how to do better. Terms added early carry the most factors, so adding small terms first helps, and pairwise summation has every term carrying only $\lceil\log_2n\rceil$ factors, which gives $\gamma_{\lceil\log_2n\rceil}\sum|x_i|$.</p>
+    <p>The same method, applied to an inner product $\mathbf x^\top\mathbf y$, gives $|\mathrm{fl}(\mathbf x^\top\mathbf y) - \mathbf x^\top\mathbf y| \le \gamma_n|\mathbf x|^\top|\mathbf y|$, the building block for every error bound in <a href="/computing/numerical/linear-solvers/">linear solvers</a>.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>The bits of a float64, the properties of each format, and bfloat16's trade of range against precision.</li>
+      <li>Rounding surprises, the spacing of floats, and sequential against pairwise summation.</li>
+      <li>Cancellation in the one-pass variance and in $1 - \cos h$, with stable rewrites.</li>
+      <li>log-sum-exp, log1p, expm1, and fused cross-entropy in float32.</li>
+      <li>Backward against forward error on Hilbert systems.</li>
+    </ul>
+    <pre><code>import numpy as np, struct, math
+
+# 1. The bits of a float64: sign, 11-bit exponent, 52-bit fraction
+def bits(x):
+    b = format(struct.unpack("&gt;Q", struct.pack("&gt;d", x))[0], "064b")
+    return b[0], b[1:12], b[12:]
+for x in [1.0, 0.1, -2.5]:
+    s, e, f = bits(x)
+    print(f"{x:&gt;5}: sign {s}  exponent {e} (= {int(e, 2) - 1023:+d})  fraction {f[:12]}...")
+for name, t in [("float16", np.float16), ("float32", np.float32), ("float64", np.float64)]:
+    fi = np.finfo(t)
+    print(f"{name}: machine epsilon {float(fi.eps):.3e}, largest {float(fi.max):.3e}, smallest normal {float(fi.tiny):.3e}")
+# bfloat16 = float32 with the fraction cut from 23 to 7 bits
+def bf16(x):
+    u = np.array([x], np.float32).view(np.uint32) &amp; np.uint32(0xFFFF0000)
+    return float(u.view(np.float32)[0])
+print("bfloat16 keeps float32's range: bf16(3e38) =", f"{bf16(3e38):.3e}", " but only ~3 digits: bf16(1.01) =", bf16(1.01))
+
+# 2. Rounding: 0.1 + 0.2, the spacing of floats, and non-associativity
+print("0.1 + 0.2 == 0.3:", 0.1 + 0.2 == 0.3, " 0.1 + 0.2 =", repr(0.1 + 0.2))
+print("spacing of float64 near 1, 1e8, 1e16:", [float(np.spacing(v)) for v in [1.0, 1e8, 1e16]])
+print("(1e16 + 1) - 1e16 =", (1e16 + 1) - 1e16, "  (0.1 + 0.2) + 0.3 =", (0.1 + 0.2) + 0.3, " but 0.1 + (0.2 + 0.3) =", 0.1 + (0.2 + 0.3))
+x = np.random.default_rng(0).standard_normal(200000).astype(np.float32)
+exact = math.fsum(x.astype(np.float64))
+naive = np.float32(0)
+for v in x[:200000]: naive += v                     # sequential float32 sum of the first 200,000
+print(f"sum of 200,000 float32 normals: sequential error {abs(float(naive) - math.fsum(x[:200000].astype(np.float64))):.0e}, "
+      f"pairwise (np.sum) error {abs(float(np.sum(x[:200000])) - math.fsum(x[:200000].astype(np.float64))):.0e}")
+
+# 3. Catastrophic cancellation: the one-pass variance formula
+data = 1e9 + np.random.default_rng(1).standard_normal(10000)
+one_pass = np.mean(data**2) - np.mean(data)**2
+two_pass = np.mean((data - data.mean())**2)
+def welford(xs):
+    m = s = 0.0
+    for k, v in enumerate(xs, 1):
+        d = v - m; m += d / k; s += d * (v - m)
+    return s / len(xs)
+print(f"variance of 1e9 + N(0,1): one-pass E[x²] - E[x]² = {one_pass:.1f}, two-pass = {two_pass:.4f}, Welford = {welford(data):.4f}")
+for h in [1e-4, 1e-8, 1e-12]:
+    print(f"(1 - cos h)/h² at h = {h:.0e}: naive {(1 - math.cos(h)) / h**2:.6f}, via 2 sin²(h/2) {2 * math.sin(h / 2)**2 / h**2:.6f}")
+
+# 4. Stable formulas: log-sum-exp, log1p, expm1
+z = np.array([1000.0, 1001.0, 1002.0])
+with np.errstate(over="ignore"):
+    naive_lse = np.log(np.sum(np.exp(z)))
+m = z.max(); lse = m + np.log(np.sum(np.exp(z - m)))
+print(f"log-sum-exp of [1000, 1001, 1002]: naive {naive_lse}, shifted {lse:.6f}")
+print(f"log(1 + 1e-12): naive {math.log(1 + 1e-12):.6e}, log1p {math.log1p(1e-12):.6e}")
+print(f"exp(1e-15) - 1: naive {math.exp(1e-15) - 1:.6e}, expm1 {math.expm1(1e-15):.6e}")
+logits = np.float32([60, 0, -60]); y = 2                       # float32 logits, true class has logit -60
+p = np.exp(logits - logits.max()); p /= p.sum()
+with np.errstate(divide="ignore"):
+    print(f"float32 cross-entropy of the last class: -log(softmax) = {-np.log(p[y])} (p underflowed to {p[y]}), "
+          f"fused lse(z) - z_y = {logits.max() + np.log(np.exp(logits - logits.max()).sum()) - logits[y]:.1f}")
+
+# 5. Backward stability and conditioning: forward error &lt;= condition number x backward error
+print("Solving Hilbert systems Hx = b with x = ones (LU with pivoting):")
+print(" n   cond(H)     backward error   forward error   cond x eps")
+for n in [4, 8, 12]:
+    H = np.array([[1 / (i + j + 1) for j in range(n)] for i in range(n)]); xt = np.ones(n); b = H @ xt
+    xh = np.linalg.solve(H, b)
+    back = np.linalg.norm(b - H @ xh) / (np.linalg.norm(H, 2) * np.linalg.norm(xh))
+    fwd = np.linalg.norm(xh - xt) / np.linalg.norm(xt); k = np.linalg.cond(H)
+    print(f"{n:2d}  {k:.2e}   {'&lt; 1e-15' if back &lt; 1e-15 else f'{back:.1e}'}         {fwd:.1e}         {k * np.finfo(float).eps:.1e}")
+
+#   1.0: sign 0  exponent 01111111111 (= +0)  fraction 000000000000...
+#   0.1: sign 0  exponent 01111111011 (= -4)  fraction 100110011001...
+#  -2.5: sign 1  exponent 10000000000 (= +1)  fraction 010000000000...
+# float16: machine epsilon 9.766e-04, largest 6.550e+04, smallest normal 6.104e-05
+# float32: machine epsilon 1.192e-07, largest 3.403e+38, smallest normal 1.175e-38
+# float64: machine epsilon 2.220e-16, largest 1.798e+308, smallest normal 2.225e-308
+# bfloat16 keeps float32's range: bf16(3e38) = 2.991e+38  but only ~3 digits: bf16(1.01) = 1.0078125
+# 0.1 + 0.2 == 0.3: False  0.1 + 0.2 = 0.30000000000000004
+# spacing of float64 near 1, 1e8, 1e16: [2.220446049250313e-16, 1.4901161193847656e-08, 2.0]
+# (1e16 + 1) - 1e16 = 0.0   (0.1 + 0.2) + 0.3 = 0.6000000000000001  but 0.1 + (0.2 + 0.3) = 0.6
+# sum of 200,000 float32 normals: sequential error 7e-04, pairwise (np.sum) error 4e-05
+# variance of 1e9 + N(0,1): one-pass E[x²] - E[x]² = -128.0, two-pass = 0.9970, Welford = 0.9970
+# (1 - cos h)/h² at h = 1e-04: naive 0.500000, via 2 sin²(h/2) 0.500000
+# (1 - cos h)/h² at h = 1e-08: naive 0.000000, via 2 sin²(h/2) 0.500000
+# (1 - cos h)/h² at h = 1e-12: naive 0.000000, via 2 sin²(h/2) 0.500000
+# log-sum-exp of [1000, 1001, 1002]: naive inf, shifted 1002.407606
+# log(1 + 1e-12): naive 1.000089e-12, log1p 1.000000e-12
+# exp(1e-15) - 1: naive 1.110223e-15, expm1 1.000000e-15
+# float32 cross-entropy of the last class: -log(softmax) = inf (p underflowed to 0.0), fused lse(z) - z_y = 120.0
+# Solving Hilbert systems Hx = b with x = ones (LU with pivoting):
+#  n   cond(H)     backward error   forward error   cond x eps
+#  4  1.55e+04   &lt; 1e-15         3.4e-14         3.4e-12
+#  8  1.53e+10   &lt; 1e-15         6.7e-08         3.4e-06
+# 12  1.62e+16   &lt; 1e-15         1.3e-01         3.6e+00</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> How many float32 numbers lie in $[1, 2)$? In $[1024, 2048)$? What is the spacing in each interval, and what is the smallest positive integer that float32 cannot represent?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $\mathrm{fl}(x) = x(1 + \delta)$ with $|\delta| \le 2^{-(p+1)}$ for any $x$ in the normal range. Why does the bound fail for subnormal numbers?</li>
+      <li><span class="tag core">core</span> Derive the stable form of the quadratic formula. For $x^2 - 10^8x + 1 = 0$, which root does the textbook formula get wrong in float64, and by roughly how much?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $\operatorname{softmax}(z) = \operatorname{softmax}(z - c\mathbf 1)$ for every constant $c$. With $c = \max_iz_i$, prove that no exponential overflows and that the denominator is at least 1.</li>
+      <li><span class="tag core">core</span> The forward difference $(f(x + h) - f(x))/h$ has truncation error about $\frac h2|f''|$ and rounding error about $2u|f|/h$. Find the $h$ that minimises the sum, and the best error achievable in float64. Repeat for the central difference.</li>
+      <li><span class="tag hard">hard</span> Show that the condition number of computing $\sum_ix_i$ is $\sum|x_i|/|\sum x_i|$, and that of $\mathbf x^\top\mathbf y$ is $|\mathbf x|^\top|\mathbf y|/|\mathbf x^\top\mathbf y|$.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Kahan summation keeps a correction $c$: $y = x_k - c$, $t = s + y$, $c = (t - s) - y$, $s = t$. Explain what $c$ holds, and why an optimising compiler that simplifies $(t - s) - y$ to $0$ breaks it.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $2^{23} = 8{,}388{,}608$ in each, because each binade holds $2^p$ numbers. The spacing is $2^{-23} \approx 1.2\times10^{-7}$ in $[1, 2)$ and $2^{-13} \approx 1.2\times10^{-4}$ in $[1024, 2048)$. Integers are exact up to $2^{24} = 16{,}777{,}216$, where the spacing becomes 2, so $2^{24} + 1$ is the first integer that is lost.</p>
+        <p><b>2.</b> If $2^e \le |x| &lt; 2^{e+1}$, the floats there are spaced $2^{e-p}$ apart, so the nearest is within $2^{e-p-1} \le 2^{-p-1}|x|$. Subnormals all have the fixed spacing $2^{e_{\min}-p}$, so for tiny $|x|$ the relative error $2^{e_{\min}-p-1}/|x|$ can be as large as $1/2$ (gradual underflow keeps the absolute error small instead).</p>
+        <p><b>3.</b> The textbook formula computes the small root $x_2 = (10^8 - \sqrt{10^{16} - 4})/2$ by subtracting two numbers that agree to 16 digits, and gets something like $7.45\times10^{-9}$ instead of $10^{-8}$, a 25% error. Use $x_1 = (-b + \sqrt{b^2 - 4c})/2$ with the sign chosen to avoid cancellation ($x_1 \approx 10^8$, accurate), then $x_2 = c/x_1 = 10^{-8}$.</p>
+        <p><b>4.</b> $e^{z_i - c}/\sum_je^{z_j - c} = e^{-c}e^{z_i}/(e^{-c}\sum_je^{z_j})$, and the factors $e^{-c}$ cancel. With $c = \max z$, every exponent $z_i - c \le 0$, so each term is at most 1 and none overflows. The term for the maximum is $e^0 = 1$, so the denominator is at least 1 and cannot underflow to zero.</p>
+        <p><b>5.</b> Minimising $\frac h2|f''| + 2u|f|/h$ gives $h^* = 2\sqrt{u|f|/|f''|} \approx \sqrt{\varepsilon_{\text{mach}}}$ for $|f| \approx |f''|$, about $10^{-8}$, with error about $2\sqrt{u|f||f''|} \approx 10^{-8}$. Half the digits are lost. For the central difference the truncation error is $\frac{h^2}{6}|f'''|$, so $h^* \approx (3u|f|/|f'''|)^{1/3} \approx 10^{-5}$, with error about $10^{-11}$.</p>
+        <p><b>6.</b> Perturb $x_i \to x_i(1 + \epsilon_i)$ with $|\epsilon_i| \le \epsilon$. The sum changes by $\sum x_i\epsilon_i$, at most $\epsilon\sum|x_i|$, with equality when $\epsilon_i = \epsilon\operatorname{sign}(x_i)$. Divide by $|\sum x_i|$ and by $\epsilon$. For inner products, perturb the products $x_iy_i$ in the same way.</p>
+        <p><b>7.</b> $t = s + y$ rounds, losing the low-order part of $y$. $(t - s)$ is exactly the part of $y$ that was added (by Sterbenz, when $|y| \le |s|$), so $c = (t - s) - y$ is minus the lost part, which the next step adds back. Algebraically $c = 0$, so a compiler allowed to reassociate (e.g. <code>-ffast-math</code>) deletes the correction and turns Kahan's algorithm back into plain summation. The error bound improves from $\gamma_{n-1}\sum|x_i|$ to about $2u\sum|x_i|$, independent of $n$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Goldberg, "What every computer scientist should know about floating-point arithmetic"</b> (ACM Computing Surveys, 1991). The classic tutorial, with proofs.</li>
+      <li><b>Higham, <i>Accuracy and Stability of Numerical Algorithms</i></b> (2nd ed., 2002), ch. 1–4. The standard reference for rounding error analysis, including summation.</li>
+      <li><b>Trefethen &amp; Bau, <i>Numerical Linear Algebra</i></b> (1997), lectures 12–15. Conditioning, floating point and backward stability, crisply.</li>
+      <li><b>Overton, <i>Numerical Computing with IEEE Floating Point Arithmetic</i></b> (2001). A short book on the standard itself.</li>
+      <li><b>Micikevicius et al., "Mixed precision training"</b> (ICLR 2018). Loss scaling and float32 accumulation for training in float16.</li>
+    </ul>
+  </section>
+</article>

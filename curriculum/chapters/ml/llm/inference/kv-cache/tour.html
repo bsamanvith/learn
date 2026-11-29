@@ -1,0 +1,91 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>The KV cache and how to shrink it</h1>
+  <p class="lede">Generating token 1,001 seems to need the whole 1,000-token history run through the model again. It doesn't: the keys and values of earlier tokens never change, so you keep them. That saves a factor of a thousand in compute and creates a new problem, a cache that can outgrow the model itself. This tour shows why caching is exact, how big the cache gets, and the four ways modern models shrink it.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/arch/attention">attention</Ref>, <Ref to="ml/llm/efficiency">making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-recompute" class="slide">
+    <h2>Do we have to start over?</h2>
+    <p class="say">To produce the next token, the model needs every layer's hidden state at the new position, and attention there looks at keys and values from all earlier positions.</p>
+    <p class="q" data-step>Generating 1,000 tokens after a 1,000-token prompt by rerunning the whole sequence each time: how many times more linear-layer FLOPs than doing each new token once?</p>
+    <div class="result" data-step>
+      <div class="label">About 1,500 times more</div>
+      <p>Step $i$ would process $1000 + i$ tokens: $\sum_{i&lt;1000}(1000 + i) \approx 1.5$ million token-passes against 1,000. The KV cache gets the cheap version exactly.</p>
+    </div>
+  </section>
+
+  <section id="tour-exact" class="slide">
+    <h2>Why the old keys never change</h2>
+    <p class="say">With a causal mask, position $j$'s hidden state in layer 1 depends only on tokens $1..j$. So does its state in layer 2, which only attends to positions $\le j$ of layer 1. By induction, every layer's $\mathbf k_j$ and $\mathbf v_j$ depend only on tokens $1..j$.</p>
+    <p class="q" data-step>So what does a decode step actually compute?</p>
+    <p class="say" data-step>For the one new token: its $\mathbf q, \mathbf k, \mathbf v$ in each layer. It appends $\mathbf k, \mathbf v$ to the cache and attends over all of it. The chapter's code checks this against full recomputation: the logits agree to $10^{-10}$.</p>
+  </section>
+
+  <section id="tour-size" class="slide">
+    <h2>How big is the cache?</h2>
+    <div class="eq">$$\kappa = 2 \times n_\text{layer}\times n_\text{kv}\times d_h\times\text{bytes per number}$$</div>
+    <p class="q" data-step>Llama 3 70B: 80 layers, 8 key–value heads of 128, 16 bits. A server keeps 32 conversations of 32,768 tokens. How much memory?</p>
+    <div class="result" data-step>
+      <div class="label">344 GB, over twice the 141 GB of weights</div>
+      <p>$\kappa = 2\times80\times8\times128\times2 = 320$ KiB per token, times $32\times32768$. The cache, not the model, decides how many users fit, and every decode step has to read it.</p>
+    </div>
+  </section>
+
+  <section id="tour-grouping" class="slide">
+    <h2>Share key–value heads</h2>
+    <p class="say">Multi-head attention gives each of the 32 query heads its own key and value head. <b>Multi-query</b> attention shares one among all of them; <b>grouped-query</b> attention shares one per group of $g$. Slide the group size, or switch to latent attention.</p>
+    <figure class="plate" data-scene="kv-grouping">
+      <div class="stage">
+        <canvas aria-label="Left: 32 query heads joined by lines to the key-value heads they share. Right: a memory bar with the weights and the KV cache against an 80 GB GPU."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="kg-g">group size <input id="kg-g" type="range" data-k="lg" min="0" max="5" step="1"><output data-out="lg"></output></label>
+            <label for="kg-c">context <input id="kg-c" type="range" data-k="lc" min="10" max="17" step="1"><output data-out="lc"></output></label>
+            <label for="kg-b">users <input id="kg-b" type="range" data-k="lb" min="0" max="7" step="1"><output data-out="lb"></output></label>
+            <div class="seg" data-opt="kind" role="group" aria-label="Attention type"><button type="button" data-v="gqa">shared heads</button><button type="button" data-v="mla">latent</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Group size $g$ divides the cache by $g$, and it multiplies attention's arithmetic intensity at decode by $g$: each cached byte is now used by $g$ query heads.</p>
+  </section>
+
+  <section id="tour-gqa" class="slide">
+    <h2>What sharing costs</h2>
+    <p class="say">Multi-query attention (Shazeer, 2019) loses some quality and can make training less stable. Grouped-query attention with 8 KV heads (Ainslie et al., 2023) is nearly as good as full multi-head, and it is what Llama 2 70B, Llama 3 and Mistral use.</p>
+    <p class="q" data-step>Can you convert an existing multi-head model to grouped-query without retraining from scratch?</p>
+    <p class="say" data-step>Yes: average the key and value projections of the heads in each group, then "uptrain" for about 5% of the original pretraining compute. Mean-pooling worked better than keeping one head or random initialisation.</p>
+  </section>
+
+  <section id="tour-mla" class="slide">
+    <h2>Cache a summary, not the keys</h2>
+    <p class="say">Multi-head latent attention (DeepSeek-V2 and V3) caches one vector $\mathbf c_t = W_{DKV}\mathbf h_t$ of 512 numbers per token and layer, and reconstructs each head's key as $W_{UK}^{(h)}\mathbf c_t$.</p>
+    <p class="q" data-step>Reconstructing all keys every step would be expensive. How do you avoid it?</p>
+    <div class="result" data-step>
+      <div class="label">Absorb the up-projection into the query</div>
+      <p>$\mathbf q^{\top}(W_{UK}\mathbf c_t) = (W_{UK}^{\top}\mathbf q)^{\top}\mathbf c_t$: transform the one query instead of the many keys. All 128 heads then read the same latent, so attention at decode does about 240 FLOPs per cached byte, near the ridge. Positions need a small extra 64-number key, because rotary embeddings don't commute with the absorption.</p>
+    </div>
+  </section>
+
+  <section id="tour-evict" class="slide">
+    <h2>Or forget some tokens</h2>
+    <div class="twocol">
+      <div class="why"><b>Sliding windows</b><p>Attend only to the last $w$ tokens (Mistral 7B: 4,096), so the cache stops growing. Information still flows further back through the layers.</p></div>
+      <div class="why"><b>Attention sinks</b><p>Models dump attention on the first few tokens. Keep 4 of them plus a window and a model streams millions of tokens with stable perplexity (StreamingLLM).</p></div>
+    </div>
+    <p class="say" data-step>Score-based eviction (H2O, SnapKV) keeps the tokens that have received the most attention. Unlike GQA and MLA, all of these change the model's output: they trade exactness for memory, and they fail on tasks that need a precise fact from far back.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why is the cached computation exact?</summary><p>Under a causal mask, by induction over layers, the keys and values at position $j$ depend only on tokens $1..j$, so later tokens never change them.</p></details>
+    <details><summary>Llama 3 8B has 32 layers and 8 KV heads of 128. Bytes per token at 16 bits?</summary><p>$2\times32\times8\times128\times2 = 131{,}072$ B = 128 KiB.</p></details>
+    <details><summary>Why does grouped-query attention help decode speed, not just memory?</summary><p>Decode is bandwidth bound and must read the whole cache every step; a cache $g$ times smaller is read $g$ times faster, and each byte is used by $g$ heads.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/batching-and-scheduling/">batching and scheduling</a>, which decides whose caches share each step.</p>
+  </section>
+
+</article>

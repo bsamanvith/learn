@@ -154,6 +154,9 @@ Add `--only <path>` to check one page. If your change adds a new kind of page, a
 A page can also script clicks: `"steps": [{ "click": "<selector>" }, { "visible": "<selector>" }]` fails the
 check if, after the clicks, the second selector isn't visible. Use it for controls that have broken before,
 such as a tour deck's Next button (it once hid the whole tour; see `chapter-tour-next`).
+`{ "clear": "<selector>" }` checks that, after the page jumps to an anchor, the target sits below every sticky bar
+(see `chapter-anchor`). Every page is also checked for a site header that wraps on desktop, and for sticky bars
+that start underneath it: sticky offsets use `--head-h`, which the layout keeps equal to the header's real height.
 
 **Then look at the screenshots yourself**, phone and dark mode included. The script catches breakage,
 not ugliness. Check that:

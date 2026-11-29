@@ -1,0 +1,254 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Object detection</h1>
+  <p class="lede">A classifier says what is in an image. A detector says what and where, for every object, as a list of labelled boxes whose length isn't known in advance. This chapter builds the vocabulary (boxes, IoU, non-maximum suppression, average precision), then the three families of detectors: two-stage (propose regions, then classify them), one-stage (predict boxes densely from every position, with the focal loss to cope with the background), and DETR, which treats detection as predicting a set and matches it to the ground truth with the Hungarian algorithm. It proves that $1 - \text{IoU}$ is a metric, and that the set loss doesn't care about the order of the predictions.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/vision/image-classification">image classification</Ref>, <Ref to="ml/classical/evaluating-classifiers">evaluating classifiers</Ref></span><span><b>Math pulled in:</b> Jaccard index, precision–recall curves, assignment problems, log-space box regression, focal loss</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: an output of unknown length</h2>
+    <p>A street photograph contains three pedestrians, two cars, a dog and a traffic light. A classifier outputs one vector of class probabilities, of fixed size. A detector must output a <i>variable-length set</i> of (class, box, confidence) triples, one per object, with no duplicates and nothing missed. Every detector design is an answer to the question: how do you get a fixed-shape neural network to emit a set?</p>
+    <p>Three answers have dominated. Propose a few hundred candidate regions and classify each (<b>two-stage</b>). Predict a box at every position of a feature map and throw away the duplicates afterwards (<b>one-stage</b>). Predict a fixed number of slots, most of them "no object", and train with a loss that is blind to the slots' order (<b>set prediction</b>).</p>
+  </section>
+
+  <section id="boxes-iou-and-nms">
+    <h2>Boxes, IoU and NMS</h2>
+    <p>A box is $b = (x_0, y_0, x_1, y_1)$ with $x_0 &lt; x_1$, $y_0 &lt; y_1$, or equivalently centre, width and height $(c_x, c_y, w, h)$. Two boxes are compared by their <b>intersection over union</b>, the Jaccard index of the two regions:</p>
+    <div class="eq">$$\operatorname{IoU}(A, B) = \frac{|A\cap B|}{|A\cup B|} = \frac{|A\cap B|}{|A| + |B| - |A\cap B|}\in[0, 1] .$$</div>
+    <p>For axis-aligned boxes the intersection is the box $(\max x_0, \max y_0, \min x_1, \min y_1)$ when that is non-empty. A detection counts as correct if its IoU with an unmatched ground-truth box of the same class is at least a threshold, traditionally 0.5 (PASCAL VOC). IoU is scale invariant, which is why it is preferred to distances between corners. Its weakness as a training loss is that it is 0, with zero gradient, whenever the boxes don't overlap. <b>Generalised IoU</b> (Rezatofighi et al., 2019) fixes that by subtracting the fraction of the smallest enclosing box $C$ that the union doesn't cover:</p>
+    <div class="eq">$$\operatorname{GIoU}(A, B) = \operatorname{IoU}(A, B) - \frac{|C\setminus(A\cup B)|}{|C|}\in(-1, 1],$$</div>
+    <p>which keeps decreasing as non-overlapping boxes move apart. In the code, a $0.2\times0.2$ box moved right by 0.3 and by 0.6 has IoU 0 both times but GIoU $-0.20$ and $-0.50$.</p>
+    <p><b>Non-maximum suppression.</b> Dense detectors output many overlapping boxes for each object. Greedy NMS sorts them by score, keeps the best, deletes every remaining box whose IoU with it exceeds a threshold $t$, and repeats. The threshold is a real trade-off: too low and a genuine neighbour (two people side by side) is suppressed; too high and duplicates survive. In the code, 60 noisy boxes on three objects, two of which overlap with IoU 0.28, give 2 boxes at $t = 0.1$ (an object lost), 3 at $t = 0.3$, 4 at $t = 0.5$ and 15 at $t = 0.7$. Soft-NMS lowers neighbours' scores instead of deleting them.</p>
+    <p><b>Average precision.</b> Sort all detections of a class over the whole test set by score. Walking down the list, each detection is a true positive if it matches an unmatched ground truth at the IoU threshold, else a false positive, which gives a <Ref to="ml/classical/evaluating-classifiers#pr">precision–recall curve</Ref> with recall measured against the number of ground-truth objects. Replace precision at each recall by the best precision at any higher recall (the "envelope", which makes the curve monotone), and integrate:</p>
+    <div class="eq">$$\text{AP} = \int_0^1 p_\text{interp}(r)\,dr, \qquad p_\text{interp}(r) = \max_{r'\ge r}p(r') .$$</div>
+    <p><b>mAP</b> averages AP over classes. COCO (Lin et al., 2014) reports <b>AP@[.5:.95]</b>, the mean of AP at IoU thresholds $0.50, 0.55, \dots, 0.95$, which rewards precise localisation, alongside AP50, AP75 and AP for small, medium and large objects. In the code's synthetic test set, AP50 is 0.89 but AP75 only 0.65 and AP@[.5:.95] 0.60: boxes good enough to count at 0.5 are often not good enough at 0.75.</p>
+  </section>
+
+  <section id="two-stage-detectors">
+    <h2>Two-stage detectors</h2>
+    <p><b>R-CNN</b> (Girshick et al., 2014) made detection deep: take about 2,000 region proposals from a classical algorithm (selective search), warp each to $227\times227$, run a CNN on each, and classify the features with SVMs. It improved mean AP on PASCAL VOC 2012 by more than 30% relative to the previous best, to 53.3%, and took about 47 seconds per image, because it ran the CNN 2,000 times.</p>
+    <p><b>Fast R-CNN</b> (Girshick, 2015) runs the backbone once on the whole image and cuts each proposal's features out of the shared feature map with <b>RoI pooling</b>: divide the proposal's region of the feature map into a fixed $7\times7$ grid and max-pool each cell, giving a fixed-size input for the classification head whatever the proposal's shape. <b>RoIAlign</b> (in Mask R-CNN) replaces the rounding to feature-map cells with bilinear sampling, which matters for pixel-accurate masks.</p>
+    <p><b>Faster R-CNN</b> (Ren et al., 2015) replaced selective search by a <b>region proposal network</b> (RPN) that shares the backbone. At every position of the stride-16 feature map it places $k$ <b>anchors</b>, reference boxes of 3 scales and 3 aspect ratios, and predicts for each an objectness score and a correction to its box. The correction is parametrised relative to the anchor $(x_a, y_a, w_a, h_a)$:</p>
+    <div class="eq">$$t_x = \frac{x - x_a}{w_a}, \quad t_y = \frac{y - y_a}{h_a}, \quad t_w = \log\frac w{w_a}, \quad t_h = \log\frac h{h_a},$$</div>
+    <p>so offsets are measured in units of the anchor's size and scales in log space, which makes the targets roughly scale invariant and keeps widths positive. Anchors with IoU above 0.7 with a ground truth are positives, below 0.3 negatives, and the rest ignored. Why anchors: in the code, with a single anchor shape per position on a $16\times16$ grid, only 16% of ground-truth boxes of varied sizes and shapes have an anchor with IoU ≥ 0.5; with 9 shapes, 56% do, and the regression only has to correct the rest from a good start. The top proposals (about 300) after NMS go to the Fast R-CNN head. <b>Feature pyramid networks</b> (Lin et al., 2017) add a top-down path with lateral connections, so that small objects are detected on high-resolution maps that still carry deep semantic features; with FPN, the backbone becomes a multi-scale feature extractor shared by every later detector.</p>
+  </section>
+
+  <section id="one-stage-detectors">
+    <h2>One-stage detectors</h2>
+    <p><b>YOLO</b> (Redmon et al., 2016) dropped the proposal stage: divide the image into an $S\times S$ grid ($S = 7$), and let each cell predict $B$ boxes with confidences and one class distribution, in a single forward pass, at 45 frames per second. <b>SSD</b> (Liu et al., 2016) did the same with anchors on several feature maps of different resolutions. One-stage detectors were fast but, until 2017, clearly less accurate than two-stage ones.</p>
+    <p><b>The focal loss.</b> Lin et al. (2017) found the reason: a dense detector scores about 100,000 anchors per image, of which a handful contain an object. The easy background anchors, each with a small loss, together dominate the gradient. A two-stage detector avoids this because the RPN and sampling rebalance the classes before the second stage. Their fix reshapes the cross-entropy. With $p_t$ the predicted probability of the true class,</p>
+    <div class="eq">$$\operatorname{FL}(p_t) = -\alpha_t(1 - p_t)^\gamma\log p_t, \qquad \gamma = 2 .$$</div>
+    <p>An anchor classified with $p_t = 0.9$ has its loss multiplied by $(0.1)^2 = 0.01$, one with $p_t = 0.99$ by $10^{-4}$, while hard examples keep almost their full loss. Their one-stage RetinaNet then matched two-stage accuracy. The same idea, reweighting examples by how hard they are, recurs well beyond detection.</p>
+    <p><b>Anchor-free detectors.</b> FCOS (Tian et al., 2019) predicts at every feature-map position inside an object the four distances to the box's sides, plus a "centre-ness" score that downweights positions near the edge; CenterNet (Zhou et al., 2019) predicts a heatmap of object centres and the box size at each peak, which needs no NMS beyond picking local maxima. Later YOLO versions became anchor-free too.</p>
+  </section>
+
+  <section id="detr">
+    <h2>DETR: detection as set prediction</h2>
+    <p>DETR (Carion et al., 2020) removed anchors and NMS altogether. A CNN backbone produces a feature map, a <a href="/ml/arch/transformer/">transformer</a> encoder processes it as a sequence, and a decoder takes $N = 100$ learned <b>object queries</b>, each of which outputs a class (including a "no object" class $\varnothing$) and a box. Training needs a loss between the set of $N$ predictions and the set of $M\le N$ ground-truth objects, padded with $\varnothing$. DETR finds the <b>bipartite matching</b> $\hat\sigma$ that minimises the total matching cost</p>
+    <div class="eq">$$\hat\sigma = \operatorname*{argmin}_{\sigma\in\mathfrak S_N}\sum_{i=1}^{N}\mathcal L_\text{match}(y_i, \hat y_{\sigma(i)}), \qquad \mathcal L_\text{match} = -\mathbb 1_{c_i\ne\varnothing}\hat p_{\sigma(i)}(c_i) + \mathbb 1_{c_i\ne\varnothing}\bigl(\lambda_1\lVert b_i - \hat b_{\sigma(i)}\rVert_1 - \lambda_\text{g}\operatorname{GIoU}(b_i, \hat b_{\sigma(i)})\bigr),$$</div>
+    <p>with the Hungarian algorithm in $O(N^3)$, then applies a cross-entropy to every slot's class (against $\varnothing$ for unmatched slots) and the box losses to matched slots. Because each ground truth is assigned to exactly one prediction, the loss penalises duplicates directly, and no NMS is needed. A greedy matching would not do: in the code's two-by-two example greedy pays 11.0 where the optimal matching pays 3.1.</p>
+    <p>DETR's drawbacks were slow convergence (500 epochs on COCO against about 36 for Faster R-CNN) and weak small-object accuracy, because attention over a full-resolution map is expensive. <b>Deformable DETR</b> (Zhu et al., 2021) has each query attend to a few learned sampling points on multi-scale maps, and trains ten times faster; DINO-style variants with denoising queries now lead the COCO leaderboard. And set prediction generalised: <b>open-vocabulary</b> detectors such as OWL-ViT and Grounding DINO replace the fixed class list with text embeddings, as <a href="/ml/arch/vit-and-clip/">CLIP</a> does for classification, so they can detect "a red umbrella" without having been trained on that class.</p>
+  </section>
+
+  <section id="iou-metric">
+    <h2>Rigour: the geometry of IoU and the set loss</h2>
+    <p class="muted"><b>Depth D3.</b> Two facts used above without proof: $1 - \text{IoU}$ is a genuine distance between regions, and the Hungarian set loss is a function of the <i>set</i> of predictions, not of their order.</p>
+    <p>Let $A, B$ be measurable subsets of the plane with finite, positive area $|\cdot|$, and define the <b>Jaccard distance</b> $d(A, B) = 1 - \operatorname{IoU}(A, B) = |A\mathbin\triangle B|/|A\cup B|$, where $A\mathbin\triangle B = (A\setminus B)\cup(B\setminus A)$ (the two forms agree since $|A\cup B| - |A\cap B| = |A\mathbin\triangle B|$).</p>
+    <div class="result">
+      <div class="label">Theorem (Jaccard distance is a metric)</div>
+      <p>$d$ is symmetric, $d(A, B) = 0$ iff $A$ and $B$ agree up to a set of area zero, and for all $A, B, C$: $d(A, C)\le d(A, B) + d(B, C)$.</p>
+    </div>
+    <p><b>Proof.</b> Symmetry is clear, and $d = 0$ iff $|A\mathbin\triangle B| = 0$. For the triangle inequality, first reduce to $B\subseteq A\cup C$. Let $B' = B\cap(A\cup C)$ and $E = B\setminus(A\cup C)$, of area $e\ge0$. Removing $E$ from $B$ removes it from both $A\mathbin\triangle B$ and $A\cup B$ (it lies outside $A$), so $d(A, B') = (s - e)/(u - e)$ with $s = |A\mathbin\triangle B|\le u = |A\cup B|$. For $0\le s\le u$ and $0\le e &lt; u$, $(s - e)/(u - e)\le s/u$, because cross-multiplying gives $-eu\le -es$. The same holds for $d(B, C)$, so the right-hand side only decreases, and it is enough to prove the inequality for $B'$. (If $e = u$ then $A$ would be empty, which is excluded.)</p>
+    <p>Now assume $B\subseteq A\cup C$. Then $A\cup B\subseteq A\cup C$ and $B\cup C\subseteq A\cup C$, so with $U = |A\cup C|$,</p>
+    <div class="eq">$$d(A, B) + d(B, C) = \frac{|A\mathbin\triangle B|}{|A\cup B|} + \frac{|B\mathbin\triangle C|}{|B\cup C|}\ \ge\ \frac{|A\mathbin\triangle B| + |B\mathbin\triangle C|}{U}\ \ge\ \frac{|A\mathbin\triangle C|}{U} = d(A, C),$$</div>
+    <p>where the last step uses $A\mathbin\triangle C\subseteq(A\mathbin\triangle B)\cup(B\mathbin\triangle C)$: a point in exactly one of $A$ and $C$ is in exactly one of $A$ and $B$, or in exactly one of $B$ and $C$, depending on whether it is in $B$. $\blacksquare$</p>
+    <p>The code checks the inequality on 5,000 random triples of boxes and finds no violation. The metric property is what justifies thinking of matching at IoU ≥ 0.5 as "within distance 0.5", and it is used in tracking, where boxes in consecutive frames are chained by IoU.</p>
+    <div class="result">
+      <div class="label">Proposition (the set loss is order-blind)</div>
+      <p>Let $\mathcal L(\hat y_1, \dots, \hat y_N) = \min_{\sigma\in\mathfrak S_N}\sum_i\ell(y_i, \hat y_{\sigma(i)})$. Then $\mathcal L(\hat y_{\pi(1)}, \dots, \hat y_{\pi(N)}) = \mathcal L(\hat y_1, \dots, \hat y_N)$ for every permutation $\pi$, and the loss is zero only if (for a loss $\ell$ that is zero only at equality) the predictions are a reordering of the targets.</p>
+    </div>
+    <p><b>Proof.</b> Permuting the predictions by $\pi$ turns the cost of the matching $\sigma$ into the cost of $\pi\circ\sigma$; as $\sigma$ ranges over $\mathfrak S_N$, so does $\pi\circ\sigma$, so the minimum is the same. If the minimum is 0, the minimising $\sigma$ has $\ell(y_i, \hat y_{\sigma(i)}) = 0$ for all $i$, i.e. $\hat y_{\sigma(i)} = y_i$. $\blacksquare$</p>
+    <p>Order-blindness is what lets the decoder's queries specialise freely: the network is never told which query should predict which object, and in practice each query learns to cover a region and a size range. The gradient of $\mathcal L$ exists wherever the minimising $\sigma$ is unique, which is almost everywhere, and there it is the gradient of the matched sum; as the matching changes during training, the targets of a query jump, which is one explanation for DETR's slow convergence that later variants address with more stable assignments.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>IoU and GIoU for arrays of boxes, a numerical check of the triangle inequality, greedy NMS at five thresholds, all-point average precision on a synthetic test set of 200 images, a measurement of how well anchors cover ground-truth boxes, and DETR's Hungarian matching (by brute force over permutations, which is fine for a handful of boxes).</p>
+<pre><code>import numpy as np
+from itertools import permutations
+
+rng = np.random.default_rng(0)
+
+def iou(a, b):
+    """IoU between every box in a (n, 4) and every box in b (m, 4); boxes are (x0, y0, x1, y1)."""
+    a, b = np.asarray(a, float)[:, None], np.asarray(b, float)[None]
+    iw = np.clip(np.minimum(a[..., 2], b[..., 2]) - np.maximum(a[..., 0], b[..., 0]), 0, None)
+    ih = np.clip(np.minimum(a[..., 3], b[..., 3]) - np.maximum(a[..., 1], b[..., 1]), 0, None)
+    inter = iw * ih
+    area = lambda z: (z[..., 2] - z[..., 0]) * (z[..., 3] - z[..., 1])
+    return inter / (area(a) + area(b) - inter)
+
+def giou(a, b):
+    """Generalised IoU: IoU minus the fraction of the smallest enclosing box C not covered by the union."""
+    a, b = np.asarray(a, float)[:, None], np.asarray(b, float)[None]
+    area = lambda z: (z[..., 2] - z[..., 0]) * (z[..., 3] - z[..., 1])
+    c = (np.maximum(a[..., 2], b[..., 2]) - np.minimum(a[..., 0], b[..., 0])) * (np.maximum(a[..., 3], b[..., 3]) - np.minimum(a[..., 1], b[..., 1]))
+    i = iou(a[:, 0], b[0]); union = (area(a) + area(b)) / (1 + i)    # from i = I/U and I + U = |A| + |B|
+    return i - (c - union) / c
+
+def rand_boxes(n, r=rng):
+    xy = r.random((n, 2)) * 0.8; wh = 0.05 + r.random((n, 2)) * 0.4
+    return np.hstack([xy, xy + wh])
+
+# 1. 1 - IoU is a metric: test the triangle inequality on random triples
+A, B, C = rand_boxes(5000), rand_boxes(5000), rand_boxes(5000)
+pair = lambda P, Q: np.array([iou(p[None], q[None])[0, 0] for p, q in zip(P, Q)])
+dAB, dBC, dAC = 1 - pair(A, B), 1 - pair(B, C), 1 - pair(A, C)
+print(f"triangle inequality for 1 - IoU: violations in {len(A)} random triples {np.sum(dAC &gt; dAB + dBC + 1e-12)}, smallest slack {np.min(dAB + dBC - dAC):.4f}")
+box = np.array([[0.0, 0.0, 0.2, 0.2]])
+print("(IoU, GIoU) of a box and a copy moved right by 0.1, 0.3, 0.6:",
+      " ".join(f"({iou(box, box + [s, 0, s, 0])[0, 0]:.2f}, {giou(box, box + [s, 0, s, 0])[0, 0]:+.2f})" for s in (0.1, 0.3, 0.6)))
+
+# 2. Greedy non-maximum suppression on jittered duplicates of three objects
+def nms(boxes, scores, thr):
+    order, keep = np.argsort(-scores), []
+    while len(order):
+        i = order[0]; keep.append(i)
+        order = order[1:][iou(boxes[i:i + 1], boxes[order[1:]])[0] &lt;= thr]
+    return np.array(keep)
+gt = np.array([[0.08, 0.18, 0.36, 0.78], [0.22, 0.26, 0.50, 0.84], [0.66, 0.12, 0.92, 0.60]])   # objects 1 and 2 overlap, IoU 0.28
+cand, owner = [], []
+for k, g in enumerate(gt):
+    w, h = g[2] - g[0], g[3] - g[1]
+    for _ in range(20):
+        c = (g[:2] + g[2:]) / 2 + 0.08 * rng.standard_normal(2) * [w, h]; s = 1 + 0.1 * rng.standard_normal(2)
+        cand.append(np.r_[c - [w * s[0] / 2, h * s[1] / 2], c + [w * s[0] / 2, h * s[1] / 2]]); owner.append(k)
+cand = np.array(cand); scores = 0.4 + 0.5 * iou(cand, gt).max(1) + 0.05 * rng.standard_normal(len(cand))
+for thr in (0.1, 0.3, 0.5, 0.7, 0.9):
+    keep = nms(cand, scores, thr); hit = len(set(np.array(owner)[keep]))
+    print(f"NMS at IoU threshold {thr}: {len(keep):2d} boxes kept for 3 objects, objects found {hit}")
+
+# 3. Average precision on a synthetic test set
+def average_precision(dets, gts, thr):
+    """dets: list of (image, score, box); gts: list of (image, box). All-point interpolated AP."""
+    used, tp = set(), []
+    for im, s, b in sorted(dets, key=lambda d: -d[1]):
+        cands = [(iou([b], [g])[0, 0], j) for j, (gim, g) in enumerate(gts) if gim == im and j not in used]
+        best = max(cands, default=(0, -1))
+        if best[0] &gt;= thr: used.add(best[1]); tp.append(1)
+        else: tp.append(0)
+    tp = np.array(tp); ctp = np.cumsum(tp); rec = ctp / len(gts); prec = ctp / np.arange(1, len(tp) + 1)
+    prec = np.maximum.accumulate(prec[::-1])[::-1]          # precision envelope
+    return np.sum(np.diff(np.r_[0, rec]) * prec)
+gts, dets = [], []
+for im in range(200):
+    for g in rand_boxes(rng.integers(1, 4)):
+        gts.append((im, g))
+        if rng.random() &lt; 0.9:                               # 10% of objects are missed entirely
+            w, h = g[2] - g[0], g[3] - g[1]; e = 0.12 * rng.random()
+            b = g + e * rng.standard_normal(4) * [w, h, w, h]
+            dets.append((im, 0.3 + 0.6 * iou([b], [g])[0, 0] + 0.1 * rng.standard_normal(), b))
+for _ in range(150):                                         # false positives with lower scores
+    dets.append((rng.integers(200), 0.2 + 0.4 * rng.random(), rand_boxes(1)[0]))
+aps = {t: average_precision(dets, gts, t) for t in np.round(np.arange(0.5, 0.96, 0.05), 2)}
+print(f"{len(gts)} objects, {len(dets)} detections: AP50 {aps[0.5]:.3f}  AP75 {aps[0.75]:.3f}  AP@[.5:.95] {np.mean(list(aps.values())):.3f}")
+
+# 4. Why anchors: how many ground-truth boxes have an anchor with IoU &gt;= 0.5?
+def anchors(stride, shapes):
+    cs = np.arange(stride / 2, 1, stride); cx, cy = np.meshgrid(cs, cs)
+    return np.vstack([np.c_[cx.ravel() - w / 2, cy.ravel() - h / 2, cx.ravel() + w / 2, cy.ravel() + h / 2] for w, h in shapes])
+G = []
+while len(G) &lt; 2000:
+    s, ar = np.exp(rng.uniform(np.log(0.04), np.log(0.6))), np.exp(rng.uniform(-1, 1))
+    w, h = s * np.sqrt(ar), s / np.sqrt(ar); x, y = rng.random() * (1 - w), rng.random() * (1 - h)
+    if w &lt; 1 and h &lt; 1: G.append([x, y, x + w, y + h])
+G = np.array(G)
+one = anchors(1 / 16, [(0.15, 0.15)])
+nine = anchors(1 / 16, [(s * np.sqrt(a), s / np.sqrt(a)) for s in (0.07, 0.15, 0.32) for a in (0.5, 1, 2)])
+for name, An in (("1 anchor per cell ", one), ("9 anchors per cell", nine)):
+    best = iou(G, An).max(1)
+    print(f"{name} ({len(An):4d} anchors): ground truths with a matching anchor (IoU &gt;= 0.5) {np.mean(best &gt;= 0.5):.3f}, median best IoU {np.median(best):.2f}")
+
+# 5. DETR's set loss: Hungarian matching makes the loss independent of the order of predictions
+def match(cost):
+    n = cost.shape[0]
+    return min(permutations(range(cost.shape[1]), n), key=lambda p: sum(cost[i, p[i]] for i in range(n)))
+gt5 = rand_boxes(4); pred = np.vstack([gt5 + 0.02 * rng.standard_normal(gt5.shape), rand_boxes(3)])   # 7 slots, 4 objects
+cost = (np.abs(gt5[:, None] - pred[None]).sum(-1) - iou(gt5, pred))                                    # L1 + (-IoU)
+p = match(cost); loss = sum(cost[i, p[i]] for i in range(4))
+perm = rng.permutation(7); p2 = match(cost[:, perm]); loss2 = sum(cost[:, perm][i, p2[i]] for i in range(4))
+print(f"set loss with optimal matching {loss:.4f}; after shuffling the 7 prediction slots {loss2:.4f}")
+hard = np.array([[1.0, 2.0], [1.1, 10.0]])                    # greedy takes the cheapest pair first and pays for it later
+print(f"2 objects, 2 slots: greedy matching costs {1.0 + 10.0:.1f}, Hungarian matching {sum(hard[i, j] for i, j in enumerate(match(hard))):.1f}")
+
+# triangle inequality for 1 - IoU: violations in 5000 random triples 0, smallest slack 0.1914
+# (IoU, GIoU) of a box and a copy moved right by 0.1, 0.3, 0.6: (0.33, +0.33) (0.00, -0.20) (0.00, -0.50)
+# NMS at IoU threshold 0.1:  2 boxes kept for 3 objects, objects found 2
+# NMS at IoU threshold 0.3:  3 boxes kept for 3 objects, objects found 3
+# NMS at IoU threshold 0.5:  4 boxes kept for 3 objects, objects found 3
+# NMS at IoU threshold 0.7: 15 boxes kept for 3 objects, objects found 3
+# NMS at IoU threshold 0.9: 57 boxes kept for 3 objects, objects found 3
+# 406 objects, 510 detections: AP50 0.890  AP75 0.652  AP@[.5:.95] 0.600
+# 1 anchor per cell  ( 256 anchors): ground truths with a matching anchor (IoU &gt;= 0.5) 0.161, median best IoU 0.25
+# 9 anchors per cell (2304 anchors): ground truths with a matching anchor (IoU &gt;= 0.5) 0.559, median best IoU 0.52
+# set loss with optimal matching -2.6151; after shuffling the 7 prediction slots -2.6151
+# 2 objects, 2 slots: greedy matching costs 11.0, Hungarian matching 3.1</code></pre>
+    <p class="muted">The numbers in this chapter come from this output. NMS at a low threshold loses one of the two overlapping objects, and at a high one keeps duplicates. AP falls from 0.89 at IoU 0.5 to 0.65 at 0.75. Nine anchor shapes per cell cover about three times as many ground truths as one. The set loss is unchanged by shuffling the prediction slots, and the toy cost matrix shows why the matching must be optimal rather than greedy.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Compute the IoU of $(0, 0, 2, 2)$ and $(1, 1, 3, 3)$, and their GIoU.</li>
+      <li><span class="tag warm-up">warm-up</span> A box is shifted right by a fraction $f$ of its width. Show that its IoU with the original is $(1 - f)/(1 + f)$. What shift gives IoU 0.5? IoU 0.75?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Run greedy NMS by hand with threshold 0.5 on boxes A (score 0.9), B (0.8), C (0.7), with IoU(A, B) = 0.6, IoU(A, C) = 0.2, IoU(B, C) = 0.7. Which boxes are kept? Now lower the threshold to 0.15.</li>
+      <li><span class="tag core">core</span> A class has 4 ground-truth objects. The detections, sorted by score, are TP, FP, TP, TP, FP, FP, TP. Compute the precision–recall points, the interpolated precision, and AP.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> With anchor $(x_a, y_a, w_a, h_a) = (50, 50, 20, 40)$ and predicted offsets $t = (0.5, -0.25, \log 2, 0)$, decode the box. Why are $t_w, t_h$ in log space?</li>
+      <li><span class="tag core">core</span> For the focal loss with $\gamma = 2$, by what factor is the loss of an example with $p_t = 0.5$, $0.9$, $0.99$ reduced relative to cross-entropy? Compute the derivative $d\operatorname{FL}/dp_t$ and compare with $d(-\log p_t)/dp_t$.</li>
+      <li><span class="tag core">core</span> A Faster R-CNN backbone has stride 16 on an $800\times1333$ image with 9 anchors per position. How many anchors are there? Roughly how many would a one-stage detector with 5 FPN levels (strides 8 to 128) and 9 anchors per position have?</li>
+      <li><span class="tag hard">hard</span> Show that for boxes of equal size, IoU depends only on the offset between them, and find the set of offsets with IoU ≥ 0.5 for two unit squares. Is it a square, a disc or something else?</li>
+      <li><span class="tag hard">hard</span> Show that $\operatorname{GIoU}(A, B) &gt; -1$ for boxes of positive area, that it tends to $-1$ as the boxes move apart, and that $1 - \operatorname{GIoU}$ satisfies $0\le 1 - \operatorname{GIoU}\le 2$. (Rezatofighi et al. show it is also a metric.)</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Why the matching must be optimal.</b> Give a $2\times2$ cost matrix on which greedy matching (repeatedly take the cheapest remaining pair) is arbitrarily worse than the optimal matching. What does a non-optimal matching do to the set-loss proposition's guarantee?</li>
+      <li><span class="tag code">code</span> Implement Soft-NMS (multiply each neighbour's score by $e^{-\text{IoU}^2/\sigma}$ instead of deleting it) and compare AP50 with greedy NMS on the code's synthetic scene, now with the two overlapping objects.</li>
+      <li><span class="tag code">code</span> Replace the brute-force matcher by the Hungarian algorithm (or <code>scipy.optimize.linear_sum_assignment</code>) and time both for $N = 8$. How large an $N$ can brute force handle in a second?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Intersection $(1, 1, 2, 2)$, area 1; union $4 + 4 - 1 = 7$: IoU $1/7\approx0.143$. Enclosing box $(0, 0, 3, 3)$, area 9: GIoU $= 1/7 - (9 - 7)/9 = 0.143 - 0.222 = -0.079$.</p>
+        <p><b>2.</b> Overlap $(1 - f)wh$, union $(1 + f)wh$: IoU $(1 - f)/(1 + f)$. IoU 0.5 at $f = 1/3$; IoU 0.75 at $f = 1/7\approx0.14$. A detection can be a third of a width off and still count at 0.5.</p>
+        <p><b>3.</b> At 0.5: keep A; B has IoU 0.6 &gt; 0.5 with A, removed; C has 0.2, stays; keep C. Result {A, C}. (C would have been removed by B, but B was already gone.) At 0.15: keep A, remove B (0.6) and C (0.2): result {A}.</p>
+        <p><b>4.</b> Cumulative TP: 1, 1, 2, 3, 3, 3, 4. Recall $\frac14, \frac14, \frac24, \frac34, \frac34, \frac34, 1$; precision $1, \frac12, \frac23, \frac34, \frac35, \frac12, \frac47$. Interpolated precision (max to the right): $1, 0.75, 0.75, 0.75, 0.6, 0.571, 0.571$. Recall steps: $\frac14$ at precision 1, $\frac14$ at 0.75 (reaching $\frac24$), $\frac14$ at 0.75 (reaching $\frac34$), $\frac14$ at 0.571: AP $= \frac14(1 + 0.75 + 0.75 + 0.571) = 0.768$.</p>
+        <p><b>5.</b> $x = 50 + 0.5\cdot20 = 60$, $y = 50 - 0.25\cdot40 = 40$, $w = 20e^{\log2} = 40$, $h = 40$: the box centred at $(60, 40)$ of size $40\times40$. Log space makes the scale correction additive and symmetric (doubling and halving are $\pm\log2$), keeps $w &gt; 0$, and makes the targets the same for objects of all sizes.</p>
+        <p><b>6.</b> Factors $(1 - p_t)^2$: 0.25, 0.01, $10^{-4}$. $\frac{d}{dp_t}\operatorname{FL} = 2(1 - p_t)\log p_t - (1 - p_t)^2/p_t$ (with $\alpha_t = 1$), against $-1/p_t$ for cross-entropy; at $p_t = 0.9$ these are $-0.032$ and $-1.11$: easy examples barely push.</p>
+        <p><b>7.</b> $(800/16)\times(1333/16)\approx50\times84 = 4{,}200$ positions, about 37,800 anchors. With strides 8, 16, 32, 64, 128: $100\cdot167 + 50\cdot84 + 25\cdot42 + 13\cdot21 + 7\cdot11\approx22{,}300$ positions, about 200,000 anchors, almost all background.</p>
+        <p><b>8.</b> For equal boxes $w\times h$ offset by $(\delta_x, \delta_y)$ with $|\delta_x| &lt; w$, $|\delta_y| &lt; h$, the overlap is $(w - |\delta_x|)(h - |\delta_y|)$, a function of the offset only. For unit squares, IoU $= I/(2 - I)$ with $I = (1 - |\delta_x|)(1 - |\delta_y|)$, and IoU ≥ 0.5 iff $I\ge\frac23$: the region $(1 - |\delta_x|)(1 - |\delta_y|)\ge\frac23$. It reaches $\frac13$ along each axis and $1 - \sqrt{2/3}\approx0.18$ along each diagonal, and is bounded by four hyperbola arcs, each the graph of a concave function, so it is convex: close to the diamond $|\delta_x| + |\delta_y|\le\frac13$ (whose diagonal reach is 0.167) but slightly bulged, and neither a square nor a disc.</p>
+        <p><b>9.</b> $|C| &gt; |C\setminus(A\cup B)|$ because $A\cup B\subseteq C$ has positive area, so the subtracted fraction is $&lt; 1$ and $\operatorname{GIoU} &gt; 0 - 1$. As the boxes separate, $|C|\to\infty$ while $|A\cup B|$ stays fixed, so the fraction tends to 1 and IoU is 0. Since $\operatorname{GIoU}\in(-1, 1]$, $1 - \operatorname{GIoU}\in[0, 2)$.</p>
+        <p><b>10.</b> $\begin{pmatrix}1 &amp; 2\\ 1 + \epsilon &amp; M\end{pmatrix}$: greedy takes the cheapest entry 1 (row 1, column 1) and is left with $M$; optimal is $2 + 1 + \epsilon$. The ratio $(1 + M)/(3 + \epsilon)$ is unbounded. With a non-optimal matching the loss is no longer a function of the set (shuffling can change which greedy choices are made), and a zero loss no longer certifies that predictions equal targets.</p>
+        <p><b>11.</b> Soft-NMS keeps the second of two overlapping objects with a reduced score instead of deleting it, so recall at high ranks improves and AP50 rises; the gain is largest exactly when objects overlap, as here.</p>
+        <p><b>12.</b> Brute force tries $N!$ permutations: $8! = 40{,}320$ is fast, $10! = 3.6$ million takes seconds in Python, $12!$ is out of reach. The Hungarian algorithm's $O(N^3)$ handles DETR's $N = 100$ in milliseconds.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/cnns">Convolutional</Ref> backbones, pretrained as in <Ref to="ml/vision/image-classification">image classification</Ref>; average precision is the area under a <Ref to="ml/classical/evaluating-classifiers">precision–recall curve</Ref>.</li>
+      <li>→ <a href="/ml/vision/segmentation/">Segmentation</a> adds a mask to each box (Mask R-CNN) or labels every pixel; <a href="/ml/vision/video-understanding/">video understanding</a> links boxes across frames; <a href="/ml/vision/documents-and-ocr/">documents and OCR</a> detect text lines.</li>
+      <li>→ DETR's decoder is a <a href="/ml/arch/transformer/">transformer</a> with learned queries, the same design as later vision–language models.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Ren, He, Girshick &amp; Sun, "Faster R-CNN"</b> (NeurIPS 2015). Anchors, the RPN and the box parametrisation.</li>
+      <li><b>Lin, Goyal, Girshick, He &amp; Dollár, "Focal loss for dense object detection"</b> (ICCV 2017). Why one-stage detectors lagged, and the fix.</li>
+      <li><b>Carion et al., "End-to-end object detection with transformers"</b> (ECCV 2020). DETR and the set loss.</li>
+      <li><b>Lin et al., "Microsoft COCO: common objects in context"</b> (ECCV 2014). The benchmark and its AP@[.5:.95].</li>
+      <li><b>Szeliski, <i>Computer Vision: Algorithms and Applications</i></b>, 2nd ed., §6.3. Detection in a free textbook.</li>
+    </ul>
+  </section>
+</article>

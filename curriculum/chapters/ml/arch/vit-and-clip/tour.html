@@ -1,0 +1,96 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer vision</div>
+  <h1>Images as words, captions as labels</h1>
+  <p class="lede">Two ideas made the transformer the default for images too. The Vision Transformer cuts a picture into patches and reads them like a sentence. CLIP learns from captioned web images by asking which caption in a batch goes with which picture, and then classifies images into classes it was never trained on. This tour builds both, shows why the contrastive loss can never certify more than $\log N$ nats, and proves that attention loses nothing a convolution can do.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slides 2 and 5 have live figures.</span><span><b>Builds on:</b> <Ref to="ml/arch/transformer">the transformer</Ref>, <Ref to="ml/arch/cnns">convolutional networks</Ref> · <b>Next:</b> <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-tokens" class="slide">
+    <h2>A sentence of 50,000 words?</h2>
+    <p class="say">A transformer reads a sequence of vectors. A $224\times224$ image has 50,176 pixels.</p>
+    <p class="q" data-step>If every pixel were a token, how big would one attention matrix be?</p>
+    <p class="say" data-step>$50{,}176^2 \approx 2.5\times10^9$ entries, per head, per layer. Dosovitskiy et al. (2020) used a cruder tokeniser: cut the image into $16\times16$ patches, flatten each into $16\cdot16\cdot3 = 768$ numbers, and map it to width $d$ with one shared matrix $E$. That gives $(224/16)^2 = 196$ tokens, the length of a paragraph:</p>
+    <div class="eq" data-step>$$\mathbf z_0 = [\mathbf x_\text{cls};\ \mathbf x_1E;\ \dots;\ \mathbf x_NE] + E_\text{pos} .$$</div>
+  </section>
+
+  <section id="tour-patch" class="slide">
+    <h2>Patches and their cost</h2>
+    <p class="say">Change the patch size and tap a patch to follow it into the sequence.</p>
+    <figure class="plate" data-scene="patchify">
+      <div class="stage">
+        <canvas aria-label="A 224 by 224 picture of a sailing boat cut into a grid of patches, the first patches laid out as a token sequence, the chosen patch flattened into a strip of numbers, and bars for the attention and MLP cost per layer."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="P" role="group" aria-label="Patch size"><button type="button" data-v="56">56</button><button type="button" data-v="32">32</button><button type="button" data-v="28">28</button><button type="button" data-v="16">16</button><button type="button" data-v="14">14</button><button type="button" data-v="8">8</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Attention costs $O(N^2d)$ with $N = HW/P^2$, so halving $P$ multiplies it by 16. The patch embedding is itself a convolution, with $P\times P$ kernels and stride $P$; after it, every patch attends to every other from the first layer.</p>
+  </section>
+
+  <section id="tour-prior" class="slide">
+    <h2>What a ViT gives up</h2>
+    <p class="say">A CNN assumes locality and translation equivariance. A ViT keeps a little of both inside each patch and otherwise has neither: its position embeddings start random, and it must learn from data that neighbouring patches are related.</p>
+    <p class="say" data-step>Assumptions that are true save data. Trained on ImageNet's 1.3 million images, ViT was worse than a ResNet of similar size. Pretrained on 300 million, it was better, and kept improving where the ResNet levelled off. Its learned position embeddings, plotted, turn out to encode the 2-D grid.</p>
+    <p class="say" data-step>DeiT later trained ViTs well on ImageNet alone, with heavy augmentation and distillation from a CNN: the missing prior, supplied another way. Swin went back to local windows, which reintroduces locality and makes the cost linear in image size.</p>
+  </section>
+
+  <section id="tour-clip" class="slide">
+    <h2>Learning from captions</h2>
+    <p class="say">CLIP trains on 400 million (image, caption) pairs from the web. An image encoder and a text encoder map into one space, normalised to unit length, and score every pair in the batch:</p>
+    <div class="eq" data-step>$$s_{ij} = \mathbf u_i^\top\mathbf v_j/\tau, \qquad \mathcal L = \frac1{2N}\sum_i\Bigl[-\log\frac{e^{s_{ii}}}{\sum_je^{s_{ij}}} - \log\frac{e^{s_{ii}}}{\sum_je^{s_{ji}}}\Bigr].$$</div>
+    <p class="say" data-step>Each image's own caption is the right answer to an $N$-way classification over the batch's captions, and vice versa. The other $N - 1$ captions are the negatives. No labels anywhere: the web supplies the supervision.</p>
+  </section>
+
+  <section id="tour-matrix" class="slide">
+    <h2>The batch as a matrix</h2>
+    <p class="say">Eight images (circles) and their captions (squares) on a circle. Train them into alignment and change the temperature; the matrix shows each image's softmax over captions.</p>
+    <figure class="plate" data-scene="clip-matrix">
+      <div class="stage">
+        <canvas aria-label="Left: eight image embeddings and eight caption embeddings on the unit circle, joined in pairs. Right: the 8 by 8 matrix of softmax probabilities of each caption for each image, with the diagonal outlined."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="cm-tr">training <input id="cm-tr" type="range" data-k="train" min="0" max="1" step="0.01"><output data-out="train"></output></label>
+            <label for="cm-t">τ <input id="cm-t" type="range" data-k="tau" min="0.02" max="1.5" step="0.01"><output data-out="tau"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The gradient on $\mathbf u_i$ is $\frac1\tau(\sum_jp_{ij}\mathbf v_j - \mathbf v_i)$: pull towards the right caption, push from each wrong one in proportion to its probability. Hard negatives get the push.</p>
+  </section>
+
+  <section id="tour-mi" class="slide">
+    <h2>What the loss certifies</h2>
+    <div class="result"><div class="label">The InfoNCE bound</div><p>$I(\text{image};\text{caption}) \ \ge\ \log N - \mathcal L_\text{InfoNCE}$.</p></div>
+    <p class="say" data-step>The best possible critic is the log density ratio $\log p(y\mid x)/p(y)$, and no critic beats the true posterior's cross-entropy. Since the loss is at least 0, the bound can never exceed $\log N$: to certify a lot of shared information you need many negatives. CLIP's batches of 32,768 give $\log N = 10.4$ nats.</p>
+    <p class="say" data-step>The temperature matters for the same reason. Cosines lie in $[-1, 1]$, so at $\tau = 1$ even a perfect model gives its positive probability at most $e^2/(e^2 + N - 1)$, which is 0.028 at $N = 256$. CLIP learns $\tau$, starting at 0.07.</p>
+  </section>
+
+  <section id="tour-zeroshot" class="slide">
+    <h2>Classes it never trained on</h2>
+    <p class="say">To classify, embed one caption per class ("a photo of a dog", …) and pick the caption closest to the image. That is <a href="/ml/classical/softmax-regression/">softmax regression</a> with weight vectors written by the text encoder instead of learned from labelled examples.</p>
+    <p class="say" data-step>CLIP's largest model reached 76% zero-shot on ImageNet, matching a ResNet-50 trained on all 1.3 million labels, and degraded far less on sketches and renditions. Prompts shaped like training captions help, and averaging several prompts per class helps again. In the chapter's toy CLIP, zero-shot shape accuracy rises from 67% with one-word prompts to 83% with two-word ones.</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: attention can be a convolution</h2>
+    <div class="result"><div class="label">Theorem (Cordonnier et al., 2020)</div><p>A self-attention layer with $K^2$ heads and relative position scores $-\alpha\lVert k - q - \Delta_h\rVert^2$ converges, as $\alpha\to\infty$, to any $K\times K$ convolution.</p></div>
+    <p class="say" data-step><b>Proof.</b> Give head $h$ its own offset $\Delta_h$. At integer positions the score is 0 at $k^* = q + \Delta_h$ and at most $-\alpha$ elsewhere, so the softmax puts weight at least $1/(1 + (n-1)e^{-\alpha})\to1$ on $k^*$. The head outputs $W_{\Delta_h}^\top\mathbf x_{q+\Delta_h}$ if its value-output matrix is the kernel tap $W_{\Delta_h}$, and the $K^2$ heads sum to $\sum_\Delta W_\Delta^\top\mathbf x_{q+\Delta}$. $\blacksquare$</p>
+    <p class="say" data-step>So a ViT loses no capacity, only the prior. With enough data it learns local, offset-shaped heads in its early layers; with too little, it can't afford to.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. How many tokens does ViT-B/16 see at $384\times384$, and what happens to its position embeddings?</summary><div><p>$(384/16)^2 = 576$ patches plus the class token. The $14\times14$ grid of learned position embeddings is interpolated in 2-D to $24\times24$.</p></div></details>
+    <details><summary>2. What is the InfoNCE loss of a model that ignores its inputs?</summary><div><p>All scores equal, every softmax uniform: $\log N$. The bound $\log N - \mathcal L$ is then 0.</p></div></details>
+    <details><summary>3. Why do contrastive models use huge batches?</summary><div><p>The mutual-information bound $\log N - \mathcal L$ can't exceed $\log N$, and more negatives make the classification task harder and the gradient more informative.</p></div></details>
+    <details><summary>4. How does CLIP classify zero-shot?</summary><div><p>Embed a caption per class with the text encoder and choose the class whose caption embedding has the highest cosine similarity with the image embedding.</p></div></details>
+    <p class="say">Next: <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>, where the same loss learns from images alone.</p>
+  </section>
+
+</article>

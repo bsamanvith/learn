@@ -1,0 +1,118 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Generative models</div>
+  <h1>Scores, guidance and flows</h1>
+  <p class="lede">The diffusion network that "predicts the noise" is secretly estimating something more general: the <b>score</b>, the direction in which the data gets more likely. Seen that way, diffusion meets Langevin dynamics from physics, an ODE that samples in a few dozen steps, the guidance trick that makes text-to-image models obey their prompts, and flow matching, the recipe behind the newest image models. Every figure here is computed exactly.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/generative/diffusion">diffusion models</Ref>, <Ref to="ml/generative/vaes">VAEs</Ref> (for latent diffusion)</span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="score" class="slide">
+    <h2>The score: an arrow towards likely data</h2>
+    <p class="say">The score of a density is the gradient of its logarithm, $\mathbf s(\mathbf x) = \nabla_{\mathbf x}\log p(\mathbf x)$: at every point, an arrow pointing uphill in probability.</p>
+    <p class="q" data-step>Physicists, Bayesians and energy-based models usually know a density only up to a constant, $p = \tilde p/Z$, and $Z$ is an impossible integral. Why is that no obstacle for the score?</p>
+    <p class="say" data-step>Because $\log p = \log\tilde p - \log Z$ and $\log Z$ is a constant: its gradient is zero. <b>The score never needs the normalising constant.</b> Whatever can be done with the score alone can be done for any unnormalised density.</p>
+  </section>
+
+  <section id="langevin" class="slide">
+    <h2>Sampling with nothing but the score</h2>
+    <p class="say">Langevin dynamics climbs the log-density and jiggles:</p>
+    <div class="eq">$$\mathbf x_{k+1} = \mathbf x_k + \eta\,\nabla\log p(\mathbf x_k) + \sqrt{2\eta}\,\mathbf z_k, \qquad \mathbf z_k\sim\mathcal N(\mathbf 0, I).$$</div>
+    <p class="say">Without the noise every point climbs to a mode. With noise of exactly this size, the points spread out as $p$ itself: $p$ is the stationary distribution of the limiting process.</p>
+    <p class="q" data-step>Target: 80% of the mass near −2, 20% near +2. Start 600 particles spread uniformly. Where do they end up?</p>
+    <figure class="plate" data-scene="langevin-1d" data-step>
+      <div class="stage">
+        <canvas aria-label="A histogram of Langevin samples against a two-mode target density"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="mode" role="group" aria-label="Start"><button type="button" data-v="uniform">plain, uniform start</button><button type="button" data-v="left">plain, start in left mode</button><button type="button" data-v="annealed">annealed</button></div>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Plain Langevin gets each mode's <i>shape</i> right and their <i>weights</i> wrong: about half the particles stay on the right, because that's where they started, and from the left mode almost none ever cross. <b>Annealing</b> runs Langevin first on a heavily smoothed $p$, where the modes merge, then sharpens it in ten stages. It lands near the true 20%. A diffusion model's reverse process is exactly such a schedule.</p>
+  </section>
+
+  <section id="tweedie" class="slide">
+    <h2>Noise prediction <i>is</i> score estimation</h2>
+    <p class="say">Let $q_t$ be the density of the noisy data at step $t$. Differentiate $q_t(\mathbf x_t) = \int q(\mathbf x_t\mid\mathbf x_0)\,p(\mathbf x_0)\,d\mathbf x_0$ under the integral and divide by $q_t$: the score is a posterior average of the Gaussian's score,</p>
+    <div class="eq">$$\nabla\log q_t(\mathbf x_t) = \mathbb E\Big[-\frac{\mathbf x_t - \sqrt{\bar\alpha_t}\mathbf x_0}{1 - \bar\alpha_t}\ \Big|\ \mathbf x_t\Big] = -\frac{\mathbb E[\boldsymbol\epsilon\mid\mathbf x_t]}{\sqrt{1 - \bar\alpha_t}} .$$</div>
+    <div class="result" data-step><div class="label">Score and noise</div><p>The DDPM network, which learns $\mathbb E[\boldsymbol\epsilon\mid\mathbf x_t]$, is a score model for every noise level at once: $\mathbf s_\theta(\mathbf x_t, t) = -\boldsymbol\epsilon_\theta(\mathbf x_t, t)/\sqrt{1 - \bar\alpha_t}$.</p></div>
+    <p class="say" data-step>Rearranged, it is <b>Tweedie's formula</b>: $\mathbb E[\mathbf x_0\mid\mathbf x_t] = \big(\mathbf x_t + (1 - \bar\alpha_t)\nabla\log q_t(\mathbf x_t)\big)/\sqrt{\bar\alpha_t}$. The best denoiser moves the noisy point uphill along the score.</p>
+  </section>
+
+  <section id="sde" class="slide">
+    <h2>Continuous time: an SDE, and an ODE with the same marginals</h2>
+    <p class="say">Shrink the steps to zero. The forward chain becomes $d\mathbf x = -\tfrac12\beta(t)\mathbf x\,dt + \sqrt{\beta(t)}\,d\mathbf W$, and Anderson (1982) showed its time reversal is again a diffusion, whose drift contains the score:</p>
+    <div class="eq">$$d\mathbf x = \big[-\tfrac12\beta(t)\mathbf x - \beta(t)\nabla\log q_t(\mathbf x)\big]dt + \sqrt{\beta(t)}\,d\bar{\mathbf W}\qquad(t: T\to0).$$</div>
+    <p class="say" data-step>More surprising: a <b>deterministic</b> process carries the same densities $q_t$, the probability-flow ODE</p>
+    <div class="eq" data-step>$$\frac{d\mathbf x}{dt} = -\tfrac12\beta(t)\big[\mathbf x + \nabla\log q_t(\mathbf x)\big].$$</div>
+    <p class="say" data-step>The two have the same Fokker–Planck equation, because the diffusion term $\tfrac12\beta\Delta q$ equals the divergence of the drift $\tfrac12\beta\,q\nabla\log q$. The ODE turns noise into data by a smooth, invertible map, so it can be integrated with big steps. <b>DDIM</b> is a discretisation of it: estimate $\hat{\mathbf x}_0$, then re-noise it deterministically to an earlier step with the same predicted noise.</p>
+  </section>
+
+  <section id="guidance" class="slide">
+    <h2>Guidance: Bayes' rule, differentiated</h2>
+    <p class="say">To generate from a class or a prompt $y$, take the gradient of Bayes' rule. The evidence $q(y)$ has no gradient in $\mathbf x$:</p>
+    <div class="eq">$$\nabla\log q_t(\mathbf x\mid y) = \nabla\log q_t(\mathbf x) + \nabla\log q_t(y\mid\mathbf x).$$</div>
+    <p class="say" data-step><b>Classifier-free guidance</b> trains one network both with the prompt and, 10–20% of the time, with an empty one, and then over-weights the difference:</p>
+    <div class="eq" data-step>$$\tilde{\boldsymbol\epsilon} = (1 + w)\,\boldsymbol\epsilon_\theta(\mathbf x_t, t, y) - w\,\boldsymbol\epsilon_\theta(\mathbf x_t, t, \varnothing)\quad\Longleftrightarrow\quad\text{sampling}\propto q(\mathbf x\mid y)^{1+w}\,q(\mathbf x)^{-w}.$$</div>
+    <p class="q" data-step>Two overlapping classes. What does guidance weight $w = 3$ do to the distribution of class 0?</p>
+    <figure class="plate" data-scene="cfg-1d" data-step>
+      <div class="stage">
+        <canvas aria-label="The density of one class, the mixture of both classes, and the guided density for an adjustable weight"></canvas>
+        <div class="toolbar">
+          <div class="sliders"><label>guidance weight w <input type="range" data-k="w" min="0" max="10" step="0.1"><output data-out="w"></output></label></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Guidance cuts away the side of the class that overlaps the other one: samples become unmistakably class 0, and less like real class-0 data. Text-to-image models use $w$ between about 3 and 10, which is why their pictures look so "on prompt", and also why they can look samey and oversaturated.</p>
+  </section>
+
+  <section id="latent" class="slide">
+    <h2>Latent diffusion: don't diffuse pixels</h2>
+    <p class="say">A $512\times512$ colour image is 786,432 numbers, most of them imperceptible detail. Latent diffusion (Rombach et al., 2022, the basis of Stable Diffusion) first trains an autoencoder, a VAE with a small KL weight plus perceptual and adversarial losses, that compresses the image to a $64\times64\times4$ array, <b>48 times smaller</b>, and decodes it back almost perfectly.</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Diffuse in the latent.</b><p>The diffusion model trains and samples entirely on the small array; the decoder runs once at the end.</p></div>
+      <div class="why"><b>Condition by cross-attention.</b><p>Queries come from the denoiser's feature maps, keys and values from a text encoder's token embeddings. The empty prompt is the "null" condition for guidance.</p></div>
+    </div>
+  </section>
+
+  <section id="flow" class="slide">
+    <h2>Flow matching: regress on straight lines</h2>
+    <p class="say">Skip the diffusion machinery and learn a velocity field directly. Join each data point $\mathbf x_0$ to a noise sample $\boldsymbol\epsilon$ by a straight line, $\mathbf x_t = (1 - t)\mathbf x_0 + t\boldsymbol\epsilon$, whose velocity is the constant $\boldsymbol\epsilon - \mathbf x_0$, and regress on it:</p>
+    <div class="eq">$$\mathcal L_\text{FM} = \mathbb E_{t,\mathbf x_0,\boldsymbol\epsilon}\big\lVert\mathbf v_\theta(\mathbf x_t, t) - (\boldsymbol\epsilon - \mathbf x_0)\big\rVert^2 .$$</div>
+    <p class="q" data-step>The straight lines cross each other. How can one velocity field follow them all?</p>
+    <figure class="plate" data-scene="flow-paths" data-step>
+      <div class="stage">
+        <canvas aria-label="Straight training lines between noise and data, or the curved trajectories of the learned flow"></canvas>
+        <div class="toolbar">
+          <div class="group">
+            <div class="seg" data-opt="mode" role="group" aria-label="Show"><button type="button" data-v="lines">training pairs</button><button type="button" data-v="flow">the learned flow</button></div>
+            <label class="sliders">Euler steps <input type="range" data-k="steps" min="1" max="100" step="1"><output data-out="steps"></output></label>
+            <button type="button" data-act="play">Replay</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>It can't follow them, and doesn't need to. The regression's optimum is the conditional mean $\mathbf v^*(\mathbf x, t) = \mathbb E[\boldsymbol\epsilon - \mathbf x_0\mid\mathbf x_t = \mathbf x]$, and its ODE carries the noise distribution exactly onto the data along curved paths that <b>never cross</b>. Drop the Euler steps to 2 or 3 and watch the end points miss. Stable Diffusion 3 and FLUX are trained this way.</p>
+  </section>
+
+  <section id="one-idea" class="slide">
+    <h2>One idea, four times</h2>
+    <p class="say">Denoising score matching, DDPM, flow matching and Tweedie's formula share one trick: <b>regress on a quantity defined per training example, and the conditional mean does the right thing for the whole distribution.</b></p>
+    <div class="note" data-step><p><b>Fun fact.</b> The two mathematical facts this chapter leans on are old. Tweedie's formula was published by Herbert Robbins in 1956, who credited it to Maurice Tweedie; the time reversal of a diffusion was worked out by Brian Anderson in 1982, for signal processing. Both waited decades for a neural network to estimate the score they need.</p></div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Convert a noise prediction $\boldsymbol\epsilon_\theta(\mathbf x_t, t)$ into a score estimate.</summary><div><p>$\mathbf s_\theta = -\boldsymbol\epsilon_\theta/\sqrt{1 - \bar\alpha_t}$.</p></div></details>
+    <details><summary>2. Why does plain Langevin get mode weights wrong, and how does annealing fix it?</summary><div><p>Local steps rarely cross the low-density gap, so particles keep the side they started on. Annealing starts from a smoothed density with the modes merged, where mixing is free, and the proportions are inherited as the smoothing is reduced.</p></div></details>
+    <details><summary>3. What density does classifier-free guidance with weight $w$ target?</summary><div><p>$\propto q(\mathbf x\mid y)^{1+w}q(\mathbf x)^{-w}$, i.e. $q(\mathbf x\mid y)\,q(y\mid\mathbf x)^w$ up to a constant. (In a diffusion model the identity holds at each noise level separately.)</p></div></details>
+    <details><summary>4. What does flow matching regress on, and what does the optimal velocity field equal?</summary><div><p>On $\boldsymbol\epsilon - \mathbf x_0$ at $\mathbf x_t = (1 - t)\mathbf x_0 + t\boldsymbol\epsilon$; the optimum is $\mathbb E[\boldsymbol\epsilon - \mathbf x_0\mid\mathbf x_t]$.</p></div></details>
+    <p class="say">The <a href="#text" data-go="text">full text</a> measures every claim here in code: Langevin, guidance at $w = 0, 1, 3$, and DDIM in 100, 20 and 5 steps.</p>
+  </section>
+</article>

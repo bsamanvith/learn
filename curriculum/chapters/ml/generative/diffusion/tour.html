@@ -1,0 +1,117 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Generative models</div>
+  <h1>Diffusion models: learning to undo noise</h1>
+  <p class="lede">Destroying a picture is easy: add a little noise, then a little more, until nothing is left. A diffusion model learns to undo one small step of that destruction, and creates by running all the steps backwards from pure noise. This tour derives the forward process, the one reverse step we can write down exactly, and why the training loss collapses to "predict the noise", with live figures you can drag.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/probability/probability-for-ml">Gaussians and conditioning</Ref>, <Ref to="ml/generative/vaes">the ELBO</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook" class="slide">
+    <h2>Run destruction backwards</h2>
+    <p class="say">A VAE learns two networks that must agree, an encoder and a decoder. A diffusion model <b>fixes the encoder in advance</b>: it is a process that adds Gaussian noise, with no parameters at all. Only the way back is learned.</p>
+    <p class="q" data-step>Turning noise into an image in one jump is a hopelessly complicated map. Why would a thousand small jumps be easier?</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Small noise, simple reverse.</b><p>If one step adds only a little noise, the reverse step is itself close to Gaussian (Feller, 1949). A network then only has to predict its <i>mean</i>.</p></div>
+      <div class="why"><b>One network, every step.</b><p>The same network, told which step it is on, does all $T$ reverse steps. The hard problem is split into $T$ easy, shared pieces.</p></div>
+    </div>
+  </section>
+
+  <section id="forward" class="slide">
+    <h2>The forward process</h2>
+    <p class="say">Pick a noise schedule $0 &lt; \beta_1 &lt; \dots &lt; \beta_T &lt; 1$, let $\alpha_t = 1 - \beta_t$, and repeat:</p>
+    <div class="eq">$$\mathbf x_t = \sqrt{\alpha_t}\,\mathbf x_{t-1} + \sqrt{\beta_t}\,\boldsymbol\epsilon_t, \qquad \boldsymbol\epsilon_t\sim\mathcal N(\mathbf 0, I).$$</div>
+    <p class="q" data-step>Why shrink the signal by $\sqrt{\alpha_t}$ instead of just adding noise?</p>
+    <p class="say" data-step>To keep the variance fixed. If $\operatorname{Var}(\mathbf x_{t-1}) = 1$ then $\operatorname{Var}(\mathbf x_t) = \alpha_t + \beta_t = 1$. Data scaled to unit variance stays at unit variance all the way, and the end of the chain is a <b>standard</b> Gaussian rather than an ever-widening blur.</p>
+  </section>
+
+  <section id="marginal" class="slide">
+    <h2>Jump to any step in one draw</h2>
+    <p class="say">Let $\bar\alpha_t = \alpha_1\alpha_2\cdots\alpha_t$. A sum of independent Gaussians is Gaussian, and the variances add, so by induction</p>
+    <div class="result"><div class="label">The forward marginal</div><p>$$\mathbf x_t = \sqrt{\bar\alpha_t}\,\mathbf x_0 + \sqrt{1 - \bar\alpha_t}\,\boldsymbol\epsilon, \qquad \boldsymbol\epsilon\sim\mathcal N(\mathbf 0, I).$$</p></div>
+    <p class="say" data-step>Training never simulates the chain: to get a noisy example at step $t$, draw one $\boldsymbol\epsilon$ and mix. Below, three narrow bumps of 1-D data are noised to step $t$. Compare Ho et al.'s linear schedule with Nichol and Dhariwal's cosine one.</p>
+    <figure class="plate" data-scene="forward-1d" data-step>
+      <div class="stage">
+        <canvas aria-label="The density of noised 1-D data at step t, and the signal and noise coefficients against t"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>step t <input type="range" data-k="t" min="0" max="1000" step="1"><output data-out="t"></output></label>
+            <div class="seg" data-opt="sched" role="group" aria-label="Schedule"><button type="button" data-v="linear">linear</button><button type="button" data-v="cosine">cosine</button></div>
+            <button type="button" data-act="play">Play</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>With the linear schedule the bumps are already merged by $t\approx250$ and the last few hundred steps change almost nothing. The cosine schedule destroys information more evenly, which is why it trains better on small images.</p>
+  </section>
+
+  <section id="reverse" class="slide">
+    <h2>The one reverse step we can write down</h2>
+    <p class="say">$q(\mathbf x_{t-1}\mid\mathbf x_t)$ depends on the whole data distribution: unknown. But condition on the clean point too, and Bayes' rule gives a product of two Gaussians in $\mathbf x_{t-1}$. Complete the square:</p>
+    <div class="eq">$$q(\mathbf x_{t-1}\mid\mathbf x_t,\mathbf x_0) = \mathcal N\big(\tilde{\boldsymbol\mu}_t,\ \tilde\beta_t I\big),\qquad \tilde{\boldsymbol\mu}_t = \frac{\sqrt{\alpha_t}(1 - \bar\alpha_{t-1})}{1 - \bar\alpha_t}\mathbf x_t + \frac{\sqrt{\bar\alpha_{t-1}}\,\beta_t}{1 - \bar\alpha_t}\mathbf x_0,\qquad \tilde\beta_t = \frac{1 - \bar\alpha_{t-1}}{1 - \bar\alpha_t}\beta_t .$$</div>
+    <p class="say" data-step>Now eliminate $\mathbf x_0$ with the forward marginal, $\mathbf x_0 = (\mathbf x_t - \sqrt{1 - \bar\alpha_t}\,\boldsymbol\epsilon)/\sqrt{\bar\alpha_t}$:</p>
+    <div class="eq" data-step>$$\tilde{\boldsymbol\mu}_t = \frac{1}{\sqrt{\alpha_t}}\Big(\mathbf x_t - \frac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\,\boldsymbol\epsilon\Big).$$</div>
+    <p class="say" data-step>To step backwards we only need <b>the noise that was mixed in</b>. At generation time we don't know it, so a network $\boldsymbol\epsilon_\theta(\mathbf x_t, t)$ estimates it, and the learned step is $p_\theta(\mathbf x_{t-1}\mid\mathbf x_t) = \mathcal N\big(\tfrac{1}{\sqrt{\alpha_t}}(\mathbf x_t - \tfrac{\beta_t}{\sqrt{1 - \bar\alpha_t}}\boldsymbol\epsilon_\theta),\ \sigma_t^2I\big)$.</p>
+  </section>
+
+  <section id="loss" class="slide">
+    <h2>The ELBO becomes "predict the noise"</h2>
+    <p class="say">The whole chain is a latent-variable model with latents $\mathbf x_{1:T}$ and a fixed encoder $q(\mathbf x_{1:T}\mid\mathbf x_0)$, so the VAE's bound applies. It telescopes into one KL per step, each between two Gaussians with the same covariance: a squared distance between means.</p>
+    <div class="eq">$$L_{t-1} = \frac{\beta_t^2}{2\sigma_t^2\alpha_t(1 - \bar\alpha_t)}\,\big\lVert\boldsymbol\epsilon - \boldsymbol\epsilon_\theta(\sqrt{\bar\alpha_t}\mathbf x_0 + \sqrt{1 - \bar\alpha_t}\boldsymbol\epsilon,\ t)\big\rVert^2 .$$</div>
+    <div class="result" data-step><div class="label">The DDPM objective (Ho, Jain and Abbeel, 2020)</div>
+      <p>Drop the weight in front, which works better in practice: $$\mathcal L_\text{simple} = \mathbb E_{\mathbf x_0,\,t,\,\boldsymbol\epsilon}\big\lVert\boldsymbol\epsilon - \boldsymbol\epsilon_\theta\big(\sqrt{\bar\alpha_t}\mathbf x_0 + \sqrt{1 - \bar\alpha_t}\,\boldsymbol\epsilon,\ t\big)\big\rVert^2 .$$</p></div>
+    <p class="say" data-step>Training is plain supervised regression: pick data, a step and noise, mix, and ask for the noise back. No adversary, no encoder to train, no sampling during training.</p>
+  </section>
+
+  <section id="denoiser" class="slide">
+    <h2>What the best possible network computes</h2>
+    <p class="say">A squared-error regression learns a conditional mean, so the optimum is $\boldsymbol\epsilon^*(\mathbf x_t, t) = \mathbb E[\boldsymbol\epsilon\mid\mathbf x_t]$, which is the same as the best guess of the clean point, $\hat{\mathbf x}_0 = \mathbb E[\mathbf x_0\mid\mathbf x_t]$.</p>
+    <p class="q" data-step>The data is five points. What does $\mathbb E[\mathbf x_0\mid\mathbf x_t]$ look like as a function of $\mathbf x_t$ when $t$ is large? When $t$ is small?</p>
+    <figure class="plate" data-scene="tweedie-1d" data-step>
+      <div class="stage">
+        <canvas aria-label="The noised density of five data points and the optimal denoiser as a function of the noisy value"></canvas>
+        <div class="toolbar">
+          <div class="sliders"><label>step t <input type="range" data-k="t" min="1" max="1000" step="1"><output data-out="t"></output></label></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>At large $t$ the best denoiser is a gentle slope near the data's mean: a blurry average of every point that could have produced $\mathbf x_t$. As $t$ falls it sharpens into a staircase that snaps each noisy value to one data point. The readout is the loss floor: the noise can only be estimated, so the training loss never reaches zero.</p>
+  </section>
+
+  <section id="sample" class="slide">
+    <h2>Sampling: a thousand small denoising steps</h2>
+    <p class="say">Start from $\mathbf x_T\sim\mathcal N(\mathbf 0, I)$ and for $t = T, \dots, 1$: predict the noise, step to the posterior mean, add a little fresh noise. Below, 300 points from a spiral are noised forward; then 400 new points are sampled back with the exact posterior mean for those 300 points.</p>
+    <figure class="plate wide" data-scene="diffuse">
+      <div class="stage">
+        <canvas aria-label="Points on a spiral noised to an adjustable step, and new samples generated by running the reverse process"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>noise step t <input type="range" data-k="t" min="0" max="200" step="1"><output data-out="t"></output></label>
+            <button type="button" data-act="generate">Sample backwards from noise</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Look at the end of sampling: every sample lands <i>on a training point</i>. The exact denoiser can only redraw its training set. A trained network that <b>can't</b> compute this exact mean, and smooths it, is what makes genuinely new samples.</p>
+  </section>
+
+  <section id="small-steps" class="slide">
+    <h2>Why not ten big steps?</h2>
+    <p class="q">Retrain the text's spiral model with $T = 10$ instead of 100. Predict what happens to the samples.</p>
+    <p class="say" data-step>With big steps, the true reverse step is far from Gaussian: a noisy point between two arms of the spiral could have come from either, so $q(\mathbf x_{t-1}\mid\mathbf x_t)$ has two modes. A Gaussian step with a predicted mean lands <b>between</b> them. We ran it: samples end up 0.131 from the spiral instead of 0.0046, 28 times worse.</p>
+    <p class="say" data-step>That is the price of diffusion: $T$ network evaluations per sample, against one for a GAN. The next chapter, <a href="/ml/generative/score-and-guidance/">scores, guidance and fast sampling</a>, buys most of it back with an ODE.</p>
+    <div class="note" data-step><p><b>Fun fact.</b> The first diffusion model (Sohl-Dickstein et al., 2015) came from non-equilibrium statistical physics, and stayed a curiosity for five years. Ho, Jain and Abbeel's 2020 reparameterisation reached an FID of 3.17 on CIFAR-10, then state of the art, and within two years the same idea was drawing DALL·E 2, Imagen and Stable Diffusion images.</p></div>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. What is $q(\mathbf x_t\mid\mathbf x_0)$?</summary><div><p>$\mathcal N(\sqrt{\bar\alpha_t}\,\mathbf x_0, (1 - \bar\alpha_t)I)$ with $\bar\alpha_t = \prod_{s\le t}(1 - \beta_s)$.</p></div></details>
+    <details><summary>2. Why is the reverse step conditioned on $\mathbf x_0$ tractable when $q(\mathbf x_{t-1}\mid\mathbf x_t)$ isn't?</summary><div><p>Given $\mathbf x_0$ it is a product of two known Gaussians in $\mathbf x_{t-1}$ (Bayes plus the Markov property). Without $\mathbf x_0$ it requires integrating over the unknown data distribution.</p></div></details>
+    <details><summary>3. The loss levels off near 0.45 and never reaches 0. Is training broken?</summary><div><p>No. The optimum is $\mathbb E[\boldsymbol\epsilon\mid\mathbf x_t]$, and the irreducible loss is $\mathbb E\operatorname{tr}\operatorname{Cov}(\boldsymbol\epsilon\mid\mathbf x_t)$, large at large $t$ where many data points are consistent with $\mathbf x_t$.</p></div></details>
+    <details><summary>4. How many network evaluations does it take to draw one sample with $T = 1000$?</summary><div><p>1,000, one per reverse step: the cost that DDIM, better ODE solvers and distillation attack.</p></div></details>
+    <p class="say">The <a href="#text" data-go="text">full text</a> derives the ELBO in full and trains a DDPM with a hand-written backward pass.</p>
+  </section>
+</article>

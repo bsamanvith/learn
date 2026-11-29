@@ -1,0 +1,116 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Large language models</div>
+  <h1>Language models: predicting the next token</h1>
+  <p class="lede">Before it is an assistant, a large language model is a probability distribution over text, built one next-token prediction at a time. This tour sets up that object: the only loss LLMs are pretrained on, why it can never fall below the entropy of the language, the oldest language models (tables of counts), the tokeniser that decides what a "token" even is, and the temperature knob on every chat interface.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="math/information/entropy-and-kl">entropy and KL</Ref>, <Ref to="ml/classical/softmax-regression">softmax regression</Ref>, <Ref to="ml/arch/transformer">the transformer</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>A distribution over all of text</h2>
+    <p class="say">Write text as tokens $x_1, x_2, \dots, x_n$ from a vocabulary of size $V$. A language model is a distribution $p(x_1, \dots, x_n)$. There are $V^n$ sequences of length $n$, so how could a network output that?</p>
+    <div class="result" data-step><div class="label">The chain rule of probability</div><p>$$p(x_1, \dots, x_n) = \prod_{i=1}^n p(x_i\mid x_{&lt;i}).$$ An <b>identity</b>, not an assumption: every joint distribution factors this way.</p></div>
+    <p class="say" data-step>So a network that maps any prefix to a softmax over the next token (softmax regression with the vocabulary as classes) defines a complete distribution over text. A causal transformer computes all $n$ conditionals in one pass, because its mask stops position $i$ from looking ahead. GPT, Llama and Claude are all models of this form.</p>
+  </section>
+
+  <section id="loss" class="slide">
+    <h2>One loss, and a floor under it</h2>
+    <p class="say">Fit by maximum likelihood. By the factorisation, the loss per token is next-token cross-entropy:</p>
+    <div class="eq">$$\mathcal L(\theta) = -\frac1n\sum_{i=1}^n\log q_\theta(x_i\mid x_{&lt;i}).$$</div>
+    <p class="q" data-step>With infinite data and a perfect optimiser, how low can $\mathcal L$ go?</p>
+    <div class="eq" data-step>$$\mathbb E_p\big[-\log q(x_i\mid x_{&lt;i})\big] = \underbrace{H}_{\text{entropy rate of the language}} + \underbrace{\mathbb E_p\operatorname{KL}\big(p(\cdot\mid x_{&lt;i})\,\|\,q(\cdot\mid x_{&lt;i})\big)}_{\ge 0}.$$</div>
+    <p class="say" data-step>Never below the language's own entropy. Lowering the loss means moving the model's next-token distributions towards the true ones, and nothing else. This floor is the constant $E$ in the scaling laws of the next chapter.</p>
+  </section>
+
+  <section id="units" class="slide">
+    <h2>Four units for one number</h2>
+    <div class="twocol">
+      <div class="why"><b>Nats / bits per token</b><p>$\mathcal L$ with $\ln$, or $\mathcal L/\ln2$.</p></div>
+      <div class="why"><b>Perplexity</b><p>$e^{\mathcal L}$: "as unsure as a fair choice among PPL tokens". A uniform model over $V$ tokens has perplexity exactly $V$.</p></div>
+    </div>
+    <p class="say" data-step><b>Bits per character</b> (or byte) is the only one comparable across tokenisers. A tokeniser that cuts text into twice as many pieces makes each prediction easier and lowers per-token perplexity, but the total bits to encode the text don't change:</p>
+    <div class="eq" data-step>$$\text{bits per character} = \text{bits per token}\times\frac{\text{tokens}}{\text{characters}} .$$</div>
+    <p class="say" data-step>And "bits" is literal. With arithmetic coding, a model at 0.8 bits per character <b>is</b> a compressor that stores text in a tenth of ASCII's 8 bits. Better prediction and better compression are the same thing.</p>
+  </section>
+
+  <section id="toy" class="slide">
+    <h2>Against the truth: a language with known entropy</h2>
+    <p class="say">The text's toy language picks a subject, verb, object and place independently, so its entropy is computable: <b>0.2647 bits per character</b>. Character n-gram models (a table of counts per context of $n-1$ characters) on held-out text:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>$n$</th><th>1</th><th>2</th><th>3</th><th>5</th><th>8</th><th>12</th></tr></thead>
+      <tbody><tr><td>bits per character</td><td>3.99</td><td>2.38</td><td>0.861</td><td>0.381</td><td>0.2646</td><td>0.2650</td></tr></tbody>
+    </table></div>
+    <p class="q" data-step>Why does the 12-gram do <i>worse</i> than the 8-gram?</p>
+    <p class="say" data-step>Seven characters of context already pin down where you are in the sentence, so longer contexts learn nothing more and spread the counts thinner, so smoothing costs more. In real language, dependencies span hundreds of words, and a table indexed by hundred-word contexts never has enough data. That is why neural models won: similar contexts share statistics through embeddings.</p>
+  </section>
+
+  <section id="ngrams" class="slide">
+    <h2>Counting, and the problem of zeros</h2>
+    <p class="say">The maximum-likelihood n-gram estimate is a frequency: $\hat q(w\mid c) = \operatorname{count}(c\,w)/\operatorname{count}(c)$. One unseen n-gram in the test text gives probability 0 and an infinite loss.</p>
+    <div class="eq" data-step>$$\hat q_k(w\mid c) = \frac{\operatorname{count}(c\,w) + k}{\operatorname{count}(c) + kV}$$</div>
+    <p class="say" data-step>Add-$k$ smoothing is the posterior mean under a Dirichlet($k, \dots, k$) prior: $k$ imaginary sightings of every token. It is the bias–variance trade-off once more: small $n$ can't see far; large $n$ sees far but each context has been seen only a few times.</p>
+  </section>
+
+  <section id="tokenisation" class="slide">
+    <h2>What is a token? Byte-pair encoding</h2>
+    <p class="say">Characters make sequences long; words leave out every name and typo. Every LLM uses <b>subwords</b>: common words are one token, rare words split into pieces, down to single bytes. BPE learns them bottom-up: count adjacent pairs, merge the commonest, repeat.</p>
+    <p class="q" data-step>Corpus: " low" ×5, " lower" ×2, " newest" ×6, " widest" ×3. Which pair merges first? And after six merges, how is the unseen word " lowest" split?</p>
+    <figure class="plate" data-scene="bpe-steps" data-step>
+      <div class="stage">
+        <canvas aria-label="Words in a small corpus split into tokens, the current pair counts, and unseen words tokenised with the merges so far"></canvas>
+        <div class="toolbar">
+          <div class="group"><button type="button" data-act="merge">Merge the top pair</button><button type="button" data-act="reset">Reset</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Each merge is a compression step: it removes as many symbols from the training text as the pair's count. " lowest" was never seen, yet it becomes [" low", "est"]. " newer" falls back to characters, because "e"+"w" was never merged. Nothing is ever unknown; rare words just cost more tokens.</p>
+  </section>
+
+  <section id="quirks" class="slide">
+    <h2>A model sees token ids, never letters</h2>
+    <div class="twocol">
+      <div class="why"><b>Spelling and counting.</b><p>"How many r's in strawberry?" asks about letters <i>inside</i> two or three tokens, which the model only knows if it memorised each token's spelling.</p></div>
+      <div class="why"><b>Arithmetic.</b><p>GPT-2 split numbers into whatever chunks were frequent, so 1234 and 1235 could tokenise completely differently. Newer tokenisers split digits individually or in fixed groups of three.</p></div>
+      <div class="why"><b>Unequal cost.</b><p>A tokeniser trained mostly on English splits other languages into more tokens per word: more compute, more money, a smaller effective context.</p></div>
+      <div class="why"><b>Glitch tokens.</b><p>" SolidGoldMagikarp", a Reddit username frequent in the tokeniser's data but rare in the model's, had a barely trained embedding, and prompts containing it produced bizarre replies.</p></div>
+    </div>
+  </section>
+
+  <section id="sampling" class="slide">
+    <h2>Generating: temperature and the nucleus</h2>
+    <p class="say">Generation samples one token at a time. Before sampling, logits are divided by a temperature $\tau$:</p>
+    <div class="eq">$$q_\tau(w) = \frac{e^{z_w/\tau}}{\sum_{w'}e^{z_{w'}/\tau}} = \frac{q(w)^{1/\tau}}{\sum_{w'}q(w')^{1/\tau}} .$$</div>
+    <p class="q" data-step>Can a high temperature make the model say a word it gave probability zero?</p>
+    <figure class="plate" data-scene="temperature" data-step>
+      <div class="stage">
+        <canvas aria-label="Bars of a next-word distribution reshaped by temperature and truncated by top-p"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>log₁₀ τ <input type="range" data-k="lt" min="-1.3" max="0.7" step="0.01"><output data-out="lt"></output></label>
+            <label>top-p <input type="range" data-k="topp" min="0.2" max="1" step="0.01"><output data-out="topp"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>No: the second form shows temperature only reweights tokens that already have probability. As $\tau\to0$ it becomes greedy decoding; as $\tau\to\infty$, uniform over the model's support. Top-$p$ (nucleus) sampling keeps the smallest set of tokens whose probability adds up to $p$ and renormalises.</p>
+  </section>
+
+  <section id="history" class="slide">
+    <h2>Seventy-five years of next-token prediction</h2>
+    <p class="say">In 1948 Shannon generated "English" from word-pair statistics by hand, opening a book at random to find each next word:</p>
+    <p class="q" style="font-style:normal">THE HEAD AND IN FRONTAL ATTACK ON AN ENGLISH WRITER THAT THE CHARACTER OF THIS POINT IS THEREFORE ANOTHER METHOD FOR THE LETTERS THAT THE TIME OF WHO EVER TOLD THE PROBLEM FOR AN UNEXPECTED</p>
+    <p class="say" data-step>In 1951 he had people guess the next letter of English text and bounded its entropy at 0.6 to 1.3 bits per letter. Bengio et al. (2003) replaced the count table with a network over embeddings; transformers made the context thousands of tokens long. The object never changed.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. A model reports 2.9 nats per token with 4.2 characters per token. What is that in bits per character?</summary><div><p>$2.9/\ln 2 = 4.18$ bits per token, $\div 4.2 = 0.996$ bits per character.</p></div></details>
+    <details><summary>2. A freshly initialised model with GPT-2's 50,257-token vocabulary starts at what loss?</summary><div><p>About $\ln 50{,}257 = 10.8$ nats per token: small random logits give a nearly uniform softmax.</p></div></details>
+    <details><summary>3. Why can't the expected loss fall below the entropy rate?</summary><div><p>Cross-entropy = entropy + KL from the true conditionals to the model's, and KL ≥ 0.</p></div></details>
+    <details><summary>4. In BPE, why does " the" differ from "the"?</summary><div><p>The pretokeniser keeps each word's leading space attached, so the two are different strings and different tokens.</p></div></details>
+    <p class="say">The <a href="#text" data-go="text">full text</a> runs all of it on the toy language: n-grams, BPE, per-token versus per-character comparisons, and sampling at three temperatures.</p>
+  </section>
+</article>

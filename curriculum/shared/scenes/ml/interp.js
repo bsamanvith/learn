@@ -80,4 +80,71 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(dt); } };
   });
+  // ---------- Superposition · the toy model, trained live ----------
+  // n = 5 features in m = 2 dimensions: x' = ReLU(W^T W x + b), loss sum_i I_i (x_i - x'_i)^2,
+  // x_i = 0 with probability S, else U[0, 1]; I_i = decay^i. Adam, a few steps per frame.
+  L.register("toy-superposition", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { S: 0.9, decay: 0.7, tween: null };
+    const show = knobs(root, S, 2);
+    const n = 5, m = 2, B = 256, lr = 0.02;
+    let R, W, b, mW, vW, mb, vb, t, loss = 0, steps = 0;
+    function init(seed) {
+      R = rng(seed); W = []; for (let i = 0; i < m * n; i++) W.push(0.3 * gauss(R));
+      b = new Array(n).fill(0); mW = new Array(m * n).fill(0); vW = mW.slice(); mb = b.slice(); vb = b.slice(); t = 0; steps = 0;
+    }
+    let seed = 1; init(seed);
+    wire(root, S, { retrain: () => { seed++; init(seed); } });
+    const w = (r, i) => W[r * n + i];
+    function step() {
+      const I = [...Array(n).keys()].map(i => S.decay ** i);
+      const gW = new Array(m * n).fill(0), gb = new Array(n).fill(0); let L2 = 0;
+      for (let s = 0; s < B; s++) {
+        const x = []; for (let i = 0; i < n; i++) x.push(R() < S.S ? 0 : R());
+        const h = [0, 0]; for (let r = 0; r < m; r++) for (let i = 0; i < n; i++) h[r] += w(r, i) * x[i];
+        const dpre = [];
+        for (let i = 0; i < n; i++) {
+          let pre = b[i]; for (let r = 0; r < m; r++) pre += w(r, i) * h[r];
+          const o = Math.max(pre, 0), e = o - x[i]; L2 += I[i] * e * e;
+          dpre.push(pre > 0 ? 2 * I[i] * e / B : 0);
+        }
+        const dh = [0, 0];
+        for (let i = 0; i < n; i++) { gb[i] += dpre[i]; for (let r = 0; r < m; r++) { gW[r * n + i] += h[r] * dpre[i]; dh[r] += w(r, i) * dpre[i]; } }
+        for (let r = 0; r < m; r++) for (let i = 0; i < n; i++) gW[r * n + i] += dh[r] * x[i];
+      }
+      t++;
+      const upd = (p, g, mm, vv) => { for (let j = 0; j < p.length; j++) { mm[j] = 0.9 * mm[j] + 0.1 * g[j]; vv[j] = 0.999 * vv[j] + 0.001 * g[j] * g[j]; p[j] -= lr * (mm[j] / (1 - 0.9 ** t)) / (Math.sqrt(vv[j] / (1 - 0.999 ** t)) + 1e-8); } };
+      upd(W, gW, mW, vW); upd(b, gb, mb, vb);
+      loss = 0.9 * loss + 0.1 * (L2 / B); steps++;
+    }
+    function draw() {
+      for (let s = 0; s < 6; s++) step();
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.4 }), { k } = P;
+      const side = Math.min(P.a.w - 20, P.a.h - 30), A = boxIn({ x: P.a.x + (P.a.w - side) / 2, y: P.a.y + 10, w: side, h: side }, -1.4, 1.4, -1.4, 1.4, 0, 0, 0, 0);
+      k.strokeStyle = alpha(C.muted, 0.35); k.lineWidth = 1; k.setLineDash([2, 3]);
+      k.beginPath(); k.arc(A.X(0), A.Y(0), A.X(1) - A.X(0), 0, 7); k.stroke(); k.setLineDash([]);
+      path(k, A, [[-1.4, 0], [1.4, 0]], alpha(C.muted, 0.4), 1); path(k, A, [[0, -1.4], [0, 1.4]], alpha(C.muted, 0.4), 1);
+      const norms = [];
+      for (let i = 0; i < n; i++) {
+        const x = w(0, i), y = w(1, i), nn = Math.hypot(x, y); norms.push(nn);
+        const col = alpha(C.accent, 1 - 0.15 * i);
+        if (nn > 0.05) arrow(k, A.X(0), A.Y(0), A.X(x), A.Y(y), col, 2.6);
+        if (nn > 0.3) label(k, String(i + 1), A.X(x * 1.13), A.Y(y * 1.13), { align: "center", base: "middle", size: 11, color: C.ink });
+      }
+      // W^T W as a heat map
+      const cell = Math.min((P.b.w - 40) / n, (P.b.h - 40) / n), x0 = P.b.x + (P.b.w - cell * n) / 2, y0 = P.b.y + 24;
+      label(k, "WᵀW (off-diagonal = interference)", x0, P.b.y + 10, { size: 10, base: "middle" });
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const g = w(0, i) * w(0, j) + w(1, i) * w(1, j), a = Math.min(1, Math.abs(g));
+        k.fillStyle = g >= 0 ? alpha(C.accent, a) : alpha(C.data, a); k.fillRect(x0 + j * cell + 1, y0 + i * cell + 1, cell - 2, cell - 2);
+      }
+      for (let i = 0; i < n; i++) {
+        label(k, String(i + 1), x0 - 8, y0 + (i + 0.5) * cell, { align: "right", base: "middle", size: 10 });
+        label(k, String(i + 1), x0 + (i + 0.5) * cell, y0 + n * cell + 12, { align: "center", base: "middle", size: 10 });
+      }
+      const rep = norms.filter(v => v > 0.5).length;
+      out.innerHTML = `step ${steps} · loss <b>${loss.toFixed(4)}</b> · features represented (|w<sub>i</sub>| &gt; 0.5): <b>${rep}</b> of 5 in 2 dimensions · |w<sub>i</sub>| = ${norms.map(v => v.toFixed(2)).join(", ")}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

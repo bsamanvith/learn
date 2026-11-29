@@ -1,0 +1,91 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Interpretability</div>
+  <h1>Superposition and SAEs in eight slides</h1>
+  <p class="lede">Most neurons in a language model respond to several unrelated things. The explanation: networks store more features than they have dimensions, overlapping them along almost-orthogonal directions, and sparsity keeps the overlaps from colliding. This tour shows why that works, watches a toy model do it, and then undoes it with a sparse autoencoder, the tool that found millions of interpretable features in production models.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/interp/probing">probing</Ref>, <Ref to="ml/generative/vaes">autoencoders</Ref>, <Ref to="math/linalg/vectors-and-dot-product">vectors and the dot product</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="polysemanticity" class="slide">
+    <h2>One neuron, many meanings</h2>
+    <p class="say">In a small language model, one neuron fires on academic citations, English dialogue, HTTP requests and Korean text. In an image model, one fires on cat faces and on the fronts of cars.</p>
+    <p class="q" data-step>Why would training mix unrelated concepts into one unit?</p>
+    <p class="say" data-step>Because there are more concepts worth representing than neurons. Features are <Ref to="ml/interp/probing">directions</Ref>; if there are more of them than dimensions, they can't all line up with neurons, and each neuron's coordinate mixes several.</p>
+  </section>
+
+  <section id="superposition" class="slide">
+    <h2>Interference, and why it's cheap</h2>
+    <p class="say">Store features as $\mathbf h = \sum_jx_j\mathbf w_j$. Reading feature $i$:</p>
+    <div class="eq">$$\mathbf w_i^\top\mathbf h = x_i\lVert\mathbf w_i\rVert^2 + \sum_{j\ne i}x_j\,\mathbf w_i^\top\mathbf w_j .$$</div>
+    <ul>
+      <li data-step><b>Room</b>: random <Ref to="math/linalg/vectors-and-dot-product">unit vectors</Ref> in $d$ dimensions have $\lvert\cos\rvert\sim1/\sqrt d$. Among 2,000 random directions in 1,024 dimensions, the worst pair has $\cos = 0.16$.</li>
+      <li data-step><b>Sparsity</b>: the interference term only matters when other features are active. If each is active with probability $1 - S$, collisions happen with $(1 - S)^2$.</li>
+      <li data-step><b>Filtering</b>: a ReLU with a negative bias ignores small leaks.</li>
+    </ul>
+  </section>
+
+  <section id="toy-models" class="slide">
+    <h2>Watch a toy model choose</h2>
+    <p class="say">Five features, two dimensions: $\mathbf x' = \operatorname{ReLU}(W^\top W\mathbf x + \mathbf b)$, trained to reconstruct $\mathbf x$.</p>
+    <figure class="plate" data-scene="toy-superposition">
+      <div class="stage">
+        <canvas aria-label="The feature directions of a toy model compressing 5 features into 2 dimensions, trained live"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>sparsity S <input type="range" data-k="S" min="0" max="0.99" step="0.01"><output data-out="S"></output></label>
+            <label>importance decay <input type="range" data-k="decay" min="0.5" max="1" step="0.01"><output data-out="decay"></output></label>
+            <button type="button" data-act="retrain">Retrain</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Dense features: how many get represented? Very sparse ones?</p>
+    <p class="say" data-step>Dense: two, orthogonal, like PCA. Moderately sparse: four, as antipodal pairs. Very sparse: all five, in a pentagon. The jumps between them are sharp, like phase changes.</p>
+  </section>
+
+  <section id="antipodal" class="slide">
+    <h2>Two features on one line</h2>
+    <p class="say">$W = (1, -1)$ in one dimension: $x'_1 = \operatorname{ReLU}(x_1 - x_2)$, $x'_2 = \operatorname{ReLU}(x_2 - x_1)$.</p>
+    <p class="q" data-step>When does this lose information?</p>
+    <div class="result" data-step>
+      <div class="label">Only when both are active</div>
+      <p>With $x_i$ zero with probability $S$ and uniform otherwise, the loss is $(1 - S)^2/3$, against $(1 - S)/3$ for keeping one feature and dropping the other. For sparse features, superposition is simply cheaper.</p>
+    </div>
+  </section>
+
+  <section id="saes" class="slide">
+    <h2>Undo it: a sparse autoencoder</h2>
+    <p class="say">If $\mathbf h$ is a sparse sum of many directions, find them with a wide <Ref to="ml/generative/vaes">autoencoder</Ref> whose code is forced to be sparse:</p>
+    <div class="eq">$$\mathbf z = \operatorname{ReLU}\big(W_e(\mathbf h - \mathbf b_d) + \mathbf b_e\big),\quad\hat{\mathbf h} = W_d\mathbf z + \mathbf b_d,\quad\mathcal L = \lVert\mathbf h - \hat{\mathbf h}\rVert^2 + \lambda\lVert\mathbf z\rVert_1 .$$</div>
+    <p class="say" data-step>The decoder columns, at unit norm, are the features. PCA can't do this: it has only $d$ orthogonal directions.</p>
+    <p class="q" data-step>L1 makes the code sparse. What else does it do to the latents it keeps?</p>
+    <p class="say" data-step>Shrinks them: minimising $(a - z)^2 + \lambda z$ gives $z = a - \lambda/2$. TopK and JumpReLU SAEs decide which latents fire separately from how large they are.</p>
+  </section>
+
+  <section id="sae-results" class="slide">
+    <h2>Getting the sparsity right</h2>
+    <p class="say">In the chapter's code: 48 known features in 16 dimensions, about 2 active per input, and an SAE with 96 latents.</p>
+    <div class="result" data-step>
+      <div class="label">Features recovered (cos &gt; 0.9)</div>
+      <p>Weak L1: 0 of 48, with perfect reconstruction from 24 latents per input. L1 0.3: 32. TopK $k = 2$: <b>48</b>, mean cosine 0.996. TopK $k = 8$: 10. Too many active latents lets the SAE find a denser code that isn't the features.</p>
+    </div>
+  </section>
+
+  <section id="scaling-saes" class="slide">
+    <h2>Millions of features</h2>
+    <ul>
+      <li>On a one-layer transformer, SAEs turned polysemantic neurons into features for Arabic script, DNA, base64. Bigger dictionaries <b>split</b> features into finer ones.</li>
+      <li data-step>On Claude 3 Sonnet, with up to 34 million latents: features for the Golden Gate Bridge (in any language, and in images), code bugs, sycophancy, secrecy. Clamping the bridge feature high made the model describe itself as the bridge.</li>
+      <li data-step>Open problems: reconstructions miss some variance ("dark matter"), features depend on dictionary size, and on probing tasks SAE features often don't beat plain linear probes.</li>
+    </ul>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why must an SAE's decoder columns have fixed norm?</summary><p>Otherwise scaling $W_d$ up and $\mathbf z$ down leaves the reconstruction unchanged and shrinks the L1 penalty towards zero, so it imposes no sparsity.</p></details>
+    <details data-step><summary>A layer has $d = 4096$ dimensions. Can it represent a million features?</summary><p>In superposition, yes, if they are sparse: a million directions in 4,096 dimensions can have small pairwise overlaps, and the interference costs little when few features are active at once. That is what SAEs with millions of latents on such layers find.</p></details>
+  </section>
+
+</article>

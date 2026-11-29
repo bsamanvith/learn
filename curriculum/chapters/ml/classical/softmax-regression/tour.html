@@ -1,0 +1,93 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs, stop 4</div>
+  <h1>Softmax and cross-entropy in nine slides</h1>
+  <p class="lede">Give every class its own linear score, turn the scores into a probability distribution with <b>softmax</b>, and train with <b>cross-entropy</b>. The gradient is prediction minus target, the loss is convex, and the same layer, scaled up to a hundred thousand classes, is how a language model picks its next token.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Drag the logits in slide 3.</span><span><b>Builds on:</b> <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, <Ref to="math/information/entropy-and-kl#kl">cross-entropy and KL</Ref> · <b>Next:</b> <a href="/ml/nn/mlp/">the multilayer perceptron</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-idea" class="slide">
+    <h2>One score per class</h2>
+    <p class="say">With $K$ classes, keep a weight vector per class and compute $K$ <b>logits</b> $z_k = \mathbf w_k^\top\mathbf x + b_k$, or $\mathbf z = W\mathbf x + \mathbf b$. Turn them into probabilities:</p>
+    <div class="result" data-step><span class="label">Softmax</span>$$p_k = \operatorname{softmax}(\mathbf z)_k = \frac{e^{z_k}}{\sum_{j=1}^K e^{z_j}} .$$</div>
+    <p class="say" data-step>Exponentiate (everything becomes positive and order is kept), then normalise (everything sums to 1). The largest logit gets the largest share, but every class keeps some probability: a "soft" arg-max.</p>
+  </section>
+
+  <section id="tour-properties" class="slide">
+    <h2>Shift invariance, and two classes is logistic</h2>
+    <p class="say">Add the same constant $c$ to every logit: numerator and denominator both pick up $e^{c}$, so</p>
+    <div class="eq">$$\operatorname{softmax}(\mathbf z + c\mathbf 1) = \operatorname{softmax}(\mathbf z).$$</div>
+    <p class="say" data-step>Only <b>differences</b> of logits matter; one class's weights are redundant. With $K = 2$:</p>
+    <div class="eq" data-step>$$p_1 = \frac{e^{z_1}}{e^{z_0} + e^{z_1}} = \frac{1}{1 + e^{-(z_1 - z_0)}} = \sigma(z_1 - z_0),$$</div>
+    <p class="say" data-step>which is <Ref to="ml/classical/logistic-regression">logistic regression</Ref> with weight $\mathbf w_1 - \mathbf w_0$. Softmax regression is its many-class version, not a new idea.</p>
+  </section>
+
+  <section id="tour-drag" class="slide">
+    <h2>Drag the logits</h2>
+    <p class="say">Left: four logits (drag the bars). Right: the softmax probabilities. Green marks the true class. The orange arrows show which way gradient descent will push each logit.</p>
+    <figure class="plate" data-scene="ce-grad">
+      <div class="stage">
+        <canvas aria-label="Left: four draggable logit bars with arrows showing the negative gradient. Right: the softmax probabilities."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ce-t">temperature T <input id="ce-t" type="range" data-k="T" min="0.25" max="4" step="0.05"><output data-out="T"></output></label>
+            <span class="seg" role="group" aria-label="True class"><button type="button" data-target="0">cat</button><button type="button" data-target="1">dog</button><button type="button" data-target="2">fox</button><button type="button" data-target="3">owl</button></span>
+            <button type="button" data-act="shift">Add 1 to every logit</button>
+            <button type="button" data-act="step">One gradient step</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Press "Add 1 to every logit" a few times. What changes on the right? Then press "One gradient step" repeatedly: which logits go up, which go down, and does the loss ever reach 0?</p>
+  </section>
+
+  <section id="tour-likelihood" class="slide">
+    <h2>Cross-entropy: minus log of the right answer</h2>
+    <p class="say">The model says $p(y = k \mid \mathbf x) = p_k$: a categorical distribution, a $K$-sided die. With a one-hot target $\mathbf y$, the negative log-likelihood of one example is</p>
+    <div class="result" data-step><span class="label">Cross-entropy loss</span>$$\ell(\mathbf z, y) = -\log p_y = -z_y + \log\sum_{j=1}^K e^{z_j} .$$</div>
+    <p class="say" data-step>Raise the right logit, lower the "log-sum-exp" of all of them. It is the <Ref to="math/information/entropy-and-kl#kl">cross-entropy</Ref> $H(\mathbf y, \mathbf p)$ between the one-hot target and the prediction, so minimising it pulls $\mathbf p$ towards the truth in KL.</p>
+  </section>
+
+  <section id="tour-gradient" class="slide">
+    <h2>The gradient: prediction minus target</h2>
+    <p class="say">The derivative of log-sum-exp is softmax: $\frac{\partial}{\partial z_k}\log\sum_j e^{z_j} = \frac{e^{z_k}}{\sum_j e^{z_j}} = p_k$. And $\frac{\partial(-z_y)}{\partial z_k} = -y_k$. So</p>
+    <div class="result" data-step><span class="label">Gradient with respect to the logits</span>$$\frac{\partial\ell}{\partial\mathbf z} = \mathbf p - \mathbf y, \qquad \frac{\partial\ell}{\partial W} = (\mathbf p - \mathbf y)\,\mathbf x^\top .$$</div>
+    <p class="say" data-step>The true class's logit is pushed up by $1 - p_y$; every other logit is pushed down by its own probability. The pushes sum to zero, which is shift invariance again. The loss only reaches 0 as $p_y \to 1$, so on separable data the logits run away, just as in logistic regression.</p>
+  </section>
+
+  <section id="tour-convexity" class="slide">
+    <h2>Rigour: the loss is convex</h2>
+    <p class="say">Differentiate $\mathbf p$ once more: the Hessian of log-sum-exp is $\nabla^2_{\mathbf z} = \operatorname{diag}(\mathbf p) - \mathbf p\mathbf p^\top$. For any $\mathbf v$,</p>
+    <div class="eq" data-step>$$\mathbf v^\top\bigl(\operatorname{diag}(\mathbf p) - \mathbf p\mathbf p^\top\bigr)\mathbf v = \sum_k p_k v_k^2 - \Bigl(\sum_k p_k v_k\Bigr)^2 = \operatorname{Var}_{k\sim\mathbf p}(v_k) \ge 0 .$$</div>
+    <p class="say" data-step>A variance is never negative, so log-sum-exp is convex in $\mathbf z$; $-z_y$ is linear; and a convex function of a linear map of $W$ is convex in $W$. $\blacksquare$ The one flat direction is $\mathbf v = \mathbf 1$ (zero variance): shift invariance, seen as curvature.</p>
+  </section>
+
+  <section id="tour-stability" class="slide">
+    <h2>Computing it without overflow</h2>
+    <p class="say">Logits of $(1000, 1001)$ are ordinary in a big network, and $e^{1000}$ overflows every float format. Use shift invariance with $m = \max_j z_j$:</p>
+    <div class="eq" data-step>$$\log\sum_j e^{z_j} = m + \log\sum_j e^{z_j - m} .$$</div>
+    <p class="say" data-step>Now every exponent is at most 0, and the largest term is exactly 1. For $(1000, 1001)$: $1001 + \log(1 + e^{-1}) = 1001.3133$. The same identity shows log-sum-exp is a <b>smooth max</b>: $\max_j z_j \le \operatorname{LSE}(\mathbf z) \le \max_j z_j + \log K$.</p>
+    <p class="say" data-step>Libraries fuse softmax and cross-entropy into one function taking logits, for this reason. Never take the log of a softmax you computed separately.</p>
+  </section>
+
+  <section id="tour-temperature" class="slide">
+    <h2>Temperature and label smoothing</h2>
+    <p class="say">Divide the logits by a <b>temperature</b> $T$: $\mathbf p = \operatorname{softmax}(\mathbf z / T)$. As $T \to 0$ it becomes the arg-max; as $T \to \infty$ it becomes uniform; the ranking never changes. Language models sample with $T$ below 1 to be safe and above 1 to be creative.</p>
+    <p class="say" data-step>The formula is the <b>Boltzmann distribution</b> of statistical physics, $p_i \propto e^{-E_i/kT}$, with logits as negative energies. The name "temperature" is literal.</p>
+    <p class="say" data-step><b>Label smoothing</b> trains on the target $(1 - \varepsilon)\mathbf y + \frac\varepsilon K\mathbf 1$ instead of one-hot. The best prediction is then the target itself, which has finite logit gaps:</p>
+    <div class="eq" data-step>$$z_y - z_k = \log\frac{1 - \varepsilon + \varepsilon/K}{\varepsilon/K}\qquad\bigl(= \log 37 \approx 3.61 \text{ for } K = 4,\ \varepsilon = 0.1\bigr).$$</div>
+    <p class="say" data-step>So the logits stop running away, and the model stays less overconfident.</p>
+  </section>
+
+  <section id="tour-next" class="slide">
+    <h2>Where you'll meet it again</h2>
+    <ul class="say">
+      <li><b>Every classifier network</b> ends in a linear layer and a softmax, trained with exactly this loss and gradient: the <a href="/ml/nn/mlp/">MLP</a>.</li>
+      <li data-step><b>Attention</b> uses softmax over similarity scores to decide how much each token listens to each other token.</li>
+      <li data-step><b>Language models</b> put a softmax over a vocabulary of $10^5$ tokens at every position; their training loss is this cross-entropy, and perplexity is its exponential.</li>
+    </ul>
+  </section>
+
+</article>

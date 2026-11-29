@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Road to LLMs, stop 5</div>
+  <h1>The multilayer perceptron in nine slides</h1>
+  <p class="lede">One logistic unit draws one straight boundary. Stack them with a nonlinearity in between and the network <b>learns its own features</b>. This tour proves a single neuron can't do XOR, builds the two-unit network that can, shows that ReLU units add up to any continuous curve, and proves why depth buys exponentially more pieces than width.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 5 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/logistic-regression">logistic regression</Ref>, <Ref to="ml/classical/softmax-regression">softmax</Ref>, <Ref to="ml/nn/stochastic-optimisation">SGD and Adam</Ref> · <b>Next:</b> <a href="/ml/nn/backpropagation/">backpropagation</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-xor" class="slide">
+    <h2>A puzzle one neuron can't solve</h2>
+    <p class="say">A neuron computes $\sigma(w_1x_1 + w_2x_2 + b)$ and says "1" when the score is positive. Try XOR: output 1 for $(0,1)$ and $(1,0)$, and 0 for $(0,0)$ and $(1,1)$.</p>
+    <p class="q" data-step>Can any $w_1, w_2, b$ do it?</p>
+    <p class="say" data-step><b>No.</b> We'd need $b < 0$ and $w_1 + w_2 + b < 0$ (the zeros), and $w_1 + b > 0$ and $w_2 + b > 0$ (the ones). Add the first pair: $w_1 + w_2 + 2b < 0$. Add the second pair: $w_1 + w_2 + 2b > 0$. Contradiction. $\blacksquare$</p>
+    <p class="say" data-step>Minsky and Papert's 1969 book made this kind of limit famous, and funding for neural networks dried up for over a decade. The cure was already known in principle: more layers.</p>
+  </section>
+
+  <section id="tour-layer" class="slide">
+    <h2>A hidden layer of neurons</h2>
+    <p class="say">Compute $H$ features of the input, each a neuron, then do <Ref to="ml/classical/softmax-regression">softmax regression</Ref> on the features:</p>
+    <div class="eq">$$\mathbf h = \varphi(W_1\mathbf x + \mathbf b_1), \qquad \mathbf p = \operatorname{softmax}(W_2\mathbf h + \mathbf b_2),$$</div>
+    <p class="say" data-step>with $W_1 \in \mathbb R^{H\times d}$, $W_2 \in \mathbb R^{K\times H}$, and an elementwise nonlinearity $\varphi$: ReLU $\max(0, z)$, tanh, or GELU. The output layer is exactly the model of the last chapter; what's new is that the features $\mathbf h$ are <b>learned</b> instead of designed.</p>
+    <p class="q" data-step>Why do we need $\varphi$ at all? What if we drop it?</p>
+    <p class="say" data-step>Then $W_2(W_1\mathbf x + \mathbf b_1) + \mathbf b_2 = (W_2W_1)\mathbf x + (W_2\mathbf b_1 + \mathbf b_2)$: still one linear map. A hundred linear layers collapse into one. The nonlinearity is the entire point.</p>
+  </section>
+
+  <section id="tour-xor-solved" class="slide">
+    <h2>Two ReLU units solve XOR</h2>
+    <p class="say">Let $s = x_1 + x_2$ (it is 0, 1, 1, 2 on the four inputs). Use two hidden units and a linear output:</p>
+    <div class="eq">$$h_1 = \operatorname{ReLU}(s), \qquad h_2 = \operatorname{ReLU}(s - 1), \qquad \hat y = h_1 - 2h_2 .$$</div>
+    <div class="eq" data-step>$$s = 0 \mapsto 0, \qquad s = 1 \mapsto 1 - 0 = 1, \qquad s = 2 \mapsto 2 - 2 = 0 .$$</div>
+    <p class="say" data-step>The hidden layer bent the line $s \mapsto \hat y$ at $s = 1$, and a bent line can go up and come back down. In the plane, the first layer maps the four corners so that the classes become linearly separable for the second. Every hidden layer does this: it <b>re-draws space</b> so the next layer's job is linear.</p>
+  </section>
+
+  <section id="tour-hinges" class="slide">
+    <h2>ReLU units are hinges, and hinges add up</h2>
+    <p class="say">One unit $c\,\operatorname{ReLU}(x - a)$ is flat, then bends at $a$ and rises with slope $c$. A sum of them is a <b>piecewise-linear</b> function with a bend at each $a_i$. Choose the bends at evenly spaced knots $x_0 < x_1 < \dots < x_N$ and the slopes to join up the values $f(x_i)$:</p>
+    <div class="eq" data-step>$$g(x) = f(x_0) + \sum_{i=0}^{N-1} c_i\,\operatorname{ReLU}(x - x_i), \qquad c_i = s_i - s_{i-1},\ \ s_i = \frac{f(x_{i+1}) - f(x_i)}{x_{i+1} - x_i},\ \ s_{-1} = 0 .$$</div>
+    <p class="say" data-step>On $[x_0, x_N]$ the network $g$ is exactly the "connect the dots" interpolant of $f$: one hidden unit per knot, $3N + 1$ weights.</p>
+  </section>
+
+  <section id="tour-play" class="slide">
+    <h2>Add units until the curve is caught</h2>
+    <figure class="plate" data-scene="relu-pieces">
+      <div class="stage">
+        <canvas aria-label="Top: a target curve (dashed) and a one-hidden-layer ReLU network that interpolates it at evenly spaced knots. Bottom: each hidden unit's scaled hinge."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rp-n">hidden units N <input id="rp-n" type="range" data-k="n" min="1" max="40" step="1"><output data-out="n"></output></label>
+            <div class="seg" data-opt="target" role="group" aria-label="Target"><button type="button" data-v="wave">wave</button><button type="button" data-v="bump">bump</button><button type="button" data-v="kink">kink</button></div>
+            <div class="seg" data-opt="units" role="group" aria-label="Show units"><button type="button" data-v="on">show units</button><button type="button" data-v="off">hide</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="q" data-step>Double N from 10 to 20. By what factor does the maximum error fall for the wave? For the kink?</p>
+    <p class="say" data-step>For a smooth $f$ the interpolation error is at most $\frac{h^2}{8}\max|f''|$ with spacing $h = 1/N$, so doubling $N$ cuts it by about 4. Where $f$ has a corner, the error near the corner falls only like $h$.</p>
+  </section>
+
+  <section id="tour-universal" class="slide">
+    <h2>Rigour: universal approximation in one dimension</h2>
+    <div class="result"><span class="label">Theorem</span><p>For every continuous $f$ on $[0, 1]$ and every $\varepsilon > 0$ there is a one-hidden-layer ReLU network $g$ with $\sup_{x\in[0,1]}|f(x) - g(x)| < \varepsilon$.</p></div>
+    <p class="say" data-step><b>Proof.</b> $f$ is uniformly continuous on the closed interval, so there is $N$ with $|f(x) - f(y)| < \varepsilon/2$ whenever $|x - y| \le 1/N$. Let $g$ be the interpolant at the knots $i/N$ from the last slides. For $x$ in $[x_i, x_{i+1}]$, $g(x)$ is a weighted average of $f(x_i)$ and $f(x_{i+1})$, so $|g(x) - f(x_i)| \le |f(x_{i+1}) - f(x_i)| < \varepsilon/2$. Hence $|f(x) - g(x)| \le |f(x) - f(x_i)| + |f(x_i) - g(x)| < \varepsilon$. $\blacksquare$</p>
+    <p class="say" data-step>In $d$ dimensions the same holds for any activation that is not a polynomial (Cybenko 1989 for sigmoids; Leshno et al. 1993 in general). But the theorem says nothing about <b>how many</b> units, or whether training will find them.</p>
+  </section>
+
+  <section id="tour-depth" class="slide">
+    <h2>Rigour: why depth beats width</h2>
+    <p class="say">The <b>tent map</b> on $[0,1]$ is two ReLU units: $t(x) = 2\operatorname{ReLU}(x) - 4\operatorname{ReLU}(x - \tfrac12)$, rising to 1 at $x = \tfrac12$ and falling back to 0.</p>
+    <p class="say" data-step>Compose it $k$ times. Each pass maps each rising and each falling piece onto a full tent, doubling the count: $t^{\circ k}$ is a sawtooth with $2^k$ linear pieces, built from a network $k$ layers deep with only $2k$ hidden units.</p>
+    <p class="say" data-step>A <b>one</b>-hidden-layer ReLU network on the line with $m$ units has at most $m + 1$ pieces, because each unit adds at most one bend. So matching the sawtooth needs at least $2^k - 1$ units in one layer, against $2k$ in $k$ layers (Telgarsky, 2016).</p>
+    <p class="say" data-step>Depth composes, width only adds. The chapter's playground counts the linear pieces of a trained net in two dimensions so you can watch this happen.</p>
+  </section>
+
+  <section id="tour-training" class="slide">
+    <h2>Training: the same loss, a harder landscape</h2>
+    <p class="say">The loss is still cross-entropy, minimised by <Ref to="ml/nn/stochastic-optimisation">minibatch SGD or Adam</Ref>. But as a function of $(W_1, W_2)$ it is <b>not convex</b>. Swap two hidden units (rows of $W_1$, columns of $W_2$) and the function is unchanged: every minimum comes with $H!$ copies, and between copies there must be ridges.</p>
+    <p class="say" data-step>Three practical consequences: initialise randomly (all-equal weights stay equal forever, by the same symmetry), scale the initial weights to the layer width so signals neither vanish nor explode, and expect different runs to find different, but usually equally good, solutions.</p>
+    <p class="say" data-step>What remains is computing $\partial J/\partial W_1$ efficiently for millions of weights. That is <a href="/ml/nn/backpropagation/">backpropagation</a>, the next stop.</p>
+  </section>
+
+</article>

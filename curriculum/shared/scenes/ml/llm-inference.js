@@ -1009,4 +1009,122 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Activation quantisation · SmoothQuant moves an activation outlier's size into the weights ----------
+  // A small layer like activation-and-kv-quantisation.py: 256 tokens × 48 channels, 3 outlier channels; Y = X W.
+  const gauss = r => () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+  function quantRows(M2, bits) {      // symmetric absmax, one scale per row
+    const qm = 2 ** (bits - 1) - 1;
+    return M2.map(row => { const s = Math.max(...row.map(Math.abs)) / qm || 1; return row.map(v => clamp(Math.round(v / s), -qm, qm) * s); });
+  }
+  const tr2 = A => A[0].map((_, j) => A.map(r => r[j]));
+  const mm = (A, B) => A.map(r => B[0].map((_, j) => { let s = 0; for (let k2 = 0; k2 < r.length; k2++) s += r[k2] * B[k2][j]; return s; }));
+  L.register("smooth-migrate", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.5, bits: 8, tween: null, bitsFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["bits"], 2);
+    const r = L.rng(4242), g = gauss(r), N = 256, D = 48, M = 32, outc = [7, 23, 38];
+    const X = Array.from({ length: N }, () => Array.from({ length: D }, g));
+    const mag = outc.map(() => 25 + 25 * r());
+    for (const row of X) outc.forEach((c, i) => { row[c] = row[c] * 3 + mag[i]; });
+    const W = Array.from({ length: D }, () => Array.from({ length: M }, () => g() / Math.sqrt(D)));
+    const Y = mm(X, W), ax = tr2(X).map(c => Math.max(...c.map(Math.abs))), aw = W.map(r2 => Math.max(...r2.map(Math.abs)));
+    const cache = {};
+    function err(a, bits) {
+      const key = (a === null ? "none" : fmt(a, 2)) + "/" + bits; if (key in cache) return cache[key];
+      const s = a === null ? ax.map(() => 1) : ax.map((x, j) => x ** a / aw[j] ** (1 - a));   // a = null: no smoothing
+      const Xq = quantRows(X.map(row => row.map((v, j) => v / s[j])), bits);
+      const Wq = tr2(quantRows(tr2(W.map((row, j) => row.map(v => v * s[j]))), bits));
+      const Yq = mm(Xq, Wq); let e = 0, p = 0;
+      Y.forEach((row, i) => row.forEach((v, j) => { e += (v - Yq[i][j]) ** 2; p += v * v; }));
+      return (cache[key] = e / p);
+    }
+    function draw() {
+      const bits = Math.round(S.bits), s = ax.map((x, j) => x ** S.a / aw[j] ** (1 - S.a));
+      const xs = ax.map((x, j) => x / s[j]), ws = aw.map((w, j) => w * s[j]);
+      const P = panes(cv, { frac: 0.6, wide: 0.4, narrow: 1.25, gap: 30 }), k = P.k;
+      const tx = Math.max(...xs), tw = Math.max(...ws);
+      const A = boxIn(P.a, 0, D, -1, 1, 8, 34, 8, 20);
+      label(k, P.narrow ? "per channel: max |x| ↑, max |w| ↓" : "per input channel: max |activation| ↑, max |weight| ↓", P.a.x, P.a.y + 12, { size: 11 });
+      for (let j = 0; j < D; j++) {
+        const x0 = A.X(j) + 0.5, w = A.X(j + 1) - A.X(j) - 1;
+        k.fillStyle = alpha(C.data, 0.85); k.fillRect(x0, A.Y(xs[j] / tx), w, A.Y(0) - A.Y(xs[j] / tx));
+        k.fillStyle = alpha(C.accent, 0.85); k.fillRect(x0, A.Y(0), w, A.Y(-ws[j] / tw) - A.Y(0));
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      const pts = []; for (let a = 0; a <= 1.0001; a += 0.05) pts.push([a, Math.log10(err(a, bits))]);
+      const none = Math.log10(err(null, bits)), lo = Math.floor(Math.min(...pts.map(p => p[1]))), hi = Math.ceil(Math.max(none, ...pts.map(p => p[1])));
+      const B = boxIn(P.b, 0, 1, lo, hi, 48, 34, 12, 34);
+      axes(k, B, { xs: [0, 0.25, 0.5, 0.75, 1], fx: x => fmt(x, 2), ys: Array.from({ length: hi - lo + 1 }, (_, i) => lo + i), fy: y => `1e${y}`, grid: true });
+      path(k, B, [[0, none], [1, none]], C.bad, 1.5, [5, 4]);
+      label(k, "no smoothing", B.left + B.width - 4, B.Y(none) - 6, { align: "right", size: 11, color: C.bad });
+      path(k, B, pts, C.ink, 2);
+      const e = err(Math.round(S.a * 20) / 20, bits);
+      dot(k, B.X(S.a), B.Y(Math.log10(e)), 5, C.accent);
+      label(k, `W${bits}A${bits} output error against α`, B.left, P.b.y + 12, { size: 11 });
+      const ratio = v => fmt(Math.max(...v) / [...v].sort((p, q2) => p - q2)[v.length >> 1], 0);
+      out.innerHTML = `α = <b>${fmt(S.a, 2)}</b>: scales s_j = max|X_j|^α / max|W_j|^(1−α), activations divided by s, weights multiplied · largest/median channel: activations <b>${ratio(xs)}×</b>, weights <b>${ratio(ws)}×</b> · ${bits}-bit per-token activations and per-channel weights: relative output error <b>${e.toExponential(1)}</b>, against ${err(null, bits).toExponential(1)} with no smoothing`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- KV-cache quantisation playground · keys have outlier channels, values don't ----------
+  L.register("kv-quant-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 2, kmode: "token", vmode: "token", seed: 1, tween: null, bitsFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["bits"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const T2 = 96, DH = 32, G = 16, NQ = 8;
+    function data() {
+      const r = L.rng(S.seed * 9973), g = gauss(r);
+      const K = Array.from({ length: T2 }, () => Array.from({ length: DH }, g)), kc = [3, 17, 26];
+      const off = kc.map(() => 6 + 6 * r());
+      for (const row of K) kc.forEach((c, i) => { row[c] = row[c] * 2 + off[i]; });
+      const V = Array.from({ length: T2 }, () => Array.from({ length: DH }, g));
+      const Q = Array.from({ length: NQ }, () => { const t = Math.floor(r() * T2); return K[t].map(v => 0.6 * v + g()); });
+      return { K, V, Q };
+    }
+    function qa(M2, bits, byToken) {     // asymmetric min/max; groups of G along channels (per token) or along tokens (per channel)
+      const L2 = 2 ** bits - 1, R2 = M2.map(r => r.slice());
+      if (byToken) for (const row of R2) for (let c0 = 0; c0 < DH; c0 += G) { const seg = row.slice(c0, c0 + G), lo = Math.min(...seg), hi = Math.max(...seg), s = (hi - lo) / L2 || 1; for (let c = c0; c < c0 + G; c++) row[c] = Math.round((row[c] - lo) / s) * s + lo; }
+      else for (let c = 0; c < DH; c++) for (let t0 = 0; t0 < T2; t0 += G) { let lo = Infinity, hi = -Infinity; for (let t = t0; t < t0 + G; t++) { lo = Math.min(lo, M2[t][c]); hi = Math.max(hi, M2[t][c]); } const s = (hi - lo) / L2 || 1; for (let t = t0; t < t0 + G; t++) R2[t][c] = Math.round((M2[t][c] - lo) / s) * s + lo; }
+      return R2;
+    }
+    function attn(Q, K, V) {
+      return Q.map(q2 => { const sc = K.map(k2 => k2.reduce((a, v, i) => a + v * q2[i], 0) / Math.sqrt(DH)), mx = Math.max(...sc), e = sc.map(v => Math.exp(v - mx)), Z = e.reduce((a, b) => a + b, 0);
+        return V[0].map((_, j) => V.reduce((a, row, t) => a + e[t] / Z * row[j], 0)); });
+    }
+    let cache = {};
+    function compute() {
+      const bits = Math.round(S.bits), key = [bits, S.kmode, S.vmode, S.seed].join();
+      if (cache[key]) return cache[key];
+      const { K, V, Q } = data(), Kq = qa(K, bits, S.kmode === "token"), Vq = qa(V, bits, S.vmode === "token");
+      const O = attn(Q, K, V), Oq = attn(Q, Kq, Vq);
+      let e = 0, p = 0; O.forEach((row, i) => row.forEach((v, j) => { e += (v - Oq[i][j]) ** 2; p += v * v; }));
+      const rel = M2 => { let a = 0, b = 0; return (Mq) => { M2.forEach((row, i) => row.forEach((v, j) => { a += (v - Mq[i][j]) ** 2; b += v * v; })); return a / b; }; };
+      cache = { [key]: { K, V, Kq, Vq, err: e / p, ek: rel(K)(Kq), ev: rel(V)(Vq), bits } };
+      return cache[key];
+    }
+    function heat(k, x, y, w, h, M2, f) {
+      const cw = w / M2[0].length, ch = h / M2.length;
+      M2.forEach((row, i) => row.forEach((v, j) => { const [col, a] = f(v); k.fillStyle = alpha(col, a); k.fillRect(x + j * cw, y + i * ch, cw + 0.3, ch + 0.3); }));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(x, y, w, h);
+    }
+    function draw() {
+      const c = compute(), P = panes(cv, { frac: 0.5, wide: 0.4, narrow: 1.3, gap: 26 }), k = P.k;
+      const half = (p, i) => ({ x: p.x + i * (p.w / 2 + 4), y: p.y, w: p.w / 2 - 4, h: p.h });
+      const kmax = Math.max(...c.K.flat().map(Math.abs));
+      const top = 22;
+      for (const [p, M2, Mq, nm] of [[P.a, c.K, c.Kq, "keys"], [P.b, c.V, c.Vq, "values"]]) {
+        const a1 = half(p, 0), a2 = half(p, 1), sc = nm === "keys" ? kmax : 3;
+        label(k, `${nm}: tokens ↓ × channels →`, a1.x, a1.y + 12, { size: 11 });
+        label(k, "error after quantising", a2.x, a2.y + 12, { size: 11 });
+        heat(k, a1.x, a1.y + top, a1.w, a1.h - top - 2, M2, v => [v >= 0 ? C.data : C.accent, Math.min(1, Math.sqrt(Math.abs(v) / sc)) * 0.95 + 0.03]);
+        heat(k, a2.x, a2.y + top, a2.w, a2.h - top - 2, M2.map((row, i) => row.map((v, j) => Math.abs(v - Mq[i][j]))), v => [C.bad, Math.min(1, v / 1.5)]);
+      }
+      const bpv = c.bits + 32 / G, kib = 131072 * bpv / 16 / 1024;
+      out.innerHTML = `${c.bits}-bit min/max quantisation in groups of ${G} · keys ${S.kmode === "token" ? "per token" : "per channel"}: error ${fmt(100 * c.ek, 1)}% · values ${S.vmode === "token" ? "per token" : "per channel"}: error ${fmt(100 * c.ev, 1)}% · <b>attention output error ${fmt(100 * c.err, 1)}%</b> · with a 16-bit scale and zero point per group: ${fmt(bpv, 2)} bits per number, ${fmt(kib, 0)} KiB of cache per token for the 8B model (16-bit: 128 KiB)`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

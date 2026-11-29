@@ -1,0 +1,81 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · ML foundations</div>
+  <h1>Regression with honest error bars</h1>
+  <p class="lede">Most regression methods give one curve. A Gaussian process gives a whole distribution over curves, narrow where there is data and wide where there isn't, and the only modelling decision is a kernel that says how correlated nearby values are. This tour puts a prior on functions, conditions it on data, lets the data choose the kernel, and finds kernel ridge regression inside.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/probability/joint-and-conditional">joint and conditional distributions</Ref>, <Ref to="math/functional/kernels-and-rkhs">kernels</Ref> · <b>Next:</b> <a href="/ml/classical/clustering-and-em/">clustering and EM</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-prior" class="slide">
+    <h2>A distribution over functions</h2>
+    <p class="say">A <b>Gaussian process</b> is a random function $f$ whose values at any finite set of inputs are jointly Gaussian. A mean $m$ and a <Ref to="math/functional/kernels-and-rkhs">kernel</Ref> $k$ fix it:</p>
+    <div class="eq" data-step>$$f \sim \mathcal{GP}(0, k) \iff \bigl(f(x_1), \dots, f(x_n)\bigr) \sim \mathcal N(\mathbf 0, K),\quad K_{ij} = k(x_i, x_j) = s^2 e^{-(x_i - x_j)^2/2\ell^2}.$$</div>
+    <p class="q" data-step>What does the length-scale $\ell$ say about the functions?</p>
+    <p class="say" data-step>Inputs closer than about $\ell$ have strongly correlated values, so the function can't change much over that distance. Small $\ell$: wiggly samples. Large $\ell$: smooth, slow ones. To draw a sample on a grid, factor $K = LL^\top$ and set $\mathbf f = L\mathbf z$ with $\mathbf z \sim \mathcal N(0, I)$.</p>
+  </section>
+
+  <section id="tour-posterior" class="slide">
+    <h2>Condition on the data</h2>
+    <p class="say">Observe $y_i = f(x_i) + \varepsilon_i$ with noise variance $\sigma^2$. The data and the value $f_*$ at a new point are jointly Gaussian, and <Ref to="math/probability/joint-and-conditional">conditioning</Ref> gives</p>
+    <div class="eq" data-step>$$\mu_* = \mathbf k_*^\top(K + \sigma^2I)^{-1}\mathbf y, \qquad \sigma_*^2 = k_{**} - \mathbf k_*^\top(K + \sigma^2I)^{-1}\mathbf k_* .$$</div>
+    <p class="say" data-step>Tap to add points, drag them, and change $\ell$ and the noise.</p>
+    <figure class="plate" data-scene="gp-posterior">
+      <div class="stage">
+        <canvas aria-label="Data points on a line plot. An orange curve is the Gaussian process posterior mean, with a shaded band two standard deviations wide, and three thin teal functions drawn from the posterior. Tap to add a point; drag points to move them."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="gp-l">length-scale ℓ <input id="gp-l" type="range" data-k="lell" min="-1" max="0.5" step="0.01"><output data-out="lell"></output></label>
+            <label for="gp-n">noise σ <input id="gp-n" type="range" data-k="noise" min="0.01" max="0.5" step="0.01"><output data-out="noise"></output></label>
+            <button type="button" data-act="clear">Clear</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The band pinches at the data and opens in the gaps, back to the prior far away. The variance formula has no $\mathbf y$ in it: where you are uncertain depends only on where you looked. In the code, with data on $[0, 2]$ and $[3.5, 5]$, the standard deviation is 0.094 at $x = 1$ and 0.428 in the gap.</p>
+  </section>
+
+  <section id="tour-evidence" class="slide">
+    <h2>Let the data choose the kernel</h2>
+    <p class="say">Integrate $f$ out: $\mathbf y \sim \mathcal N(0, K_\theta + \sigma^2I)$. With $K_y = K_\theta + \sigma^2I$, the log marginal likelihood is</p>
+    <div class="eq" data-step>$$\log p(\mathbf y\mid\theta) = \underbrace{-\tfrac12\mathbf y^\top K_y^{-1}\mathbf y}_{\text{fit}}\ \underbrace{-\ \tfrac12\log\det K_y}_{\text{complexity}}\ -\ \tfrac n2\log 2\pi .$$</div>
+    <p class="say" data-step>A short $\ell$ fits well but spreads probability over many possible datasets, so $\log\det K_y$ punishes it. A long $\ell$ is simple but can't fit. In the code the score is $-26.3$ at $\ell = 0.05$, peaks at $-1.0$ at $\ell = 0.8$, and falls to $-85.8$ at $\ell = 5$. An Occam's razor with no validation set. The playground plots this curve and lets you find its peak.</p>
+  </section>
+
+  <section id="tour-ridge" class="slide">
+    <h2>The posterior mean is kernel ridge regression</h2>
+    <p class="say">Kernel ridge regression minimises $\sum_i(y_i - f(x_i))^2 + \lambda\lVert f\rVert_{\mathcal H}^2$, the <Ref to="ml/classical/regularisation">ℓ₂-regularised</Ref> fit in the kernel's function space. By the representer theorem the answer is</p>
+    <div class="eq" data-step>$$\hat f(x_*) = \mathbf k_*^\top(K + \lambda I)^{-1}\mathbf y ,$$</div>
+    <p class="say" data-step>the GP mean with $\lambda = \sigma^2$. The code checks they agree to $4\times10^{-15}$. The GP adds what the penalised fit can't give: error bars, and the marginal likelihood for choosing $\ell$. Widen a neural network to infinity and it becomes a GP too, and training it becomes kernel regression with the <Ref to="ml/theory/neural-tangent-kernel">neural tangent kernel</Ref>.</p>
+  </section>
+
+  <section id="tour-scaling" class="slide">
+    <h2>The cubic wall</h2>
+    <p class="say">Everything above is one Cholesky factorisation of $K_y$: $O(n^3)$ time, $O(n^2)$ memory. That handles a few thousand points, not a million. The standard ways round it:</p>
+    <ul class="say" data-step>
+      <li><b>Inducing points:</b> summarise $f$ by $m \ll n$ values, at cost $O(nm^2)$ (Titsias 2009).</li>
+      <li><b>Random features:</b> Bochner's theorem writes a shift-invariant kernel as an average of cosines; sample $D$ of them and do Bayesian linear regression.</li>
+      <li><b>Structure and iteration:</b> grids give Toeplitz or Kronecker $K$; conjugate gradients need only fast products $K\mathbf v$.</li>
+    </ul>
+  </section>
+
+  <section id="tour-conditioning" class="slide">
+    <h2>Rigour: why conditioning works</h2>
+    <div class="result"><span class="label">Lemma</span><p>If $(\mathbf a, \mathbf b)$ is jointly Gaussian with blocks $A$, $C$, $B$ and $A$ invertible, then $\mathbf b\mid\mathbf a \sim \mathcal N\bigl(\boldsymbol\mu_b + C^\top A^{-1}(\mathbf a - \boldsymbol\mu_a),\ B - C^\top A^{-1}C\bigr)$.</p></div>
+    <p class="say" data-step><b>Proof.</b> Let $\mathbf r = \mathbf b - \boldsymbol\mu_b - C^\top A^{-1}(\mathbf a - \boldsymbol\mu_a)$. Then $\operatorname{Cov}(\mathbf r, \mathbf a) = C^\top - C^\top A^{-1}A = 0$, and for jointly Gaussian vectors that means independence. So given $\mathbf a$, $\mathbf r$ keeps its distribution, mean 0 and covariance $B - C^\top A^{-1}C$, the Schur complement. $\blacksquare$</p>
+    <p class="say" data-step>Put $\mathbf a = \mathbf y$, $\mathbf b = f_*$ and you have both GP formulas. The posterior variance is also the smallest mean squared error of any linear predictor of $f_*$ from $\mathbf y$, so the band is honest only if the kernel is right. In the code, with the true kernel, the 95% band covers 94.7% of the truth.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>A GP is a Gaussian on functions, specified by a kernel; $\ell$ sets how fast it can change.</li>
+      <li data-step>The posterior mean and variance come from one linear solve; the variance ignores $\mathbf y$.</li>
+      <li data-step>The marginal likelihood trades fit against complexity and chooses the kernel.</li>
+      <li data-step>The mean equals kernel ridge regression with $\lambda = \sigma^2$; the cost is $O(n^3)$. Next: <a href="/ml/classical/clustering-and-em/">clustering and EM</a>, where the labels themselves are hidden.</li>
+    </ul>
+  </section>
+
+</article>

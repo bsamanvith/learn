@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Taming the loud channels</h1>
+  <p class="lede">Quantising weights saves memory and bandwidth. To make the arithmetic itself faster, the activations must be low precision too, and so must the KV cache if long contexts are to fit. Activations are much harder to quantise than weights, because a handful of hidden dimensions are enormous in nearly every token. This tour shows three ways around them: set them aside, move their size into the weights, or rotate them away. It ends with the cache, where keys and values need different treatment.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/weight-quantisation">weight quantisation</Ref>, <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Why quantise activations at all?</h2>
+    <p class="say">Weight-only quantisation speeds up decoding at small batch, where the step is spent reading weights. A busy server runs big batches, where the step is compute bound, and the weights are converted back to 16 bits before each multiply anyway.</p>
+    <p class="q" data-step>An H100 multiplies 16-bit numbers at 989 TFLOP/s. What does it manage on 8-bit integers or FP8?</p>
+    <p class="say" data-step>1,979 trillion operations per second: twice as fast. Blackwell GPUs double it again with FP4. To use those units, both operands of the matrix multiply, weights <i>and</i> activations, must be in the low-precision format.</p>
+  </section>
+
+  <section id="tour-outliers" class="slide">
+    <h2>A few enormous channels</h2>
+    <p class="say">In 2022 Dettmers and colleagues found that, in models above about 6.7B parameters, a few hidden dimensions take values tens of times larger than the rest, in almost every token and every layer. The code's toy layer has six such channels out of 1,024.</p>
+    <p class="q" data-step>What fraction of the activations' energy do those six channels carry?</p>
+    <div class="result" data-step>
+      <div class="label">91%</div>
+      <p>With one INT8 scale per token, that scale is set by the outliers, and the other 1,018 channels get coarse steps. The output error is 20 times larger than from quantising the weights.</p>
+    </div>
+  </section>
+
+  <section id="tour-factor" class="slide">
+    <h2>Why not one scale per channel?</h2>
+    <p class="say">For weights we fixed outliers with finer scales. The outliers here are whole input channels, so a scale per channel of $X$ looks like the obvious fix.</p>
+    <p class="q" data-step>In $y_{ik} = \sum_j x_{ij}w_{jk}$, which scales can be pulled out of the integer sum?</p>
+    <p class="say" data-step>A scale per token $i$ and a scale per output column $k$: both are constant inside the sum, so the hardware adds integers and multiplies by $s_is_k$ once at the end. A scale per input channel $j$ changes inside the sum, so every term would need its own multiply. That is no longer an integer matrix multiply.</p>
+  </section>
+
+  <section id="tour-smooth" class="slide">
+    <h2>Move the size into the weights</h2>
+    <p class="say">But a per-channel scale can be folded into the <i>weights</i>: $XW = (X\,\mathrm{diag}(\mathbf s)^{-1})(\mathrm{diag}(\mathbf s)W)$. SmoothQuant picks $s_j = \max|X_j|^\alpha/\max|W_j|^{1-\alpha}$, which splits the difficulty between the two. Move $\alpha$ and watch both sets of channels.</p>
+    <figure class="plate" data-scene="smooth-migrate">
+      <div class="stage">
+        <canvas aria-label="Left: bars for 48 input channels, maximum activation upwards and maximum weight downwards; three activation channels are far larger until smoothing evens them out. Right: the quantised layer's output error against alpha on a log scale, with a dashed line for no smoothing."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="sm-a">migration α <input id="sm-a" type="range" data-k="a" min="0" max="1" step="0.05"><output data-out="a"></output></label>
+            <label for="sm-b">bits <input id="sm-b" type="range" data-k="bits" min="4" max="8" step="4"><output data-out="bits"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-rotate" class="slide">
+    <h2>Rotate the outliers away</h2>
+    <p class="say">SmoothQuant gets W8A8 to near 16-bit quality. At 4 bits it is not enough. Instead insert an orthogonal $R$: $XW = (XR)(R^\top W)$. A random Hadamard rotation spreads each outlier over all channels.</p>
+    <p class="q" data-step>In the code, the largest activation in a token is 16 times the token's RMS. After rotation?</p>
+    <p class="say" data-step>2.9 times. W4A4 output error falls from 12% to 3.6%. QuaRot and SpinQuant build these rotations into the model, mostly merged into the weights, so that weights, activations and KV cache all run in 4 bits.</p>
+  </section>
+
+  <section id="tour-kv" class="slide">
+    <h2>Keys and values are different</h2>
+    <p class="say">A long context's KV cache can outgrow the weights. Keys, like activations, have a few channels that are large in every token. Values don't.</p>
+    <p class="q" data-step>So which way should each be grouped for quantisation?</p>
+    <p class="say" data-step>Keys per channel, so each loud channel gets its own scale, and values per token. That is KIVI's recipe. In the code at 4 bits, keys per token make the attention output 5.3% wrong; per channel, 1.0%. A 4-bit cache with scales takes 40 KiB per token for the 8B model instead of 128 KiB, so 1.4 million tokens fit where 450,000 did.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why are activations harder to quantise than weights?</summary><p>A few channels are tens of times larger than the rest in nearly every token, and an integer matmul only allows scales per token and per output channel, not per input channel.</p></details>
+    <details><summary>What does SmoothQuant's $\alpha$ control?</summary><p>How much of each channel's range moves from the activations into the weights: $\alpha = 0.5$ balances them, larger $\alpha$ moves more.</p></details>
+    <details><summary>Why quantise keys per channel?</summary><p>Their outliers sit in fixed channels, so a per-token scale is set by those channels and wastes precision on all the others.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/quantisation-aware-training/">quantisation-aware training</a>: when post-training methods run out, train the model to live on the grid.</p>
+  </section>
+
+</article>

@@ -855,4 +855,362 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Weight quantisation · two weights, an elliptical loss, and why the nearest grid point is not the best ----------
+  // Loss (w − w*)ᵀ H (w − w*) with H = [[1, ρ], [ρ, 1]] (two correlated inputs of equal size); grid step 1.
+  L.register("obs-grid", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { rho: 0.8, seed: 0, tween: null };
+    const show = knobs(root, S, 2);
+    wire(root, S, { regen: () => { S.seed++; } });
+    function draw() {
+      const r = L.rng(S.seed * 7717), ws = S.seed ? [r() * 2 - 1, r() * 2 - 1] : [0.4, 0.3], rho = S.rho;   // seed 0: the text's worked example
+      const loss = (a, b) => { const d1 = a - ws[0], d2 = b - ws[1]; return d1 * d1 + 2 * rho * d1 * d2 + d2 * d2; };
+      const rtn = [Math.round(ws[0]), Math.round(ws[1])];
+      const q1 = Math.round(ws[0]), w2 = ws[1] + rho * (ws[0] - q1), gp = [q1, Math.round(w2)];
+      let best = rtn; for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) if (loss(i, j) < loss(...best)) best = [i, j];
+      const { k, W, H } = shape(cv, 0.5, 1.25), narrow = W < 600, side = Math.min(W - (narrow ? 20 : 300), H - (narrow ? 70 : 40));
+      const B = box(-2, 2, -2, 2, narrow ? (W - side) / 2 : 24, 20, side, side);
+      // loss contours: ellipses x² + 2ρxy + y² = c, drawn parametrically along the eigenvectors (1,1)/√2 and (1,−1)/√2
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip();
+      for (const c of [0.25, 1, 2.25, 4, 6.25, 9]) {
+        k.strokeStyle = alpha(C.data, 0.45); k.lineWidth = 1.2; k.beginPath();
+        for (let t = 0; t <= 64; t++) {
+          const th = 2 * Math.PI * t / 64, u = Math.sqrt(c / (1 + rho)) * Math.cos(th), v = Math.sqrt(c / (1 - rho)) * Math.sin(th);
+          const x = ws[0] + (u + v) / Math.SQRT2, y = ws[1] + (u - v) / Math.SQRT2;
+          t ? k.lineTo(B.X(x), B.Y(y)) : k.moveTo(B.X(x), B.Y(y));
+        }
+        k.stroke();
+      }
+      k.restore();
+      for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) dot(k, B.X(i), B.Y(j), 3, alpha(C.ink, 0.5));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(B.left, B.top, B.width, B.height);
+      // GPTQ path: round w1, move w2 to its best value given w1, round w2
+      path(k, B, [ws, [q1, w2], gp], C.good, 2, [5, 4]);
+      dot(k, B.X(q1), B.Y(w2), 3.5, C.good);
+      k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(B.X(best[0]), B.Y(best[1]), 10, 0, 2 * Math.PI); k.stroke();
+      dot(k, B.X(rtn[0]) - 3, B.Y(rtn[1]), 6, C.accent); dot(k, B.X(gp[0]) + 3, B.Y(gp[1]), 6, C.good);
+      dot(k, B.X(ws[0]), B.Y(ws[1]), 5, C.ink);
+      label(k, "w₁", B.left + B.width - 4, B.top + B.height + 14, { align: "right", size: 11 });
+      label(k, "w₂", narrow ? B.left + 6 : B.left - 6, B.top + (narrow ? 14 : 8), { align: narrow ? "left" : "right", size: 11 });
+      if (!narrow) swatches(k, [["w*: the trained weights", C.ink], ["round to nearest", C.accent], ["GPTQ: round w₁, adjust w₂, round w₂", C.good]], B.left + B.width + 24, B.top + 10, W - B.left - B.width - 30);
+      else swatches(k, [["w*", C.ink], ["nearest", C.accent], ["GPTQ", C.good]], B.left, B.top + B.height + 28, B.width);
+      if (!narrow) label(k, "black ring: the best grid point", B.left + B.width + 24, B.top + 70, { size: 11 });
+      out.innerHTML = `inputs correlated with ρ = <b>${fmt(rho, 2)}</b> · ellipses: equal output error (w − w*)ᵀH(w − w*) · output error: round to nearest <b style="color:${C.accent}">${fmt(loss(...rtn), 3)}</b>, GPTQ <b style="color:${C.good}">${fmt(loss(...gp), 3)}</b>, best grid point (ring) <b>${fmt(loss(...best), 3)}</b>`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Weight quantisation playground · one small layer, five ways to round it ----------
+  // Same recipe as weight-quantisation.py, scaled down: 64 inputs (groups of 16), 24 outputs, 512 calibration tokens.
+  L.register("layer-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 3, ao: 20, wo: 1, basis: "orig", seed: 1, tween: null, bitsFmt: v => String(Math.round(v)), aoFmt: v => `${Math.round(v)}×`, woFmt: v => `${Math.round(v)}×` };
+    const show = ints(root, S, ["bits", "ao", "wo"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const D = 64, M = 24, N = 512, G = 16;
+    const zeros = (r, c) => Array.from({ length: r }, () => new Float64Array(c));
+    const mul = (A, B) => { const C2 = zeros(A.length, B[0].length); for (let i = 0; i < A.length; i++) for (let k2 = 0; k2 < B.length; k2++) { const a = A[i][k2]; if (a) for (let j = 0; j < B[0].length; j++) C2[i][j] += a * B[k2][j]; } return C2; };
+    const T = A => { const R2 = zeros(A[0].length, A.length); A.forEach((r, i) => r.forEach((v, j) => { R2[j][i] = v; })); return R2; };
+    function inv(A) {     // Gauss–Jordan with partial pivoting
+      const n2 = A.length, a = A.map((r, i) => { const x = new Float64Array(2 * n2); x.set(r); x[n2 + i] = 1; return x; });
+      for (let c = 0; c < n2; c++) {
+        let p = c; for (let r = c + 1; r < n2; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+        [a[c], a[p]] = [a[p], a[c]]; const d = a[c][c]; for (let j = 0; j < 2 * n2; j++) a[c][j] /= d;
+        for (let r = 0; r < n2; r++) if (r !== c) { const f = a[r][c]; if (f) for (let j = 0; j < 2 * n2; j++) a[r][j] -= f * a[c][j]; }
+      }
+      return a.map(r => r.slice(n2));
+    }
+    function cholU(A) {   // upper U with A = UᵀU
+      const n2 = A.length, Lw = zeros(n2, n2);
+      for (let i = 0; i < n2; i++) for (let j = 0; j <= i; j++) {
+        let sum = A[i][j]; for (let k2 = 0; k2 < j; k2++) sum -= Lw[i][k2] * Lw[j][k2];
+        Lw[i][j] = i === j ? Math.sqrt(Math.max(sum, 1e-12)) : sum / Lw[j][j];
+      }
+      return T(Lw);
+    }
+    const qm = b => 2 ** (b - 1) - 1;
+    function rtn(W, b) { return W.map(r => { const o = new Float64Array(D); for (let g0 = 0; g0 < D; g0 += G) { let m = 0; for (let j = g0; j < g0 + G; j++) m = Math.max(m, Math.abs(r[j])); const s = m / qm(b) || 1; for (let j = g0; j < g0 + G; j++) o[j] = clamp(Math.round(r[j] / s), -qm(b), qm(b)) * s; } return o; }); }
+    function gptq(W0, H, b, order) {
+      const perm = order || [...Array(D).keys()], tr = H.reduce((a, r, i) => a + r[i], 0) / D;
+      const Hp = perm.map(i => perm.map(j => H[i][j] + (i === j ? 0.01 * tr : 0)));
+      const U = cholU(inv(Hp)), W = W0.map(r => Float64Array.from(perm.map(j => r[j]))), Q = zeros(M, D);
+      for (let i = 0; i < M; i++) {
+        let s = 1;
+        for (let j = 0; j < D; j++) {
+          if (j % G === 0) { let m = 0; for (let t = j; t < j + G; t++) m = Math.max(m, Math.abs(W[i][t])); s = m / qm(b) || 1; }
+          const q = clamp(Math.round(W[i][j] / s), -qm(b), qm(b)) * s, e = (W[i][j] - q) / U[j][j];
+          Q[i][j] = q; for (let t = j + 1; t < D; t++) W[i][t] -= e * U[j][t];
+        }
+      }
+      return Q.map(r => { const o = new Float64Array(D); perm.forEach((p, j) => { o[p] = r[j]; }); return o; });
+    }
+    let cache = {};
+    function compute() {
+      const b = Math.round(S.bits), key = [b, Math.round(S.ao), Math.round(S.wo), S.seed].join();
+      if (cache[key]) return cache[key];
+      const r = L.rng(S.seed * 104729), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const A = zeros(D, 8).map(row => row.map(() => g() / Math.sqrt(8))), Z = zeros(8, N).map(row => row.map(g));
+      const X = mul(A, Z); X.forEach(row => { for (let t = 0; t < N; t++) row[t] += 0.5 * g(); });
+      const aout = [5, 37], wout = [12, 50];
+      for (const c of aout) for (let t = 0; t < N; t++) X[c][t] *= S.ao;
+      const W = zeros(M, D).map(row => row.map(() => g() / 8));
+      for (const row of W) for (const c of wout) row[c] *= S.wo;
+      const H = mul(X, T(X)).map(row => row.map(v => v / N));
+      const err = Q => { let e = 0, y = 0; for (let i = 0; i < M; i++) { const d = W[i].map((w, j) => w - Q[i][j]); for (let j = 0; j < D; j++) for (let k2 = 0; k2 < D; k2++) { e += d[j] * H[j][k2] * d[k2]; y += W[i][j] * H[j][k2] * W[i][k2]; } } return e / y; };
+      // random-sign Hadamard rotation R (orthogonal), W X = (W R)(Rᵀ X)
+      let Hd = [[1]]; while (Hd.length < D) Hd = [...Hd.map(row => [...row, ...row]), ...Hd.map(row => [...row, ...row.map(v => -v)])];
+      const sg = Array.from({ length: D }, () => r() < 0.5 ? -1 : 1), R = Hd.map((row, i) => Float64Array.from(row.map((v, j) => v * sg[j] / Math.sqrt(D))));
+      const Wr = mul(W, R), Hr = mul(mul(T(R), H), R), back = Q => mul(Q, T(R));
+      const diag = H.map((row, i) => row[i]), order = [...Array(D).keys()].sort((a, c) => diag[c] - diag[a]);
+      const mag = X.map(row => row.reduce((a, v) => a + Math.abs(v), 0) / N);
+      let awq = Infinity, alphaBest = 0;
+      for (let a = 0; a <= 1.0001; a += 0.1) {
+        const sc = mag.map(m => m ** a), mx = Math.max(...sc), mn = Math.min(...sc), nz = Math.sqrt(mx * mn), s2 = sc.map(v => v / nz);
+        const Q = rtn(W.map(row => row.map((w, j) => w * s2[j])), b).map(row => row.map((q, j) => q / s2[j]));
+        const e = err(Q); if (e < awq) { awq = e; alphaBest = a; }
+      }
+      const res = [
+        ["round to nearest", err(rtn(W, b))],
+        ["AWQ (α = " + fmt(alphaBest, 1) + ")", awq],
+        ["GPTQ", err(gptq(W, H, b))],
+        ["GPTQ, act-order", err(gptq(W, H, b, order))],
+        ["rotate, then round", err(back(rtn(Wr, b)))],
+        ["rotate, then GPTQ", err(back(gptq(Wr, Hr, b)))],
+      ];
+      const rms = M2 => M2.map(row => Math.sqrt(row.reduce((a, v) => a + v * v, 0) / row.length));
+      const Xr = mul(T(R), X);
+      cache = { [key]: { res, xr: rms(X), xrr: rms(Xr), wc: rms(T(W)), wcr: rms(T(Wr)), b } };
+      return cache[key];
+    }
+    function draw() {
+      const c = compute(), P = panes(cv, { frac: 0.45, wide: 0.42, narrow: 1.2, gap: 30 }), k = P.k;
+      const rot = S.basis === "rot", xs = rot ? c.xrr : c.xr, wsr = rot ? c.wcr : c.wc;
+      const nx = xs.map(v => v / Math.max(...c.xr)), nw = wsr.map(v => v / Math.max(...c.wc));
+      const A = boxIn(P.a, 0, D, -1, 1, 8, 36, 8, 22);
+      label(k, P.narrow ? `channels${rot ? ", rotated" : ""}: activation ↑, weight ↓` : `input channels${rot ? " after rotation" : ""}: activation size ↑, weight column size ↓`, P.a.x, P.a.y + 12, { size: 11 });
+      for (let j = 0; j < D; j++) {
+        const x0 = A.X(j) + 0.5, w = A.X(j + 1) - A.X(j) - 1;
+        k.fillStyle = alpha(C.data, 0.85); k.fillRect(x0, A.Y(nx[j]), w, A.Y(0) - A.Y(nx[j]));
+        k.fillStyle = alpha(C.accent, 0.85); k.fillRect(x0, A.Y(0), w, A.Y(-nw[j]) - A.Y(0));
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      const top = Math.max(...c.res.map(x => x[1])) * 1.1, lw = P.narrow ? 132 : 150;
+      const B = boxIn(P.b, 0, top, 0, c.res.length, lw, 36, 56, 22);
+      label(k, `relative output error at ${c.b} bits, groups of ${G}`, P.b.x, P.b.y + 12, { size: 11 });
+      c.res.forEach(([nm, e], i) => {
+        const y0 = B.top + i * B.height / c.res.length, h = B.height / c.res.length - 6;
+        k.fillStyle = alpha(i === 0 ? C.accent : i < 4 ? C.data : C.good, 0.85); k.fillRect(B.left, y0, B.X(e) - B.left, h);
+        label(k, nm, B.left - 8, y0 + h / 2, { align: "right", base: "middle", size: 11 });
+        label(k, fmt(100 * e, e < 0.01 ? 2 : 1) + "%", B.X(e) + 6, y0 + h / 2, { base: "middle", size: 11, color: C.ink });
+      });
+      const best = c.res.slice(1).reduce((m, x) => x[1] < m[1] ? x : m);
+      out.innerHTML = `relative output error ‖(W − Q)X‖² / ‖WX‖² on 512 calibration tokens: ${c.res.map(([nm, e]) => `${nm} ${fmt(100 * e, 2)}%`).join(", ")} · best here: <b>${best[0]}</b>, ${fmt(c.res[0][1] / best[1], 1)}× less error than round to nearest · activation outliers in channels 5 and 37, weight outliers in channels 12 and 50`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Activation quantisation · SmoothQuant moves an activation outlier's size into the weights ----------
+  // A small layer like activation-and-kv-quantisation.py: 256 tokens × 48 channels, 3 outlier channels; Y = X W.
+  const gauss = r => () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+  function quantRows(M2, bits) {      // symmetric absmax, one scale per row
+    const qm = 2 ** (bits - 1) - 1;
+    return M2.map(row => { const s = Math.max(...row.map(Math.abs)) / qm || 1; return row.map(v => clamp(Math.round(v / s), -qm, qm) * s); });
+  }
+  const tr2 = A => A[0].map((_, j) => A.map(r => r[j]));
+  const mm = (A, B) => A.map(r => B[0].map((_, j) => { let s = 0; for (let k2 = 0; k2 < r.length; k2++) s += r[k2] * B[k2][j]; return s; }));
+  L.register("smooth-migrate", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 0.5, bits: 8, tween: null, bitsFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["bits"], 2);
+    const r = L.rng(4242), g = gauss(r), N = 256, D = 48, M = 32, outc = [7, 23, 38];
+    const X = Array.from({ length: N }, () => Array.from({ length: D }, g));
+    const mag = outc.map(() => 25 + 25 * r());
+    for (const row of X) outc.forEach((c, i) => { row[c] = row[c] * 3 + mag[i]; });
+    const W = Array.from({ length: D }, () => Array.from({ length: M }, () => g() / Math.sqrt(D)));
+    const Y = mm(X, W), ax = tr2(X).map(c => Math.max(...c.map(Math.abs))), aw = W.map(r2 => Math.max(...r2.map(Math.abs)));
+    const cache = {};
+    function err(a, bits) {
+      const key = (a === null ? "none" : fmt(a, 2)) + "/" + bits; if (key in cache) return cache[key];
+      const s = a === null ? ax.map(() => 1) : ax.map((x, j) => x ** a / aw[j] ** (1 - a));   // a = null: no smoothing
+      const Xq = quantRows(X.map(row => row.map((v, j) => v / s[j])), bits);
+      const Wq = tr2(quantRows(tr2(W.map((row, j) => row.map(v => v * s[j]))), bits));
+      const Yq = mm(Xq, Wq); let e = 0, p = 0;
+      Y.forEach((row, i) => row.forEach((v, j) => { e += (v - Yq[i][j]) ** 2; p += v * v; }));
+      return (cache[key] = e / p);
+    }
+    function draw() {
+      const bits = Math.round(S.bits), s = ax.map((x, j) => x ** S.a / aw[j] ** (1 - S.a));
+      const xs = ax.map((x, j) => x / s[j]), ws = aw.map((w, j) => w * s[j]);
+      const P = panes(cv, { frac: 0.6, wide: 0.4, narrow: 1.25, gap: 30 }), k = P.k;
+      const tx = Math.max(...xs), tw = Math.max(...ws);
+      const A = boxIn(P.a, 0, D, -1, 1, 8, 34, 8, 20);
+      label(k, P.narrow ? "per channel: max |x| ↑, max |w| ↓" : "per input channel: max |activation| ↑, max |weight| ↓", P.a.x, P.a.y + 12, { size: 11 });
+      for (let j = 0; j < D; j++) {
+        const x0 = A.X(j) + 0.5, w = A.X(j + 1) - A.X(j) - 1;
+        k.fillStyle = alpha(C.data, 0.85); k.fillRect(x0, A.Y(xs[j] / tx), w, A.Y(0) - A.Y(xs[j] / tx));
+        k.fillStyle = alpha(C.accent, 0.85); k.fillRect(x0, A.Y(0), w, A.Y(-ws[j] / tw) - A.Y(0));
+      }
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.beginPath(); k.moveTo(A.left, A.Y(0)); k.lineTo(A.left + A.width, A.Y(0)); k.stroke();
+      const pts = []; for (let a = 0; a <= 1.0001; a += 0.05) pts.push([a, Math.log10(err(a, bits))]);
+      const none = Math.log10(err(null, bits)), lo = Math.floor(Math.min(...pts.map(p => p[1]))), hi = Math.ceil(Math.max(none, ...pts.map(p => p[1])));
+      const B = boxIn(P.b, 0, 1, lo, hi, 48, 34, 12, 34);
+      axes(k, B, { xs: [0, 0.25, 0.5, 0.75, 1], fx: x => fmt(x, 2), ys: Array.from({ length: hi - lo + 1 }, (_, i) => lo + i), fy: y => `1e${y}`, grid: true });
+      path(k, B, [[0, none], [1, none]], C.bad, 1.5, [5, 4]);
+      label(k, "no smoothing", B.left + B.width - 4, B.Y(none) - 6, { align: "right", size: 11, color: C.bad });
+      path(k, B, pts, C.ink, 2);
+      const e = err(Math.round(S.a * 20) / 20, bits);
+      dot(k, B.X(S.a), B.Y(Math.log10(e)), 5, C.accent);
+      label(k, `W${bits}A${bits} output error against α`, B.left, P.b.y + 12, { size: 11 });
+      const ratio = v => fmt(Math.max(...v) / [...v].sort((p, q2) => p - q2)[v.length >> 1], 0);
+      out.innerHTML = `α = <b>${fmt(S.a, 2)}</b>: scales s_j = max|X_j|^α / max|W_j|^(1−α), activations divided by s, weights multiplied · largest/median channel: activations <b>${ratio(xs)}×</b>, weights <b>${ratio(ws)}×</b> · ${bits}-bit per-token activations and per-channel weights: relative output error <b>${e.toExponential(1)}</b>, against ${err(null, bits).toExponential(1)} with no smoothing`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- KV-cache quantisation playground · keys have outlier channels, values don't ----------
+  L.register("kv-quant-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 2, kmode: "token", vmode: "token", seed: 1, tween: null, bitsFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["bits"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const T2 = 96, DH = 32, G = 16, NQ = 8;
+    function data() {
+      const r = L.rng(S.seed * 9973), g = gauss(r);
+      const K = Array.from({ length: T2 }, () => Array.from({ length: DH }, g)), kc = [3, 17, 26];
+      const off = kc.map(() => 6 + 6 * r());
+      for (const row of K) kc.forEach((c, i) => { row[c] = row[c] * 2 + off[i]; });
+      const V = Array.from({ length: T2 }, () => Array.from({ length: DH }, g));
+      const Q = Array.from({ length: NQ }, () => { const t = Math.floor(r() * T2); return K[t].map(v => 0.6 * v + g()); });
+      return { K, V, Q };
+    }
+    function qa(M2, bits, byToken) {     // asymmetric min/max; groups of G along channels (per token) or along tokens (per channel)
+      const L2 = 2 ** bits - 1, R2 = M2.map(r => r.slice());
+      if (byToken) for (const row of R2) for (let c0 = 0; c0 < DH; c0 += G) { const seg = row.slice(c0, c0 + G), lo = Math.min(...seg), hi = Math.max(...seg), s = (hi - lo) / L2 || 1; for (let c = c0; c < c0 + G; c++) row[c] = Math.round((row[c] - lo) / s) * s + lo; }
+      else for (let c = 0; c < DH; c++) for (let t0 = 0; t0 < T2; t0 += G) { let lo = Infinity, hi = -Infinity; for (let t = t0; t < t0 + G; t++) { lo = Math.min(lo, M2[t][c]); hi = Math.max(hi, M2[t][c]); } const s = (hi - lo) / L2 || 1; for (let t = t0; t < t0 + G; t++) R2[t][c] = Math.round((M2[t][c] - lo) / s) * s + lo; }
+      return R2;
+    }
+    function attn(Q, K, V) {
+      return Q.map(q2 => { const sc = K.map(k2 => k2.reduce((a, v, i) => a + v * q2[i], 0) / Math.sqrt(DH)), mx = Math.max(...sc), e = sc.map(v => Math.exp(v - mx)), Z = e.reduce((a, b) => a + b, 0);
+        return V[0].map((_, j) => V.reduce((a, row, t) => a + e[t] / Z * row[j], 0)); });
+    }
+    let cache = {};
+    function compute() {
+      const bits = Math.round(S.bits), key = [bits, S.kmode, S.vmode, S.seed].join();
+      if (cache[key]) return cache[key];
+      const { K, V, Q } = data(), Kq = qa(K, bits, S.kmode === "token"), Vq = qa(V, bits, S.vmode === "token");
+      const O = attn(Q, K, V), Oq = attn(Q, Kq, Vq);
+      let e = 0, p = 0; O.forEach((row, i) => row.forEach((v, j) => { e += (v - Oq[i][j]) ** 2; p += v * v; }));
+      const rel = M2 => { let a = 0, b = 0; return (Mq) => { M2.forEach((row, i) => row.forEach((v, j) => { a += (v - Mq[i][j]) ** 2; b += v * v; })); return a / b; }; };
+      cache = { [key]: { K, V, Kq, Vq, err: e / p, ek: rel(K)(Kq), ev: rel(V)(Vq), bits } };
+      return cache[key];
+    }
+    function heat(k, x, y, w, h, M2, f) {
+      const cw = w / M2[0].length, ch = h / M2.length;
+      M2.forEach((row, i) => row.forEach((v, j) => { const [col, a] = f(v); k.fillStyle = alpha(col, a); k.fillRect(x + j * cw, y + i * ch, cw + 0.3, ch + 0.3); }));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(x, y, w, h);
+    }
+    function draw() {
+      const c = compute(), P = panes(cv, { frac: 0.5, wide: 0.4, narrow: 1.3, gap: 26 }), k = P.k;
+      const half = (p, i) => ({ x: p.x + i * (p.w / 2 + 4), y: p.y, w: p.w / 2 - 4, h: p.h });
+      const kmax = Math.max(...c.K.flat().map(Math.abs));
+      const top = 22;
+      for (const [p, M2, Mq, nm] of [[P.a, c.K, c.Kq, "keys"], [P.b, c.V, c.Vq, "values"]]) {
+        const a1 = half(p, 0), a2 = half(p, 1), sc = nm === "keys" ? kmax : 3;
+        label(k, P.narrow ? nm : `${nm}: tokens ↓ × channels →`, a1.x, a1.y + 12, { size: 11 });
+        label(k, P.narrow ? "its error" : "error after quantising", a2.x, a2.y + 12, { size: 11 });
+        heat(k, a1.x, a1.y + top, a1.w, a1.h - top - 2, M2, v => [v >= 0 ? C.data : C.accent, Math.min(1, Math.sqrt(Math.abs(v) / sc)) * 0.95 + 0.03]);
+        heat(k, a2.x, a2.y + top, a2.w, a2.h - top - 2, M2.map((row, i) => row.map((v, j) => Math.abs(v - Mq[i][j]))), v => [C.bad, Math.min(1, v / 1.5)]);
+      }
+      const bpv = c.bits + 32 / G, kib = 131072 * bpv / 16 / 1024;
+      out.innerHTML = `${c.bits}-bit min/max quantisation in groups of ${G} · keys ${S.kmode === "token" ? "per token" : "per channel"}: error ${fmt(100 * c.ek, 1)}% · values ${S.vmode === "token" ? "per token" : "per channel"}: error ${fmt(100 * c.ev, 1)}% · <b>attention output error ${fmt(100 * c.err, 1)}%</b> · with a 16-bit scale and zero point per group: ${fmt(bpv, 2)} bits per number, ${fmt(kib, 0)} KiB of cache per token for the 8B model (16-bit: 128 KiB)`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Quantisation-aware training · the straight-through estimator on one weight ----------
+  // Loss (Q(w) − t)² on a grid of step 0.25. The true gradient in w is zero almost everywhere; the STE uses 2(Q(w) − t).
+  L.register("ste-oscillation", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { t: 0.37, lr: 0.05, tween: null };
+    const show = knobs(root, S, 2);
+    const STEP = 0.25, Q = w => clamp(Math.round(w / STEP), -4, 4) * STEP;
+    let hist = [], w = -0.6, acc = 0;
+    const reset = () => { hist = [w = -0.6]; acc = 0; };
+    reset();
+    wire(root, S, { restart: reset });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    function draw() {
+      const P = panes(cv, { frac: 0.42, wide: 0.4, narrow: 1.2, gap: 30 }), k = P.k;
+      const A = boxIn(P.a, -1.1, 1.1, -1.1, 1.1, 40, 30, 10, 30);
+      axes(k, A, { xs: [-1, 0, 1], ys: [-1, 0, 1], grid: true });
+      path(k, A, [[-1.1, -1.1], [1.1, 1.1]], alpha(C.ink, 0.4), 1.5, [5, 4]);
+      const pts = []; for (let i = 0; i <= 440; i++) { const x = -1.1 + 2.2 * i / 440; pts.push([x, Q(x)]); }
+      path(k, A, pts, C.accent, 2.5);
+      path(k, A, [[-1.1, S.t], [1.1, S.t]], C.good, 1.5, [3, 3]);
+      dot(k, A.X(w), A.Y(Q(w)), 5, C.ink);
+      label(k, "Q(w): forward pass uses the staircase", A.left, P.a.y + 12, { size: 11 });
+      label(k, "target t", A.left + 4, A.Y(S.t) - 6, { size: 11, color: C.good });
+      const n = 120, B = boxIn(P.b, 0, n, -0.7, 0.8, 40, 30, 10, 30);
+      axes(k, B, { xs: [0, 40, 80, 120], ys: [-0.5, 0, 0.5], grid: true });
+      for (let g2 = -0.5; g2 <= 0.75; g2 += STEP) path(k, B, [[0, g2], [n, g2]], alpha(C.accent, 0.35), 1);
+      const bd = (Math.floor(S.t / STEP) + 0.5) * STEP;
+      path(k, B, [[0, bd], [n, bd]], C.bad, 1.2, [4, 4]);
+      path(k, B, hist.map((v, i) => [i, v]), C.ink, 2);
+      path(k, B, hist.map((v, i) => [i, Q(v)]), C.accent, 1.5);
+      legend(k, [["latent w", C.ink], [P.narrow ? "Q(w)" : "Q(w), used in the forward pass", C.accent]], B.left, P.b.y + 12);
+      label(k, "rounding boundary", B.left + B.width - 4, B.Y(bd) - 6, { align: "right", size: 11, color: C.bad });
+      let flips = 0; for (let i = 1; i < hist.length; i++) if (Q(hist[i]) !== Q(hist[i - 1])) flips++;
+      out.innerHTML = `step ${hist.length - 1} · w = <b>${fmt(w, 3)}</b>, Q(w) = <b>${fmt(Q(w), 2)}</b>, loss (Q(w) − t)² = ${fmt((Q(w) - S.t) ** 2, 4)} · the STE gradient 2(Q(w) − t) keeps pushing w across the boundary at ${fmt(bd, 3)}: Q(w) has flipped <b>${flips}</b> times`;
+    }
+    return { el: root, tick(dt) {
+      stepTween(S, dt, show);
+      acc += Math.min(100, dt);
+      while (acc > 60 && hist.length <= 120) { acc -= 60; w -= S.lr * 2 * (Q(w) - S.t); hist.push(w); }
+      if (L.reduced && L.reduced()) while (hist.length <= 120) { w -= S.lr * 2 * (Q(w) - S.t); hist.push(w); }
+      draw();
+    } };
+  });
+
+  // ---------- QAT playground · accumulating a long FP8 dot product in limited precision ----------
+  L.register("accumulation-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mb: 14, prom: 128, mode: "near", tween: null, mbFmt: v => `${Math.round(v)} bits` };
+    const show = ints(root, S, ["mb"], 1);
+    wire(root, S, {}, () => {});
+    const KS = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384], TR = 30;
+    const rs = (x, b, tr) => { if (x === 0) return 0; const e = Math.floor(Math.log2(Math.abs(x))), q = 2 ** (e - b + 1); return (tr ? Math.trunc(x / q) : Math.round(x / q)) * q; };
+    const cache = {};
+    function curve(mb, prom) {
+      const tr = S.mode === "trunc", key = mb + "/" + prom + S.mode; if (cache[key]) return cache[key];
+      const r = L.rng(77), g = gauss(r), res = KS.map(K => {
+        let tot = 0;
+        for (let t = 0; t < TR; t++) {
+          let exact = 0, total = 0, part = 0;
+          for (let i = 0; i < K; i++) { const p = g() * (Math.abs(g()) + 0.5) + 0.6; exact += p; part = rs(part + p, mb, tr); if (prom && (i + 1) % prom === 0) { total += part; part = 0; } }
+          tot += Math.abs(total + part - exact) / Math.abs(exact);
+        }
+        return tot / TR;
+      });
+      return (cache[key] = res);
+    }
+    function draw() {
+      const mb = Math.round(S.mb), none = curve(mb, 0), pr = S.prom ? curve(mb, S.prom) : null;
+      const { k, W, H } = shape(cv, 0.42, 0.85);
+      const all = [...none, ...(pr || [])].map(v => Math.log10(Math.max(v, 1e-9)));
+      const lo = Math.floor(Math.min(...all)), hi = Math.ceil(Math.max(...all));
+      const tp = W < 560 ? 46 : 30, B = box(Math.log2(64), Math.log2(16384), lo, hi, 56, tp, W - 76, H - 42 - tp);
+      axes(k, B, { xs: [6, 8, 10, 12, 14], fx: x => (2 ** x).toLocaleString(), ys: Array.from({ length: hi - lo + 1 }, (_, i) => lo + i), fy: y => `1e${y}`, grid: true });
+      label(k, "length of the dot product K", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      path(k, B, KS.map((K, i) => [Math.log2(K), Math.log10(none[i])]), C.bad, 2.5);
+      if (pr) path(k, B, KS.map((K, i) => [Math.log2(K), Math.log10(pr[i])]), C.good, 2.5);
+      if (W < 560) {
+        legend(k, [["all in the narrow register", C.bad]], 12, 10);
+        if (pr) legend(k, [[`FP32 every ${S.prom}`, C.good]], 12, 26);
+      } else legend(k, [["accumulate everything in the limited register", C.bad], ...(pr ? [[`copy to FP32 every ${S.prom}`, C.good]] : [])], B.left, 14);
+      const i4 = KS.indexOf(4096);
+      out.innerHTML = `relative error of a sum of K products, each running total ${S.mode === "trunc" ? "truncated" : "rounded"} to <b>${mb}</b> significant bits (FP32 keeps 24) · at K = 4,096: <b>${(none[i4] * 100).toFixed(3)}%</b> accumulating in place${pr ? `, <b>${(pr[i4] * 100).toFixed(4)}%</b> when partial sums of ${S.prom} go to FP32` : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

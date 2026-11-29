@@ -1,0 +1,280 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>3D vision, NeRFs and Gaussian splatting</h1>
+  <p class="lede">Take a few dozen photos of an object from different sides, and ask for a photo from a side nobody photographed. That is novel view synthesis, and since 2020 it has been solved by fitting a 3D scene so that rendering it reproduces the photos: first with a neural network that maps each point in space to a colour and a density (a neural radiance field), then with millions of small coloured Gaussian blobs that render in real time. This chapter covers the ways to represent 3D, the volume rendering that makes them learnable, both methods, and how 2D image generators are lifted to make 3D. The rigour section proves that NeRF's rendering sum is exact alpha compositing and derives its gradient.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/graphics/camera-geometry">camera geometry</Ref>, <Ref to="ml/nn/mlp">MLPs</Ref>; for splatting, <Ref to="computing/graphics/rasterisation">rasterisation</Ref>; for generative 3D, <Ref to="ml/generative/diffusion">diffusion models</Ref></span><span><b>Math pulled in:</b> rays and pinhole projection, the emission–absorption integral, Fourier features and sampling, multivariate Gaussians under linear maps, chain rule through a renderer</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: a photo nobody took</h2>
+    <p>A pinhole camera with intrinsics $\mathbf K$ and pose $(\mathbf R, \mathbf t)$ sends one ray into the scene through each pixel: the ray $\mathbf r(t) = \mathbf o + t\mathbf d$ starts at the camera centre $\mathbf o$ and points along $\mathbf d\propto\mathbf R^\top\mathbf K^{-1}(u, v, 1)^\top$. A photo is a record of what came back along each ray. Run <b>structure from motion</b> (for example COLMAP) on a set of photos and you get every camera's pose; what you don't get is a scene description from which a new camera's photo could be computed.</p>
+    <p>The modern answer is <b>analysis by synthesis</b>: choose a scene representation with parameters $\theta$, a renderer $\mathcal R$ that is differentiable in $\theta$, and minimise the photometric error over all pixels of all photos,</p>
+    <div class="eq">$$\min_\theta\ \sum_{\text{photos } k}\ \sum_{\text{pixels } p}\big\lVert\mathcal R(\theta;\ \mathbf r_{kp}) - \mathbf C_{kp}\big\rVert^2 .$$</div>
+    <p>Everything then depends on two choices: how to represent the scene, and how to render it so that gradients flow.</p>
+  </section>
+
+  <section id="3d-representations">
+    <h2>3D representations</h2>
+    <ul>
+      <li><b>Meshes</b>: vertices and triangles, what graphics hardware draws. Compact and exact for surfaces, but their connectivity is discrete, so changing the topology (punching a hole) can't be done by gradient descent.</li>
+      <li><b>Point clouds</b>: what a lidar or a depth camera returns, and what structure from motion triangulates. A point cloud is an unordered set, so a network on it must not depend on the order. <b>PointNet</b> (Qi et al., 2017) applies one MLP $h$ to every point and pools with a symmetric function, $f(\{\mathbf x_1, \dots, \mathbf x_n\}) = \gamma\big(\max_i h(\mathbf x_i)\big)$ with the max taken per coordinate, which is invariant to permutations by construction.</li>
+      <li><b>Voxels</b>: a 3D grid of occupancies or densities, the 3D analogue of pixels. Easy to process with 3D convolutions, but memory grows as $N^3$: a $512^3$ grid of one byte each is 134 MB.</li>
+      <li><b>Implicit fields</b>: a function $f:\mathbb R^3\to\mathbb R$ whose level set is the surface, such as a <b>signed distance function</b> (negative inside, positive outside, $|\nabla f| = 1$) or an <b>occupancy</b> probability. DeepSDF and occupancy networks (both 2019) represent $f$ by an MLP, giving continuous surfaces at any resolution with a few megabytes of weights. <b>Marching cubes</b> (Lorensen &amp; Cline, 1987) turns a field back into a mesh by finding the zero crossings along the edges of each grid cube.</li>
+    </ul>
+    <p>A neural radiance field is an implicit field too, but of a different quantity: not "where is the surface" but "how much light does each point absorb and emit".</p>
+  </section>
+
+  <section id="neural-radiance-fields">
+    <h2>Neural radiance fields</h2>
+    <p><b>The field.</b> A NeRF (Mildenhall et al., 2020) is an <Ref to="ml/nn/mlp">MLP</Ref> $F_\theta:(\mathbf x, \mathbf d)\mapsto(\sigma, \mathbf c)$ from a 3D position and a viewing direction to a <b>density</b> $\sigma\ge0$ and an RGB colour $\mathbf c$. Density depends only on position, colour also on direction, so a shiny surface can look different from different sides. The original network had eight layers of 256 units.</p>
+    <p><b>Rendering.</b> Treat the scene as a cloud of particles that absorb and emit light. Along a ray, a fraction $\sigma(t)\,dt$ of the light is absorbed in each small step, so the fraction that travels from the camera to distance $t$ unblocked is the <b>transmittance</b> $T(t) = \exp\big(-\int_0^t\sigma(s)\,ds\big)$. The colour seen is the light emitted at each depth, weighted by how much of it reaches the camera:</p>
+    <div class="eq">$$\mathbf C(\mathbf r) = \int_{t_n}^{t_f}T(t)\,\sigma(\mathbf r(t))\,\mathbf c(\mathbf r(t), \mathbf d)\,dt .$$</div>
+    <p>NeRF evaluates it with $N$ samples $t_i$ at spacings $\delta_i$, as</p>
+    <div class="eq">$$\hat{\mathbf C} = \sum_{i=1}^{N}T_i\,\alpha_i\,\mathbf c_i, \qquad \alpha_i = 1 - e^{-\sigma_i\delta_i},\qquad T_i = \prod_{j&lt;i}(1 - \alpha_j) .$$</div>
+    <p>Each sample is a semi-transparent layer of opacity $\alpha_i$, and $T_i$ is the light that survives the layers in front of it: this is the "over" compositing of graphics, front to back. The rigour section proves it is exact when density and colour are constant between samples. Everything is differentiable, so the photometric loss trains $F_\theta$ by backpropagation through the renderer. A coarse network's weights $w_i = T_i\alpha_i$ are used as a distribution to place extra samples where the surfaces are ("hierarchical sampling").</p>
+    <p><b>Spectral bias and positional encoding.</b> Fed raw coordinates, an MLP learns blurry scenes. Networks fit low-frequency functions first and high frequencies very slowly (Rahaman et al., 2019), so fine texture never arrives. NeRF maps each coordinate $p$ through</p>
+    <div class="eq">$$\gamma(p) = \big(\sin(2^0\pi p), \cos(2^0\pi p), \dots, \sin(2^{L-1}\pi p), \cos(2^{L-1}\pi p)\big)$$</div>
+    <p>with $L = 10$ for position and $L = 4$ for direction. Tancik et al. (2020) explained why it works: through the lens of the neural tangent kernel, the network on $\gamma(\mathbf x)$ behaves like kernel regression with a stationary kernel whose bandwidth is set by the frequencies, so the frequency scale is a knob between blurring and overfitting.</p>
+    <figure class="plate wide" data-scene="fourier-features">
+      <div class="stage">
+        <canvas aria-label="A signal with a slow and a fast oscillation, 64 samples of it, and the fit by regression on random Fourier features with a chosen frequency scale."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ff-s">frequency scale s <input id="ff-s" type="range" data-k="s" min="0.5" max="24" step="0.5"><output data-out="s"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The fit is kernel regression on 64 random features $\sin(2\pi bx), \cos(2\pi bx)$ with $b\sim\mathcal N(0, s^2)$, the setting of Tancik et al. With small $s$ the fit misses the fast wiggle; around $s = 4$ it is good everywhere; with large $s$ it still passes through every sample, but frequencies far above the sampling rate (32 samples per unit) fill the gaps with noise. The code shows the same three regimes with an MLP and NeRF's $\gamma$.</p>
+    <p><b>Faster fields.</b> The original NeRF took a day or two per scene on a GPU, mostly evaluating a large MLP millions of times. Plenoxels (2022) dropped the network entirely: a sparse voxel grid stores density and colour coefficients, interpolated trilinearly, and optimised through the same renderer. Instant-NGP (Müller et al., 2022) keeps a tiny MLP but feeds it features looked up from a <b>multiresolution hash table</b>: at each of 16 resolutions the point's surrounding grid vertices are hashed into a table of learned feature vectors, collisions and all, and gradient descent sorts the collisions out. Training dropped to minutes, often seconds. Mip-NeRF (Barron et al., 2021) renders cones instead of rays, encoding the whole volume a pixel sees, which removes aliasing when the camera moves closer or further away.</p>
+  </section>
+
+  <section id="3d-gaussian-splatting">
+    <h2>3D Gaussian splatting</h2>
+    <p>Ray marching through a field evaluates the field at many empty points. <b>3D Gaussian splatting</b> (Kerbl et al., 2023) represents the scene explicitly, as a set of anisotropic 3D Gaussians, and draws them with a <Ref to="computing/graphics/rasterisation">rasteriser</Ref> instead of tracing rays. Each Gaussian has</p>
+    <ul>
+      <li>a centre $\boldsymbol\mu\in\mathbb R^3$ and a covariance $\boldsymbol\Sigma = \mathbf R\mathbf S\mathbf S^\top\mathbf R^\top$, stored as a scale vector (the diagonal of $\mathbf S$) and a rotation quaternion, so $\boldsymbol\Sigma$ stays positive semidefinite during optimisation;</li>
+      <li>an opacity $o\in(0, 1)$;</li>
+      <li>a view-dependent colour, as spherical-harmonic coefficients up to degree 3 (16 per colour channel).</li>
+    </ul>
+    <p>That is 59 numbers per Gaussian, and a scene has one to several million. To render, each Gaussian is projected into the image. With $\mathbf W$ the camera's rotation and $\mathbf J$ the Jacobian of the perspective projection at the centre, the projected footprint is a 2D Gaussian with covariance</p>
+    <div class="eq">$$\boldsymbol\Sigma' = \mathbf J\mathbf W\boldsymbol\Sigma\mathbf W^\top\mathbf J^\top\quad(\text{top-left } 2\times2\text{ block}),$$</div>
+    <p>because a Gaussian pushed through a linear map stays Gaussian, and the projection is linearised around $\boldsymbol\mu$ (the "EWA splatting" approximation from 2001). The Gaussians covering a pixel are sorted by depth and composited front to back,</p>
+    <div class="eq">$$\mathbf C = \sum_i\mathbf c_i\,\alpha_i\prod_{j&lt;i}(1 - \alpha_j),\qquad \alpha_i = o_i\exp\!\big(-\tfrac12\boldsymbol\Delta_i^\top\boldsymbol\Sigma_i'^{-1}\boldsymbol\Delta_i\big),$$</div>
+    <p>where $\boldsymbol\Delta_i$ is the pixel's offset from the projected centre. It is the same compositing sum as NeRF's; only the source of the $\alpha_i$ differs. Sorting happens once per $16\times16$ tile on the GPU, which makes rendering real-time (at least 30 frames per second at 1080p) and training a matter of minutes.</p>
+    <p><b>Adaptive density control.</b> Optimisation starts from the sparse points that structure from motion triangulated. Every few hundred steps, Gaussians with large positional gradients are <i>cloned</i> if small (the region is under-reconstructed) or <i>split</i> into two smaller ones if large (one Gaussian is covering too much), and nearly transparent ones are pruned. The number of Gaussians grows to fit the detail of the scene.</p>
+    <p>The trade-off against NeRF is memory: a few million Gaussians at 59 floats each take hundreds of megabytes, where a NeRF's MLP is a few megabytes. Much current work compresses splats, or regularises them to lie on surfaces so that meshes can be extracted.</p>
+  </section>
+
+  <section id="generative-3d">
+    <h2>Generative 3D</h2>
+    <p>NeRFs and splats reconstruct one scene from many photos. Generating 3D from a text prompt or a single image needs a prior, and 3D data is scarce, so the main trick has been to borrow the prior of a 2D image model.</p>
+    <p><b>Score distillation.</b> DreamFusion (Poole et al., 2023) optimises a NeRF so that its renders look likely to a pretrained text-to-image <Ref to="ml/generative/diffusion">diffusion model</Ref>. Render a random view $\mathbf x = g(\theta)$, noise it to $\mathbf x_t = \alpha_t\mathbf x + \sigma_t\boldsymbol\epsilon$, and ask the frozen denoiser $\hat{\boldsymbol\epsilon}_\phi(\mathbf x_t; y, t)$ for its estimate of the noise given the prompt $y$. The <b>score distillation sampling</b> gradient is</p>
+    <div class="eq">$$\nabla_\theta\mathcal L_{\mathrm{SDS}} = \mathbb E_{t, \boldsymbol\epsilon}\Big[w(t)\,\big(\hat{\boldsymbol\epsilon}_\phi(\mathbf x_t; y, t) - \boldsymbol\epsilon\big)\,\frac{\partial\mathbf x}{\partial\theta}\Big] ,$$</div>
+    <p>the gradient of the diffusion training loss with the denoiser's own Jacobian dropped, which is both cheaper and better behaved. The residual $\hat{\boldsymbol\epsilon} - \boldsymbol\epsilon$ points from the render towards images the model finds more likely for the prompt (exercise 8 makes this precise). DreamFusion needed no 3D data at all. Its failure modes are telling: oversaturated colours from the large guidance weight needed, and the "Janus problem", objects with a face on every side, because each view is judged alone and the 2D model has mostly seen fronts.</p>
+    <p><b>View-aware diffusion and feed-forward models.</b> Zero-1-to-3 (Liu et al., 2023) fine-tunes an image diffusion model to take an image and a relative camera pose and generate the view from that pose, giving a 3D-consistent prior. Later models generate several views jointly and reconstruct from them. The newest systems skip optimisation entirely: LRM (Hong et al., 2024) is a large transformer that maps one image to a NeRF-like representation (a triplane) in about five seconds, and DUSt3R (Wang et al., 2024) regresses per-pixel 3D point maps from a pair of images without knowing the cameras at all, replacing much of the structure-from-motion pipeline with a network.</p>
+  </section>
+
+  <section id="volume-rendering">
+    <h2>Rigour: volume rendering is alpha compositing</h2>
+    <p>Fix a ray, cut $[t_n, t_f]$ into intervals $[t_i, t_{i+1})$ of lengths $\delta_i$, and suppose the density and colour are constant on each interval, $\sigma_i$ and $c_i$ (one colour channel). Define $\alpha_i = 1 - e^{-\sigma_i\delta_i}$, $T_i = \prod_{j&lt;i}(1 - \alpha_j)$ and $w_i = T_i\alpha_i$, for $i = 1, \dots, N$, and $T_{N+1}$ likewise.</p>
+    <div class="result">
+      <div class="label">Theorem (NeRF's quadrature)</div>
+      <p>(a) $T_i = T(t_i)$, and the rendering integral equals $\sum_i w_ic_i$ exactly.</p>
+      <p>(b) The weights are nonnegative and $\sum_{i=1}^Nw_i + T_{N+1} = 1$: they are a probability distribution over where the ray stops, with the remainder escaping to the background.</p>
+      <p>(c) With $\hat C = \sum_iw_ic_i$, we have $\partial\hat C/\partial c_i = w_i$ and</p>
+      <div class="eq">$$\frac{\partial\hat C}{\partial\sigma_i} = \delta_i\Big(T_{i+1}\,c_i - \sum_{j&gt;i}w_jc_j\Big) .$$</div>
+    </div>
+    <p><b>Proof.</b> (a) On $[t_i, t_{i+1})$, $\frac{d}{dt}T = -\sigma_iT$, so $T(t) = T(t_i)e^{-\sigma_i(t - t_i)}$, and in particular $T(t_{i+1}) = T(t_i)(1 - \alpha_i)$; with $T(t_n) = 1$, induction gives $T(t_i) = T_i$. The integral over the interval is</p>
+    <div class="eq">$$\int_{t_i}^{t_{i+1}}T_ie^{-\sigma_i(t - t_i)}\sigma_ic_i\,dt = T_ic_i\big(1 - e^{-\sigma_i\delta_i}\big) = w_ic_i ,$$</div>
+    <p>and summing over intervals gives the claim. (b) $w_i = T_i\alpha_i = T_i - T_i(1 - \alpha_i) = T_i - T_{i+1}\ge0$, so the sum telescopes to $T_1 - T_{N+1} = 1 - T_{N+1}$. (c) The first identity is immediate. $\sigma_i$ enters $w_i$ through $\alpha_i$, with $\partial w_i/\partial\sigma_i = T_i\delta_ie^{-\sigma_i\delta_i} = \delta_iT_{i+1}$, and enters every later $w_j$, $j &gt; i$, through the factor $1 - \alpha_i = e^{-\sigma_i\delta_i}$ of $T_j$, with $\partial w_j/\partial\sigma_i = -\delta_iw_j$. It does not enter earlier weights. $\square$</p>
+    <p>Part (c) says what the gradient does. Write $\bar c_{&gt;i} = \sum_{j&gt;i}w_jc_j/T_{i+1}$ for the colour seen from just behind sample $i$ (counting black background for the escaping light). Then $\partial\hat C/\partial\sigma_i = \delta_iT_{i+1}(c_i - \bar c_{&gt;i})$: making sample $i$ denser pulls the pixel towards its own colour and away from what is behind it, in proportion to how much light reaches it. Training raises density where that helps every photo at once, which, with enough views, is where the surfaces are. Part (b) is why depth can be read off as $\sum_iw_it_i$, and why the weights can drive importance sampling. With density and colour that vary inside an interval the sum is only a quadrature, accurate to first order in the spacing, which is what the code measures.</p>
+    <figure class="plate wide" data-scene="ray-weights">
+      <div class="stage">
+        <canvas aria-label="Left: one camera ray through a flatland scene, with sample points sized by their weight. Right: the density along the ray, the transmittance as a step function, and the weights as bars."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rw-a">camera angle <input id="rw-a" type="range" data-k="angle" min="0" max="355" step="5"><output data-out="angle"></output></label>
+            <label for="rw-p">pixel <input id="rw-p" type="range" data-k="pix" min="-24" max="24" step="1"><output data-out="pix"></output></label>
+            <label for="rw-n">samples N <input id="rw-n" type="range" data-k="n" min="4" max="128" step="1"><output data-out="n"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The orange step function is the transmittance $T_i$; the teal bars are the weights $w_i = T_i - T_{i+1}$, the drops of the staircase. Behind the first object the transmittance is nearly zero, so a second object gets almost no weight: it is hidden. However few samples you use, the weights and the escaping light add up to exactly 1; what changes with $N$ is how well the quadrature matches the exact colour.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 renders a ray through two slabs with NeRF's quadrature: exactly when the samples line up with the slabs, approximately otherwise. Part 2 fits a signal with fine detail from 64 samples by an MLP on the raw coordinate and on positional encodings with increasing $L$. Part 3 learns a radiance field in flatland: the scene is two-dimensional, each "photo" is a one-dimensional strip of 48 pixels, and a $32\times32$ grid of densities and colours, read by bilinear interpolation (the Plenoxels idea, without spherical harmonics), is fitted to 24 photos by gradient descent through the renderer, using the gradient of the theorem.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# 1. Volume rendering. Along a ray, density sigma(t) &gt;= 0 and colour c(t) give the pixel colour
+#    C = integral of T(t) sigma(t) c(t) dt, with transmittance T(t) = exp(-integral_0^t sigma).
+#    NeRF's quadrature: alpha_i = 1 - exp(-sigma_i delta_i), T_i = prod_{j&lt;i} (1 - alpha_j), w_i = T_i alpha_i.
+def render(sigma, c, delta):
+    alpha = 1 - np.exp(-sigma * delta)
+    T = np.concatenate([[1.0], np.cumprod(1 - alpha)[:-1]])
+    w = T * alpha
+    return w @ c, w, T[-1] * (1 - alpha[-1])                                 # colour, weights, light left over
+# a ray crossing two constant slabs: density 2 (colour 0.9) on [1, 1.5], density 5 (colour 0.2) on [2, 2.5]
+exact = (1 - np.exp(-2 * 0.5)) * 0.9 + np.exp(-2 * 0.5) * (1 - np.exp(-5 * 0.5)) * 0.2
+for n in (6, 7, 60, 64, 1000):
+    t = np.linspace(0, 3, n + 1); mid = (t[:-1] + t[1:]) / 2; d = np.diff(t)
+    sig = np.where((mid &gt; 1) &amp; (mid &lt; 1.5), 2.0, 0) + np.where((mid &gt; 2) &amp; (mid &lt; 2.5), 5.0, 0)
+    col = np.where(mid &lt; 1.75, 0.9, 0.2)
+    C, w, left = render(sig, col, d)
+    print(f"{n:5d} samples: rendered {C:.6f}, exact {exact:.6f}, weights + leftover light = {w.sum() + left:.12f}")
+
+# 2. Spectral bias. Fit a signal with fine detail (6 cycles per unit) from 64 samples (32 per unit), with a small MLP on the raw coordinate x
+#    and on the positional encoding gamma(x) = (sin(2^k pi x), cos(2^k pi x)), k &lt; L.
+f = lambda x: np.sin(2 * np.pi * x) + 0.5 * np.sin(12 * np.pi * x + 1)
+xtr = np.linspace(-1, 1, 64, endpoint=False) + 1 / 64; xte = np.linspace(-1, 1, 1000)
+def encode(x, L):
+    return x[:, None] if L == 0 else np.concatenate([np.sin(2.0 ** np.arange(L) * np.pi * x[:, None]), np.cos(2.0 ** np.arange(L) * np.pi * x[:, None])], 1)
+def fit_mlp(L, steps=3000, width=64, lr=3e-3):
+    r = np.random.default_rng(1); X = encode(xtr, L); y = f(xtr)
+    Ws = [r.standard_normal((X.shape[1], width)) * np.sqrt(2 / X.shape[1]), r.standard_normal((width, width)) * np.sqrt(2 / width), r.standard_normal((width, 1)) * np.sqrt(1 / width)]
+    bs = [np.zeros(width), np.zeros(width), np.zeros(1)]; ps = Ws + bs; m = [0 * p for p in ps]; v = [0 * p for p in ps]
+    def fwd(X):
+        h1 = np.maximum(X @ Ws[0] + bs[0], 0); h2 = np.maximum(h1 @ Ws[1] + bs[1], 0); return h1, h2, (h2 @ Ws[2] + bs[2])[:, 0]
+    for s in range(1, steps + 1):
+        h1, h2, out = fwd(X); g = 2 * (out - y)[:, None] / len(y)
+        d2 = (g @ Ws[2].T) * (h2 &gt; 0); d1 = (d2 @ Ws[1].T) * (h1 &gt; 0)
+        grads = [X.T @ d1, h1.T @ d2, h2.T @ g, d1.sum(0), d2.sum(0), g.sum(0)]
+        for i, (p, gr) in enumerate(zip(ps, grads)):
+            m[i] = 0.9 * m[i] + 0.1 * gr; v[i] = 0.999 * v[i] + 0.001 * gr ** 2
+            p -= lr * m[i] / (1 - 0.9 ** s) / (np.sqrt(v[i] / (1 - 0.999 ** s)) + 1e-8)
+    return np.mean((fwd(X)[2] - y) ** 2), np.mean((fwd(encode(xte, L))[2] - f(xte)) ** 2)
+for L in (0, 2, 4, 6, 10):
+    tr, te = fit_mlp(L)
+    print(f"MLP on {'raw x' if L == 0 else f'gamma(x), L = {L:2d}'}:{'        ' if L == 0 else ''} train MSE {tr:.4f}   MSE between the samples {te:.4f}")
+
+# 3. A radiance field in flatland. The scene lives in the square [-1, 1]^2; a camera sees it as a 1-D image of 48
+#    pixels. Learn a 32 x 32 grid of density and colour from 24 views by gradient descent through the renderer,
+#    then render 8 new viewpoints between the training ones.
+G, NS, NP = 32, 96, 48
+def true_scene(p):                                                            # two discs and a bar, grey levels
+    x, y = p[..., 0], p[..., 1]
+    d1 = (x + 0.35) ** 2 + (y - 0.3) ** 2 &lt; 0.25 ** 2; d2 = (x - 0.4) ** 2 + (y + 0.2) ** 2 &lt; 0.3 ** 2
+    bar = (np.abs(x - 0.1) &lt; 0.5) &amp; (np.abs(y - 0.55) &lt; 0.08)
+    sig = 8.0 * (d1 | d2 | bar); col = np.where(d1, 0.9, np.where(d2, 0.35, 0.65))
+    return sig, col
+def rays(angle):                                                              # camera at radius 2.5 looking at the origin
+    o = 2.5 * np.array([np.cos(angle), np.sin(angle)]); fwd = -o / 2.5; side = np.array([-fwd[1], fwd[0]])
+    s = np.linspace(-0.45, 0.45, NP); d = fwd[None] + s[:, None] * side[None]; d /= np.linalg.norm(d, axis=1, keepdims=True)
+    t = np.linspace(1.0, 4.0, NS + 1); mid = (t[:-1] + t[1:]) / 2
+    return o[None, None] + mid[None, :, None] * d[:, None], np.diff(t)       # (NP, NS, 2) sample points, spacings
+def image(sig, col, delta):
+    alpha = 1 - np.exp(-sig * delta); T = np.cumprod(np.concatenate([np.ones((len(sig), 1)), 1 - alpha[:, :-1]], 1), 1)
+    return (T * alpha * col).sum(1), T, alpha
+def bilinear(p):                                                              # grid indices and weights of each point
+    u = np.clip((p + 1) / 2 * (G - 1), 0, G - 1 - 1e-9); i0 = np.floor(u).astype(int); f = u - i0
+    idx = [(i0[..., 0] + a) * G + i0[..., 1] + b for a in (0, 1) for b in (0, 1)]
+    wts = [(f[..., 0] if a else 1 - f[..., 0]) * (f[..., 1] if b else 1 - f[..., 1]) for a in (0, 1) for b in (0, 1)]
+    return idx, wts
+train_angles = np.linspace(0, 2 * np.pi, 24, endpoint=False); test_angles = train_angles[::3] + np.pi / 24
+def views(angles):
+    out = []
+    for a in angles:
+        p, delta = rays(a); s, c = true_scene(p); out.append((bilinear(p), delta, image(s, c, delta)[0]))
+    return out
+train, test = views(train_angles), views(test_angles)
+A, B = np.full(G * G, -2.0), np.zeros(G * G)                                  # density = softplus(A), colour = sigmoid(B)
+mA, vA, mB, vB = 0 * A, 0 * A, 0 * B, 0 * B
+softplus = lambda z: np.log1p(np.exp(z)); sigmoid = lambda z: 1 / (1 + np.exp(-z))
+def predict(view):
+    (idx, wts), delta, _ = view
+    a = sum(w * A[i] for i, w in zip(idx, wts)); b = sum(w * B[i] for i, w in zip(idx, wts))
+    sig, col = softplus(a), sigmoid(b)
+    C, T, alpha = image(sig, col, delta); return C, T, alpha, sig, col, a, b
+psnr = lambda mse: 10 * np.log10(1 / mse)
+for step in range(1, 1001):
+    gA, gB = np.zeros_like(A), np.zeros_like(B)
+    for view in train:
+        (idx, wts), delta, target = view
+        C, T, alpha, sig, col, a, b = predict(view)
+        dC = 2 * (C - target) / (len(train) * NP)
+        w = T * alpha; after = np.cumsum((w * col)[:, ::-1], 1)[:, ::-1] - w * col     # colour from samples behind i
+        dsig = dC[:, None] * delta * (T * (1 - alpha) * col - after)                  # dC/dsigma_i = delta (T_{i+1} c_i - C_{&gt;i})
+        dcol = dC[:, None] * w
+        da, db = dsig * sigmoid(a), dcol * col * (1 - col)
+        for i, wt in zip(idx, wts):
+            np.add.at(gA, i, wt * da); np.add.at(gB, i, wt * db)
+    for P, g, m, v in ((A, gA, mA, vA), (B, gB, mB, vB)):
+        m *= 0.9; m += 0.1 * g; v *= 0.999; v += 0.001 * g * g
+        P -= 0.05 * m / (1 - 0.9 ** step) / (np.sqrt(v / (1 - 0.999 ** step)) + 1e-8)
+    if step in (1, 100, 1000):
+        tr = np.mean([np.mean((predict(v)[0] - v[2]) ** 2) for v in train]); te = np.mean([np.mean((predict(v)[0] - v[2]) ** 2) for v in test])
+        print(f"step {step:4d}: PSNR on the 24 training views {psnr(tr):5.1f} dB, on 8 new viewpoints {psnr(te):5.1f} dB")
+
+#     6 samples: rendered 0.636445, exact 0.636445, weights + leftover light = 1.000000000000
+#     7 samples: rendered 0.592982, exact 0.636445, weights + leftover light = 1.000000000000
+#    60 samples: rendered 0.636445, exact 0.636445, weights + leftover light = 1.000000000000
+#    64 samples: rendered 0.643564, exact 0.636445, weights + leftover light = 1.000000000000
+#  1000 samples: rendered 0.636911, exact 0.636445, weights + leftover light = 1.000000000000
+# MLP on raw x:         train MSE 0.0722   MSE between the samples 0.0733
+# MLP on gamma(x), L =  2: train MSE 0.0000   MSE between the samples 0.0004
+# MLP on gamma(x), L =  4: train MSE 0.0000   MSE between the samples 0.0008
+# MLP on gamma(x), L =  6: train MSE 0.0000   MSE between the samples 0.0615
+# MLP on gamma(x), L = 10: train MSE 0.0000   MSE between the samples 0.4078
+# step    1: PSNR on the 24 training views   9.1 dB, on 8 new viewpoints   9.0 dB
+# step  100: PSNR on the 24 training views  20.9 dB, on 8 new viewpoints  21.0 dB
+# step 1000: PSNR on the 24 training views  35.3 dB, on 8 new viewpoints  27.9 dB</code></pre>
+    <p class="muted">The quadrature is exact (to every printed digit) for 6 and 60 samples, whose intervals start and end at the slab boundaries, and otherwise off by an error roughly proportional to the sample spacing (0.04 with 7 samples, 0.0005 with 1,000), while the weights and the escaping light always sum to exactly 1. The raw-coordinate MLP can't even fit its training samples: spectral bias. With $L = 2$ or 4 the fit is good everywhere. With $L \ge 6$ it fits the samples perfectly and is wrong between them: $\sin(2^5\pi x)$ completes 16 cycles per unit, and the samples are 32 per unit, so the top frequencies sit at or above the sampling limit and can interpolate anything. In part 3, new viewpoints reach 27.9 dB against 35.3 dB on the training photos: the field generalises between views, but the gap is the overfitting that more views close.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A ray passes through a slab of density 2 and thickness 0.5 with colour 0.9, then empty space, then a slab of density 5 and thickness 0.5 with colour 0.2, then the black background. Compute the rendered colour and the fraction of light that reaches the background.</li>
+      <li><span class="tag core">core</span> Show that $\sum_iw_i = 1 - \exp(-\sum_i\sigma_i\delta_i)$. If a NeRF should be opaque wherever it renders an object, what regulariser on the weights would you add for pixels known to show the background?</li>
+      <li><span class="tag core">core</span> Show that $\mathbf R\mathbf S\mathbf S^\top\mathbf R^\top$ is positive semidefinite for any rotation $\mathbf R$ and diagonal $\mathbf S$, and that every positive semidefinite $3\times3$ matrix can be written this way. If $\mathbf x\sim\mathcal N(\boldsymbol\mu, \boldsymbol\Sigma)$, what is the distribution of $\mathbf A\mathbf x$?</li>
+      <li><span class="tag core">core</span> Count the parameters of one Gaussian in 3D Gaussian splatting, and the memory of 3 million of them in 32-bit floats. Compare with an MLP of eight hidden layers of 256 units.</li>
+      <li><span class="tag core">core</span> Show that PointNet's $\gamma(\max_ih(\mathbf x_i))$ is invariant to permuting the points. Would sum pooling also work? Why not simply concatenate the points into one long vector?</li>
+      <li><span class="tag core">core</span> In part 2 of the code the samples are 32 per unit length. Which $L$ is the largest whose top frequency in $\gamma$ is strictly below half the sampling rate? Relate the answer to the printed errors.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>The gradient through the renderer.</b> Prove part (c) of the theorem. Then show that $\partial\hat C/\partial\sigma_i = \delta_iT_{i+1}(c_i - \bar c_{&gt;i})$, and use it to explain what happens to the density of a sample in empty space in front of a bright object, when the pixel is rendered too dark.</li>
+      <li><span class="tag hard">hard</span> <b>What score distillation pulls towards.</b> Suppose the diffusion model knows only one image $\mathbf x^*$, so its noise prediction is exact for it: $\hat{\boldsymbol\epsilon}(\mathbf x_t) = (\mathbf x_t - \alpha_t\mathbf x^*)/\sigma_t$. Show that the SDS gradient is $\mathbb E_t[w(t)\alpha_t/\sigma_t]\,(\mathbf x - \mathbf x^*)^\top\partial\mathbf x/\partial\theta$, the gradient of a weighted squared distance to $\mathbf x^*$.</li>
+      <li><span class="tag code">code</span> Rerun part 3 with 6 and with 12 training views (keep the same 8 new viewpoints). How do the PSNRs on the training views and on the new viewpoints change? What does that say about how many photos a NeRF needs?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $C = (1 - e^{-1})\,0.9 + e^{-1}(1 - e^{-2.5})\,0.2 = 0.5689 + 0.0675 = 0.6364$, matching the code. The light reaching the background is $e^{-1}e^{-2.5} = e^{-3.5} = 0.030$.</p>
+        <p><b>2.</b> By telescoping, $\sum_iw_i = 1 - T_{N+1}$ and $T_{N+1} = \prod_i e^{-\sigma_i\delta_i} = \exp(-\sum_i\sigma_i\delta_i)$. For background pixels, penalise $\sum_iw_i$ (it should be 0). For object pixels, the "opacity" $\sum_iw_i$ should be 1; a common regulariser pushes each ray's opacity, or each weight, towards 0 or 1 with a term such as $-\sum_iw_i\log w_i$ or a binary-entropy penalty on $\sum_iw_i$.</p>
+        <p><b>3.</b> $\mathbf u^\top\mathbf R\mathbf S\mathbf S^\top\mathbf R^\top\mathbf u = \lVert\mathbf S^\top\mathbf R^\top\mathbf u\rVert^2\ge0$. Conversely, the spectral theorem writes a PSD matrix as $\mathbf Q\boldsymbol\Lambda\mathbf Q^\top$ with $\mathbf Q$ orthogonal; flip one column's sign if needed so $\det\mathbf Q = 1$, then take $\mathbf R = \mathbf Q$ and $\mathbf S = \boldsymbol\Lambda^{1/2}$. $\mathbf A\mathbf x\sim\mathcal N(\mathbf A\boldsymbol\mu, \mathbf A\boldsymbol\Sigma\mathbf A^\top)$, which is why projected Gaussians have covariance $\mathbf J\mathbf W\boldsymbol\Sigma\mathbf W^\top\mathbf J^\top$.</p>
+        <p><b>4.</b> $3 + 3 + 4 + 1 + 48 = 59$ (position, scale, quaternion, opacity, three channels of 16 spherical-harmonic coefficients). $3\times10^6\times59\times4$ bytes $\approx 708$ MB. Eight layers of $256\times256$ weights are about $8\times65{,}536\approx 0.5$ million parameters, about 2 MB: the MLP is hundreds of times smaller, and much slower to render.</p>
+        <p><b>5.</b> Permuting the $\mathbf x_i$ permutes the vectors $h(\mathbf x_i)$, and the coordinatewise maximum of a set doesn't depend on order. Any symmetric function works, including the sum (Deep Sets uses sums); PointNet found max more robust to outliers and missing points. Concatenation fixes an order, so the network would have to learn the same function for all $n!$ orders of the points.</p>
+        <p><b>6.</b> $\gamma$'s top frequency is $\sin(2^{L-1}\pi x)$, with $2^{L-2}$ cycles per unit. Half the sampling rate is 16 cycles per unit, so we need $2^{L-2} &lt; 16$, i.e. $L\le5$. $L = 2$ and 4 interpolate well; at $L = 6$ the top component has exactly 16 cycles per unit, so on the samples it is an alternating $\pm$ pattern the network can use to fit anything, and between samples it adds oscillation: the error between the samples jumps from 0.0008 to 0.06, and to 0.41 at $L = 10$.</p>
+        <p><b>7.</b> The proof is in the rigour section. Since $\sum_{j&gt;i}w_jc_j = T_{i+1}\bar c_{&gt;i}$ by definition, part (c) rearranges to $\delta_iT_{i+1}(c_i - \bar c_{&gt;i})$. If the sample in empty space has a dark colour and the bright object is behind it, then $c_i &lt; \bar c_{&gt;i}$, so $\partial\hat C/\partial\sigma_i &lt; 0$. The loss gradient is $2(\hat C - C)\,\partial\hat C/\partial\sigma_i$, positive times negative when the pixel is too dark, so gradient descent lowers $\sigma_i$: it clears the "floater" that is dimming the object.</p>
+        <p><b>8.</b> $\mathbf x_t = \alpha_t\mathbf x + \sigma_t\boldsymbol\epsilon$, so $\hat{\boldsymbol\epsilon} - \boldsymbol\epsilon = (\alpha_t\mathbf x + \sigma_t\boldsymbol\epsilon - \alpha_t\mathbf x^*)/\sigma_t - \boldsymbol\epsilon = \alpha_t(\mathbf x - \mathbf x^*)/\sigma_t$, independent of $\boldsymbol\epsilon$. Taking the expectation gives the claim, which is the gradient of $\tfrac12\mathbb E_t[w(t)\alpha_t/\sigma_t]\,\lVert g(\theta) - \mathbf x^*\rVert^2$. With a real model, $\hat{\boldsymbol\epsilon}$ points towards the mean of the images consistent with $\mathbf x_t$ and the prompt, so SDS pulls each render towards a likely image, mode-seeking, which explains its oversaturated, averaged look.</p>
+        <p><b>9.</b> In one run: with 6 views, 43.0 dB on the training views and 18.2 dB on new viewpoints; with 12, 40.0 and 22.7; with 24, 35.3 and 27.9. Fewer views are easier to fit and generalise worse: with only 6 constraints per point the grid can put density in the wrong places that happen to be invisible from the training cameras. Real NeRFs typically use 50 to a few hundred photos; few-view NeRFs need priors such as depth or smoothness regularisers.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="computing/graphics/camera-geometry">Camera geometry</Ref> gives the rays and poses; <Ref to="ml/nn/mlp">MLPs</Ref> are the fields; <Ref to="computing/graphics/rasterisation">rasterisation</Ref> is how splats are drawn; <Ref to="ml/generative/diffusion">diffusion models</Ref> supply the prior for text-to-3D.</li>
+      <li>↔ <a href="/ml/vision/video-understanding/">Video understanding</a>: a video of a static scene from a moving camera is exactly a NeRF's training set; <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>: DUSt3R-style models are pretrained on cross-view completion.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Mildenhall et al., "NeRF"</b> (ECCV 2020). Short and clear; read the volume rendering and positional encoding sections first.</li>
+      <li><b>Tancik et al., "Fourier features let networks learn high frequency functions"</b> (NeurIPS 2020), with <b>Rahaman et al., "On the spectral bias of neural networks"</b> (ICML 2019).</li>
+      <li><b>Müller et al., "Instant neural graphics primitives"</b> (SIGGRAPH 2022), and <b>Fridovich-Keil et al., "Plenoxels"</b> (CVPR 2022).</li>
+      <li><b>Kerbl et al., "3D Gaussian splatting for real-time radiance field rendering"</b> (SIGGRAPH 2023).</li>
+      <li><b>Poole et al., "DreamFusion"</b> (ICLR 2023), and <b>Hong et al., "LRM"</b> (ICLR 2024).</li>
+      <li><b>Max, "Optical models for direct volume rendering"</b> (1995), the emission–absorption model, and <b>Szeliski, <i>Computer Vision: Algorithms and Applications</i></b> (2nd ed., free online) for structure from motion and image-based rendering.</li>
+    </ul>
+  </section>
+</article>

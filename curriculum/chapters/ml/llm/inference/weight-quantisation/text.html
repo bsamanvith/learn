@@ -1,0 +1,175 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Post-training weight quantisation: GPTQ, AWQ and their relatives</h1>
+  <p class="lede">Given a format and its scales, round-to-nearest minimises the error in the weights. What we actually care about is each layer's output, and minimising that error is a least-squares problem with a structure that can be exploited. This chapter sets up the layer-wise objective, derives the Optimal Brain Surgeon update, shows how GPTQ turns it into a column-by-column algorithm driven by one Cholesky factorisation, explains AWQ's scaling trick, and proves why random rotations remove outliers. All of these methods are post-training: they need a few hundred calibration inputs and minutes to hours of compute, with no gradient steps. Every number is recomputed by the chapter's code.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/inference/number-formats">number formats</Ref>, <Ref to="math/linalg/least-squares-projection">least squares</Ref>, <Ref to="math/linalg/positive-definite-matrices">positive definite matrices</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Take a trained 175-billion-parameter model and round every weight to the nearest point of a 3-bit grid with one scale per 128 weights. Its perplexity explodes. Now keep exactly the same grid and the same scales, and change only which of the grid points each weight is sent to. In 2022, Frantar, Ashkboos, Hoefler and Alistarh did this with GPTQ, and the 3-bit model was nearly as good as the 16-bit one.</p>
+    <p>Nothing about the representable values changed. What changed is that the roundings were chosen together: when one weight is pushed up by rounding, others are nudged so that the layer's output barely moves. Doing that well for billions of weights needs one idea from 1993 and one from numerical linear algebra.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: balancing a mobile</h2>
+    <p>A layer's output is a weighted sum of its inputs. If two inputs are strongly correlated, they move together, and an error on one weight can be cancelled by an opposite error on the other. If an input is loud, an error on its weight is amplified. Round-to-nearest ignores both facts.</p>
+    <p>Think of a hanging mobile. Round-to-nearest snaps each piece to a notch independently, and the mobile tilts. GPTQ snaps the pieces one at a time, and after each snap it slides the pieces not yet snapped to rebalance. AWQ moves the heaviest pieces to finer notches. Rotation methods rearrange the mobile so that no single piece is heavy.</p>
+  </section>
+
+  <section id="layerwise-objective">
+    <h2>The layer-wise objective</h2>
+    <p>Quantise one linear layer at a time. Let $W\in\mathbb R^{m\times d}$ be its weights and $X\in\mathbb R^{d\times n}$ its inputs on $n$ calibration tokens (a few hundred sequences of generic text, run through the already-quantised earlier layers). We want quantised weights $\hat W$, each row on its grid, minimising</p>
+    <div class="eq">$$\mathcal L(\hat W) = \lVert WX - \hat WX\rVert_F^2.$$</div>
+    <div class="result"><span class="label">Proposition 1 (structure of the objective)</span>
+      <p>Write $\Delta = \hat W - W$ with rows $\boldsymbol\delta_i^\top$, and $H = XX^\top$. Then $\mathcal L = \sum_{i=1}^m \boldsymbol\delta_i^\top H\boldsymbol\delta_i$. The rows decouple, all with the same positive semi-definite matrix $H$ (the Hessian of $\mathcal L$ is $2H$ for each row).</p>
+    </div>
+    <p><b>Proof.</b> $\lVert\Delta X\rVert_F^2 = \mathrm{tr}(\Delta XX^\top\Delta^\top) = \sum_i\boldsymbol\delta_i^\top H\boldsymbol\delta_i$. $H$ is a Gram matrix, so $\mathbf v^\top H\mathbf v = \lVert X^\top\mathbf v\rVert^2 \ge 0$. $\blacksquare$</p>
+    <p>Two consequences. First, the error of a weight on input $j$ is weighted by $H_{jj} = \sum_t x_{jt}^2$, the energy of that input. LLM activations have a few channels far louder than the rest, so the few weights on them dominate: in the code's synthetic layer (512 inputs, 5 of them 20 times larger), the weights on 1% of the channels cause 83% of round-to-nearest's output error. Second, off-diagonal $H_{jk}$ couple the errors on correlated inputs: they can cancel or compound. Round-to-nearest minimises $\lVert\boldsymbol\delta\rVert^2$, which is the right objective only when $H$ is a multiple of the identity.</p>
+    <p>Each row is now an integer least-squares problem, the closest lattice point to $\mathbf w$ in the norm $\lVert\cdot\rVert_H$, which is NP-hard in general. The methods below are fast, principled approximations.</p>
+  </section>
+
+  <section id="optimal-brain-surgeon">
+    <h2>Optimal brain surgeon</h2>
+    <p>Suppose one weight, $w_q$, must change by a fixed amount $c$ (for quantisation, $c = \hat w_q - w_q$; for pruning, $c = -w_q$). All the other weights are free. How should they move?</p>
+    <div class="result"><span class="label">Theorem 2 (Optimal Brain Surgeon)</span>
+      <p>Let $H$ be positive definite. The minimiser of $\boldsymbol\delta^\top H\boldsymbol\delta$ subject to $\delta_q = c$ is</p>
+      <div class="eq">$$\boldsymbol\delta^* = \frac{c}{[H^{-1}]_{qq}}\,H^{-1}\mathbf e_q,\qquad\text{with minimum value}\qquad \frac{c^2}{[H^{-1}]_{qq}}.$$</div>
+    </div>
+    <p><b>Proof.</b> The Lagrangian $\boldsymbol\delta^\top H\boldsymbol\delta - 2\lambda(\mathbf e_q^\top\boldsymbol\delta - c)$ is stationary when $H\boldsymbol\delta = \lambda\mathbf e_q$, i.e. $\boldsymbol\delta = \lambda H^{-1}\mathbf e_q$. The constraint gives $\lambda[H^{-1}]_{qq} = c$. The value is $\lambda^2\mathbf e_q^\top H^{-1}HH^{-1}\mathbf e_q = \lambda^2[H^{-1}]_{qq} = c^2/[H^{-1}]_{qq}$. The objective is strictly convex, so this is the minimum. $\blacksquare$</p>
+    <p>Compare with leaving the other weights alone, which costs $c^2H_{qq}$. Since $[H^{-1}]_{qq} \ge 1/H_{qq}$ (by Cauchy–Schwarz, or the Schur complement), compensation never hurts, and it helps most when input $q$ is well predicted by the others, which makes $[H^{-1}]_{qq}$ large. In the code, rounding the weight on the loudest channel of one row costs $1.06\times10^{-2}$ alone and $1.31\times10^{-3}$ after the others compensate, 8 times less, exactly as the formula predicts.</p>
+    <p>Optimal Brain Damage (LeCun, Denker and Solla, 1990) used only the diagonal of $H$ to decide which weights to prune; Optimal Brain Surgeon (Hassibi and Stork, 1993) used the full inverse and the update above. Applied greedily, one weight at a time with $H^{-1}$ updated after each, it is accurate but costs $O(d^3)$ per row per weight removed: hopeless for a model with $10^{11}$ weights. Optimal Brain Compression (Frantar and Alistarh, 2022) made it exact and practical for mid-sized models; GPTQ made it fast.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: two weights</h2>
+    <p>Let $\mathbf w = (0.4, 0.3)$, grid step 1 (so the grid is the integers), and $H = \begin{pmatrix}1 & 0.8\\0.8 & 1\end{pmatrix}$.</p>
+    <ol>
+      <li><b>Round to nearest.</b> $\hat{\mathbf w} = (0, 0)$, $\boldsymbol\delta = (-0.4, -0.3)$. The error is $0.16 + 2(0.8)(0.12) + 0.09 = 0.442$.</li>
+      <li><b>Round $w_1$, compensate.</b> $c = -0.4$. Here $H^{-1} = \frac{1}{0.36}\begin{pmatrix}1 & -0.8\\-0.8 & 1\end{pmatrix}$, so $H^{-1}\mathbf e_1/[H^{-1}]_{11} = (1, -0.8)$ and $\boldsymbol\delta = (-0.4, 0.32)$. Now $w_2 = 0.62$, and the error so far is $c^2/[H^{-1}]_{11} = 0.16\times0.36 = 0.058$.</li>
+      <li><b>Round $w_2$.</b> $0.62\to1$. The result is $(0, 1)$, with $\boldsymbol\delta = (-0.4, 0.7)$ and error $0.16 - 0.448 + 0.49 = 0.202$, less than half of round-to-nearest's.</li>
+      <li><b>Check every nearby grid point.</b> $(1, 0)$ has $\boldsymbol\delta = (0.6, -0.3)$ and error $0.36 - 0.288 + 0.09 = 0.162$: better still. The greedy order (round $w_1$ first, to its nearest point) cannot find it. GPTQ is a good heuristic for an NP-hard problem, not an exact solver.</li>
+    </ol>
+    <p>The tour's two-weight figure draws exactly this: the ellipses are level sets of $\boldsymbol\delta^\top H\boldsymbol\delta$, and with strong correlation they are long and thin, so the nearest grid point in the ordinary sense is often far away in the sense that matters.</p>
+  </section>
+
+  <section id="gptq">
+    <h2>GPTQ</h2>
+    <p>GPTQ makes three changes to greedy OBS. It quantises the weights in a <b>fixed column order</b> $1, 2, \dots, d$ rather than choosing the easiest weight each time; with many weights per row, the order matters little. Because every row has the same $H$ (Proposition 1), a fixed order lets it process <b>all rows at once</b>, one column at a time. And it obtains every update from <b>one Cholesky factorisation</b>:</p>
+    <div class="result"><span class="label">Theorem 3 (the GPTQ update)</span>
+      <p>Let $H^{-1} = U^\top U$ with $U$ upper triangular (the Cholesky factor). Suppose columns $1, \dots, j-1$ are fixed and the free set is $F = \{j, \dots, d\}$. When weight $j$ of a row is rounded with error $e = w_j - \hat w_j$, the OBS update of the remaining free weights is</p>
+      <div class="eq">$$\boldsymbol\delta_{F} = -\frac{e}{U_{jj}}\,U_{j,F}.$$</div>
+    </div>
+    <p><b>Proof.</b> With columns outside $F$ fixed, the objective for the free weights has Hessian $H_{FF}$, so Theorem 2 applies with $H_{FF}$ and $c = -e$: $\boldsymbol\delta_F = -e\,(H_{FF})^{-1}\mathbf e_j/[(H_{FF})^{-1}]_{jj}$. Let $V = U^{-1}$, upper triangular, so $H = VV^\top$. Because $V$ is upper triangular, the rows of $V$ indexed by $F$ are zero outside the columns in $F$, so $H_{FF} = V_{FF}V_{FF}^\top$. The inverse of the trailing block of a triangular matrix is the trailing block of its inverse, $V_{FF} = (U_{FF})^{-1}$, hence $(H_{FF})^{-1} = U_{FF}^\top U_{FF}$. Its column $j$ (the first of $F$) is $U_{FF}^\top U_{FF}\mathbf e_1 = U_{jj}\,U_{j,F}^\top$, and its $(j,j)$ entry is $U_{jj}^2$. Substituting gives the update. $\blacksquare$</p>
+    <p>So one $O(d^3)$ factorisation, done once per layer, replaces $d$ matrix inverses, and the rest is $O(md^2)$ arithmetic: rank-one updates of the weights. In practice:</p>
+    <ul>
+      <li><b>Dampening.</b> $H$ can be nearly singular. GPTQ adds 1% of its mean diagonal to the diagonal before inverting.</li>
+      <li><b>Lazy batching.</b> Updates are applied within blocks of 128 columns and flushed to the rest of the matrix once per block, turning memory-bound vector updates into matrix multiplies.</li>
+      <li><b>Groups.</b> With group-wise scales, a group's scale is computed when the algorithm reaches the group, from the already-updated weights.</li>
+      <li><b>Act-order.</b> Processing columns in decreasing $H_{jj}$ quantises the loudest inputs first, while the most weights remain free to absorb their errors.</li>
+    </ul>
+    <p>On the code's layer (5 loud input channels, correlated inputs, groups of 128):</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>relative output error</th><th>4 bits</th><th>3 bits</th></tr></thead>
+      <tbody>
+        <tr><td>round to nearest</td><td>0.0138</td><td>0.0743</td></tr>
+        <tr><td>GPTQ</td><td>0.0032</td><td>0.0182</td></tr>
+        <tr><td>GPTQ, act-order</td><td>0.0024</td><td>0.0133</td></tr>
+        <tr><td>AWQ (best α)</td><td>0.0048</td><td>0.0263</td></tr>
+      </tbody>
+    </table></div>
+    <p>GPTQ quantised OPT-175B and BLOOM-176B in about four GPU hours. It is a standard method, along with AWQ, behind most 4-bit checkpoints on public model hubs, and it runs with any grid, including NF4 and FP4.</p>
+  </section>
+
+  <section id="faded-example">
+    <h2>Faded example: one GPTQ step</h2>
+    <p>Use the worked example's $H$. Its inverse is $H^{-1} = \begin{pmatrix}2.778 & -2.222\\-2.222 & 2.778\end{pmatrix}$.</p>
+    <ol>
+      <li>The Cholesky factor $U$ with $H^{-1} = U^\top U$ has $U_{11} = \sqrt{2.778} = 1.667$ and $U_{12} = -2.222/1.667 = -1.333$.</li>
+      <li><i>Apply Theorem 3:</i> with $e = w_1 - \hat w_1 = 0.4$, the update of $w_2$ is $-\frac{e}{U_{11}}U_{12}$. Compute it. (It is $+0.32$, matching step 2 of the worked example.)</li>
+      <li><i>You finish:</i> find $U_{22}$, and check that $U^\top U = H^{-1}$. What would act-order do here, where $H_{11} = H_{22}$? (Answer: $U_{22} = \sqrt{2.778 - 1.778} = 1$; act-order has no preference, so either order is used.)</li>
+    </ol>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Why is the objective the same matrix $H$ for every row?</summary><p>Every output unit sees the same inputs $X$, so each row's error is $\boldsymbol\delta_i^\top XX^\top\boldsymbol\delta_i$.</p></details>
+    <details><summary>When is round-to-nearest optimal for this objective?</summary><p>When $H$ is a multiple of the identity: uncorrelated inputs of equal energy. Then output error is weight error.</p></details>
+    <details><summary>What does OBS's update cost compared with GPTQ's?</summary><p>Greedy OBS needs a fresh inverse after every weight, $O(d^3)$ each time; GPTQ uses one Cholesky factor of $H^{-1}$ per layer and rank-one updates.</p></details>
+  </section>
+
+  <section id="awq">
+    <h2>Activation-aware weight quantisation</h2>
+    <p>AWQ (Lin et al., 2024) starts from an observation: keeping just 1% of weights in 16 bits, those on the input channels with the largest <i>activations</i> (not the largest weights), recovers most of the accuracy lost by 4-bit rounding. Mixed precision is awkward for kernels, so AWQ gets the same effect with a rescaling the model cannot see:</p>
+    <div class="eq">$$W\mathbf x = \big(W\,\mathrm{diag}(\mathbf s)\big)\big(\mathrm{diag}(\mathbf s)^{-1}\mathbf x\big),$$</div>
+    <p>where the division of the activations is folded into the previous operation (a normalisation's scale, or the previous linear layer).</p>
+    <div class="result"><span class="label">Proposition 4 (why scaling protects a channel)</span>
+      <p>Suppose a group's step $\Delta$ is set by weights other than $w_{ij}$, and remains so after $w_{ij}$ is scaled by $s_j \gt 1$. Under the uniform-error model the output error contributed by that weight goes from $\frac{\Delta^2}{12}\lVert\mathbf x_j\rVert^2$ to $\frac{\Delta^2}{12}\lVert\mathbf x_j\rVert^2/s_j^2$.</p>
+    </div>
+    <p><b>Proof.</b> The scaled weight $s_jw_{ij}$ is rounded with error of variance $\Delta^2/12$, independent of $s_j$ while $\Delta$ is unchanged. Its contribution to the output is that error times the scaled input $\mathbf x_j/s_j$, so its energy is divided by $s_j^2$. $\blacksquare$</p>
+    <p>The catch is the hypothesis: scale too much and $s_jw_{ij}$ becomes the group's maximum, which raises $\Delta$ for every other weight in the group. AWQ therefore uses $s_j = \bar x_j^{\,\alpha}$, where $\bar x_j$ is the mean absolute activation, and picks $\alpha\in[0, 1]$ by a grid search that minimises the output error on calibration data, which takes minutes. In the code the best $\alpha$ is 0.3, which brings the 4-bit error from 0.0138 to 0.0048. AWQ needs no Hessian and no weight updates, so it is fast and hard to overfit to the calibration set, which is why it is widely used for 4-bit weights. It is less effective than GPTQ when the gain comes from correlations rather than from a few loud channels.</p>
+    <p>SmoothQuant (Xiao et al., 2023) uses the same identity in the opposite direction, scaling activations <i>down</i> and weights up, to make activations easy to quantise to 8 bits; see <a href="/ml/llm/inference/activation-and-kv-quantisation/">activation quantisation</a>.</p>
+  </section>
+
+  <section id="incoherence-and-rotations">
+    <h2>Incoherence and rotations</h2>
+    <p>Both GPTQ and AWQ work around outliers. Rotation methods remove them. For any orthogonal $R$,</p>
+    <div class="eq">$$WX = (WR)(R^\top X),$$</div>
+    <p>so we may quantise $WR$ instead of $W$, and feed it $R^\top X$. If $R$ mixes all coordinates, the rotated weights and activations have no outliers. QuIP (Chee et al., 2023) called this making the weights and the Hessian <b>incoherent</b>: no coordinate carries much more than its share.</p>
+    <div class="result"><span class="label">Theorem 5 (random Hadamard rotations spread any vector)</span>
+      <p>Let $R = \frac{1}{\sqrt d}H_dD$, where $H_d$ is the $d\times d$ Hadamard matrix (entries $\pm1$, $d$ a power of two) and $D$ is diagonal with independent random signs. Then $R$ is orthogonal, and for any fixed $\mathbf v\in\mathbb R^d$ and $\delta\in(0, 1)$, with probability at least $1-\delta$,</p>
+      <div class="eq">$$\max_i\,\big|(R\mathbf v)_i\big| \le \lVert\mathbf v\rVert\sqrt{\frac{2\ln(2d/\delta)}{d}}.$$</div>
+    </div>
+    <p><b>Proof.</b> $H_dH_d^\top = dI$, so $RR^\top = \frac1d H_dDD^\top H_d^\top = I$. Each coordinate is $(R\mathbf v)_i = \frac{1}{\sqrt d}\sum_j (H_d)_{ij}\epsilon_jv_j$, a sum of independent terms $\pm v_j/\sqrt d$ with random signs. By Hoeffding's inequality, $P(|(R\mathbf v)_i| \gt t) \le 2\exp\!\big(-t^2d/(2\lVert\mathbf v\rVert^2)\big)$. A union bound over the $d$ coordinates and setting the total to $\delta$ gives the result. $\blacksquare$</p>
+    <p>A vector's root-mean-square entry is $\lVert\mathbf v\rVert/\sqrt d$, so the theorem says the ratio of largest to RMS entry is at most $\sqrt{2\ln(2d/\delta)}$, about 4.8 for $d = 512$ and $\delta = 0.01$, however spiky $\mathbf v$ was. In the code, giving the layer five weight columns 10 times larger makes the largest weight 29 times the RMS; after rotation it is 4.5 times. The activations' ratio drops from 44 to 5.9. Rounding to nearest then loses 2.2% of the output instead of 15% at 4 bits. With no outliers to spread (Gaussian weights), rotation changes little: 0.0138 against 0.0135.</p>
+    <p>The Hadamard transform costs $O(d\log d)$, like an FFT, and can often be merged into the adjacent weights, so rotated models run at almost the same speed. The methods differ in what they rotate and how they quantise:</p>
+    <ul>
+      <li><b>QuIP</b> and <b>QuIP#</b> (Tseng et al., 2024) rotate weights and Hessians, then quantise with an LDLQ (GPTQ-like) rounding; QuIP# rounds groups of 8 weights jointly to points of the $E_8$ lattice and reaches usable 2-bit models.</li>
+      <li><b>QuaRot</b> (Ashkboos et al., 2024) applies Hadamard rotations inside the residual stream and attention, so that weights, activations and the KV cache can all be quantised to 4 bits.</li>
+      <li><b>SpinQuant</b> (Liu et al., 2024) learns the rotations, which beats random ones by a few points of accuracy.</li>
+    </ul>
+    <p>The playground below compares all of these ideas on one small layer, including rotation followed by GPTQ, which combines both.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Calibrating on the wrong data.</b> $H$ is estimated from the calibration set. A few hundred sequences of generic text work well; a narrow set (only code, only one language) can overfit, and the model degrades on everything else.</li>
+      <li><b>Comparing at different bits per weight.</b> "4-bit GPTQ with groups of 32" uses 4.5 bits per weight. Compare methods at equal true size.</li>
+      <li><b>Expecting weight-only quantisation to speed up big batches.</b> It shrinks the bytes read per step, which is what limits decoding at small batch. At large batch the matrix multiply is compute bound and the weights must be dequantised to 16 bits before multiplying, so speed can even drop. Fast large-batch serving needs activations quantised too.</li>
+      <li><b>Ignoring the order of layers.</b> Each layer should be calibrated on the outputs of the already-quantised layers before it, so later layers correct for earlier errors. Calibrating every layer on the 16-bit model's activations accumulates error.</li>
+      <li><b>Forgetting that small models suffer more.</b> At a fixed bit width, smaller models lose more accuracy: they have less redundancy, and their outliers are relatively larger.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/weight-quantisation.py</code> builds a layer with correlated inputs and loud channels, measures how much of round-to-nearest's error comes from the loud channels, checks Theorem 2 on one weight, implements GPTQ with the Cholesky update (Theorem 3), with and without act-order, searches AWQ's exponent, and applies a random Hadamard rotation to weights with and without outlier columns.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/weight-quantisation/scenes/layer-lab.html">Layer lab: six ways to quantise one layer</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/inference/number-formats">Number formats</Ref>: the grids, scales and groups these methods round onto.</li>
+      <li>← <Ref to="math/linalg/least-squares-projection">Least squares</Ref>: each row is a least-squares problem with an integer constraint.</li>
+      <li>← <Ref to="math/linalg/positive-definite-matrices">Positive definite matrices</Ref>: the Cholesky factor of $H^{-1}$ is GPTQ's engine.</li>
+      <li>↔ <Ref to="math/optimisation/second-order-methods">Second-order methods</Ref>: OBS is a Newton step on a quadratic with one coordinate constrained.</li>
+      <li>→ <a href="/ml/llm/inference/pruning-and-sparsity/">Pruning and sparsity</a>: SparseGPT uses the same machinery with $c = -w_q$.</li>
+      <li>→ <Ref to="frontier/threads/efficient-inference">Efficient inference</Ref>: 2-bit and 1.58-bit models, vector quantisation and learned rotations are active research.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Hassibi and Stork, <i>Optimal Brain Surgeon</i> (1993), and LeCun, Denker and Solla, <i>Optimal Brain Damage</i> (1990).</li>
+      <li>Frantar, Singh and Alistarh, <i>Optimal Brain Compression</i> (2022), and Frantar et al., <i>GPTQ</i> (ICLR 2023).</li>
+      <li>Lin et al., <i>AWQ: Activation-aware Weight Quantization</i> (MLSys 2024).</li>
+      <li>Chee et al., <i>QuIP</i> (2023); Tseng et al., <i>QuIP#</i> (2024); Ashkboos et al., <i>QuaRot</i> (2024); Liu et al., <i>SpinQuant</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

@@ -1,0 +1,219 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Distributed systems</div>
+  <h1>Distributed systems: time, failure and RPC</h1>
+  <p class="lede">A distributed system is a collection of computers that cooperate by passing messages over a network, so that together they are more reliable, larger or closer to their users than any one machine. The price is uncertainty. Messages are delayed by unbounded amounts or lost, machines fail independently, and there is no shared clock. This chapter covers the basic tools for living with that: remote procedure calls and what retries do to them, failure and timing models, logical clocks that order events by causality, and the CAP theorem, which says what a replicated service must give up when the network partitions. The rigour section proves the clock theorems.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/networks/internet-architecture">internet architecture</Ref>, <Ref to="computing/os/concurrency-and-synchronisation">concurrency and synchronisation</Ref></span><span><b>Next:</b> <a href="/computing/distributed/replication-and-consistency/">replication</a>, <a href="/computing/distributed/consensus/">consensus</a>, <a href="/computing/distributed/cloud-and-cluster-computing/">clusters</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="rpc-and-message-passing">
+    <h2>RPC and message passing</h2>
+    <p>The only primitive is <b>send a message</b>. A network built from <Ref to="computing/networks/internet-architecture#packets-and-ip-addresses">packets</Ref> may lose a message, delay it by an unpredictable amount, deliver it twice, or deliver two messages in the opposite order. <Ref to="computing/networks/tcp-and-congestion-control#reliable-delivery">TCP</Ref> hides loss, duplication and reordering within one connection, but not across a broken connection or a crashed process, so the problems come back at the application level.</p>
+    <p>A <b>remote procedure call</b> (RPC) packages "call <code>f(args)</code> on machine S" as a request message and a reply message. A client stub serialises the arguments (with Protocol Buffers, JSON or similar), sends them, and waits; a server stub deserialises, calls <code>f</code>, and sends back the result. RPC frameworks (gRPC, Thrift) generate the stubs from an interface definition, so calling a remote service looks like calling a local function. The resemblance is useful and dangerous: a local call either returns or raises, but a remote call can also <b>time out</b>, and then the caller doesn't know which of three things happened:</p>
+    <ol>
+      <li>the request was lost, and <code>f</code> never ran;</li>
+      <li><code>f</code> ran and the reply was lost;</li>
+      <li>the server or network is slow, and the reply is still coming.</li>
+    </ol>
+    <p>This gives three possible guarantees.</p>
+    <ul>
+      <li><b>At-most-once</b>: don't retry. The operation runs zero or one times.</li>
+      <li><b>At-least-once</b>: retry until a reply arrives. The operation runs one or more times. This is fine when the operation is <b>idempotent</b>, meaning repeating it has the same effect as doing it once: "set the balance to 100", "delete file F", "put key K with value V".</li>
+      <li><b>Exactly-once</b>, more honestly called <b>effectively-once</b>: retry, but have the server detect duplicates. The client attaches a unique <b>request id</b> (client id plus sequence number) and reuses it on every retry. The server records each executed id with its reply, and answers a repeat from the record.</li>
+    </ul>
+    <p>The code simulates 10,000 deposits over a link that loses 30% of messages in each direction. Each delivered request is the last one only if its reply also gets through (probability 0.7), so the number of executions per deposit is geometric with mean $1/0.7 \approx 1.43$. With naive retries the account receives 14,274 deposits; with request ids, exactly 10,000. The record of ids must survive crashes (so it's written to disk along with the effect) and must eventually be trimmed, for example by having clients acknowledge replies or by numbering each client's calls so the server keeps only the highest. This is an instance of the <b>end-to-end argument</b> (Saltzer, Reed and Clark): reliable links don't make an application reliable, because only the endpoints can check that the operation they meant happened exactly once.</p>
+    <p>Other patterns build on messages: <b>asynchronous messaging</b> through a queue or log (Kafka, SQS), where the sender doesn't wait and consumers process messages at their own pace, and <b>publish/subscribe</b>. They have the same delivery choices: a consumer that crashes after processing a message but before acknowledging it will see the message again, so consumers must be idempotent or deduplicate.</p>
+  </section>
+
+  <section id="failure-models">
+    <h2>Failure models</h2>
+    <p>Algorithms are proved correct against a model of what can go wrong. A <b>failure model</b> describes faulty nodes and links:</p>
+    <ul>
+      <li><b>Crash-stop</b>: a node runs correctly until it halts, and never returns.</li>
+      <li><b>Crash-recovery</b>: a node may halt and later restart, losing its memory but keeping what it wrote to stable storage. This is the realistic model for servers, and algorithms must say what they write to disk before replying.</li>
+      <li><b>Omission</b>: nodes or links fail to send or receive some messages.</li>
+      <li><b>Byzantine</b> (arbitrary): a faulty node may do anything, including sending different messages to different nodes and colluding with other faulty nodes. This covers bugs, corrupted memory and attackers. Tolerating $f$ Byzantine nodes costs more: <a href="/computing/distributed/consensus/">consensus</a> then needs at least $3f + 1$ nodes rather than $2f + 1$.</li>
+    </ul>
+    <p>A <b>timing model</b> describes delays:</p>
+    <ul>
+      <li><b>synchronous</b>: message delays and relative processing speeds have known bounds;</li>
+      <li><b>asynchronous</b>: no bounds at all, so no algorithm may rely on time;</li>
+      <li><b>partially synchronous</b> (Dwork, Lynch and Stockmeyer): the system is asynchronous for an unknown but finite time, then behaves synchronously. This matches real networks, which are usually fast but sometimes stall for seconds (a garbage-collection pause, a congested switch), and it's the model under which Paxos and Raft make progress.</li>
+    </ul>
+    <p>A <b>failure detector</b> is a module that outputs a set of suspected nodes, usually by <b>heartbeats</b>: every node sends "I'm alive" every $\Delta$ seconds, and a node is suspected if no heartbeat arrives within a timeout $T$. Its quality has two sides. <b>Completeness</b>: every crashed node is eventually suspected. <b>Accuracy</b>: live nodes aren't suspected. A timeout trades one for the other. Suppose a heartbeat takes 10 ms plus an exponential queueing delay of mean $m$. Then a live node's heartbeat is late with probability</p>
+    <div class="eq">$$\Pr[\text{delay} > T] = e^{-(T - 10)/m}, \qquad T > 10 \text{ ms},$$</div>
+    <p>which for $m = 5$ is $0.135$ at 20 ms, $0.018$ at 30 ms, $3.4 \times 10^{-4}$ at 50 ms and $8.3 \times 10^{-7}$ at 80 ms, while the time to notice a real crash grows with $T$. In a truly asynchronous system no detector is both complete and accurate, because a heartbeat that hasn't arrived may still be on its way. Systems therefore treat suspicion as a hint: an algorithm must stay safe even when a suspected node is alive, as happens when a node pauses, is declared dead, and then wakes up still believing it's the leader. The usual defence is a <b>fencing token</b>, a number that increases with each new leader, which storage servers check so they can reject writes from a deposed leader.</p>
+    <p>Real failures are mostly mundane: disks fail, processes run out of memory, configuration changes go wrong, and networks partition far more often than designers assume, for instance when one rack's top-of-rack switch fails. A <b>network partition</b> splits the nodes into groups that can talk within a group but not across groups.</p>
+  </section>
+
+  <section id="clocks">
+    <h2>Clocks</h2>
+    <p><b>Physical clocks.</b> A computer's quartz clock drifts by about 10 to 100 parts per million, up to several milliseconds an hour. NTP synchronises it with servers by sending a request at $t_1$, which the server stamps $t_2$ on receipt and $t_3$ on reply, received at $t_4$. If the two legs take equal time, the offset is $\theta = \tfrac{(t_2 - t_1) + (t_3 - t_4)}{2}$ with round-trip delay $\delta = (t_4 - t_1) - (t_3 - t_2)$, and an asymmetry in the legs makes the estimate wrong by up to $\delta/2$. Over the internet that leaves errors of milliseconds; across a data centre, tens of microseconds. Clocks can also jump backwards when corrected, so timestamps from different machines can't be trusted to order events closer together than the uncertainty: "last write wins" by timestamp silently drops writes when clocks disagree. Google's Spanner measures the uncertainty with GPS and atomic clocks and waits it out before committing.</p>
+    <p><b>Happens-before.</b> Lamport's insight (1978) was that what matters is not when events happened but which could have influenced which. Model each process as a sequence of events: local steps, sends and receives. Define $a \to b$ ("$a$ happens before $b$") as the smallest relation such that</p>
+    <ol>
+      <li>if $a$ comes before $b$ on the same process, $a \to b$;</li>
+      <li>if $a$ is the sending of a message and $b$ its receipt, $a \to b$;</li>
+      <li>if $a \to b$ and $b \to c$, then $a \to c$.</li>
+    </ol>
+    <p>It's a strict partial order. If neither $a \to b$ nor $b \to a$, the events are <b>concurrent</b>, written $a \parallel b$: neither could have known about the other.</p>
+    <p><b>Lamport clocks.</b> Each process keeps a counter $L$. Before each event it sets $L \leftarrow L + 1$ and stamps the event with $L$; it attaches $L$ to each message it sends; on receiving a message stamped $L_m$ it sets $L \leftarrow \max(L, L_m) + 1$. Then</p>
+    <div class="result"><div class="label">Clock condition</div>$$a \to b \implies L(a) &lt; L(b),$$ and ordering events by the pair $(L(a), \text{process id})$ gives a total order consistent with $\to$.</div>
+    <p>The total order is enough for many algorithms, such as Lamport's mutual exclusion, where every process applies requests in timestamp order. But the converse fails: $L(a) &lt; L(b)$ doesn't mean $a \to b$. In the code's run of 24 events on three processes, 78 pairs are concurrent, and Lamport clocks assign different numbers to 64 of them, ordering them as if one came first.</p>
+    <p><b>Vector clocks</b> (Fidge and Mattern, 1988) fix this. With $n$ processes, process $i$ keeps a vector $V \in \mathbb{N}^n$, where $V[j]$ counts the events of process $j$ that $i$ has heard of. Before each event, $V[i] \leftarrow V[i] + 1$; messages carry $V$; on receipt, $V \leftarrow \max(V, V_m)$ entrywise, then $V[i] \leftarrow V[i] + 1$. Order vectors entrywise: $V \le W$ if $V[j] \le W[j]$ for all $j$, and $V &lt; W$ if also $V \ne W$. Then</p>
+    <div class="result"><div class="label">Vector clocks characterise causality</div>$$a \to b \iff V(a) &lt; V(b), \qquad a \parallel b \iff \text{neither } V(a) \le V(b) \text{ nor } V(b) \le V(a).$$</div>
+    <p>The code checks both statements on its random run by computing the true happens-before relation as the transitive closure of program order and messages: all 198 ordered pairs agree. The tour's figure lets you pick an event and see its past, its future and the events concurrent with it. Vector clocks are used to detect conflicting concurrent updates in replicated stores (Dynamo's version vectors) and for causal message delivery. Their cost is $n$ numbers per message, and Charron-Bost showed that no smaller vector characterises causality in general.</p>
+  </section>
+
+  <section id="the-cap-theorem">
+    <h2>The CAP theorem</h2>
+    <p>Replicate a register (a variable with read and write) on several machines. Two properties are desirable:</p>
+    <ul>
+      <li><b>Consistency</b>, meaning <b>linearisability</b>: the replicas behave like a single copy, so every read returns the value of the most recent completed write (defined precisely in <a href="/computing/distributed/replication-and-consistency/">the next chapter</a>);</li>
+      <li><b>Availability</b>: every request received by a non-failed replica eventually gets a response, not an error.</li>
+    </ul>
+    <p>Brewer conjectured in 2000 that a system can't have both while tolerating <b>partitions</b>, and Gilbert and Lynch proved it:</p>
+    <div class="result"><div class="label">CAP theorem (Gilbert and Lynch, 2002)</div>In an asynchronous network where messages may be lost, no algorithm implements a read/write register that is linearisable and available in every execution.</div>
+    <p><i>Proof.</i> Suppose one did. Split the nodes into non-empty groups $G_1$ and $G_2$, and lose every message between them. The register starts at $v_0$. A client writes $v_1 \ne v_0$ at a node in $G_1$; by availability, the write completes, without any message reaching $G_2$. Then a client reads at a node in $G_2$; by availability, it returns, again without any message from $G_1$. The execution of $G_2$ is identical to one in which the write never happened, so the read returns $v_0$. But the write completed before the read began, so linearisability requires $v_1$. $\square$</p>
+    <p>So during a partition each system chooses: <b>CP</b> systems (ZooKeeper, etcd, Spanner, a bank's ledger) refuse requests on the side without a majority; <b>AP</b> systems (Dynamo-style stores, DNS, shopping carts) answer from local state and reconcile later. The code shows both outcomes on two replicas. The theorem is narrower than its slogan "pick two of three": it concerns only partitions (which you can't opt out of), only linearisability (weaker models such as causal consistency are achievable while available), and says nothing about latency. Abadi's <b>PACELC</b> adds the everyday trade: if Partitioned, choose Availability or Consistency; Else, choose Latency or Consistency, since keeping replicas in step costs round trips even when nothing is broken.</p>
+  </section>
+
+  <section id="clock-theorems">
+    <h2>Rigour: the clock theorems</h2>
+    <p class="muted"><b>Depth D2.</b> The proofs behind Lamport and vector clocks, and why no single number can do a vector's job.</p>
+    <p><b>Theorem 1 (clock condition).</b> If $a \to b$ then $L(a) &lt; L(b)$.</p>
+    <p><i>Proof.</i> By the definition, $a \to b$ means there is a chain $a = e_0, e_1, \dots, e_k = b$ with $k \ge 1$ in which each step $e_{i} \to e_{i+1}$ is either a program-order successor on one process or a send followed by its receive. It suffices to show $L(e_i) &lt; L(e_{i+1})$ for each step. For consecutive events on one process, the counter only increases, and is incremented before each event, so the later event's stamp is larger. For a send $s$ with stamp $L(s)$ and its receipt $r$, the receiver sets its clock to $\max(L, L(s)) + 1 > L(s)$. Chaining the strict inequalities gives $L(a) &lt; L(b)$. $\square$</p>
+    <p><b>Corollary (total order).</b> Define $a \Rightarrow b$ if $L(a) &lt; L(b)$, or $L(a) = L(b)$ and $p(a) &lt; p(b)$, where $p$ is the process id. This is a strict total order (lexicographic order on distinct pairs: two events on the same process have different stamps, so the pairs $(L, p)$ are distinct), and by Theorem 1 it extends $\to$.</p>
+    <p><b>Theorem 2 (vector clocks).</b> For events $a$ and $b$, $a \to b \iff V(a) &lt; V(b)$.</p>
+    <p><i>Lemma.</i> For an event $e$ on process $i$ and any $j$, $V(e)[j]$ equals the number of events $e'$ on process $j$ with $e' \to e$ or $e' = e$. In words, the vector counts exactly the causal past of $e$, process by process.</p>
+    <p><i>Proof of the lemma.</i> Induct on the events in an order consistent with $\to$ (a total order like Lamport's). Let $C(e)[j]$ be the count of $j$-events in the causal past of $e$, including $e$. The causal past of $e$ is $\{e\}$, plus the causal past of its predecessor $e^-$ on process $i$ (if any), plus, if $e$ is a receive, the causal past of the matching send $s$. Causal pasts are downward closed and each process's events are totally ordered, so the $j$-events in a causal past form a prefix of process $j$'s history, and the union of two prefixes is the longer one. Hence $C(e)[j] = \max(C(e^-)[j], C(s)[j])$ for $j \ne i$, and $C(e)[i] = C(e^-)[i] + 1$, since the $i$-events in the past of $e$ are exactly $e$ and the events before it on process $i$ (with $C(e^-) = 0$ if $e$ is the first event). These are exactly the update rules for $V$, with the induction hypothesis $V(e^-) = C(e^-)$ and $V(s) = C(s)$. $\square$</p>
+    <p><i>Proof of Theorem 2.</i> ($\Rightarrow$) If $a \to b$, the causal past of $a$ is contained in that of $b$, so $V(a) \le V(b)$ by the lemma; and $b$ is in its own past but not in $a$'s (as $\to$ is acyclic), so the entry for $b$'s process is strictly larger. ($\Leftarrow$) Let $a$ be on process $i$, and suppose $V(a) &lt; V(b)$. Then $V(b)[i] \ge V(a)[i]$, so the causal past of $b$ contains at least as many events of process $i$ as that of $a$ does; since these are prefixes of process $i$'s history, it contains $a$. So $a \to b$ or $a = b$, and $a = b$ is excluded because $V(a) \ne V(b)$. $\square$</p>
+    <p><b>Theorem 3 (scalars aren't enough).</b> If some execution has concurrent events $a \parallel b$ where $a$ is followed on its process by an event $a'$ with $a' \parallel b$, then no function $C$ from events to a totally ordered set satisfies $x \to y \iff C(x) &lt; C(y)$.</p>
+    <p><i>Proof.</i> $a \parallel b$ requires neither $C(a) &lt; C(b)$ nor $C(b) &lt; C(a)$, so in a total order $C(a) = C(b)$. Likewise $C(a') = C(b)$. So $C(a) = C(a')$, but $a \to a'$ requires $C(a) &lt; C(a')$. $\square$</p>
+    <p>Charron-Bost (1991) strengthened this: characterising causality for $n$ processes needs vectors of at least $n$ entries in the worst case, which is why large systems use compressed or bounded variants (version vectors per replica rather than per client, dotted version vectors, or hybrid logical clocks that combine a physical time with a counter).</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A random run of three processes stamped with Lamport and vector clocks, both checked against the true happens-before relation; at-least-once and deduplicated RPC over a lossy link; the false-suspicion rate of a timeout detector; and the two choices CAP leaves during a partition. Standard library only; it runs in about a second.</p>
+<pre><code>import random, itertools, math
+
+# 1. Lamport and vector clocks on a random run of 3 processes, checked against the true happens-before relation.
+rng = random.Random(4)
+P = 3
+lam, vec, last = [0] * P, [[0] * P for _ in range(P)], [None] * P
+events, edges, inflight = [], set(), []          # event: (process, kind, lamport, vector)
+def record(p, kind, src=None):
+    e = len(events); events.append((p, kind, lam[p], tuple(vec[p])))
+    if last[p] is not None: edges.add((last[p], e))      # program order
+    if src is not None: edges.add((src, e))              # a send happens before its receive
+    last[p] = e; return e
+for step in range(24):
+    p = rng.randrange(P)
+    if inflight and rng.random() &lt; 0.4:                  # deliver a pending message
+        dst, src, l, v = inflight.pop(rng.randrange(len(inflight)))
+        lam[dst] = max(lam[dst], l) + 1
+        vec[dst] = [max(a, b) for a, b in zip(vec[dst], v)]; vec[dst][dst] += 1
+        record(dst, "recv", src)
+    elif rng.random() &lt; 0.5:                             # send to another process
+        lam[p] += 1; vec[p][p] += 1
+        e = record(p, "send")
+        inflight.append((rng.choice([q for q in range(P) if q != p]), e, lam[p], tuple(vec[p])))
+    else:                                                # local event
+        lam[p] += 1; vec[p][p] += 1
+        record(p, "local")
+n = len(events)
+reach = [[False] * n for _ in range(n)]                  # transitive closure of the edges = happens-before
+for a, b in edges: reach[a][b] = True
+for k in range(n):
+    for a in range(n):
+        if reach[a][k]:
+            for b in range(n):
+                if reach[k][b]: reach[a][b] = True
+vless = lambda a, b: all(x &lt;= y for x, y in zip(a, b)) and a != b
+pairs = list(itertools.permutations(range(n), 2))
+print(f"{n} events; ordered pairs in happens-before: {sum(reach[a][b] for a, b in pairs)}, "
+      f"concurrent unordered pairs: {sum(not reach[a][b] and not reach[b][a] for a, b in itertools.combinations(range(n), 2))}")
+print("a -&gt; b implies L(a) &lt; L(b):", all(events[a][2] &lt; events[b][2] for a, b in pairs if reach[a][b]))
+print("a -&gt; b exactly when V(a) &lt; V(b):", all(reach[a][b] == vless(events[a][3], events[b][3]) for a, b in pairs))
+print("concurrent pairs to which Lamport clocks still give an order:",
+      sum(not reach[a][b] and not reach[b][a] and events[a][2] != events[b][2] for a, b in itertools.combinations(range(n), 2)))
+
+# 2. RPC over a lossy network: retries give at-least-once; a request id makes it at-most-once.
+def run(dedup, loss=0.3, calls=10_000, seed=1):
+    r = random.Random(seed); balance, seen = 0, set()
+    for i in range(calls):
+        done = False
+        while not done:
+            if r.random() &lt; loss: continue                 # request lost: client times out, retries
+            if not (dedup and i in seen): balance += 1      # server executes the deposit
+            seen.add(i)
+            done = r.random() &gt;= loss                       # reply lost: client retries anyway
+    return balance
+print(f"10,000 deposits with 30% loss: naive retries apply {run(False):,}, with request ids {run(True):,}")
+
+# 3. A timeout failure detector: messages take 10 ms plus an exponential delay of mean 5 ms.
+for timeout in [20, 30, 50, 80]:
+    p_false = math.exp(-(timeout - 10) / 5)
+    print(f"timeout {timeout} ms: a live node is suspected on {p_false:.2e} of heartbeats; a crash is noticed within {timeout} ms")
+
+# 4. CAP: two replicas, a partition, and one write. Pick consistency or availability.
+def partitioned(mode):
+    a, b = {"x": 1}, {"x": 1}
+    if mode == "CP": return "write refused (no majority reachable); both replicas say x = 1"
+    a["x"] = 2                                              # AP: accept the write on side A
+    return f"write accepted on A; A says x = {a['x']}, B says x = {b['x']} until the partition heals"
+for m in ["CP", "AP"]: print(m, "-&gt;", partitioned(m))
+
+# 24 events; ordered pairs in happens-before: 198, concurrent unordered pairs: 78
+# a -&gt; b implies L(a) &lt; L(b): True
+# a -&gt; b exactly when V(a) &lt; V(b): True
+# concurrent pairs to which Lamport clocks still give an order: 64
+# 10,000 deposits with 30% loss: naive retries apply 14,274, with request ids 10,000
+# timeout 20 ms: a live node is suspected on 1.35e-01 of heartbeats; a crash is noticed within 20 ms
+# timeout 30 ms: a live node is suspected on 1.83e-02 of heartbeats; a crash is noticed within 30 ms
+# timeout 50 ms: a live node is suspected on 3.35e-04 of heartbeats; a crash is noticed within 50 ms
+# timeout 80 ms: a live node is suspected on 8.32e-07 of heartbeats; a crash is noticed within 80 ms
+# CP -&gt; write refused (no majority reachable); both replicas say x = 1
+# AP -&gt; write accepted on A; A says x = 2, B says x = 1 until the partition heals</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Process P0 has a local event $a$, then sends message $m$ ($b$). P1 has a local event $c$, receives $m$ ($d$), then sends $m'$ to P2 ($e$). P2 has a local event $f$, then receives $m'$ ($g$). Give the Lamport and vector clock of every event, and list the events concurrent with $c$ and with $f$.</li>
+      <li><span class="tag warm-up">warm-up</span> Each direction of a link loses messages independently with probability $p$, and a client retries until it gets a reply. Show that the expected number of times the server executes a non-deduplicated request is $1/(1 - p)$, and check it against the code for $p = 0.3$.</li>
+      <li><span class="tag core">core</span> In the failure detector of the text, with $m = 5$ ms and one heartbeat a second, find the timeout that gives one false suspicion a day on average. How does the required timeout change if the mean jitter doubles?</li>
+      <li><span class="tag core">core</span> An NTP request leaves the client at $t_1 = 100.000$ s (client clock), reaches the server at $t_2 = 100.150$, leaves at $t_3 = 100.152$ (server clock) and arrives at $t_4 = 100.040$ (client clock). Compute the offset estimate and the round-trip delay. Within what range must the true offset lie?</li>
+      <li><span class="tag core">core</span> Which of these operations are idempotent: "append x to the log", "set x = 5", "x = x + 1", "delete the user with id 7", "create a new order"? For the others, say how to make retries safe.</li>
+      <li><span class="tag core">core</span> Five replicas accept a write only when a majority acknowledges it. Which groups can still accept writes after a partition into {2, 3}? Into {1, 2, 2}? Is this system CP or AP?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> (The two generals.) Two generals communicate by messengers, any of whom may be captured. A protocol must guarantee: (i) in every run, both attack or neither does; (ii) if every messenger gets through, both attack; (iii) if no messenger gets through, neither attacks. Prove that no protocol that sends finitely many messages in each run does this. (Delete the last delivered message of a successful run, and induct.)</li>
+      <li><span class="tag hard">hard</span> Show that the $\max$ in the vector-clock rule matters: if processes merged with $\min$ instead of $\max$ on receipt, Theorem 2 would fail. Give a small example.</li>
+      <li><span class="tag code">code</span> Change the code's deduplication so the server keeps bounded memory: each client numbers its calls 1, 2, 3, … and has at most one outstanding, so the server stores only the highest sequence number and last reply per client. Check that 10,000 deposits are still applied exactly once, and argue why one outstanding call per client is needed.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> Lamport: $a = 1$, $b = 2$, $c = 1$, $d = \max(1, 2) + 1 = 3$, $e = 4$, $f = 1$, $g = \max(1, 4) + 1 = 5$. Vector: $a = [1,0,0]$, $b = [2,0,0]$, $c = [0,1,0]$, $d = [2,2,0]$, $e = [2,3,0]$, $f = [0,0,1]$, $g = [2,3,2]$. Concurrent with $c$: $a$, $b$, $f$ (their vectors are incomparable with $[0,1,0]$). Concurrent with $f$: $a, b, c, d, e$. Note $L(f) = 1 &lt; L(b) = 2$ although $f \parallel b$.</p>
+        <p><b>2.</b> Each delivered request executes once, and is the last one exactly when its reply is delivered, with probability $1 - p$, independently. So the number of executions is geometric with success probability $1 - p$, mean $1/(1 - p)$. For $p = 0.3$ that is $1.4286$; the code applied 14,274 for 10,000 calls, $1.427$ per call.</p>
+        <p><b>3.</b> A day has 86,400 heartbeats, so we need $e^{-(T - 10)/5} = 1/86{,}400$: $T = 10 + 5 \ln 86{,}400 = 10 + 5 \times 11.37 = 66.9$ ms. Doubling $m$ doubles the excess: $T = 10 + 10 \times 11.37 = 123.7$ ms. The timeout must scale with the jitter, which is why systems estimate the delay distribution online (as TCP and the φ-accrual detector do).</p>
+        <p><b>4.</b> $\theta = \tfrac{(100.150 - 100.000) + (100.152 - 100.040)}{2} = \tfrac{0.150 + 0.112}{2} = 0.131$ s, so the server's clock is about 131 ms ahead. $\delta = 0.040 - 0.002 = 0.038$ s. The true offset lies within $\theta \pm \delta/2$, between 0.112 and 0.150 s (the extremes correspond to all the delay being on one leg).</p>
+        <p><b>5.</b> "Set x = 5" and "delete user 7" are idempotent (repeating changes nothing, though a repeated delete may report "not found", which the client must accept). "Append", "x = x + 1" and "create order" are not; make them safe with a request id the server deduplicates on, or rewrite them as conditional operations, such as "set x = 6 if x = 5" or "create order with client-chosen id 4f2c", which become idempotent.</p>
+        <p><b>6.</b> With {2, 3}: only the group of 3, a majority. With {1, 2, 2}: no group has a majority, so no writes anywhere. The system refuses requests rather than diverge: CP.</p>
+        <p><b>7.</b> Take the run in which every messenger gets through; by (ii) both attack, and say $k$ messages are delivered. Now lose the last delivered message, sent by, say, A to B. Nothing A sees changes (A gets no feedback about that message), so A still attacks, and by (i) B must attack too. Repeat: in the run where only the first $k - 1$ messages arrive both attack, and by induction (each time the sender of the last delivered message can't tell it was lost) both attack in the run where no message arrives. That contradicts (iii). The lesson: over a channel that can lose any message, no bounded exchange makes two parties certain they agree, which is why real protocols settle for probabilistic or eventual guarantees.</p>
+        <p><b>8.</b> Let P0 have event $a$ with $V = [1, 0]$ and send it; P1 has local events $c_1, c_2$ with $V = [0,1], [0,2]$, then receives at $d$. With $\min$, $V(d) = \min([0,2],[1,0]) + e_1 = [0,0] + [0,1] = [0,1]$. Then $V(c_1) = [0,1] = V(d)$, so $c_1$ and $d$ look equal although $c_1 \to d$; and $V(a) = [1,0] \not\le V(d)$ although $a \to d$. So the "$\Rightarrow$" direction already fails. ("$\Leftarrow$" fails too: $V(d) = [0,1] &lt; V(c_2) = [0,2]$ would claim $d \to c_2$, but $c_2 \to d$.)</p>
+        <p><b>9.</b> Replace <code>seen</code> by a dictionary <code>last[client] = (seq, reply)</code>; execute a request only when its sequence number exceeds the stored one, otherwise replay the stored reply. With one outstanding call per client, a retry always carries the highest sequence number seen, so storing the highest suffices. If a client had calls 5 and 6 outstanding and 6 arrived first, a delayed retry of 5 would look old and be dropped without executing, so the server would need a window of recent ids instead.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Lamport, "Time, clocks, and the ordering of events in a distributed system"</b> (1978): happens-before and logical clocks.</li>
+      <li><b>Kleppmann, <i>Designing Data-Intensive Applications</i></b>, chapter 8, "The trouble with distributed systems", and his Cambridge lecture course and notes on distributed systems.</li>
+      <li><b>Gilbert and Lynch, "Brewer's conjecture and the feasibility of consistent, available, partition-tolerant web services"</b> (2002): the CAP theorem.</li>
+      <li><b>Saltzer, Reed and Clark, "End-to-end arguments in system design"</b> (1984).</li>
+      <li><b>MIT 6.5840 (6.824), Distributed Systems</b>: lectures and labs, from RPC to Raft.</li>
+    </ul>
+  </section>
+</article>

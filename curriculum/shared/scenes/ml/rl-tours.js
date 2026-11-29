@@ -577,4 +577,65 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.03))); } } stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Multi-agent · learning dynamics in a zero-sum matrix game ----------
+  // The chapter's rock-paper-scissors with rock beating scissors for 2. Both players learn in self-play
+  // with Hedge (multiplicative weights, rate η), regret matching or fictitious play, from the code's
+  // starting strategies. Left: the row player's current strategy (trail) and running average on the
+  // simplex, with the equilibrium (1/4, 5/12, 1/3). Right: exploitability of the current and the average
+  // strategies against rounds, on log axes.
+  L.register("rps-dynamics", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eta: 0.1, rule: root.dataset.rule || "hedge", tween: null };
+    const show = knobs(root, S, 2);
+    const A = [[0, -1, 2], [1, 0, -1], [-1, 1, 0]], XS = [0.25, 5 / 12, 1 / 3], T = 5000, NAME = { hedge: "Hedge", rm: "regret matching", fp: "fictitious play" };
+    const mv = (M, y) => M.map(r => r[0] * y[0] + r[1] * y[1] + r[2] * y[2]);
+    const colT = x => [0, 1, 2].map(j => -(A[0][j] * x[0] + A[1][j] * x[1] + A[2][j] * x[2]));
+    const expl = (x, y) => Math.max(...mv(A, y)) + Math.max(...colT(x));
+    let key = "", H, t = 1, acc = 0;
+    function compute() {
+      let x = [0.5, 0.25, 0.25], y = [0.25, 0.5, 0.25];
+      const gx = [0, 0, 0], gy = [0, 0, 0], rx = [0, 0, 0], ry = [0, 0, 0], sx = [0, 0, 0], sy = [0, 0, 0], cx = x.slice(), cy = y.slice();
+      H = [];
+      const norm = v => { const m = Math.max(...v), e = v.map(u => Math.exp(S.eta * (u - m))), z = sum(e); return e.map(u => u / z); };
+      const rm = r => { const p = r.map(u => Math.max(u, 0)), z = sum(p); return z > 0 ? p.map(u => u / z) : [1 / 3, 1 / 3, 1 / 3]; };
+      const onehot = i => [0, 1, 2].map(j => j === i ? 1 : 0);
+      for (let i = 1; i <= T; i++) {
+        for (let j = 0; j < 3; j++) { sx[j] += x[j]; sy[j] += y[j]; }
+        const ax = sx.map(v => v / i), ay = sy.map(v => v / i);
+        H.push({ x, ax, e: expl(x, y), ea: expl(ax, ay) });
+        const ux = mv(A, y), uy = colT(x);
+        if (S.rule === "hedge") { for (let j = 0; j < 3; j++) { gx[j] += ux[j]; gy[j] += uy[j]; } x = norm(gx); y = norm(gy); }
+        else if (S.rule === "rm") { const vx = ux[0] * x[0] + ux[1] * x[1] + ux[2] * x[2], vy = uy[0] * y[0] + uy[1] * y[1] + uy[2] * y[2]; for (let j = 0; j < 3; j++) { rx[j] += ux[j] - vx; ry[j] += uy[j] - vy; } x = rm(rx); y = rm(ry); }
+        else { const zx = sum(cx), zy = sum(cy); x = onehot(argmax(mv(A, cy.map(v => v / zy)))); y = onehot(argmax(colT(cx.map(v => v / zx)))); for (let j = 0; j < 3; j++) { cx[j] += x[j]; cy[j] += y[j]; } }
+      }
+    }
+    wire(root, S, { replay: () => { t = 1; acc = 0; } }, () => { key = ""; });
+    function draw() {
+      const k2 = `${S.rule}|${S.eta}`; if (k2 !== key) { key = k2; compute(); t = 1; acc = 0; }
+      const P = panes(cv, { frac: 0.5, wide: 0.44, narrow: 1.25 }), k = P.k, a = P.a, h = H[t - 1];
+      label(k, `${NAME[S.rule]}: the row player's strategy, round ${t}`, a.x + 4, a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const side = Math.min(a.w - 40, (a.h - 60) / 0.866), cxm = a.x + a.w / 2, top = a.y + 34, base = top + side * 0.866;
+      const V = [[cxm, top], [cxm - side / 2, base], [cxm + side / 2, base]], NM = ["rock", "paper", "scissors"];
+      const pt = p => [p[0] * V[0][0] + p[1] * V[1][0] + p[2] * V[2][0], p[0] * V[0][1] + p[1] * V[1][1] + p[2] * V[2][1]];
+      k.strokeStyle = C.muted; k.lineWidth = 1; k.beginPath(); V.forEach(([px, py], i) => i ? k.lineTo(px, py) : k.moveTo(px, py)); k.closePath(); k.stroke();
+      label(k, NM[0], V[0][0], V[0][1] - 10, { align: "center", size: 11 }); label(k, NM[1], V[1][0], V[1][1] + 16, { align: "center", size: 11 }); label(k, NM[2], V[2][0], V[2][1] + 16, { align: "center", size: 11 });
+      const from = Math.max(0, t - 400);
+      for (let i = from + 1; i < t; i++) { const [x0, y0] = pt(H[i - 1].x), [x1, y1] = pt(H[i].x); k.strokeStyle = alpha(C.data, 0.15 + 0.75 * (i - from) / (t - from)); k.lineWidth = 1.5; k.beginPath(); k.moveTo(x0, y0); k.lineTo(x1, y1); k.stroke(); }
+      k.strokeStyle = C.accent; k.lineWidth = 2; k.beginPath(); for (let i = 0; i < t; i++) { const [px, py] = pt(H[i].ax); i ? k.lineTo(px, py) : k.moveTo(px, py); } k.stroke();
+      const [ex, ey] = pt(XS); k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.moveTo(ex - 6, ey - 6); k.lineTo(ex + 6, ey + 6); k.moveTo(ex + 6, ey - 6); k.lineTo(ex - 6, ey + 6); k.stroke();
+      dot(k, ...pt(h.x), 5, C.data, null); dot(k, ...pt(h.ax), 5, C.accent, null);
+      label(k, "blue: current strategy · orange: average · ×: equilibrium", a.x + a.w / 2, a.y + a.h - 4, { align: "center", size: 10.5 });
+      const B = boxIn(P.b, 0, Math.log10(T), -3, 0.6, 44, 26, 22, 34);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [-3, -2, -1, 0], fx: v => String(10 ** v), fy: v => v === 0 ? "1" : `10${["⁻³", "⁻²", "⁻¹"][v + 3]}`, xl: "rounds (log scale) →", grid: true });
+      label(k, "exploitability (log scale)", B.left, P.b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const lg = v => Math.max(-3, Math.min(0.6, Math.log10(Math.max(v, 1e-6))));
+      const step = Math.max(1, Math.floor(t / 600)), p1 = [], p2 = [];
+      for (let i = 1; i <= t; i += step) { p1.push([Math.log10(i), lg(H[i - 1].e)]); p2.push([Math.log10(i), lg(H[i - 1].ea)]); }
+      path(k, B, p1, C.data, 1.6); path(k, B, p2, C.accent, 2.4);
+      label(k, "current", B.X(Math.log10(t)) - 4, B.Y(lg(h.e)) - 9, { align: "right", size: 11, color: C.data });
+      label(k, "average", B.X(Math.log10(t)) - 4, B.Y(lg(h.ea)) + 15, { align: "right", size: 11, color: C.accent });
+      out.innerHTML = `${NAME[S.rule]}${S.rule === "hedge" ? `, η = ${fmt(S.eta, 2)}` : ""} · round ${t} · exploitability: current strategies <b>${fmt(h.e, 3)}</b>, average strategies <b>${fmt(h.ea, 4)}</b> · equilibrium (¼, 5⁄12, ⅓), value 1⁄12`;
+    }
+    return { el: root, tick(dt) { if (dt > 0 && t < T) { acc += dt; while (acc > 30 && t < T) { acc -= 30; t = Math.min(T, t + Math.max(1, Math.floor(t * 0.02))); } } stepTween(S, dt, show); draw(); } };
+  });
 })();

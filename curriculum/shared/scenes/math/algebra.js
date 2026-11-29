@@ -1228,4 +1228,212 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- category theory · universal properties in the divisor poset of 60 ----------
+  // Objects: divisors of 60; one arrow a → b exactly when a | b. Product = gcd, coproduct = lcm.
+  const DIV60 = [[1], [2, 3, 5], [4, 6, 10, 15], [12, 20, 30], [60]];
+  const gcdN = (a, b) => b ? gcdN(b, a % b) : a, lcmN = (a, b) => a / gcdN(a, b) * b;
+  L.register("pm-universal", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "product", pick: "c", a: 12, b: 20, c: 2 };
+    wire(root, S, {}, () => {});
+    let pos = {};
+    L.drag(cv, {
+      hit: (x, y) => { let best = null, bd = 22; for (const d in pos) { const q = Math.hypot(pos[d][0] - x, pos[d][1] - y); if (q < bd) { bd = q; best = +d; } } return best; },
+      move: (d) => { S[S.pick] = d; },
+    });
+    function draw() {
+      const { k, a: A, b: B, narrow } = panes(cv, { frac: 0.56, wide: 0.5, narrow: 1.55 });
+      const prod = S.mode === "product", u = prod ? gcdN(S.a, S.b) : lcmN(S.a, S.b);
+      const cone = d => prod ? (S.a % d === 0 && S.b % d === 0) : (d % S.a === 0 && d % S.b === 0);
+      pos = {};
+      DIV60.forEach((row, r) => row.forEach((d, i) => { pos[d] = [A.x + A.w * (i + 1) / (row.length + 1), A.y + A.h - 26 - r * (A.h - 52) / 4]; }));
+      const all = DIV60.flat(), R = narrow ? 14 : 17;
+      // covering arrows d → dp
+      all.forEach(d => [2, 3, 5].forEach(p => { const e = d * p; if (60 % e === 0) {
+        const [x0, y0] = pos[d], [x1, y1] = pos[e], t = R / Math.hypot(x1 - x0, y1 - y0);
+        L.arrow(k, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, x1 - (x1 - x0) * t, y1 - (y1 - y0) * t, alpha(C.muted, 0.55), 1.2, 6); } }));
+      // projections u → a, u → b (or injections a → u, b → u), and the unique arrow from the test object
+      const arr = (p, q, col, lw) => { const [x0, y0] = pos[p], [x1, y1] = pos[q], dd = Math.hypot(x1 - x0, y1 - y0); if (dd < 1) return; const t = R / dd;
+        L.arrow(k, x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, x1 - (x1 - x0) * t, y1 - (y1 - y0) * t, col, lw, 10); };
+      if (prod) { arr(u, S.a, C.accent, 2.6); arr(u, S.b, C.accent, 2.6); } else { arr(S.a, u, C.accent, 2.6); arr(S.b, u, C.accent, 2.6); }
+      const ok = cone(S.c);
+      if (ok && S.c !== u) { k.setLineDash([6, 4]); prod ? arr(S.c, u, C.good, 2.4) : arr(u, S.c, C.good, 2.4); k.setLineDash([]); }
+      all.forEach(d => {
+        const [x, y] = pos[d], sel = d === S.a || d === S.b, isU = d === u, isC = d === S.c;
+        k.beginPath(); k.arc(x, y, R, 0, 2 * Math.PI);
+        k.fillStyle = isU ? alpha(C.accent, 0.25) : cone(d) ? alpha(C.good, 0.14) : C.panel; k.fill();
+        k.lineWidth = sel || isU ? 2.6 : isC ? 2.4 : 1.2; k.strokeStyle = sel ? C.data : isU ? C.accent : isC ? (ok ? C.good : C.bad) : alpha(C.line, 1);
+        if (isC && !sel && !isU) k.setLineDash([4, 3]); k.stroke(); k.setLineDash([]);
+        label(k, String(d), x, y + 4, { size: narrow ? 11 : 12, color: C.ink, align: "center" });
+      });
+      const lx = B.x + 8; let ly = B.y + (narrow ? 14 : 26); const gap = narrow ? 19 : 24;
+      const rows = [
+        [prod ? "product a × b" : "coproduct a ⊔ b", `${u} = ${prod ? "gcd" : "lcm"}(${S.a}, ${S.b})`, C.accent],
+        [prod ? "projections" : "injections", prod ? `${u} → ${S.a},  ${u} → ${S.b}` : `${S.a} → ${u},  ${S.b} → ${u}`, C.ink],
+        ["test object c", `${S.c}`, C.ink],
+        [prod ? `c → ${S.a} and c → ${S.b}?` : `${S.a} → c and ${S.b} → c?`, ok ? "yes: c is a cone" : "no", ok ? C.good : C.bad],
+        ["unique factoring arrow", ok ? (prod ? `${S.c} → ${u}` : `${u} → ${S.c}`) : "none needed", ok ? C.good : C.muted],
+      ];
+      rows.forEach(([t, v, col]) => { label(k, t, lx, ly, { size: 11 }); ly += 16; label(k, v, lx + 8, ly, { size: 13, color: col }); ly += gap; });
+      out.innerHTML = `An arrow a → b means a divides b, so a poset is a category with at most one arrow between two objects. ` +
+        (prod ? `A product of ${S.a} and ${S.b} is an object with arrows to both (a common divisor) through which every other such object factors uniquely: the green cone is the common divisors, and every one of them divides ${u}, the gcd.`
+          : `A coproduct of ${S.a} and ${S.b} is an object with arrows from both (a common multiple) through which every other such object factors: the green cone is the common multiples, and ${u}, the lcm, divides every one of them.`) +
+        ` The same definition gives the cartesian product in sets, the direct product in groups, and the meet in a lattice. Pick a, b or c, then tap a number.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- category theory · naturality: η ∘ map f = map f ∘ η ----------
+  const ETAS = {
+    reverse: { name: "reverse", nat: true, f: xs => [...xs].reverse() },
+    take2: { name: "take 2", nat: true, f: xs => xs.slice(0, 2) },
+    double: { name: "xs ++ xs", nat: true, f: xs => [...xs, ...xs] },
+    sort: { name: "sort", nat: false, f: xs => [...xs].sort((a, b) => a - b) },
+    drop1: { name: "remove the 1s", nat: false, f: xs => xs.filter(x => x !== 1) },
+  };
+  const FS = { sq: { name: "x ↦ x²", f: x => x * x }, mod3: { name: "x ↦ x mod 3", f: x => ((x % 3) + 3) % 3 }, neg: { name: "x ↦ −x", f: x => -x }, pred: { name: "x ↦ x − 1", f: x => x - 1 } };
+  L.register("pm-natural", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { eta: "reverse", fn: "mod3", xs: [3, 1, 4, 1, 5] };
+    const r = L.rng(5);
+    wire(root, S, { shuffle: () => { S.xs = Array.from({ length: 5 }, () => Math.floor(r() * 7)); } }, () => {});
+    function list(k, xs, x, y, sz, col, ref) {
+      xs.forEach((v, i) => { const bad = ref && ref[i] !== v;
+        k.fillStyle = bad ? alpha(C.bad, 0.22) : alpha(col, 0.14); k.strokeStyle = bad ? C.bad : col; k.lineWidth = bad ? 2 : 1.2;
+        k.beginPath(); k.roundRect ? k.roundRect(x + i * (sz + 3), y - sz / 2, sz, sz, 4) : k.rect(x + i * (sz + 3), y - sz / 2, sz, sz); k.fill(); k.stroke();
+        label(k, String(v), x + i * (sz + 3) + sz / 2, y + 4, { size: Math.min(13, sz * 0.5), color: C.ink, align: "center" }); });
+      if (!xs.length) label(k, "[ ]", x, y + 4, { size: 12, color: C.muted });
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 1.05), narrow = W < 600;
+      const E = ETAS[S.eta], F = FS[S.fn], xs = S.xs, fx = xs.map(F.f);
+      const p1 = E.f(fx), p2 = E.f(xs).map(F.f);   // η_B ∘ map f   versus   map f ∘ η_A
+      const same = p1.length === p2.length && p1.every((v, i) => v === p2[i]);
+      if (narrow) {
+        // five rows: xs, η xs, map f (η xs), map f xs, η (map f xs)
+        const sz = Math.max(16, Math.min(26, (W - 16) / 10 - 3)), step = (H - 40) / 5;
+        const rows = [["xs", xs, C.data], [`η xs   (η = ${E.name})`, E.f(xs), C.data], ["map f (η xs)", p2, C.accent], ["map f xs", fx, C.accent], ["η (map f xs)", p1, C.good, p2]];
+        rows.forEach(([t, l, col, ref], i) => { const y = 14 + i * step; label(k, t, 8, y, { size: 11 }); list(k, l, 8, y + 6 + sz / 2, sz, col, ref); });
+        label(k, `f: ${F.name}`, 8, H - 8, { size: 12, color: C.accent });
+        label(k, same ? "the two routes agree" : "the routes disagree", W - 8, H - 8, { size: 12, color: same ? C.good : C.bad, align: "right" });
+      } else {
+        const colW = W / 2, sz = Math.max(13, Math.min(28, (colW - 30) / 11 - 3)), lw = n => n * (sz + 3);
+        const x0 = 12, x1 = colW + 12, y0 = 52, y1 = H - 2 * sz - 62;
+        label(k, "List A", x0, y0 - sz / 2 - 8, { size: 11 }); label(k, "List A", x1, y0 - sz / 2 - 8, { size: 11 });
+        label(k, "List B", x0, y1 - sz / 2 - 8, { size: 11 }); label(k, "List B", x1, y1 - sz / 2 - 8, { size: 11 });
+        list(k, xs, x0, y0, sz, C.data); list(k, E.f(xs), x1, y0, sz, C.data);
+        list(k, fx, x0, y1, sz, C.accent);
+        list(k, p2, x1, y1, sz, C.accent);
+        list(k, p1, x1, y1 + sz + 8, sz, C.good, p2);
+        const ax = Math.min(x0 + lw(Math.max(xs.length, 1)) + 8, colW - 6);
+        L.arrow(k, ax, y0, x1 - 8, y0, C.ink, 1.8, 9); label(k, `η = ${E.name}`, (ax + x1) / 2, y0 - 10, { size: 11, color: C.ink, align: "center" });
+        L.arrow(k, ax, y1, x1 - 8, y1, C.ink, 1.8, 9); label(k, `η`, (ax + x1) / 2, y1 - 10, { size: 11, color: C.ink, align: "center" });
+        L.arrow(k, x0 + 10, y0 + sz / 2 + 6, x0 + 10, y1 - sz / 2 - 18, C.ink, 1.8, 9); label(k, `map f`, x0 + 18, (y0 + y1) / 2, { size: 11, color: C.ink });
+        L.arrow(k, x1 + 10, y0 + sz / 2 + 6, x1 + 10, y1 - sz / 2 - 18, C.ink, 1.8, 9); label(k, `map f`, x1 + 18, (y0 + y1) / 2, { size: 11, color: C.ink });
+        label(k, "orange: η, then map f.  green: map f, then η.", x1, y1 + 1.5 * sz + 24, { size: 11, color: C.muted });
+        label(k, `f: ${F.name}`, x0, H - 10, { size: 12, color: C.accent });
+        label(k, same ? "the square commutes" : "the square does not commute", W - 10, H - 10, { size: 13, color: same ? C.good : C.bad, align: "right" });
+      }
+      out.innerHTML = `A natural transformation η: List ⇒ List picks a function η<sub>A</sub>: List A → List A for every type A, such that η<sub>B</sub> ∘ map f = map f ∘ η<sub>A</sub> for <i>every</i> f: A → B. ` +
+        (E.nat ? `${E.name} only rearranges, copies or forgets positions, never looks at the values, so it commutes with every f: it is natural.`
+          : same ? `${E.name} happens to commute with ${F.name} on this list, but it inspects the values, so try another f (x ↦ −x, or x ↦ x − 1): naturality has to hold for all of them, and it fails.`
+            : `${E.name} inspects the values, and for f = ${F.name} the two routes disagree (red): it is not natural. In a typed language, a function of type ∀a. [a] → [a] can't inspect values, so it is automatically natural ("theorems for free").`);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- homological algebra · a chain complex of vector spaces: boundaries, homology, coimages ----------
+  // C_k has dimension c_k; d_k: C_k → C_{k−1} has rank r_k. d∘d = 0 forces r_k + r_{k+1} ≤ c_k, and h_k = c_k − r_k − r_{k+1}.
+  const CX = {
+    circle: { name: "a hollow triangle (circle)", c: [3, 3, 0, 0], r: [0, 2, 0, 0] },
+    sphere: { name: "a hollow tetrahedron (sphere)", c: [4, 6, 4, 0], r: [0, 3, 3, 0] },
+    ball: { name: "a solid tetrahedron (ball)", c: [4, 6, 4, 1], r: [0, 3, 3, 1] },
+    exact: { name: "a short exact sequence 0 → 2 → 5 → 3 → 0", c: [3, 5, 2, 0], r: [0, 3, 2, 0] },
+    torus: { name: "a torus with 1 vertex, 3 edges, 2 triangles", c: [1, 3, 2, 0], r: [0, 0, 1, 0] },
+  };
+  L.register("pm-chaincx", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { p: "sphere", r1: 3, r2: 3, r3: 0 };
+    const show = knobs(root, S, 0);
+    const load = () => { const P = CX[S.p]; S.r1 = P.r[1]; S.r2 = P.r[2]; S.r3 = P.r[3]; show(); };
+    wire(root, S, {}, () => load());
+    const clamp = () => { const c = CX[S.p].c, r = [0, S.r1, S.r2, S.r3, 0];
+      for (let k = 1; k <= 3; k++) r[k] = Math.max(0, Math.min(r[k], c[k], c[k - 1]));
+      // d∘d = 0: r_k + r_{k+1} ≤ c_k; lower the later rank if needed
+      for (let k = 0; k <= 3; k++) if (r[k] + r[k + 1] > c[k]) r[k + 1] = Math.max(0, c[k] - r[k]);
+      const changed = r[1] !== S.r1 || r[2] !== S.r2 || r[3] !== S.r3; S.r1 = r[1]; S.r2 = r[2]; S.r3 = r[3]; if (changed) show(); return r; };
+    function draw() {
+      const c = CX[S.p].c, r = clamp(), h = c.map((ck, k) => ck - r[k] - r[k + 1]);
+      const { k, W, H } = shape(cv, 0.46, 1.05), narrow = W < 600;
+      const cell = Math.min(narrow ? 30 : 40, (H - 90) / 6.5), colW = W / 4, base = H - 58;
+      const xOf = kk => W - colW * (kk + 0.5);            // C₃ on the left, C₀ on the right, arrows point right
+      for (let kk = 0; kk <= 3; kk++) {
+        const x = xOf(kk) - cell / 2;
+        for (let i = 0; i < c[kk]; i++) {
+          const y = base - (i + 1) * cell, kind = i < r[kk + 1] ? "B" : i < r[kk + 1] + h[kk] ? "H" : "D";
+          k.fillStyle = kind === "B" ? alpha(C.data, 0.35) : kind === "H" ? alpha(C.accent, 0.55) : alpha(C.muted, 0.18);
+          k.fillRect(x, y + 2, cell, cell - 4); k.strokeStyle = alpha(C.ink, 0.35); k.lineWidth = 1; k.strokeRect(x, y + 2, cell, cell - 4);
+        }
+        label(k, `C${"₀₁₂₃"[kk]}`, xOf(kk), base + 18, { size: 13, color: C.ink, align: "center" });
+        label(k, `dim ${c[kk]}`, xOf(kk), base + 34, { size: 10, align: "center" });
+        label(k, `H${"₀₁₂₃"[kk]} = ${h[kk]}`, xOf(kk), base - c[kk] * cell - 10, { size: 12, color: h[kk] ? C.accent : C.muted, align: "center" });
+        // d_k: the top r_k cells of C_k map isomorphically onto the bottom r_k cells of C_{k−1}
+        if (kk >= 1 && r[kk]) {
+          const xa = xOf(kk) + cell / 2, xb = xOf(kk - 1) - cell / 2;
+          for (let i = 0; i < r[kk]; i++) {
+            const ya = base - (c[kk] - i - 0.5) * cell, yb = base - (r[kk] - i - 0.5) * cell;
+            k.strokeStyle = alpha(C.data, 0.55); k.lineWidth = 1.4; k.beginPath(); k.moveTo(xa + 2, ya);
+            k.bezierCurveTo((xa + xb) / 2, ya, (xa + xb) / 2, yb, xb - 2, yb); k.stroke();
+          }
+          label(k, narrow ? `rank ${r[kk]}` : `d${"₀₁₂₃"[kk]}, rank ${r[kk]}`, (xa + xb) / 2, 18, { size: 11, color: C.ink, align: "center" });
+        } else if (kk >= 1) label(k, narrow ? "0" : `d${"₀₁₂₃"[kk]} = 0`, (xOf(kk) + xOf(kk - 1)) / 2, 18, { size: 11, align: "center" });
+      }
+      const chi = c[0] - c[1] + c[2] - c[3], chiH = h[0] - h[1] + h[2] - h[3];
+      // legend
+      const lg = [[alpha(C.data, 0.35), narrow ? "boundaries" : "boundaries (image of d)"], [alpha(C.accent, 0.55), "homology"], [alpha(C.muted, 0.18), narrow ? "mapped by d" : "mapped onward by d"]];
+      let lx = 8; const ly = H - 10;
+      lg.forEach(([col, t]) => { k.fillStyle = col; k.fillRect(lx, ly - 9, 10, 10); label(k, t, lx + 14, ly, { size: narrow ? 9 : 11 }); lx += (narrow ? 8 : 12) + t.length * (narrow ? 5.2 : 6.6) + 14; });
+      const exact = h.every(x => x === 0);
+      out.innerHTML = `${CX[S.p].name}. Each C<sub>k</sub> splits into the boundaries im d<sub>k+1</sub> (blue, bottom), a complement of them inside the cycles ker d<sub>k</sub> (orange: that is H<sub>k</sub> = ker/im), and the part d<sub>k</sub> carries isomorphically onto the boundaries one step down (grey). ` +
+        `d∘d = 0 says the boundaries lie inside the cycles, so r<sub>k</sub> + r<sub>k+1</sub> ≤ dim C<sub>k</sub>; the sliders are clamped to respect it. ` +
+        `Euler characteristic: Σ(−1)<sup>k</sup> dim C<sub>k</sub> = ${chi} = Σ(−1)<sup>k</sup> dim H<sub>k</sub> = ${chiH}, whatever the ranks. ${exact ? "All homology vanishes: the complex is <b>exact</b>." : ""}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- homological algebra · Tor and Ext of cyclic groups from the resolution 0 → ℤ →m ℤ → ℤ/m → 0 ----------
+  L.register("pm-tor", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { m: 4, n: 6 };
+    const show = knobs(root, S, 0);
+    wire(root, S, {}, () => show());
+    function draw() {
+      const m = S.m, n = S.n, d = gcdN(m, n);
+      const { k, a: A, b: B, narrow } = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.7 });
+      const cx = A.x + A.w / 2, cy = A.y + A.h / 2, R1 = Math.min(A.w, A.h) / 2 - 26, R0 = R1 * 0.58;
+      const at = (i, R) => [cx + R * Math.sin(2 * Math.PI * i / n), cy - R * Math.cos(2 * Math.PI * i / n)];
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; [R1, R0].forEach(R => { k.beginPath(); k.arc(cx, cy, R, 0, 2 * Math.PI); k.stroke(); });
+      for (let x = 0; x < n; x++) { const y = (m * x) % n, [x0, y0] = at(x, R1), [x1, y1] = at(y, R0), ker = y === 0;
+        L.arrow(k, x0 + (x1 - x0) * 0.08, y0 + (y1 - y0) * 0.08, x1 - (x1 - x0) * 0.1, y1 - (y1 - y0) * 0.1, ker ? C.accent : alpha(C.muted, 0.7), ker ? 2 : 1.2, 7); }
+      for (let x = 0; x < n; x++) { const [px, py] = at(x, R1), ker = (m * x) % n === 0;
+        dot(k, px, py, 10, ker ? C.accent : C.panel, C.ink, 1.2); label(k, String(x), px, py + 4, { size: 10, color: ker ? C.panel : C.ink, align: "center" }); }
+      for (let y = 0; y < n; y++) { const [px, py] = at(y, R0), im = y % d === 0;
+        dot(k, px, py, 8, im ? alpha(C.good, 0.8) : C.panel, C.ink, 1); label(k, String(y), px, py + 3.5, { size: 9, color: C.ink, align: "center" }); }
+      label(k, `ℤ/${n} (outer) → ℤ/${n} (inner), x ↦ ${m}x`, A.x + 6, A.y + 14, { size: 11 });
+      const lx = B.x + 8; let ly = B.y + (narrow ? 14 : 22); const g = narrow ? 18 : 22;
+      const rows = [
+        ["resolve ℤ/" + m + ":", `0 → ℤ —${m}→ ℤ → ℤ/${m} → 0`, C.ink],
+        ["apply − ⊗ ℤ/" + n + ":", `ℤ/${n} —${m}→ ℤ/${n}`, C.ink],
+        [`kernel (orange): ${d} element${d > 1 ? "s" : ""}`, `Tor₁(ℤ/${m}, ℤ/${n}) ≅ ℤ/${d}`, C.accent],
+        [`cokernel ℤ/${n} / image (green, ${n / d}):`, `ℤ/${m} ⊗ ℤ/${n} ≅ ℤ/${d}`, C.good],
+        ["apply Hom(−, ℤ/" + n + "):", `ℤ/${n} —${m}→ ℤ/${n}, the same map`, C.ink],
+        ["kernel and cokernel:", `Hom ≅ ℤ/${d},  Ext¹ ≅ ℤ/${d}`, C.data],
+      ];
+      rows.forEach(([t, v, col]) => { label(k, t, lx, ly, { size: 11 }); ly += 16; label(k, v, lx + 8, ly, { size: 13, color: col }); ly += g; });
+      out.innerHTML = `To compute derived functors of ℤ/${m}, replace it by the free resolution 0 → ℤ → ℤ → ℤ/${m} → 0 (multiplication by ${m}, then reduce), apply the functor, drop ℤ/${m}, and take homology. ` +
+        `Tensoring with ℤ/${n} gives multiplication by ${m} on ℤ/${n}: its cokernel is ℤ/${m} ⊗ ℤ/${n} and its kernel is Tor₁, both ℤ/gcd(${m}, ${n}) = ℤ/${d}. ` +
+        (d === 1 ? `Here gcd = 1, so ${m} is invertible mod ${n}, the map is a bijection, and everything vanishes. ` : `The orange elements are the ${m}-torsion of ℤ/${n}: exactly what tensoring with ℤ/${m} fails to see injectively. `) +
+        `Hom(−, ℤ/${n}) gives the same map, read the other way: Hom = kernel, Ext¹ = cokernel.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

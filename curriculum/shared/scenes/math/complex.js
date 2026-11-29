@@ -269,4 +269,230 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- Cauchy and residues · shared helpers ----------
+  const cscale = ([a, b], s) => [a * s, b * s];
+  const cfmt = ([a, b], d = 3) => { const e = 10 ** -d; a = Math.abs(a) < e ? 0 : a; b = Math.abs(b) < e ? 0 : b; return b === 0 ? fmt(a, d) : a === 0 ? `${fmt(b, d)}i` : cs([a, b], d); };
+  const ccos = ([a, b]) => [Math.cos(a) * Math.cosh(b), -Math.sin(a) * Math.sinh(b)];
+  // Contour z(t) = c + r(1 + w·sin 5t)e^{it}: a circle when w = 0, a wobbly star round c otherwise.
+  const loopAt = (c, r, w, t) => { const e = [Math.cos(t), Math.sin(t)], rr = r * (1 + w * Math.sin(5 * t)); return { z: cadd(c, cscale(e, rr)), dz: cadd(cscale(e, r * w * 5 * Math.cos(5 * t)), cscale([-e[1], e[0]], rr)) }; };
+  const insideLoop = (s, c, r, w) => { const d = csub(s, c); return cabs(d) < r * (1 + w * Math.sin(5 * carg(d))); };
+  // ∮ f dz by the trapezoid rule in t (spectrally accurate for smooth periodic integrands), plus the running sum.
+  function contourIntegral(f, c, r, w, N = 720) {
+    let I = [0, 0]; const run = [[0, 0]];
+    for (let i = 0; i < N; i++) { const { z, dz } = loopAt(c, r, w, 2 * Math.PI * i / N); I = cadd(I, cscale(cm(f(z), dz), 2 * Math.PI / N)); run.push(I); }
+    return { I, run };
+  }
+  const DRAGC = (cv, getB, S) => L.drag(cv, {
+    hit: (x, y) => { const B = getB(); return B && Math.hypot(B.X(S.c[0]) - x, B.Y(S.c[1]) - y) < 24 ? "c" : null; },
+    move: (key, x, y) => { const B = getB(); const [a, b] = B.inv(x, y); S.c = [Math.max(-B.half, Math.min(B.half, a)), Math.max(-B.half, Math.min(B.half, b))]; },
+  });
+  const drawLoop = (k, B, c, r, w, color, lw = 2.4) => { k.strokeStyle = color; k.lineWidth = lw; k.beginPath(); for (let i = 0; i <= 240; i++) { const { z } = loopAt(c, r, w, 2 * Math.PI * i / 240); i ? k.lineTo(B.X(z[0]), B.Y(z[1])) : k.moveTo(B.X(z[0]), B.Y(z[1])); } k.stroke(); };
+  const TWOPI_I = [0, 2 * Math.PI];
+
+  // ---------- Cauchy's theorem · integrate f round a loop you can drag ----------
+  const CFN = {
+    z2: { f: z => cm(z, z), name: "z²", sing: [] },
+    inv: { f: z => cdiv([1, 0], z), name: "1/z", sing: [{ z: [0, 0], res: [1, 0] }] },
+    inv2: { f: z => cdiv([1, 0], cm(z, z)), name: "1/z²", sing: [{ z: [0, 0], res: [0, 0] }] },
+    expz: { f: z => cdiv(cexp(z), z), name: "eᶻ/z", sing: [{ z: [0, 0], res: [1, 0] }] },
+    rat: { f: z => cdiv([1, 0], cadd(cm(z, z), [1, 0])), name: "1/(z² + 1)", sing: [{ z: [0, 1], res: [0, -0.5] }, { z: [0, -1], res: [0, 0.5] }] },
+    conj: { f: ([a, b]) => [a, -b], name: "z̄", sing: [], holo: false },
+  };
+  L.register("pm-contour", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "inv", c: [0.4, 0.3], r: 1, w: 0, t: 0, play: 1 };
+    const show = knobs(root, S, 2);
+    wire(root, S, { play: () => { S.play = 1 - S.play; } }, () => show());
+    let A = null; DRAGC(cv, () => A, S);
+    function draw() {
+      const { k, a, b } = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.7 });
+      const F = CFN[S.f]; A = sqIn(a, 2.4); planeGrid(k, A);
+      const { I, run } = contourIntegral(F.f, S.c, S.r, S.w);
+      F.sing.forEach(s => { const ins = insideLoop(s.z, S.c, S.r, S.w); dot(k, A.X(s.z[0]), A.Y(s.z[1]), 6, ins ? C.bad : C.panel, C.bad, 2); });
+      drawLoop(k, A, S.c, S.r, S.w, C.accent);
+      const N = run.length - 1, it = Math.floor(S.t * N) % N, here = loopAt(S.c, S.r, S.w, 2 * Math.PI * it / N);
+      L.arrow(k, A.X(here.z[0]), A.Y(here.z[1]), A.X(here.z[0] + 0.25 * here.dz[0] / cabs(here.dz)), A.Y(here.z[1] + 0.25 * here.dz[1] / cabs(here.dz)), C.accent, 2, 8);
+      dot(k, A.X(S.c[0]), A.Y(S.c[1]), 5, C.panel, C.ink, 1.5);
+      label(k, `z-plane: drag the centre · f(z) = ${F.name}`, a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      // right pane: the running integral ∫₀ᵗ f dz as a path in the plane
+      const M = Math.max(1, ...run.map(cabs)) * 1.15, Bq = sqIn(b, M);
+      planeGrid(k, Bq, M > 8 ? Math.ceil(M / 4) : M > 3 ? 1 : 0.5);
+      k.strokeStyle = C.data; k.lineWidth = 2; k.beginPath(); for (let i = 0; i <= it; i++) { const p = run[i]; i ? k.lineTo(Bq.X(p[0]), Bq.Y(p[1])) : k.moveTo(Bq.X(p[0]), Bq.Y(p[1])); } k.stroke();
+      k.strokeStyle = alpha(C.data, 0.3); k.lineWidth = 1.2; k.beginPath(); run.forEach((p, i) => i ? k.lineTo(Bq.X(p[0]), Bq.Y(p[1])) : k.moveTo(Bq.X(p[0]), Bq.Y(p[1]))); k.stroke();
+      dot(k, Bq.X(run[it][0]), Bq.Y(run[it][1]), 5, C.data);
+      dot(k, Bq.X(I[0]), Bq.Y(I[1]), 7, null, C.ink, 2);
+      label(k, "running integral ∫ f dz so far", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      let expect, why;
+      if (F.holo === false) {
+        const area = Math.PI * S.r * S.r * (1 + S.w * S.w / 2); expect = [0, 2 * area];
+        why = `z̄ is <b>not</b> holomorphic, so Cauchy says nothing: by Green, ∮ z̄ dz = 2i × (area inside) = 2i × ${fmt(area, 3)}.`;
+      } else {
+        const ins = F.sing.filter(s => insideLoop(s.z, S.c, S.r, S.w)); let R = [0, 0]; ins.forEach(s => { R = cadd(R, s.res); }); expect = cm(TWOPI_I, R);
+        why = !F.sing.length ? `${F.name} is holomorphic everywhere, so the loop integral is 0 wherever the loop goes (Cauchy).` :
+          !ins.length ? `No singularity is inside the loop, so f is holomorphic on and inside it, and the integral is 0 (Cauchy).` :
+          `Inside: ${ins.map(s => `z = ${cfmt(s.z, 0)} (residue ${cfmt(s.res, 2)})`).join(", ")}. The integral is 2πi × the sum of residues${cabs(R) < 1e-9 ? ", which is 0 here even though f is not holomorphic inside" : ""}. Change the shape with the wobble slider: the answer does not move.`;
+      }
+      out.innerHTML = `∮ ${F.name} dz ≈ <b>${cfmt(I)}</b> · prediction ${cfmt(expect)}` + (cabs(expect) > 1e-6 && Math.abs(expect[0]) < 1e-9 ? ` = ${fmt(expect[1] / Math.PI, 3)}πi` : "") + `<br>${why}`;
+    }
+    return { el: root, tick(dt) { if (S.play && !L.reduced() && dt > 0) S.t = (S.t + dt / 5000) % 1; draw(); } };
+  });
+
+  // ---------- Cauchy's integral formula · mean value and maximum modulus on a draggable disc ----------
+  const MFN = {
+    poly: { f: z => cm(csub(z, [0.6, 0.2]), cadd(z, [0.7, 0.5])), name: "(z − 0.6 − 0.2i)(z + 0.7 + 0.5i)" },
+    cube: { f: z => csub(cpow(z, 3), z), name: "z³ − z" },
+    exp: { f: cexp, name: "eᶻ" },
+    cos: { f: ccos, name: "cos z" },
+  };
+  L.register("pm-maxmod", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "poly", c: [0.2, 0.1], r: 0.9 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    let A = null; DRAGC(cv, () => A, S);
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.52, wide: 0.5, narrow: 1.7 });
+      const F = MFN[S.f]; A = sqIn({ x: a.x, y: a.y + 20, w: a.w, h: a.h - 20 }, 2.2, 6);
+      // heat map of |f|: darker ink = larger modulus, on a log scale
+      const n = narrow ? 56 : 72, cell = A.size / n, vals = [];
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const z = A.inv(A.left + (i + 0.5) * cell, A.top + (j + 0.5) * cell); const v = Math.log(cabs(F.f(z)) + 1e-3); vals.push(v); lo = Math.min(lo, v); hi = Math.max(hi, v); }
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const u = (vals[i * n + j] - lo) / (hi - lo || 1); k.fillStyle = alpha(C.data, 0.06 + 0.7 * u); const x0 = Math.round(A.left + i * cell), y0 = Math.round(A.top + j * cell); k.fillRect(x0, y0, Math.round(A.left + (i + 1) * cell) - x0, Math.round(A.top + (j + 1) * cell) - y0); }
+      planeGrid(k, A);
+      k.strokeStyle = C.accent; k.lineWidth = 2.4; k.beginPath(); k.arc(A.X(S.c[0]), A.Y(S.c[1]), S.r * A.s, 0, 2 * Math.PI); k.stroke();
+      // sample the boundary: mean of f, the max of |f| and where it is reached; and the max over the inside
+      const N = 360, mod = []; let mean = [0, 0], bmax = -1, targ = 0;
+      for (let i = 0; i < N; i++) { const t = 2 * Math.PI * i / N, z = cadd(S.c, [S.r * Math.cos(t), S.r * Math.sin(t)]), w = F.f(z); mean = cadd(mean, cscale(w, 1 / N)); const m = cabs(w); mod.push(m); if (m > bmax) { bmax = m; targ = t; } }
+      let imax = 0; for (let ri = 1; ri < 20; ri++) for (let i = 0; i < 72; i++) { const t = 2 * Math.PI * i / 72, z = cadd(S.c, [S.r * ri / 20 * Math.cos(t), S.r * ri / 20 * Math.sin(t)]); imax = Math.max(imax, cabs(F.f(z))); }
+      const fc = F.f(S.c), zm = cadd(S.c, [S.r * Math.cos(targ), S.r * Math.sin(targ)]);
+      dot(k, A.X(S.c[0]), A.Y(S.c[1]), 6, C.panel, C.ink, 2);
+      dot(k, A.X(zm[0]), A.Y(zm[1]), 7, C.bad, C.panel, 2);
+      label(k, `|f(z)|: darker = larger`, a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      // right pane: |f| round the circle against t, with |f(c)| and the mean
+      const P = { x: b.x + 40, y: b.y + 28, w: b.w - 52, h: b.h - 60 }, top = Math.max(bmax, cabs(fc)) * 1.12 || 1;
+      const X = t => P.x + P.w * t / (2 * Math.PI), Y = v => P.y + P.h * (1 - v / top);
+      k.strokeStyle = alpha(C.muted, 0.7); k.lineWidth = 1; k.beginPath(); k.moveTo(P.x, P.y); k.lineTo(P.x, P.y + P.h); k.lineTo(P.x + P.w, P.y + P.h); k.stroke();
+      label(k, "|f| round the circle", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      label(k, "0", P.x - 6, P.y + P.h, { align: "right", base: "middle", size: 11, color: C.muted });
+      label(k, fmt(top, 2), P.x - 6, P.y, { align: "right", base: "middle", size: 11, color: C.muted });
+      label(k, "t = 0", P.x, P.y + P.h + 16, { size: 11, color: C.muted }); label(k, "2π", P.x + P.w, P.y + P.h + 16, { align: "right", size: 11, color: C.muted });
+      k.strokeStyle = C.data; k.lineWidth = 2; k.beginPath(); mod.forEach((m, i) => i ? k.lineTo(X(2 * Math.PI * i / N), Y(m)) : k.moveTo(X(0), Y(m))); k.stroke();
+      k.setLineDash([5, 4]); k.strokeStyle = C.ink; k.lineWidth = 1.4; k.beginPath(); k.moveTo(P.x, Y(cabs(fc))); k.lineTo(P.x + P.w, Y(cabs(fc))); k.stroke(); k.setLineDash([]);
+      label(k, "|f(centre)|", P.x + P.w - 4, Y(cabs(fc)) - 6, { align: "right", size: 11, color: C.ink });
+      dot(k, X(targ), Y(bmax), 5, C.bad);
+      out.innerHTML = `f(z) = ${F.name}. f(centre) = <b>${cfmt(fc)}</b> · average of f round the circle = <b>${cfmt(mean)}</b> (Cauchy's formula: they are equal).` +
+        `<br>max |f| on the circle = <b>${fmt(bmax, 3)}</b> (red dot) · max |f| over the inside ≈ ${fmt(imax, 3)}, never more: the maximum of |f| on a disc is on its edge.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- residues · domain colouring, and the residue sum round a draggable loop ----------
+  const PFN = {
+    rat: { f: z => cdiv(csub(cm(z, z), [1, 0]), cadd(cm(z, z), [1, 0])), name: "(z² − 1)/(z² + 1)", zeros: [[1, 0], [-1, 0]], poles: [{ z: [0, 1], m: 1, res: [0, 1] }, { z: [0, -1], m: 1, res: [0, -1] }] },
+    pole2: { f: z => cdiv(cexp(z), cm(z, z)), name: "eᶻ/z²", zeros: [], poles: [{ z: [0, 0], m: 2, res: [1, 0] }] },
+    sinc: { f: z => cabs(z) < 1e-9 ? [1, 0] : cdiv(csin(z), z), name: "sin z / z", zeros: [[Math.PI, 0], [-Math.PI, 0]], poles: [], removable: [0, 0] },
+    ess: { f: z => cexp(cdiv([1, 0], z)), name: "e^(1/z)", zeros: [], poles: [], essential: { z: [0, 0], res: [1, 0] } },
+  };
+  L.register("pm-phase", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "rat", c: [0.3, 0.5], r: 0.9 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => show());
+    let A = null, cache = { key: "" }; DRAGC(cv, () => A, S);
+    const hsl = (h, l) => { const f = n => { const kk = (n + h * 12) % 12, aa = Math.min(l, 1 - l); return l - aa * Math.max(-1, Math.min(kk - 3, 9 - kk, 1)); }; return [f(0) * 255, f(8) * 255, f(4) * 255]; };
+    function picture(F, px) {
+      const key = S.f + px, n = Math.min(260, Math.round(px)); if (cache.key === key) return cache.cv;
+      const off = document.createElement("canvas"); off.width = off.height = n; const g = off.getContext("2d"), im = g.createImageData(n, n);
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const z = [-2.4 + 4.8 * (i + 0.5) / n, 2.4 - 4.8 * (j + 0.5) / n], w = F.f(z), h = (carg(w) / (2 * Math.PI) + 1) % 1;
+        const m = Math.log2(cabs(w) + 1e-12), ring = m - Math.floor(m), l = isFinite(m) ? 0.38 + 0.2 * ring : 0.5;
+        const [r, gg, bb] = hsl(h, l), o = 4 * (j * n + i); im.data[o] = r; im.data[o + 1] = gg; im.data[o + 2] = bb; im.data[o + 3] = 255;
+      }
+      g.putImageData(im, 0, 0); cache = { key, cv: off }; return off;
+    }
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.64, wide: 0.5, narrow: 1.3 });
+      const F = PFN[S.f]; A = sqIn(a, 2.4, 8);
+      k.imageSmoothingEnabled = true; k.drawImage(picture(F, A.size), A.left, A.top, A.size, A.size);
+      drawLoop(k, A, S.c, S.r, 0, "#fff", 4.5); drawLoop(k, A, S.c, S.r, 0, "#111", 2);
+      dot(k, A.X(S.c[0]), A.Y(S.c[1]), 5, "#fff", "#111", 1.5);
+      // winding of f(loop) round 0 (argument principle) and (1/2πi)∮ f dz (residue theorem)
+      const N = 1440; let wind = 0, prev = null;
+      for (let i = 0; i <= N; i++) { const t = 2 * Math.PI * i / N, w = F.f(cadd(S.c, [S.r * Math.cos(t), S.r * Math.sin(t)])), th = carg(w); if (prev !== null) { let d = th - prev; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; wind += d; } prev = th; }
+      const { I } = contourIntegral(F.f, S.c, S.r, 0, 2880), R = cdiv(I, TWOPI_I);
+      const ins = z => cabs(csub(z, S.c)) < S.r;
+      const Z = F.zeros.filter(ins).length, P = F.poles.filter(p => ins(p.z)).reduce((s, p) => s + p.m, 0);
+      const W = Math.round(wind / (2 * Math.PI));
+      // legend pane
+      const lx = b.x + (narrow ? 8 : 16); let ly = b.y + (narrow ? 18 : 30);
+      const line = (t, col = C.ink, sz = 12) => { label(k, t, lx, ly, { size: sz, color: col }); ly += narrow ? 17 : 20; };
+      line(`f(z) = ${F.name}`, C.ink, 13);
+      line("colour = angle of f(z):", C.muted);
+      const sw = Math.min(b.w - 40, 220); for (let i = 0; i < 60; i++) { const [r, g2, bb] = hsl(i / 60, 0.5); k.fillStyle = `rgb(${r},${g2},${bb})`; k.fillRect(lx + sw * i / 60, ly - 8, sw / 60 + 0.5, 10); }
+      ly += 8; label(k, "red = positive real", lx, ly + 6, { size: 11, color: C.muted }); ly += narrow ? 22 : 28;
+      line("bands = |f| doubling", C.muted);
+      line(`zeros inside: ${Z} · poles inside: ${P}`);
+      line(`f(loop) winds round 0: ${W} time${Math.abs(W) === 1 ? "" : "s"}`);
+      let kind = "";
+      if (F.removable) kind = "At 0: a removable singularity. sin z / z → 1, and the colours are smooth there.";
+      else if (F.essential) kind = "At 0: an essential singularity. Every colour, at every brightness, crowds into any neighbourhood (Casorati–Weierstrass, Picard).";
+      else if (F.poles.some(p => p.m === 2)) kind = "At 0: a pole of order 2. The colours go round twice, clockwise.";
+      else kind = "Zeros: colours go round counter-clockwise. Simple poles: clockwise.";
+      out.innerHTML = `(1/2πi)∮ f dz ≈ <b>${cfmt(R)}</b> = sum of residues inside` + (F.essential && ins(F.essential.z) ? ` (e^(1/z) = 1 + 1/z + 1/(2!z²) + …, residue 1)` : "") +
+        ` · zeros − poles inside = ${Z} − ${P} = ${Z - P}, and f(loop) winds ${W} time${Math.abs(W) === 1 ? "" : "s"} round 0 (the argument principle)` + (F.essential && ins(F.essential.z) ? `, which fails here: the argument principle needs poles, not an essential singularity, inside` : "") + `.<br>${kind}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- residues · close the real line with a semicircle and let R grow ----------
+  const SFN = {
+    a: { f: z => cdiv([1, 0], cadd(cm(z, z), [1, 0])), name: "1/(1 + x²)", exact: Math.PI, exName: "π", poles: [[0, 1]], up: [[0, 1]], bound: R => Math.PI * R / (R * R - 1), bName: "πR/(R² − 1)" },
+    b: { f: z => cdiv([1, 0], cadd(cpow(z, 4), [1, 0])), name: "1/(1 + x⁴)", exact: Math.PI / Math.SQRT2, exName: "π/√2", poles: [[0.7071, 0.7071], [-0.7071, 0.7071], [0.7071, -0.7071], [-0.7071, -0.7071]], bound: R => Math.PI * R / (R ** 4 - 1), bName: "πR/(R⁴ − 1)" },
+    c: { f: z => cdiv(cexp(cm([0, 1], z)), cadd(cm(z, z), [1, 0])), name: "cos x/(1 + x²)", exact: Math.PI / Math.E, exName: "π/e", poles: [[0, 1], [0, -1]], bound: R => Math.PI * R / (R * R - 1), bName: "πR/(R² − 1)", via: "e^(iz)/(1 + z²)" },
+  };
+  L.register("pm-semicircle", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "a", R: 3 };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => show());
+    const simpson = (g, a, b, n) => { n += n % 2; const h = (b - a) / n; let s = cadd(g(a), g(b)); for (let i = 1; i < n; i++) s = cadd(s, cscale(g(a + i * h), i % 2 ? 4 : 2)); return cscale(s, h / 3); };
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.55, wide: 0.5, narrow: 1.5 });
+      const F = SFN[S.f], R = S.R;
+      // left: the contour in the plane, scaled so the semicircle fits
+      const Rv = Math.max(R, 1.4), sc = Math.min((a.w - 40) / (2 * Rv * 1.06), (a.h - 56) / (Rv * 1.06));
+      const cx = a.x + a.w / 2, cy = a.y + a.h - 26, X = x => cx + x * sc, Y = y => cy - y * sc;
+      k.strokeStyle = alpha(C.muted, 0.8); k.lineWidth = 1; k.beginPath(); k.moveTo(a.x + 4, cy); k.lineTo(a.x + a.w - 4, cy); k.moveTo(cx, cy + 20); k.lineTo(cx, a.y + 8); k.stroke();
+      k.strokeStyle = C.data; k.lineWidth = 3; k.beginPath(); k.moveTo(X(-R), cy); k.lineTo(X(R), cy); k.stroke();
+      k.strokeStyle = C.accent; k.lineWidth = 3; k.beginPath(); k.arc(cx, cy, R * sc, Math.PI, 2 * Math.PI, false); k.stroke();
+      L.arrow(k, X(R * 0.2), cy, X(R * 0.45), cy, C.data, 3, 10);
+      L.arrow(k, X(R * Math.cos(1.2)), Y(R * Math.sin(1.2)), X(R * Math.cos(1.5)), Y(R * Math.sin(1.5)), C.accent, 3, 10);
+      F.poles.forEach(p => { if (Y(p[1]) > cy + 22) return; const up = p[1] > 0; dot(k, X(p[0]), Y(p[1]), 6, up && R > 1 ? C.bad : C.panel, C.bad, 2); });
+      label(k, `−R`, X(-R), cy + 16, { align: "center", size: 12, color: C.muted }); label(k, `R = ${fmt(R, 1)}`, X(R), cy + 16, { align: "center", size: 12, color: C.muted });
+      label(k, `contour for ${F.via ?? F.name.replace(/x/g, "z")}`, a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      // the two pieces
+      const seg = simpson(x => F.f([x, 0]), -R, R, 4000);
+      const arcI = simpson(t => { const e = [Math.cos(t), Math.sin(t)]; return cm(F.f(cscale(e, R)), cscale([-e[1], e[0]], R)); }, 0, Math.PI, 2000);
+      const tot = cadd(seg, arcI);
+      // right: bars for segment, arc, total; dashed line at the exact answer
+      const P = { x: b.x + 54, y: b.y + 34, w: b.w - 70, h: b.h - 80 };
+      const vmax = Math.max(F.exact * 1.25, Math.abs(seg[0]), Math.abs(arcI[0]) + 0.2), vmin = Math.min(0, arcI[0], seg[0]) - 0.15 * vmax;
+      const Yv = v => P.y + P.h * (vmax - v) / (vmax - vmin);
+      label(k, "the pieces of ∮", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      k.strokeStyle = alpha(C.muted, 0.7); k.lineWidth = 1; k.beginPath(); k.moveTo(P.x, Yv(0)); k.lineTo(P.x + P.w, Yv(0)); k.stroke();
+      const bars = [["[−R, R]", seg[0], C.data], ["arc", arcI[0], C.accent], ["total", tot[0], C.ink]], bw = P.w / 3;
+      bars.forEach(([name, v, col], i) => {
+        const x = P.x + i * bw + bw * 0.2, y0 = Yv(0), y1 = Yv(v); k.fillStyle = alpha(col, 0.75); k.fillRect(x, Math.min(y0, y1), bw * 0.6, Math.max(1.5, Math.abs(y1 - y0)));
+        label(k, name, x + bw * 0.3, P.y + P.h + 18, { align: "center", size: 12, color: C.ink });
+        label(k, fmt(v, 4), x + bw * 0.3, Math.min(y0, y1) - 6, { align: "center", size: 11, color: C.muted });
+      });
+      k.setLineDash([5, 4]); k.strokeStyle = C.bad; k.lineWidth = 1.4; k.beginPath(); k.moveTo(P.x, Yv(F.exact)); k.lineTo(P.x + P.w, Yv(F.exact)); k.stroke(); k.setLineDash([]);
+      label(k, `${F.exName} = ${fmt(F.exact, 4)}`, P.x - 4, Yv(F.exact), { align: "right", base: "middle", size: 11, color: C.bad });
+      out.innerHTML = `∫ from −R to R of ${F.name} = <b>${fmt(seg[0], 5)}</b> · arc = <b>${fmt(arcI[0], 5)}</b> · total = <b>${fmt(tot[0], 5)}</b>` +
+        (R > 1 ? ` = 2πi × (residues in the upper half plane) = ${F.exName}.` : `. With R &lt; 1 no pole is inside, so the total is 0.`) +
+        (R > 1.05 ? `<br>The arc is at most length × max = ${F.bName} = ${fmt(F.bound(R), 4)} in size, which → 0 as R → ∞. So the real integral is ${F.exName}.` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

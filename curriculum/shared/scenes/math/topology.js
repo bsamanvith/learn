@@ -261,4 +261,97 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- fundamental group · loops in the plane minus two points, as words in a and b ----------
+  // π₁(ℝ² ∖ {A, B}) is the free group on a (once round A) and b (once round B). Build a word; the scene draws the
+  // loop from the base point, cancels a a⁻¹ pairs, and compares with the winding numbers.
+  L.register("pm-loops", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { word: ["a", "b", "A", "B"], t: 0, play: 1 };
+    const push = g => { if (S.word.length < 12) S.word.push(g); };
+    wire(root, S, {
+      a: () => push("a"), ai: () => push("A"), b: () => push("b"), bi: () => push("B"),
+      comm: () => { S.word = ["a", "b", "A", "B"]; }, clear: () => { S.word = []; }, undo: () => { S.word.pop(); },
+      play: () => { S.play = 1 - S.play; },
+    }, () => {});
+    const inv = g => g === g.toLowerCase() ? g.toUpperCase() : g.toLowerCase();
+    const reduce = w => { const st = []; for (const g of w) st.length && st[st.length - 1] === inv(g) ? st.pop() : st.push(g); return st; };
+    const show = w => w.length ? w.map(g => g === "A" ? "a⁻¹" : g === "B" ? "b⁻¹" : g).join(" ") : "e";
+    const PA = [-0.85, 0.15], PB = [0.85, 0.15], base = [0, -1.25];
+    // One lobe: base → circle round the puncture (counter-clockwise for a, b; clockwise for a⁻¹, b⁻¹) → base.
+    function lobe(g, i) {
+      const c = g.toLowerCase() === "a" ? PA : PB, rho = 0.32 + 0.065 * (i % 6), ccw = g === g.toLowerCase();
+      const th0 = Math.atan2(base[1] - c[1], base[0] - c[0]), st = [c[0] + rho * Math.cos(th0), c[1] + rho * Math.sin(th0)];
+      const pts = []; const seg = (p, q, n) => { for (let j = 0; j < n; j++) pts.push([p[0] + (q[0] - p[0]) * j / n, p[1] + (q[1] - p[1]) * j / n]); };
+      seg(base, st, 20); for (let j = 0; j <= 80; j++) { const th = th0 + (ccw ? 1 : -1) * 2 * Math.PI * j / 80; pts.push([c[0] + rho * Math.cos(th), c[1] + rho * Math.sin(th)]); } seg(st, base, 20);
+      return pts;
+    }
+    const windAbout = (pts, c) => { let w = 0; for (let i = 1; i < pts.length; i++) { let d = Math.atan2(pts[i][1] - c[1], pts[i][0] - c[0]) - Math.atan2(pts[i - 1][1] - c[1], pts[i - 1][0] - c[0]); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; w += d; } return Math.round(w / (2 * Math.PI)); };
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.56, wide: 0.5, narrow: 1.3 });
+      const B = sqIn(a, 1.75, 10, [0, -0.15]);
+      k.strokeStyle = alpha(C.line, 0.5); k.lineWidth = 1; k.strokeRect(B.left, B.top, B.size, B.size);
+      const lobes = S.word.map((g, i) => ({ g, pts: lobe(g, i) }));
+      const all = lobes.flatMap(l => l.pts);
+      lobes.forEach(l => { const col = l.g.toLowerCase() === "a" ? C.accent : C.data; k.strokeStyle = alpha(col, 0.8); k.lineWidth = 2.2; k.beginPath(); l.pts.forEach((p, j) => j ? k.lineTo(B.X(p[0]), B.Y(p[1])) : k.moveTo(B.X(p[0]), B.Y(p[1]))); k.stroke(); const m = l.pts[60], n2 = l.pts[64]; L.arrow(k, B.X(m[0]), B.Y(m[1]), B.X(n2[0]), B.Y(n2[1]), col, 2.2, 9); });
+      for (const [p, nm] of [[PA, "A"], [PB, "B"]]) { dot(k, B.X(p[0]), B.Y(p[1]), 7, C.panel, C.bad, 2.5); k.strokeStyle = C.bad; k.lineWidth = 2; k.beginPath(); k.moveTo(B.X(p[0]) - 4, B.Y(p[1]) - 4); k.lineTo(B.X(p[0]) + 4, B.Y(p[1]) + 4); k.moveTo(B.X(p[0]) + 4, B.Y(p[1]) - 4); k.lineTo(B.X(p[0]) - 4, B.Y(p[1]) + 4); k.stroke(); label(k, nm, B.X(p[0]), B.Y(p[1]) - 14, { align: "center", size: 13, color: C.bad, font: C.display }); }
+      dot(k, B.X(base[0]), B.Y(base[1]), 6, C.ink, C.panel, 2); label(k, "base point", B.X(base[0]) + 10, B.Y(base[1]) + 4, { size: 12, color: C.muted });
+      if (all.length) { const p = all[Math.floor(S.t * all.length) % all.length]; dot(k, B.X(p[0]), B.Y(p[1]), 6, C.ink, C.panel, 2); }
+      const red = reduce(S.word), wa = windAbout(all.length ? all : [base], PA), wb = windAbout(all.length ? all : [base], PB);
+      // right pane: the word, its reduced form and the winding numbers
+      const lx = b.x + (narrow ? 8 : 18); let ly = b.y + (narrow ? 18 : 34);
+      const line = (t, col = C.ink, sz = 12) => { label(k, t, lx, ly, { size: sz, color: col }); ly += narrow ? 18 : 22; };
+      line("the loop as a word", C.ink, 13);
+      line(`word: ${show(S.word)}`, C.muted);
+      line(`reduced: ${show(red)}`, red.length ? C.ink : C.good);
+      line(`winding round A: ${wa} · round B: ${wb}`, C.muted);
+      if (!narrow) { ly += 8; line("orange = a (round A)", C.accent); line("blue = b (round B)", C.data); line("a a⁻¹ cancels: shrink it away", C.muted); }
+      out.innerHTML = `Loop ${show(S.word)} reduces to <b>${show(red)}</b>. Winding numbers: <b>${wa}</b> round A, <b>${wb}</b> round B. ` +
+        (!red.length ? `Reduced to e: this loop can be shrunk to the base point without crossing A or B.` :
+          wa === 0 && wb === 0 ? `<b>Both winding numbers are 0, yet the word is not e</b>, so the loop cannot be shrunk: π₁ here is the free group on a, b, which is not abelian, and winding numbers only see the abelian shadow.` :
+          `Nonzero winding number, so it cannot be shrunk.`);
+    }
+    return { el: root, tick(dt) { if (S.play && !L.reduced() && dt > 0) S.t = (S.t + dt / Math.max(2500, 1500 * S.word.length)) % 1; draw(); } };
+  });
+
+  // ---------- fundamental group · lifting a loop on the circle to the helix above it ----------
+  L.register("pm-lift", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { n: 2, w: 1.2, t: 0, play: 1 };
+    const show = knobs(root, S, 1);
+    wire(root, S, { play: () => { S.play = 1 - S.play; } }, () => show());
+    // θ(t) = 2πn·t + w·sin(6πt): a loop (θ(1) − θ(0) = 2πn) that wobbles back and forth on the way.
+    const theta = t => 2 * Math.PI * S.n * t + S.w * Math.sin(6 * Math.PI * t);
+    function draw() {
+      const { k, a, b, narrow } = panes(cv, { frac: 0.5, wide: 0.48, narrow: 1.7 });
+      const N = 400, tt = Math.min(1, S.t);
+      { const o = root.querySelector("[data-out=n]"); if (o) o.textContent = S.n; }
+      // left: the circle, with the loop drawn slightly spiralled so its turns can be told apart
+      const R = Math.min(a.w, a.h) * 0.36, cx = a.x + a.w / 2, cy = a.y + a.h / 2 + 6;
+      k.strokeStyle = alpha(C.muted, 0.7); k.lineWidth = 1.5; k.beginPath(); k.arc(cx, cy, R, 0, 2 * Math.PI); k.stroke();
+      const sp = t => R * (0.62 + 0.38 * t);
+      const pathTo = upto => { k.beginPath(); for (let i = 0; i <= N * upto; i++) { const t = i / N, th = theta(t); const x = cx + sp(t) * Math.cos(th), y = cy - sp(t) * Math.sin(th); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke(); };
+      k.strokeStyle = alpha(C.accent, 0.3); k.lineWidth = 1.6; pathTo(1);
+      k.strokeStyle = C.accent; k.lineWidth = 2.4; pathTo(tt);
+      const thn = theta(tt);
+      dot(k, cx + R * Math.cos(thn), cy - R * Math.sin(thn), 7, C.accent, C.panel, 2);
+      dot(k, cx + R, cy, 5, C.ink);
+      label(k, "loop γ on the circle (drawn spiralled)", a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      // right: the helix ℝ → S¹, s ↦ e^{2πis}, drawn in perspective; the lift s(t) = θ(t)/2π climbs it
+      const smin = Math.min(-0.5, Math.floor(Math.min(...Array.from({ length: 41 }, (_, i) => theta(i / 40))) / (2 * Math.PI)) - 0.3);
+      const smax = Math.max(0.5, Math.ceil(Math.max(...Array.from({ length: 41 }, (_, i) => theta(i / 40))) / (2 * Math.PI)) + 0.3);
+      const rx = Math.min(b.w * 0.3, 120), ry = rx * 0.28, hx = b.x + b.w * 0.42, top = b.y + 30 + ry, bot = b.y + b.h - ry - 22;
+      const pitch = (bot - top) / (smax - smin), Hp = s => [hx + rx * Math.cos(2 * Math.PI * s), bot - (s - smin) * pitch - ry * Math.sin(2 * Math.PI * s)];
+      k.strokeStyle = alpha(C.muted, 0.55); k.lineWidth = 1.2; k.beginPath(); for (let i = 0; i <= 600; i++) { const s = smin + (smax - smin) * i / 600, [x, y] = Hp(s); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke();
+      for (let m = Math.ceil(smin); m <= Math.floor(smax); m++) { const [x, y] = Hp(m); dot(k, x, y, 4, C.ink); label(k, String(m), x + 9, y + 4, { size: 12, color: C.ink }); }
+      k.strokeStyle = C.data; k.lineWidth = 2.6; k.beginPath(); for (let i = 0; i <= N * tt; i++) { const [x, y] = Hp(theta(i / N) / (2 * Math.PI)); i ? k.lineTo(x, y) : k.moveTo(x, y); } k.stroke();
+      const s = thn / (2 * Math.PI), [px, py] = Hp(s);
+      dot(k, px, py, 7, C.data, C.panel, 2);
+      if (!narrow) label(k, "p(s) = e^(2πis): helix → circle", b.x + 4, b.y + b.h - 6, { size: 11, color: C.muted });
+      label(k, "the lift s(t) on the helix", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      out.innerHTML = `t = ${fmt(tt, 2)}: γ(t) is at angle ${fmt(thn, 2)} rad, and the lift is at height s(t) = θ(t)/2π = <b>${fmt(s, 2)}</b>. ` +
+        `The lift starts at 0 and ends at <b>${S.n}</b>, whatever the wobble: the end point of the lift is the <b>degree</b> of the loop, and it names the loop's class in π₁(S¹) ≅ ℤ.`;
+    }
+    return { el: root, tick(dt) { if (S.play && !L.reduced() && dt > 0) S.t = (S.t + dt / 6000) % 1.15; draw(); } };
+  });
 })();

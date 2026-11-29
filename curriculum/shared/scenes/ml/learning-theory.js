@@ -641,4 +641,91 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- Generalisation tour: the same network fits true, noisy and random labels ----------
+  // Rows are [step, train accuracy, test accuracy], recorded by
+  // curriculum/chapters/frontier/open-problems/why-deep-learning-generalises/code/why-deep-learning-generalises.py --dump.
+  const RANDLAB = {"true":[[1,0.49,0.562],[2,0.615,0.606],[5,0.878,0.78],[10,0.958,0.84],[20,1.0,0.898],[30,1.0,0.883],[40,1.0,0.884],[50,1.0,0.888],[60,1.0,0.887],[70,1.0,0.886],[80,1.0,0.886],[90,1.0,0.886],[100,1.0,0.885],[150,1.0,0.884],[200,1.0,0.885],[250,1.0,0.884],[300,1.0,0.884],[350,1.0,0.883],[400,1.0,0.882],[450,1.0,0.882],[500,1.0,0.881],[550,1.0,0.88],[600,1.0,0.88],[650,1.0,0.88],[700,1.0,0.88],[750,1.0,0.88],[800,1.0,0.88],[850,1.0,0.88],[900,1.0,0.881],[950,1.0,0.881],[1000,1.0,0.881],[1050,1.0,0.881],[1100,1.0,0.881],[1150,1.0,0.881],[1200,1.0,0.881],[1250,1.0,0.88],[1300,1.0,0.88],[1350,1.0,0.88],[1400,1.0,0.88],[1450,1.0,0.881],[1500,1.0,0.88],[1550,1.0,0.88],[1600,1.0,0.88],[1650,1.0,0.88],[1700,1.0,0.88],[1750,1.0,0.88],[1800,1.0,0.88],[1850,1.0,0.881],[1900,1.0,0.881],[1950,1.0,0.882],[2000,1.0,0.88],[2050,1.0,0.88],[2100,1.0,0.88],[2150,1.0,0.88],[2200,1.0,0.88],[2250,1.0,0.88],[2300,1.0,0.88],[2350,1.0,0.88],[2400,1.0,0.88],[2450,1.0,0.879],[2500,1.0,0.879],[2550,1.0,0.878],[2600,1.0,0.878],[2650,1.0,0.878],[2700,1.0,0.878],[2750,1.0,0.878],[2800,1.0,0.878],[2850,1.0,0.878],[2900,1.0,0.877],[2950,1.0,0.877],[3000,1.0,0.877]],"20% noise":[[1,0.468,0.534],[2,0.572,0.56],[5,0.795,0.74],[10,0.855,0.772],[20,0.93,0.784],[30,0.988,0.734],[40,1.0,0.72],[50,1.0,0.712],[60,1.0,0.706],[70,1.0,0.704],[80,1.0,0.706],[90,1.0,0.702],[100,1.0,0.702],[150,1.0,0.7],[200,1.0,0.7],[250,1.0,0.698],[300,1.0,0.697],[350,1.0,0.695],[400,1.0,0.694],[450,1.0,0.694],[500,1.0,0.694],[550,1.0,0.693],[600,1.0,0.692],[650,1.0,0.693],[700,1.0,0.692],[750,1.0,0.693],[800,1.0,0.693],[850,1.0,0.692],[900,1.0,0.692],[950,1.0,0.69],[1000,1.0,0.692],[1050,1.0,0.691],[1100,1.0,0.691],[1150,1.0,0.692],[1200,1.0,0.692],[1250,1.0,0.692],[1300,1.0,0.692],[1350,1.0,0.693],[1400,1.0,0.693],[1450,1.0,0.693],[1500,1.0,0.693],[1550,1.0,0.693],[1600,1.0,0.693],[1650,1.0,0.692],[1700,1.0,0.692],[1750,1.0,0.692],[1800,1.0,0.692],[1850,1.0,0.692],[1900,1.0,0.692],[1950,1.0,0.692],[2000,1.0,0.692],[2050,1.0,0.692],[2100,1.0,0.692],[2150,1.0,0.692],[2200,1.0,0.692],[2250,1.0,0.692],[2300,1.0,0.692],[2350,1.0,0.691],[2400,1.0,0.692],[2450,1.0,0.692],[2500,1.0,0.692],[2550,1.0,0.692],[2600,1.0,0.692],[2650,1.0,0.691],[2700,1.0,0.691],[2750,1.0,0.691],[2800,1.0,0.691],[2850,1.0,0.691],[2900,1.0,0.691],[2950,1.0,0.691],[3000,1.0,0.691]],"40% noise":[[1,0.44,0.528],[2,0.578,0.536],[5,0.722,0.643],[10,0.765,0.635],[20,0.938,0.615],[30,0.992,0.602],[40,0.998,0.596],[50,1.0,0.594],[60,1.0,0.592],[70,1.0,0.592],[80,1.0,0.59],[90,1.0,0.593],[100,1.0,0.594],[150,1.0,0.59],[200,1.0,0.589],[250,1.0,0.59],[300,1.0,0.589],[350,1.0,0.588],[400,1.0,0.588],[450,1.0,0.588],[500,1.0,0.588],[550,1.0,0.588],[600,1.0,0.588],[650,1.0,0.588],[700,1.0,0.586],[750,1.0,0.586],[800,1.0,0.586],[850,1.0,0.586],[900,1.0,0.586],[950,1.0,0.586],[1000,1.0,0.587],[1050,1.0,0.588],[1100,1.0,0.588],[1150,1.0,0.588],[1200,1.0,0.588],[1250,1.0,0.588],[1300,1.0,0.588],[1350,1.0,0.588],[1400,1.0,0.587],[1450,1.0,0.586],[1500,1.0,0.588],[1550,1.0,0.588],[1600,1.0,0.588],[1650,1.0,0.588],[1700,1.0,0.588],[1750,1.0,0.588],[1800,1.0,0.587],[1850,1.0,0.587],[1900,1.0,0.587],[1950,1.0,0.587],[2000,1.0,0.587],[2050,1.0,0.587],[2100,1.0,0.587],[2150,1.0,0.587],[2200,1.0,0.586],[2250,1.0,0.586],[2300,1.0,0.586],[2350,1.0,0.586],[2400,1.0,0.586],[2450,1.0,0.586],[2500,1.0,0.586],[2550,1.0,0.586],[2600,1.0,0.586],[2650,1.0,0.586],[2700,1.0,0.586],[2750,1.0,0.586],[2800,1.0,0.586],[2850,1.0,0.586],[2900,1.0,0.586],[2950,1.0,0.586],[3000,1.0,0.586]],"random":[[1,0.502,0.491],[2,0.512,0.498],[5,0.698,0.501],[10,0.835,0.5],[20,0.97,0.508],[30,0.998,0.508],[40,1.0,0.514],[50,1.0,0.512],[60,1.0,0.513],[70,1.0,0.516],[80,1.0,0.514],[90,1.0,0.515],[100,1.0,0.514],[150,1.0,0.511],[200,1.0,0.509],[250,1.0,0.509],[300,1.0,0.507],[350,1.0,0.507],[400,1.0,0.506],[450,1.0,0.507],[500,1.0,0.507],[550,1.0,0.508],[600,1.0,0.509],[650,1.0,0.509],[700,1.0,0.508],[750,1.0,0.508],[800,1.0,0.506],[850,1.0,0.506],[900,1.0,0.505],[950,1.0,0.506],[1000,1.0,0.506],[1050,1.0,0.506],[1100,1.0,0.506],[1150,1.0,0.507],[1200,1.0,0.506],[1250,1.0,0.507],[1300,1.0,0.507],[1350,1.0,0.507],[1400,1.0,0.507],[1450,1.0,0.507],[1500,1.0,0.507],[1550,1.0,0.506],[1600,1.0,0.506],[1650,1.0,0.505],[1700,1.0,0.505],[1750,1.0,0.505],[1800,1.0,0.505],[1850,1.0,0.505],[1900,1.0,0.505],[1950,1.0,0.505],[2000,1.0,0.505],[2050,1.0,0.505],[2100,1.0,0.505],[2150,1.0,0.504],[2200,1.0,0.504],[2250,1.0,0.504],[2300,1.0,0.504],[2350,1.0,0.504],[2400,1.0,0.504],[2450,1.0,0.504],[2500,1.0,0.504],[2550,1.0,0.504],[2600,1.0,0.504],[2650,1.0,0.504],[2700,1.0,0.504],[2750,1.0,0.504],[2800,1.0,0.505],[2850,1.0,0.504],[2900,1.0,0.504],[2950,1.0,0.504],[3000,1.0,0.504]]};
+  const RANDFIT = { "true": 16, "20% noise": 38, "40% noise": 41, "random": 33 };
+  L.register("random-labels", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { run: "true" }; wire(root, S);
+    const names = { "true": "true labels", "20% noise": "20% of labels flipped", "40% noise": "40% of labels flipped", "random": "random labels" };
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.95 : 0.42), run = RANDLAB[S.run], lx = Math.log10;
+      const B = pbox(0, lx(3000), 0.4, 1.02, 50, 26, W - 70, H - 72);
+      axes(k, B, { xs: [0, 1, 2, 3], ys: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1], fx: v => String(Math.round(Math.pow(10, v))), fy: v => fmt(v, 1), grid: true });
+      label(k, "accuracy", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(k, "training step (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      k.setLineDash([5, 4]); k.strokeStyle = alpha(C.ink, 0.5); k.lineWidth = 1.2; k.beginPath(); k.moveTo(B.left, B.Y(0.5)); k.lineTo(B.left + B.width, B.Y(0.5)); k.stroke(); k.setLineDash([]);
+      label(k, "chance", B.left + B.width - 6, B.Y(0.5) - 6, { align: "right", size: 11, color: C.muted });
+      for (const nm of Object.keys(RANDLAB)) if (nm !== S.run) path(k, B, RANDLAB[nm].map(r => [lx(r[0]), r[2]]), alpha(C.data, 0.22), 1.4);
+      path(k, B, run.map(r => [lx(r[0]), r[1]]), C.accent, 2.6); path(k, B, run.map(r => [lx(r[0]), r[2]]), C.data, 2.6);
+      const ly = B.Y(0.43); label(k, "train", B.left + B.width - (nr ? 90 : 380), ly, { size: 11.5, color: C.accent }); label(k, "test", B.left + B.width - (nr ? 40 : 330), ly, { size: 11.5, color: C.data });
+      if (!nr) label(k, "faint: test accuracy of the other runs", B.left + B.width - 6, ly, { align: "right", size: 11, color: C.muted });
+      const fitAt = RANDFIT[S.run], last = run[run.length - 1];
+      out.innerHTML = `${names[S.run]} · 400 training points, a width-256 ReLU network, Adam · training accuracy first reaches <b>100%</b> at step ${fitAt} · test accuracy after 3000 steps <b>${fmt(last[2], 3)}</b>` + (S.run === "random" ? " · it memorised: nothing about the labels carries over" : S.run === "true" ? " · the same capacity, used to generalise" : " · it fits the flipped labels too, and pays for it on test data");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Generalisation playground: benign overfitting of the minimum-norm interpolant ----------
+  L.register("benign", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 5, lt: 0.7, sig: 0.5, lp: 3 }; knobs(root, S, 2);
+    const n = 100, grid = []; for (let x = 1.1; x <= 4.51; x += 0.1) { const p = Math.round(Math.pow(10, x)); if (Math.abs(p - n) >= 4) grid.push(p); }
+    let key = "", res = [], R = rng(11);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { if (el.dataset.k !== "lp") key = ""; }));
+    function chol(A, m) { const Lm = new Float64Array(m * m); for (let i = 0; i < m; i++) for (let j = 0; j <= i; j++) { let s = A[i * m + j]; for (let t = 0; t < j; t++) s -= Lm[i * m + t] * Lm[j * m + t]; Lm[i * m + j] = i === j ? Math.sqrt(Math.max(s, 1e-12)) : s / Lm[j * m + j]; } return Lm; }
+    function solve(Lm, b, m) { const z = new Float64Array(m); for (let i = 0; i < m; i++) { let s = b[i]; for (let t = 0; t < i; t++) s -= Lm[i * m + t] * z[t]; z[i] = s / Lm[i * m + i]; } for (let i = m - 1; i >= 0; i--) { let s = z[i]; for (let t = i + 1; t < m; t++) s -= Lm[t * m + i] * z[t]; z[i] = s / Lm[i * m + i]; } return z; }
+    const chi2 = df => { if (df > 60) { const c = 2 / (9 * df); return df * Math.pow(Math.max(0, 1 - c + gauss(R) * Math.sqrt(c)), 3); } let s = 0; for (let i = 0; i < df; i++) s += gauss(R) ** 2; return s; }; // Wilson-Hilferty for large df
+    function risk(p) {
+      const k = Math.round(S.k), tail = Math.pow(10, S.lt), eps = tail / (p - k), m = p - k, sw = 1 / Math.sqrt(k);
+      if (m <= 0) return null;
+      const Zs = Array.from({ length: n }, () => Float64Array.from({ length: k }, () => gauss(R)));
+      const y = Zs.map(r => r.reduce((a, v) => a + v * sw, 0) + S.sig * gauss(R));
+      if (p < n) { // least squares in p dimensions: explicit tail features
+        const Zt = Array.from({ length: n }, () => Float64Array.from({ length: m }, () => gauss(R) * Math.sqrt(eps))), Z = Zs.map((r, i) => [...r, ...Zt[i]]);
+        const G = new Float64Array(p * p), b = new Float64Array(p);
+        for (let i = 0; i < n; i++) for (let a = 0; a < p; a++) { b[a] += Z[i][a] * y[i]; for (let c = 0; c <= a; c++) G[a * p + c] += Z[i][a] * Z[i][c]; }
+        for (let a = 0; a < p; a++) for (let c = 0; c < a; c++) G[c * p + a] = G[a * p + c];
+        const w = solve(chol(G, p), b, p); let r = 0; for (let a = 0; a < k; a++) r += (w[a] - sw) ** 2; for (let a = k; a < p; a++) r += eps * w[a] ** 2; return r;
+      }
+      // p > n: kernel form. The tail Gram matrix eps * G G^T is Wishart; sample it by Bartlett's decomposition when m >= n.
+      const T = new Float64Array(n * n);
+      if (m >= n) { const A = new Float64Array(n * n); for (let i = 0; i < n; i++) { A[i * n + i] = Math.sqrt(chi2(m - i)); for (let j = 0; j < i; j++) A[i * n + j] = gauss(R); } for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) { let s = 0; for (let t = 0; t <= j; t++) s += A[i * n + t] * A[j * n + t]; T[i * n + j] = T[j * n + i] = eps * s; } }
+      else { const Gt = Array.from({ length: n }, () => Float64Array.from({ length: m }, () => gauss(R))); for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) { let s = 0; for (let t = 0; t < m; t++) s += Gt[i][t] * Gt[j][t]; T[i * n + j] = T[j * n + i] = eps * s; } }
+      const K = Float64Array.from(T); for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { let s = 0; for (let t = 0; t < k; t++) s += Zs[i][t] * Zs[j][t]; K[i * n + j] += s; }
+      const al = solve(chol(K, n), y, n); let r = 0;
+      for (let t = 0; t < k; t++) { let s = 0; for (let i = 0; i < n; i++) s += Zs[i][t] * al[i]; r += (s - sw) ** 2; }
+      let q = 0; for (let i = 0; i < n; i++) { let s = 0; for (let j = 0; j < n; j++) s += T[i * n + j] * al[j]; q += al[i] * s; } return r + eps * q;
+    }
+    function draw() {
+      const kk = `${Math.round(S.k)}:${S.lt}:${S.sig}`; if (kk !== key) { key = kk; res = []; R = rng(11); }
+      const t0 = performance.now(); while (res.length < grid.length && performance.now() - t0 < 30) { const p = grid[res.length], v = [0, 1, 2, 3].map(() => risk(p)).filter(x => x !== null); res.push(v.length ? [p, v.reduce((a, b) => a + b, 0) / v.length] : null); }
+      const k = Math.round(S.k), tail = Math.pow(10, S.lt), pc = Math.round(Math.pow(10, S.lp)), nr = narrowOf(cv), P = panes(cv, { frac: 0.36, wide: 0.42, narrow: 1.5 }), g = P.k;
+      const ok = root.querySelector('[data-out=k]'); if (ok) ok.textContent = k; const ot = root.querySelector('[data-out=lt]'); if (ot) ot.textContent = fmt(tail, 2); const op = root.querySelector('[data-out=lp]'); if (op) op.textContent = `p = ${pc}`;
+      // left: the spectrum at the chosen p
+      const eps = tail / Math.max(1, pc - k), A = pbox(0, 1, -6, 0.6, P.a.x + 44, P.a.y + 24, P.a.w - 56, P.a.h - 62);
+      axes(g, A, { xs: [], ys: [-6, -4, -2, 0], fy: v => `1e${v}`, grid: true });
+      label(g, `covariance eigenvalues at p = ${pc}`, A.left, A.top - 10, { size: 11, color: C.ink });
+      const sw = A.width * 0.3; g.fillStyle = C.accent; for (let i = 0; i < k; i++) g.fillRect(A.left + 4 + i * (sw / k), A.Y(0), Math.max(2, sw / k - 3), A.Y(-6) - A.Y(0));
+      g.fillStyle = alpha(C.data, 0.55); g.fillRect(A.left + sw + 10, A.Y(Math.log10(Math.max(eps, 1e-6))), A.width - sw - 14, A.Y(-6) - A.Y(Math.log10(Math.max(eps, 1e-6))));
+      label(g, `${k} signal`, A.left + 4, A.Y(0) - 6, { size: 11, color: C.accent }); label(g, `${pc - k} tail, each ${eps.toExponential(1)}`, A.left + sw + 12, A.Y(Math.log10(Math.max(eps, 1e-6))) - 6, { size: 11, color: C.data });
+      // right: excess risk against p
+      const B = pbox(1.1, 4.5, -3, 1.5, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(g, B, { xs: [2, 3, 4], ys: [-3, -2, -1, 0, 1], fx: v => `1e${v}`, fy: v => `1e${v}`, grid: true });
+      label(g, nr ? `excess test risk, n = ${n} (log)` : `excess test risk of the minimum-norm fit, n = ${n} (log)`, B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "number of features p (log)", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const hl = (v, c, t, dy) => { g.setLineDash([5, 4]); g.strokeStyle = c; g.lineWidth = 1.2; g.beginPath(); g.moveTo(B.left, B.Y(v)); g.lineTo(B.left + B.width, B.Y(v)); g.stroke(); g.setLineDash([]); label(g, t, B.left + B.width - 6, B.Y(v) + dy, { align: "right", size: 11, color: c }); };
+      hl(0, alpha(C.ink, 0.55), "predict 0: risk 1", -6); if (S.sig > 0.03) hl(Math.log10(S.sig ** 2), alpha(C.bad, 0.7), "noise variance σ²", 14);
+      g.strokeStyle = alpha(C.muted, 0.6); g.beginPath(); g.moveTo(B.X(2), B.top); g.lineTo(B.X(2), B.top + B.height); g.stroke(); label(g, "p = n", B.X(2) + 4, B.top + 12, { size: 11, color: C.muted });
+      const pts = res.filter(Boolean).map(([p, r]) => [Math.log10(p), Math.log10(Math.max(r, 1e-3))]);
+      clip(g, B, () => { path(g, B, pts.filter(q => q[0] < 2), C.accent, 2.4); path(g, B, pts.filter(q => q[0] > 2), C.accent, 2.4); pts.forEach(([x, y]) => dot(g, B.X(x), B.Y(y), 3, C.accent, C.panel, 1)); });
+      let near = null; res.forEach(r => { if (r && (!near || Math.abs(Math.log10(r[0]) - S.lp) < Math.abs(Math.log10(near[0]) - S.lp))) near = r; });
+      if (near) dot(g, B.X(Math.log10(near[0])), B.Y(Math.log10(Math.max(near[1], 1e-3))), 7, C.accent, C.panel, 2.5);
+      out.innerHTML = (res.length < grid.length ? `computing… ${res.length} of ${grid.length} sizes · ` : "") + (near ? `p = ${near[0]}: excess risk <b>${fmt(near[1], 3)}</b> (average of 4 draws)` : "") + ` · ${k} signal directions with eigenvalue 1 and the truth spread over them; ${Math.max(0, pc - k)} tail directions sharing total variance ${fmt(tail, 2)} · noise variance ${fmt(S.sig ** 2, 2)}` + (near && near[0] > 5 * n && near[1] < 0.25 * S.sig ** 2 ? " · <b>benign</b>: it fits every noisy label and still predicts well" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

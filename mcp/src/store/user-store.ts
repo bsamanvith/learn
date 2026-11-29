@@ -71,6 +71,60 @@ export interface PlanInput {
   items: { id: string; minutes: number; reason: string }[];
 }
 
+
+export interface Profile {
+  display_name: string | null;
+  about: string | null;
+  background: Record<string, unknown>;
+  goals: string | null;
+  focus: { id: string; why?: string }[];
+  minutes_per_day: number | null;
+  days_per_week: number | null;
+  timezone: string | null;
+  prefs: Record<string, unknown>;
+  onboarded_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface ProfilePatch {
+  display_name?: string | null;
+  about?: string | null;
+  background?: Record<string, unknown>;
+  goals?: string | null;
+  focus?: { id: string; why?: string }[];
+  minutes_per_day?: number | null;
+  days_per_week?: number | null;
+  timezone?: string | null;
+  prefs?: Record<string, unknown>;
+  onboarded?: boolean;
+}
+export interface Project {
+  id: string;
+  slug: string;
+  title: string;
+  summary: string | null;
+  kind: string;
+  status: string;
+  targets: string[];
+  tools: string[];
+  links: { title?: string; url: string }[];
+  due: string | null;
+  plan_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface ProjectInput {
+  title: string;
+  slug?: string;
+  summary?: string | null;
+  kind?: string;
+  targets?: string[];
+  tools?: string[];
+  links?: { title?: string; url: string }[];
+  due?: string | null;
+  plan_id?: string | null;
+}
+
 const chapterFor = (target: string) => (target.includes('/') ? chapterOf(target.split('@')[0]) : null);
 
 export class UserStore {
@@ -575,6 +629,142 @@ export class UserStore {
     }
   }
 
+  // ---------- profile ----------
+
+  async getProfile(): Promise<Profile | null> {
+    const row = await this.db.prepare(`SELECT * FROM profiles WHERE user_id = ?`).bind(this.userId).first<Record<string, unknown>>();
+    if (!row) return null;
+    return {
+      display_name: (row.display_name as string | null) ?? null,
+      about: (row.about as string | null) ?? null,
+      background: JSON.parse(String(row.background ?? '{}')),
+      goals: (row.goals as string | null) ?? null,
+      focus: JSON.parse(String(row.focus ?? '[]')),
+      minutes_per_day: (row.minutes_per_day as number | null) ?? null,
+      days_per_week: (row.days_per_week as number | null) ?? null,
+      timezone: (row.timezone as string | null) ?? null,
+      prefs: JSON.parse(String(row.prefs ?? '{}')),
+      onboarded_at: (row.onboarded_at as string | null) ?? null,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  /** Merges a partial profile. Objects (background, prefs) merge key by key; a null value clears a key. */
+  async updateProfile(patch: ProfilePatch): Promise<Profile> {
+    const cur = await this.getProfile();
+    const t = now();
+    const merge = (a: Record<string, unknown>, b?: Record<string, unknown>) => {
+      const out = { ...a };
+      for (const [k, v] of Object.entries(b ?? {})) {
+        if (v === null) delete out[k];
+        else if (v !== undefined) out[k] = v;
+      }
+      return out;
+    };
+    const pick = <K extends keyof Profile>(k: K) => (patch[k as keyof ProfilePatch] !== undefined ? patch[k as keyof ProfilePatch] : (cur?.[k] ?? null)) as Profile[K];
+    const next = {
+      display_name: pick('display_name'),
+      about: pick('about'),
+      background: merge(cur?.background ?? {}, patch.background),
+      goals: pick('goals'),
+      focus: patch.focus ?? cur?.focus ?? [],
+      minutes_per_day: pick('minutes_per_day'),
+      days_per_week: pick('days_per_week'),
+      timezone: pick('timezone'),
+      prefs: merge(cur?.prefs ?? {}, patch.prefs),
+      onboarded_at: patch.onboarded === true ? (cur?.onboarded_at ?? t) : patch.onboarded === false ? null : (cur?.onboarded_at ?? null),
+    };
+    await this.db
+      .prepare(
+        `INSERT INTO profiles (user_id, display_name, about, background, goals, focus, minutes_per_day, days_per_week, timezone, prefs, onboarded_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET display_name = excluded.display_name, about = excluded.about, background = excluded.background,
+           goals = excluded.goals, focus = excluded.focus, minutes_per_day = excluded.minutes_per_day, days_per_week = excluded.days_per_week,
+           timezone = excluded.timezone, prefs = excluded.prefs, onboarded_at = excluded.onboarded_at, updated_at = excluded.updated_at`,
+      )
+      .bind(
+        this.userId,
+        next.display_name,
+        next.about,
+        JSON.stringify(next.background),
+        next.goals,
+        JSON.stringify(next.focus),
+        next.minutes_per_day,
+        next.days_per_week,
+        next.timezone,
+        JSON.stringify(next.prefs),
+        next.onboarded_at,
+        cur?.created_at ?? t,
+        t,
+      )
+      .run();
+    return (await this.getProfile())!;
+  }
+
+  // ---------- projects ----------
+
+  private projectFrom(row: Record<string, unknown>): Project {
+    return {
+      id: String(row.id),
+      slug: String(row.slug),
+      title: String(row.title),
+      summary: (row.summary as string | null) ?? null,
+      kind: String(row.kind),
+      status: String(row.status),
+      targets: JSON.parse(String(row.targets ?? '[]')),
+      tools: JSON.parse(String(row.tools ?? '[]')),
+      links: JSON.parse(String(row.links ?? '[]')),
+      due: (row.due as string | null) ?? null,
+      plan_id: (row.plan_id as string | null) ?? null,
+      created_at: String(row.created_at),
+      updated_at: String(row.updated_at),
+    };
+  }
+
+  async createProject(p: ProjectInput): Promise<Project> {
+    const { slugify } = await import('../util');
+    const base = slugify(p.slug ?? p.title);
+    const { results } = await this.db.prepare(`SELECT slug FROM projects WHERE user_id = ? AND (slug = ? OR slug LIKE ?)`).bind(this.userId, base, `${base}-%`).all<{ slug: string }>();
+    const taken = new Set(results.map((r) => r.slug));
+    let slug = base;
+    for (let i = 2; taken.has(slug); i++) slug = `${base}-${i}`;
+    const id = `j_${shortId()}`;
+    const t = now();
+    await this.db
+      .prepare(
+        `INSERT INTO projects (id, user_id, slug, title, summary, kind, status, targets, tools, links, due, plan_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, this.userId, slug, p.title, p.summary ?? null, p.kind ?? 'build', JSON.stringify(p.targets ?? []), JSON.stringify(p.tools ?? []), JSON.stringify(p.links ?? []), p.due ?? null, p.plan_id ?? null, t, t)
+      .run();
+    return (await this.getProject(id))!;
+  }
+
+  async getProject(idOrSlug: string): Promise<Project | null> {
+    const row = await this.db.prepare(`SELECT * FROM projects WHERE user_id = ? AND (id = ? OR slug = ?)`).bind(this.userId, idOrSlug, idOrSlug).first<Record<string, unknown>>();
+    return row ? this.projectFrom(row) : null;
+  }
+
+  async listProjects(opts: { includeArchived?: boolean } = {}): Promise<Project[]> {
+    const { results } = await this.db
+      .prepare(`SELECT * FROM projects WHERE user_id = ? ${opts.includeArchived ? '' : `AND status != 'archived'`} ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC LIMIT 200`)
+      .bind(this.userId)
+      .all<Record<string, unknown>>();
+    return results.map((r) => this.projectFrom(r));
+  }
+
+  async updateProject(idOrSlug: string, patch: Partial<ProjectInput> & { status?: string }): Promise<Project> {
+    const cur = await this.getProject(idOrSlug);
+    if (!cur) throw new UserError(`No project "${idOrSlug}". list_projects shows yours.`);
+    const v = <K extends keyof Project>(k: K) => (patch[k as keyof typeof patch] !== undefined ? patch[k as keyof typeof patch] : cur[k]) as Project[K];
+    await this.db
+      .prepare(`UPDATE projects SET title = ?, summary = ?, kind = ?, status = ?, targets = ?, tools = ?, links = ?, due = ?, plan_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`)
+      .bind(v('title'), v('summary'), v('kind'), v('status'), JSON.stringify(v('targets')), JSON.stringify(v('tools')), JSON.stringify(v('links')), v('due'), v('plan_id'), now(), cur.id, this.userId)
+      .run();
+    return (await this.getProject(cur.id))!;
+  }
+
   // ---------- account ----------
 
   async exportAll() {
@@ -594,6 +784,8 @@ export class UserStore {
       reviews: await q(`SELECT item, target, due_at, interval_days, streak, lapses, last_result FROM reviews WHERE user_id = ?`),
       attempts: await q(`SELECT * FROM attempts WHERE user_id = ? ORDER BY started_at`),
       feedback: await q(`SELECT * FROM feedback WHERE user_id = ? ORDER BY created_at`),
+      profile: await this.getProfile(),
+      projects: await this.listProjects({ includeArchived: true }),
     };
   }
 
@@ -604,7 +796,7 @@ export class UserStore {
   }
 
   async deleteAccount() {
-    const tables = ['note_tags', 'note_targets', 'plan_items', 'reviews', 'progress', 'study_log', 'attempts', 'feedback', 'rate_limits', 'plans', 'notes'];
+    const tables = ['note_tags', 'note_targets', 'plan_items', 'reviews', 'progress', 'study_log', 'attempts', 'feedback', 'rate_limits', 'plans', 'notes', 'projects', 'profiles'];
     await this.db.batch([
       ...tables.map((t) => this.db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(this.userId)),
       this.db.prepare(`DELETE FROM users WHERE id = ?`).bind(this.userId),

@@ -91,6 +91,9 @@ describe('sign-in and protected endpoints', () => {
     expect(me.status).toBe(200);
     expect(me.headers.get('Access-Control-Allow-Origin')).toBe('https://bsamanvith.github.io');
     expect(((await me.json()) as { login: string }).login).toBe('bsamanvith');
+    const prof = await SELF.fetch(`${BASE}/mcp/api/profile`, { headers: { Authorization: `Bearer ${t.access_token}` } });
+    expect(((await prof.json()) as { login: string }).login).toBe('bsamanvith');
+    expect(((await (await SELF.fetch(`${BASE}/mcp/api/projects`, { headers: { Authorization: `Bearer ${t.access_token}` } })).json()) as { projects: unknown[] }).projects).toEqual([]);
     const evil = await SELF.fetch(`${BASE}/mcp/api/notes?target=ml/llm/attention`, { headers: { Authorization: `Bearer ${t.access_token}`, Origin: 'https://evil.example' } });
     expect(evil.headers.get('Access-Control-Allow-Origin')).toBe('https://bsamanvith.github.io');
     expect(((await evil.json()) as { notes: unknown[] }).notes).toHaveLength(1);

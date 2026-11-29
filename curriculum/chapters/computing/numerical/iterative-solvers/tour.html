@@ -1,0 +1,72 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Numerical methods</div>
+  <h1>Solving by multiplying</h1>
+  <p class="lede">When a matrix has millions of rows and a handful of nonzeros in each, factoring it is out of reach, but multiplying by it is cheap. Iterative solvers build the answer from matrix–vector products alone. This tour starts with the classical sweeps, finds out why they stall, and then builds conjugate gradients, the best possible method of its kind, whose speed is set by $\sqrt\kappa$, and preconditioning, which changes $\kappa$.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/numerical/linear-solvers">direct solvers</Ref>, <Ref to="math/linalg/conditioning-and-norms">condition numbers</Ref> · <b>Next:</b> <a href="/computing/numerical/eigen-algorithms/">eigenvalue algorithms</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-split" class="slide">
+    <h2>Fixed-point sweeps</h2>
+    <p class="say">Split $A = M - N$ with $M$ easy to solve, and repeat</p>
+    <div class="eq" data-step>$$\mathbf x_{k+1} = \mathbf x_k + M^{-1}(\mathbf b - A\mathbf x_k), \qquad \mathbf e_{k+1} = (I - M^{-1}A)\mathbf e_k .$$</div>
+    <p class="say" data-step>Jacobi takes $M$ = the diagonal, Gauss–Seidel the lower triangle, SOR an over-relaxed version. The error falls like $\rho(I - M^{-1}A)^k$, so they converge exactly when that spectral radius is below 1.</p>
+  </section>
+
+  <section id="tour-stall" class="slide">
+    <h2>Why they stall</h2>
+    <p class="say">On the 2-D Poisson grid, Jacobi's spectral radius is $\cos(\pi/(m + 1)) \approx 1 - \pi^2/2m^2$:</p>
+    <div class="eq" data-step>$$8\times8: 222 \text{ sweeps}, \qquad 16\times16: 797, \qquad 32\times32: 3006 .$$</div>
+    <p class="say" data-step>Each sweep only averages neighbours, so jagged error dies fast and smooth error crawls. SOR with the best $\omega$ needs 27, 51 and 98. Multigrid fixes the smooth part on coarser grids.</p>
+  </section>
+
+  <section id="tour-krylov" class="slide">
+    <h2>Krylov subspaces</h2>
+    <p class="say">After $k$ products with $A$, any method's iterate lies in</p>
+    <div class="eq" data-step>$$\mathcal K_k = \operatorname{span}\{\mathbf b, A\mathbf b, \ldots, A^{k-1}\mathbf b\}, \qquad \mathbf b - A\mathbf x_k = q(A)\mathbf b,\ q(0) = 1 .$$</div>
+    <p class="say" data-step>Stationary methods use one fixed polynomial $q$. Krylov methods choose the best element of $\mathcal K_k$ at every step, so they can only do better.</p>
+  </section>
+
+  <section id="tour-cg" class="slide">
+    <h2>Conjugate gradients</h2>
+    <p class="say">For SPD $A$, solving is minimising $\frac12\mathbf x^\top A\mathbf x - \mathbf b^\top\mathbf x$. Steepest descent zigzags across the valley. CG picks A-conjugate directions and never undoes progress. Change the condition number.</p>
+    <figure class="plate" data-scene="cg-vs-sd">
+      <div class="stage">
+        <canvas aria-label="Elliptical contours of a two-dimensional quadratic. Steepest descent zigzags towards the minimum in many small steps; conjugate gradients reaches it in two."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="cg-k">log₁₀ κ <input id="cg-k" type="range" data-k="lk" min="0" max="2" step="0.05"><output data-out="lk"></output></label>
+            <label for="cg-a">angle <input id="cg-a" type="range" data-k="ang" min="0" max="90" step="1"><output data-out="ang"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>In $n$ dimensions CG terminates in at most $n$ steps, and in $d$ steps if $A$ has $d$ distinct eigenvalues. Each step costs one product with $A$ and four vectors of memory.</p>
+  </section>
+
+  <section id="tour-rate" class="slide">
+    <h2>The √κ rate</h2>
+    <p class="say">CG minimises the error over $\mathcal K_k$, so its rate is the best polynomial on the spectrum. Chebyshev polynomials give</p>
+    <div class="eq" data-step>$$\frac{\lVert\mathbf e_k\rVert_A}{\lVert\mathbf e_0\rVert_A} \le 2\left(\frac{\sqrt\kappa - 1}{\sqrt\kappa + 1}\right)^k .$$</div>
+    <p class="say" data-step>That is about $\frac12\sqrt\kappa\log(2/\epsilon)$ iterations, against $\kappa$ for steepest descent. The code measures 94, 293 and 892 for $\kappa = 10^2, 10^3, 10^4$; the bound says 96, 302, 956. For nonsymmetric systems GMRES minimises the residual instead.</p>
+  </section>
+
+  <section id="tour-precond" class="slide">
+    <h2>Preconditioning</h2>
+    <p class="say">Solve $M^{-1}A\mathbf x = M^{-1}\mathbf b$ with $M \approx A$ cheap to invert, so that $M^{-1}A$ has a small condition number or clustered eigenvalues.</p>
+    <p class="say" data-step>Even the diagonal helps: a badly scaled $900\times900$ system goes from $\kappa = 1.9\times10^3$ and 386 CG iterations to $\kappa = 8.8$ and 29. Incomplete factorisations, multigrid and problem-specific approximations do much more. The playground races the methods on a Poisson grid.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Stationary sweeps converge at rate $\rho(I - M^{-1}A)$; on fine grids they stall on smooth error.</li>
+      <li data-step>Krylov methods pick the best iterate in $\operatorname{span}\{\mathbf b, A\mathbf b, \ldots\}$ using only products with $A$.</li>
+      <li data-step>CG for SPD: optimal in the energy norm, iterations $\propto\sqrt\kappa$. GMRES for the rest.</li>
+      <li data-step>Preconditioning changes $\kappa$ and often matters most. Next: <a href="/computing/numerical/eigen-algorithms/">eigenvalue algorithms</a>, built from the same subspaces.</li>
+    </ul>
+  </section>
+
+</article>

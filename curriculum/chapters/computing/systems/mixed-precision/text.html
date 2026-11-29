@@ -1,0 +1,237 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>Mixed-precision training</h1>
+  <p class="lede">Almost every large model is trained with 16-bit arithmetic, yet a 16-bit number has only two or three significant decimal digits. Training survives because a few quantities are kept in 32 bits: the master copy of the weights, the accumulators inside matrix multiplies, and the reductions. Gradients that would underflow are rescaled first. This chapter explains each part of that recipe by showing what breaks without it. It ends with three proofs: when an update is rounded away, why stochastic rounding is unbiased, and how fast rounding error grows in a long sum.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/numerical/floating-point">floating-point arithmetic</Ref> · <b>Used in:</b> <a href="/computing/systems/sharded-training/">sharded training</a>, <Ref to="ml/llm/efficiency">making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="formats">
+    <h2>fp32, fp16 and bf16</h2>
+    <p>A binary floating-point number has a sign, $e$ exponent bits and $f$ fraction bits. The exponent sets the <b>range</b>, the largest and smallest magnitudes that can be stored. The fraction sets the <b>precision</b>: neighbouring numbers near $x$ differ by about $2^{-f}|x|$, so rounding to nearest makes a relative error of at most the <b>unit roundoff</b> $u = 2^{-(f+1)}$. Three formats matter for training:</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>format</th><th>exp.</th><th>frac.</th><th>largest</th><th>smallest normal</th><th>$u$</th></tr></thead>
+      <tbody>
+        <tr><td>fp32</td><td>8</td><td>23</td><td>3.4e38</td><td>1.2e-38</td><td>6.0e-8</td></tr>
+        <tr><td>fp16</td><td>5</td><td>10</td><td>65,504</td><td>6.1e-5</td><td>4.9e-4</td></tr>
+        <tr><td>bf16</td><td>8</td><td>7</td><td>3.4e38</td><td>1.2e-38</td><td>3.9e-3</td></tr>
+      </tbody>
+    </table></div>
+    <p><b>fp16</b> (IEEE half precision) keeps more fraction bits but has a tiny range. Anything above 65,504 overflows to infinity, and anything below about $6\times10^{-8}$ (the smallest subnormal) becomes zero. <b>bf16</b> ("brain float", from Google Brain) is fp32 with the last 16 bits cut off. It has fp32's range and only about 2.4 significant decimal digits. In bf16 the numbers just above 1 are 1, 1.0078, 1.0156, and so on.</p>
+    <p>Why use either? A tensor core does a bf16 or fp16 multiply-add at 16 times the fp32 rate on an H100 (989 against 67 TFLOP/s). A 16-bit tensor also moves half the bytes, which matters for every memory-bound operation (see <a href="/computing/systems/roofline/">roofline analysis</a>). The question is which parts of training can tolerate a relative error of $4\times10^{-3}$, and which cannot.</p>
+  </section>
+
+  <section id="recipe">
+    <h2>The mixed-precision recipe</h2>
+    <p>The recipe of Micikevicius et al. (2018), now standard, is:</p>
+    <ol>
+      <li>Keep a <b>master copy</b> of the weights in fp32. At each step, cast it to 16 bits for the forward and backward passes.</li>
+      <li>Run the matrix multiplies with 16-bit inputs and <b>fp32 accumulation</b>. Tensor cores do this in hardware: products of 16-bit numbers are exact in fp32, and the running sums are kept in fp32.</li>
+      <li>Do <b>reductions and sensitive operations in fp32</b>: softmax, layer norm statistics, the loss, and the optimiser's update.</li>
+      <li>With fp16 only, <b>scale the loss</b> so that small gradients do not underflow (next section). bf16 does not need this.</li>
+    </ol>
+    <p>Each rule fixes a specific failure. The code shows them one at a time. A dot product of length 4,096 accumulated in bf16 has a relative error of about $10^{-3}$, against $10^{-8}$ when accumulated in fp32. Least squares trained with its weights stored in bf16 stalls at a loss of 40, while the same run with an fp32 master copy reaches 0.21, as fp32 does.</p>
+    <p>The memory saving is smaller than it looks. With Adam, each parameter needs 2 bytes of bf16 weights, 2 of bf16 gradients, 4 of fp32 master weights and 8 of fp32 Adam moments: 16 bytes, the same as all-fp32 training. What halves is the <b>activation</b> memory, which for long sequences is most of it, and the traffic of every memory-bound kernel. <a href="/computing/systems/sharded-training/">Sharded training</a> attacks the 16 bytes per parameter.</p>
+  </section>
+
+  <section id="loss-scaling">
+    <h2>Loss scaling</h2>
+    <p>Late in training, many gradient entries are tiny. In the code, gradients drawn with magnitudes spread around $10^{-6}$ have 15% of their entries below fp16's smallest subnormal. Those entries become exactly zero, and the corresponding weights stop learning.</p>
+    <p>The fix uses linearity of backpropagation. Multiply the loss by a factor $S$ before the backward pass. Every gradient is then multiplied by $S$, which moves the whole distribution up into fp16's range. Unscale in fp32 before the update: $g = \tilde g/S$. With $S = 2^{16}$ the code's underflow falls from 15.4% to 0.0%. With $S = 2^{24}$, 0.84% of the entries overflow to infinity instead.</p>
+    <p><b>Dynamic loss scaling</b> chooses $S$ automatically. Start large. If any gradient is infinite or NaN, skip the step and halve $S$. After $N$ steps without overflow (typically 2,000), double $S$. The scale settles just below the overflow boundary, and only a handful of steps are skipped (6 of 20,000 in the code's simulation, which has occasional gradient spikes). Because bf16 has fp32's exponent range, bf16 training needs no loss scaling. This, more than anything, is why bf16 replaced fp16 for training.</p>
+  </section>
+
+  <section id="master-weights">
+    <h2>Why master weights must be fp32</h2>
+    <p>An update $w \leftarrow w - \eta g$ adds a small number to a large one. If the step is smaller than half the gap between $w$ and its neighbouring floating-point number, rounding returns $w$ unchanged. This is called <b>swamping</b>. In bf16 the gap above 1 is $2^{-7} \approx 0.0078$, so any update smaller than 0.0039 to a weight near 1 vanishes. Typical updates are $10^{-4}$ to $10^{-6}$ of the weight. In the code, adding $10^{-4}$ to $w = 1$ a thousand times leaves a bf16 weight at exactly 1.0000. fp32 reaches 1.1000.</p>
+    <p>Three remedies:</p>
+    <ul>
+      <li><b>An fp32 master copy.</b> The update is applied in fp32, where the gap near 1 is $1.2\times10^{-7}$. The model reads the rounded copy, which changes once enough small updates have built up. This costs 4 extra bytes per parameter.</li>
+      <li><b>Stochastic rounding.</b> Round up with probability equal to the fraction of the gap covered. Each rounding is then correct on average, so small updates take effect in expectation. The code's bf16 weight with stochastic rounding ends at 1.117, close to 1.1, and least squares reaches a loss of 0.26. Some accelerators implement it in hardware.</li>
+      <li><b>Kahan (compensated) summation.</b> Keep a 16-bit correction term that stores what rounding lost, and add it back at the next step. This gives near-fp32 accuracy for 2 extra bytes per parameter.</li>
+    </ul>
+  </section>
+
+  <section id="quantisation">
+    <h2>Below 16 bits</h2>
+    <p>The same logic extends downwards. FP8 training (E4M3 for weights and activations, E5M2 for gradients) keeps the master weights and accumulators in higher precision. It adds a per-tensor scale for each FP8 tensor, a generalisation of loss scaling. Inference goes further, to 8-bit and 4-bit integer weights with per-channel or per-group scales. These belong to other chapters:</p>
+    <ul>
+      <li>The formats themselves are in <a href="/ml/llm/inference/number-formats/">number formats for quantisation</a>.</li>
+      <li>FP8 training is in <a href="/ml/llm/inference/quantisation-aware-training/">quantisation-aware training</a>.</li>
+      <li>Post-training weight quantisation is in <a href="/ml/llm/inference/weight-quantisation/">weight quantisation</a>.</li>
+    </ul>
+  </section>
+
+  <section id="rounding-analysis">
+    <h2>Rigour: swamping, stochastic rounding and accumulation error</h2>
+    <p class="muted"><b>Depth D3.</b> Three short results that explain the recipe quantitatively. Write $\operatorname{fl}(x)$ for $x$ rounded to nearest in a format with $f$ fraction bits and unit roundoff $u = 2^{-(f+1)}$. Ignore overflow and underflow.</p>
+
+    <p><b>Proposition 1 (swamping).</b> Let $w$ be a normal floating-point number with $2^E \le |w| &lt; 2^{E+1}$. If $|\delta| &lt; 2^{E-f-2}$, then $\operatorname{fl}(w + \delta) = w$. In relative terms, an update is always lost when $|\delta| &lt; u|w|/4$ and always kept when $|\delta| > 2u|w|$.</p>
+    <p><em>Proof.</em> In the binade $[2^E, 2^{E+1})$ consecutive floating-point numbers are $s = 2^{E-f}$ apart, and just below $2^E$ they are $s/2$ apart. So every floating-point number other than $w$ is at distance at least $s/2$ from $w$. If $|\delta| &lt; s/4$, then $w + \delta$ is within $s/4$ of $w$ and more than $s/4$ from any other floating-point number, so it rounds to $w$. Since $|w| &lt; 2^{E+1}$, we have $u|w|/4 &lt; 2^{-f-1}2^{E+1}/4 = s/4$, which gives the first relative statement. For the second, $2u|w| = 2^{-f}|w| \ge s$. If $|\delta| \ge s$, the floating-point number one step from $w$ towards $w + \delta$ is nearer to $w + \delta$ than $w$ is, so the result is not $w$. $\square$</p>
+    <p>In bf16, $u = 2^{-8}$, so relative updates below roughly $10^{-3}$ are lost or badly distorted. Learning rates times normalised gradients are routinely $10^{-4}$ to $10^{-6}$. That is the whole argument for fp32 master weights.</p>
+
+    <p><b>Proposition 2 (stochastic rounding is unbiased).</b> For $x$ between consecutive floating-point numbers $a \le x &lt; b$, let $\operatorname{SR}(x) = b$ with probability $(x-a)/(b-a)$ and $a$ otherwise. Then $\mathbb E[\operatorname{SR}(x)] = x$ and $\operatorname{Var}[\operatorname{SR}(x)] \le (b-a)^2/4$. Consequently, if $w_k = \operatorname{SR}(w_{k-1} + \delta_k)$ with all iterates in one binade of spacing $s$, then $\mathbb E[w_n] = w_0 + \sum_k \delta_k$ and $\operatorname{Var}[w_n] \le n s^2/4$.</p>
+    <p><em>Proof.</em> $\mathbb E[\operatorname{SR}(x)] = a + (b-a)\frac{x-a}{b-a} = x$. The variance of a two-point distribution with probability $p$ and gap $b-a$ is $p(1-p)(b-a)^2 \le (b-a)^2/4$. Write $w_k = w_{k-1} + \delta_k + \varepsilon_k$, where $\varepsilon_k$ is the rounding error. Conditionally on the past, $\varepsilon_k$ has mean 0 and variance at most $s^2/4$. So $\sum_k \varepsilon_k$ is a martingale with mean 0, and its increments are uncorrelated, so their variances add. $\square$</p>
+    <p>With round-to-nearest the error is deterministic and, under swamping, equals $-\delta_k$ every time: the bias is the entire update. Stochastic rounding turns that bias into noise of standard deviation $s\sqrt n/2$. That is small next to the drift $n\delta$ once $n \gg s^2/(4\delta^2)$. In the code, $s = 2^{-7}$ and $\delta = 10^{-4}$, so $n = 1000$ updates give a drift of 0.1 and a noise of at most 0.12. The observed 1.117 is within that band.</p>
+
+    <p><b>Proposition 3 (recursive summation).</b> Let $\hat s_n$ be the sum of $x_1, \dots, x_n$ computed left to right, rounding after every addition. Then</p>
+    $$\Big|\hat s_n - \sum_{i=1}^n x_i\Big| \le \gamma_{n-1} \sum_{i=1}^n |x_i|, \qquad \gamma_k = \frac{ku}{1-ku} \quad (ku &lt; 1).$$
+    <p><em>Proof.</em> Each addition satisfies $\hat s_k = (\hat s_{k-1} + x_k)(1+\epsilon_k)$ with $|\epsilon_k| \le u$. Unrolling, $\hat s_n = \sum_i x_i \prod_{k=\max(i,2)}^{n}(1+\epsilon_k)$, and each product has at most $n-1$ factors. The standard lemma (Higham, Lemma 3.1) gives $|\prod_{k=1}^{m}(1+\epsilon_k) - 1| \le \gamma_m$. Summing the errors term by term and using the triangle inequality gives the bound. $\square$</p>
+    <p>For $n = 4096$ the worst-case factor $(n-1)u$ is 16 in bf16, a meaningless bound, and $2.4\times10^{-4}$ in fp32. Rounding errors with random signs partly cancel, so typical errors grow more like $\sqrt n\,u$. The code observes $1.3\times10^{-3}$ for bf16 accumulation and $9\times10^{-9}$ for fp32. Both are far below their worst cases. But the bf16 error is $10^5$ times larger, and that is why tensor cores accumulate in fp32.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Seven experiments, with bf16 emulated by rounding fp32 bit patterns:</p>
+    <ul>
+      <li>The formats.</li>
+      <li>fp16 underflow and loss scaling.</li>
+      <li>Swamping and its remedies.</li>
+      <li>Accumulation error.</li>
+      <li>Least squares in four precisions.</li>
+      <li>Dynamic loss scaling.</li>
+      <li>Bytes per parameter.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+def bf16(x):
+    """Round float32 values to bfloat16 (round to nearest, ties to even) and return them as float32."""
+    b = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
+    b = (b + 0x7FFF + ((b &gt;&gt; 16) &amp; 1)) &amp; 0xFFFF0000
+    return b.astype(np.uint32).view(np.float32)
+
+def sr_bf16(x, rng):
+    """Stochastic rounding to bfloat16: round up with probability equal to the distance from the lower neighbour."""
+    b = np.asarray(x, np.float32).view(np.uint32).astype(np.uint64)
+    b = (b + rng.integers(0, 1 &lt;&lt; 16, size=b.shape, dtype=np.uint64)) &amp; 0xFFFF0000
+    return b.astype(np.uint32).view(np.float32)
+
+# 1. The three formats: exponent and fraction bits, range and precision
+for name, e, f in [("fp32", 8, 23), ("fp16", 5, 10), ("bf16", 8, 7)]:
+    bias = 2 ** (e - 1) - 1
+    mx = (2 - 2.0 ** -f) * 2.0 ** bias
+    mn = 2.0 ** (1 - bias)
+    sub = 2.0 ** (1 - bias - f)
+    print(f"{name}: {e} exponent + {f} fraction bits, max {mx:.3g}, smallest normal {mn:.3g}, smallest subnormal {sub:.3g}, unit roundoff 2^-{f+1} = {2.0**-(f+1):.2g}")
+
+# 2. Gradients underflow in fp16: |g| log-normal around 1e-6, as in late training
+g = (10 ** rng.normal(-6, 1.5, 1_000_000)).astype(np.float32)
+for s in [1, 2 ** 8, 2 ** 16, 2 ** 24]:
+    with np.errstate(over='ignore'): h = (g * s).astype(np.float16)
+    print(f"loss scale 2^{int(np.log2(s)):2d}: {np.mean(h == 0) * 100:5.1f}% of gradients become 0, {np.mean(np.isinf(h)) * 100:5.2f}% overflow to inf in fp16")
+print(f"in bf16 with no scaling: {np.mean(bf16(g) == 0) * 100:.1f}% become 0")
+
+# 3. Swamping: 1,000 updates of size 1e-4 to a weight of 1.0
+w32, w16, wsr, wmaster = np.float32(1), bf16(1.0), bf16(1.0), np.float32(1)
+for _ in range(1000):
+    w32 = np.float32(w32 + np.float32(1e-4))
+    w16 = bf16(w16 + np.float32(1e-4))
+    wsr = sr_bf16(wsr + np.float32(1e-4), rng)
+    wmaster = np.float32(wmaster + bf16(1e-4))     # fp32 master copy; the model reads bf16(wmaster)
+print(f"after 1000 updates of 1e-4 to w = 1: fp32 {float(w32):.4f}, bf16 {float(w16):.4f}, bf16 stochastic rounding {float(wsr):.4f}, fp32 master {float(wmaster):.4f} (model sees {float(bf16(wmaster)):.4f})")
+print(f"spacing of bf16 numbers near 1: {2.0**-7:.4f}, so any update below {2.0**-8:.4f} rounds away")
+
+# 4. Accumulating a dot product of length 4096 in bf16 and in fp32
+n, trials = 4096, 200
+a, b = bf16(rng.standard_normal((trials, n))), bf16(rng.standard_normal((trials, n)))
+p = a * b                                    # products of bf16 numbers are exact in fp32
+exact = np.sum(p.astype(np.float64), axis=1)
+s16, s32 = np.zeros(trials, np.float32), np.zeros(trials, np.float32)
+for i in range(n):
+    s16 = bf16(s16 + p[:, i])                # running sum rounded to bf16 after every add
+    s32 = s32 + p[:, i]                      # running sum kept in fp32
+scale = np.sum(np.abs(p.astype(np.float64)), axis=1)
+print(f"dot products of length {n}: error / sum|a_i b_i| averages {np.mean(np.abs(s16 - exact) / scale):.1e} accumulating in bf16 and {np.mean(np.abs(s32 - exact) / scale):.1e} in fp32")
+print(f"worst-case bounds (n-1)u: {(n-1)*2.0**-8:.1f} for bf16, {(n-1)*2.0**-24:.1e} for fp32")
+
+# 5. Training least squares with weights stored in bf16 versus an fp32 master copy
+d, m = 64, 4096
+X = rng.standard_normal((m, d)).astype(np.float32)
+w_true = rng.standard_normal(d).astype(np.float32)
+y = X @ w_true + 0.01 * rng.standard_normal(m).astype(np.float32)
+def train(mode, lr=1e-3, steps=3000):
+    w = np.zeros(d, np.float32)
+    for _ in range(steps):
+        wm = bf16(w) if mode != "fp32" else w
+        Xb = bf16(X) if mode != "fp32" else X
+        grad = Xb.T @ (Xb @ wm - y) / m
+        if mode == "fp32": w = w - lr * grad
+        elif mode == "bf16 weights": w = bf16(w - bf16(lr * grad))
+        elif mode == "bf16 + stochastic rounding": w = sr_bf16(w - bf16(lr * grad), rng)
+        else: w = w - lr * bf16(grad)                 # fp32 master, bf16 compute
+    wm = bf16(w) if mode != "fp32" else w
+    return np.mean((X @ wm - y) ** 2), np.linalg.norm(wm - w_true) / np.linalg.norm(w_true)
+for mode in ["fp32", "bf16 weights", "bf16 + stochastic rounding", "fp32 master + bf16 compute"]:
+    loss, rel = train(mode)
+    print(f"  {mode:28s} final loss {loss:.5f}, relative weight error {rel:.4f}")
+
+# 6. Dynamic loss scaling: double every 2000 good steps, halve and skip on overflow
+scale, good, skips, hist = 2.0 ** 16, 0, 0, []
+for step in range(20000):
+    gmax = 10 ** (rng.normal(-2, 0.5)) * (10 if rng.random() &lt; 0.001 else 1)   # largest gradient this step, with rare spikes
+    if gmax * scale &gt; 65504: scale /= 2; skips += 1; good = 0
+    else:
+        good += 1
+        if good == 2000: scale *= 2; good = 0
+    hist.append(scale)
+print(f"dynamic loss scaling over 20000 steps: {skips} skipped steps ({100*skips/20000:.2f}%), scale settles between 2^{int(np.log2(min(hist[5000:])))} and 2^{int(np.log2(max(hist[5000:])))}")
+
+# 7. Bytes per parameter when training with Adam
+rows = {"fp32 everything": 4 + 4 + 4 + 4, "mixed: bf16 weights and grads, fp32 master, Adam m and v": 2 + 2 + 4 + 4 + 4}
+for k, v in rows.items(): print(f"  {k}: {v} bytes per parameter, {v * 7e9 / 1e9:.0f} GB for a 7B model")
+
+# fp32: 8 exponent + 23 fraction bits, max 3.4e+38, smallest normal 1.18e-38, smallest subnormal 1.4e-45, unit roundoff 2^-24 = 6e-08
+# fp16: 5 exponent + 10 fraction bits, max 6.55e+04, smallest normal 6.1e-05, smallest subnormal 5.96e-08, unit roundoff 2^-11 = 0.00049
+# bf16: 8 exponent + 7 fraction bits, max 3.39e+38, smallest normal 1.18e-38, smallest subnormal 9.18e-41, unit roundoff 2^-8 = 0.0039
+# loss scale 2^ 0:  15.4% of gradients become 0,  0.00% overflow to inf in fp16
+# loss scale 2^ 8:   0.4% of gradients become 0,  0.00% overflow to inf in fp16
+# loss scale 2^16:   0.0% of gradients become 0,  0.00% overflow to inf in fp16
+# loss scale 2^24:   0.0% of gradients become 0,  0.84% overflow to inf in fp16
+# in bf16 with no scaling: 0.0% become 0
+# after 1000 updates of 1e-4 to w = 1: fp32 1.1000, bf16 1.0000, bf16 stochastic rounding 1.1172, fp32 master 1.1001 (model sees 1.1016)
+# spacing of bf16 numbers near 1: 0.0078, so any update below 0.0039 rounds away
+# dot products of length 4096: error / sum|a_i b_i| averages 1.3e-03 accumulating in bf16 and 9.2e-09 in fp32
+# worst-case bounds (n-1)u: 16.0 for bf16, 2.4e-04 for fp32
+#   fp32                         final loss 0.21175, relative weight error 0.0552
+#   bf16 weights                 final loss 40.19472, relative weight error 0.7304
+#   bf16 + stochastic rounding   final loss 0.26178, relative weight error 0.0606
+#   fp32 master + bf16 compute   final loss 0.21111, relative weight error 0.0551
+# dynamic loss scaling over 20000 steps: 6 skipped steps (0.03%), scale settles between 2^16 and 2^18
+#   fp32 everything: 16 bytes per parameter, 112 GB for a 7B model
+#   mixed: bf16 weights and grads, fp32 master, Adam m and v: 16 bytes per parameter, 112 GB for a 7B model</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> List the bf16 numbers between 1 and 2 that are closest to 1.01 and to 1.5. What does $\operatorname{fl}(1.01)$ round to?</li>
+      <li><span class="tag core">core</span> A gradient has magnitude $3\times10^{-9}$. Is it representable in fp16? In bf16? What loss scale is the smallest power of 2 that makes it a normal fp16 number?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> A weight is $w = 0.37$ in bf16 and the learning rate times gradient is $2\times10^{-4}$. Is the update lost? How many identical updates are needed before an fp32 master copy changes the bf16 weight the model sees?</li>
+      <li><span class="tag core">core</span> Explain why loss scaling does not change the optimiser's trajectory when no overflow happens, and why a skipped step on overflow is harmless with Adam but not with a momentum-free method if it happened every step.</li>
+      <li><span class="tag core">core</span> Using Proposition 3, give the worst-case relative error of a length-$n$ dot product accumulated in fp32, and the largest $n$ for which it is below $10^{-3}$. How does pairwise (tree) summation change the bound?</li>
+      <li><span class="tag hard">hard</span> Kahan summation keeps a correction $c$: $y = x - c$, $t = s + y$, $c = (t - s) - y$, $s = t$. Show on the swamping example ($s = 1$, $x = 10^{-4}$, bf16 arithmetic) that the correction stores what rounding loses, and that the sum advances once the correction becomes large enough.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> In $[1, 2)$ bf16 numbers are $1 + k/128$. The neighbours of 1.01 are 1 and $1.0078$ ($k = 1$), and 1.01 is closer to 1.0078. So $\operatorname{fl}(1.01) = 1.0078125$, a relative error of $2\times10^{-3}$. The number 1.5 is exactly representable ($k = 64$).</p>
+        <p><b>2.</b> fp16's smallest subnormal is $2^{-24} \approx 6\times10^{-8}$, so it underflows to zero. In bf16 it is a normal number (the smallest normal is $10^{-38}$). The smallest normal fp16 number is $2^{-14} \approx 6.1\times10^{-5}$, so we need $S \cdot 3\times10^{-9} \ge 6.1\times10^{-5}$, that is $S \ge 2\times10^4$: $S = 2^{15}$.</p>
+        <p><b>3.</b> 0.37 lies in $[0.25, 0.5)$, where bf16 spacing is $2^{-2-7} = 2^{-9} \approx 1.95\times10^{-3}$. Half of that is $9.8\times10^{-4}$, larger than $2\times10^{-4}$, so the update is lost. The fp32 master moves by $2\times10^{-4}$ per step, and the rounded copy changes once it is nearer the next bf16 number, after about $9.8\times10^{-4}/2\times10^{-4} \approx 5$ updates (depending on where 0.37 sits relative to the rounding boundary).</p>
+        <p><b>4.</b> Backpropagation is linear in the loss, so every gradient is exactly $S$ times larger. Multiplying by a power of 2 is exact in floating point, unless it overflows or underflows. Unscaling by $1/S$ is also exact, so the update is identical. A skipped step just drops one minibatch. Adam's moment estimates are unchanged by the skip, and an occasional skip is like a slightly smaller dataset. If skips happened every step, no method would learn, which is why the scale is halved after each overflow.</p>
+        <p><b>5.</b> $\gamma_{n-1} \approx (n-1)2^{-24}$ relative to $\sum|x_iy_i|$. Below $10^{-3}$ needs $n - 1 \le 10^{-3}\cdot2^{24} \approx 16{,}777$. Pairwise summation builds a balanced tree of depth $\lceil\log_2 n\rceil$, so each term passes through at most that many roundings: the bound becomes $\gamma_{\lceil \log_2 n\rceil}$, which is about $12u$ for $n = 4096$.</p>
+        <p><b>6.</b> Step 1: $y = 10^{-4}$, $t = \operatorname{fl}(1 + 10^{-4}) = 1$, $c = (1 - 1) - 10^{-4} = -10^{-4}$. So $c$ records the lost $10^{-4}$ with the opposite sign. Next, $y = x - c = 2\times10^{-4}$, $t = 1$ again, $c = -2\times10^{-4}$. The correction grows by $10^{-4}$ per step. Once $y$ exceeds half the bf16 spacing (about $3.9\times10^{-3}$, after 40 steps), $t$ rounds up to 1.0078. The correction then absorbs the overshoot, $c = (1.0078 - 1) - y$. The sum tracks the true value to within one rounding.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Micikevicius et al., "Mixed precision training"</b> (ICLR, 2018). The recipe: fp32 master weights, loss scaling and fp32 accumulation.</li>
+      <li><b>Kalamkar et al., "A study of BFLOAT16 for deep learning training"</b> (2019). Evidence that bf16 trains without loss scaling.</li>
+      <li><b>Gupta et al., "Deep learning with limited numerical precision"</b> (ICML, 2015). Stochastic rounding makes 16-bit fixed-point training work.</li>
+      <li><b>Higham, <i>Accuracy and Stability of Numerical Algorithms</i></b>, ch. 2–4. Rounding error analysis, including Proposition 3 and compensated summation.</li>
+    </ul>
+  </section>
+</article>

@@ -3,31 +3,51 @@ id: computing/systems/sharded-training
 title: "Sharded training: ZeRO and FSDP"
 idea: "Optimizer state, gradients and parameters can be split across devices and gathered just in time, so models far larger than one GPU's memory can be trained."
 level: deeper
-depths:
-- D1
-- D2
-- D3
+depths: [D1, D2, D3]
 minutes: 120
-status: stub
+status: written
 topics:
-- anchor: memory-of-training
-  title: "Memory of training"
-  statement: "Weights, gradients, optimiser state and activations."
-- anchor: zero-stages
-  title: "ZeRO stages"
-  statement: "Sharding optimiser state, gradients and weights."
-- anchor: fsdp
-  title: "FSDP"
-  statement: "Fully sharded data parallelism."
-- anchor: collectives
-  title: "Collectives"
-  statement: "All-reduce, all-gather and reduce-scatter."
+  - anchor: memory-of-training
+    title: "Memory of training"
+    statement: "Mixed-precision Adam needs 16 bytes per parameter of model state, and activations add about sbh(34 + 5as/h) bytes per layer."
+  - anchor: collectives
+    title: "Collectives"
+    statement: "All-gather and reduce-scatter each send (p − 1)N/p values per device on a ring, and together they make an all-reduce."
+  - anchor: zero-stages
+    title: "ZeRO stages"
+    statement: "Sharding optimiser state, then gradients, then weights cuts per-device model state from 16Ψ to 16Ψ/N_d, for 1.5 times the communication at stage 3."
+  - anchor: fsdp
+    title: "FSDP"
+    statement: "Fully sharded data parallelism gathers each unit's weights just in time and prefetches the next unit's gather to hide it behind compute."
+  - anchor: checkpointing
+    title: "Activation checkpointing"
+    statement: "Storing every k-th layer's input and recomputing the rest needs n/k + k activations, minimised at k = √n, for one extra forward pass."
+  - anchor: offload
+    title: "Offloading"
+    statement: "Optimiser state and weights can live in CPU memory or on NVMe, at the price of PCIe bandwidth."
+  - anchor: sharding-proofs
+    title: "Rigour: communication of the ZeRO stages, and the square-root rule"
+    statement: "Reduce-scatter then all-gather is an all-reduce, so stages 1–2 cost 2Ψ and stage 3 costs 3Ψ; uniform checkpointing needs at least 2√n memory."
 requires:
-- to: computing/systems/parallelism
-  why: "Data parallelism."
+  - to: computing/systems/parallelism
+    why: "Data parallelism and ring all-reduce."
+    depth: D1
+  - to: computing/systems/mixed-precision
+    why: "The 16 bytes per parameter come from the mixed-precision recipe."
+    depth: D1
 references:
-- cite: scaling-book
-  where: "| How to Scale Your Model (the JAX scaling book), free."
-  why: "| How to Scale Your Model (the JAX scaling book), free."
-courses:
-- computing-for-ml
+  - {cite: rajbhandari2020-zero, where: "§4–5", why: "The three ZeRO stages and their communication.", depth: D1}
+  - {cite: zhao2023-fsdp, why: "FSDP's units, prefetching and hybrid sharding.", depth: D2}
+  - {cite: korthikanti2022-activation, why: "The activation-memory formula and selective recomputation.", depth: D2}
+  - {cite: chen2016-checkpointing, why: "Square-root checkpointing.", depth: D2}
+  - {cite: ren2021-zero-offload, why: "Offloading the optimiser to the CPU.", depth: D2}
+  - {cite: scaling-book, why: "Collectives and sharding, with exercises.", depth: D1}
+  - {cite: griewank-walther, why: "Optimal checkpointing (revolve).", depth: D3}
+videos:
+  - {url: "https://www.youtube.com/watch?v=By_O0k102PY", title: "How Fully Sharded Data Parallel (FSDP) works? (Ahmed Taha)", topic: fsdp}
+fun_facts:
+  - text: "Chen et al.'s 2016 checkpointing paper reported cutting the memory needed to train a 1,000-layer residual network from 48 GB to 7 GB for about 30% more running time."
+    source: "https://arxiv.org/abs/1604.06174"
+  - text: "Microsoft used ZeRO to train Turing-NLG, a 17-billion-parameter language model that was the largest published model when it was announced in February 2020."
+    source: "https://www.microsoft.com/en-us/research/blog/zero-deepspeed-new-system-optimizations-enable-training-models-with-over-100-billion-parameters/"
+courses: [computing-for-ml]

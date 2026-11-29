@@ -1,0 +1,148 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Federated learning</h1>
+  <p class="lede">Phones, hospitals and banks hold data that can't or shouldn't be pooled. Federated learning trains one model anyway: the server sends the model out, each client improves it on its own data, and only the updates come back. This chapter is about what that costs. Local steps save communication but drift apart when clients differ; compressing updates needs care to stay convergent; and keeping data at home is not by itself privacy, so the protocol needs secure aggregation, differential privacy and some defence against clients who lie.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nn/stochastic-optimisation#convergence">SGD convergence</Ref>, <Ref to="ml/trust/differential-privacy#dp-sgd">DP-SGD</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="federated-averaging">
+    <h2>Federated averaging</h2>
+    <p>There are $M$ clients; client $k$ holds $n_k$ examples and has empirical loss $F_k(w)$. With $p_k = n_k/n$ the goal is the usual one,
+    $$\min_w\; F(w) = \sum_{k=1}^M p_k F_k(w),$$
+    but the server never sees the data, and communication, not computation, is the bottleneck: a phone on a home connection uploads a few megabytes slowly and is only available while idle and charging.</p>
+    <p><b>FedAvg</b> (McMahan et al., 2017) runs in rounds. In round $t$ the server sends $w_t$ to a random subset $S_t$ of clients. Each client sets $v \leftarrow w_t$ and takes $K$ steps of SGD on its own data, $v \leftarrow v - \eta\,\nabla \tilde F_k(v)$, then sends $v_k$ back. The server averages:
+    $$w_{t+1} = \sum_{k \in S_t} \frac{n_k}{\sum_{j \in S_t} n_j}\, v_k \;=\; w_t - \sum_{k \in S_t}\frac{n_k}{\sum_{j\in S_t} n_j}\,(w_t - v_k).$$
+    The second form shows the average of the client updates $\Delta_k = w_t - v_k$ acting as a <i>pseudo-gradient</i>; the server can apply it with its own step size or momentum.</p>
+    <p>With $K = 1$ and full-batch local gradients, every client returns $w_t - \eta\nabla F_k(w_t)$, and the average is $w_t - \eta\nabla F(w_t)$: one step of gradient descent on the global loss. FedAvg with $K = 1$ <i>is</i> distributed SGD, paying one round of communication per step. Larger $K$ trades free local computation for fewer rounds. On IID data this is nearly free: Stich (2019) showed that local SGD on smooth strongly convex problems matches the convergence rate of minibatch SGD with the same total number of gradient evaluations, while synchronising far less often. In the code, logistic regression is spread over 20 IID clients; after 50 rounds the excess loss is 0.0872 with $K = 1$ and 0.0005 with $K = 10$.</p>
+  </section>
+
+  <section id="heterogeneous-data">
+    <h2>Heterogeneous data</h2>
+    <p>Real clients are not IID. One phone's keyboard sees one person's vocabulary; one hospital sees its own patient population. Then each $F_k$ has its own minimiser, and $K$ local steps pull $v_k$ towards it. The average of points that each drifted towards a different local optimum need not be near the global optimum. This is <b>client drift</b>. A common way to measure heterogeneity is a bound on how far the client gradients spread around the global one,
+    $$\sum_k p_k\,\|\nabla F_k(w)\|^2 \;\le\; G^2 + B^2\,\|\nabla F(w)\|^2,$$
+    with $G = 0$, $B = 1$ for identical clients.</p>
+    <p>The simplest example already shows the bias. Take three scalar clients $f_k(w) = \tfrac12 a_k(w - c_k)^2$ with $a = (1, 4, 0.5)$, $c = (-1, 2, 3)$ and equal weights. The global minimiser is $\sum a_kc_k / \sum a_k = 1.5455$. FedAvg with step $\eta = 0.2$ converges, but to a different point for each $K$:</p>
+    <table>
+      <tr><th>local steps $K$</th><td>1</td><td>2</td><td>5</td><td>20</td><td>100</td></tr>
+      <tr><th>FedAvg fixed point</th><td>1.5455</td><td>1.4106</td><td>1.2277</td><td>1.2720</td><td>1.3333</td></tr>
+    </table>
+    <p>For large $K$ every client reaches its own optimum, so the average is $\tfrac13\sum c_k = 1.3333$, which ignores that client 2's loss is eight times as curved as client 3's. The rigour section derives the fixed point exactly. On a logistic regression whose 20 clients have their own feature means and labelling rules, 50 rounds with $K = 1$ leave an excess loss of 0.0025, $K = 10$ leaves 0.0244 and $K = 100$ leaves 0.1096: on heterogeneous data, more local work made the answer worse. Woodworth et al. (2020) proved this is not an accident: unless heterogeneity is small, local SGD can be worse than plain minibatch SGD with the same communication.</p>
+    <p>Two fixes:</p>
+    <ul>
+      <li><b>FedProx</b> (Li et al., 2020) has each client minimise $F_k(v) + \frac{\mu}{2}\|v - w_t\|^2$, which limits how far it can wander. It reduces drift but trades it for slower progress: excess losses 0.0237 and 0.0878 at $K = 10$ and $100$.</li>
+      <li><b>SCAFFOLD</b> (Karimireddy et al., 2020) keeps a <i>control variate</i> $c_k \approx \nabla F_k$ on each client and $c \approx \nabla F$ on the server, and corrects every local step:
+      $$v \leftarrow v - \eta\bigl(\nabla \tilde F_k(v) - c_k + c\bigr).$$
+      Each local step then follows an estimate of the <i>global</i> gradient rather than the local one, and after the round the client refreshes $c_k \leftarrow c_k - c + (w_t - v)/(K\eta)$. In the logistic experiment it removes the drift: excess losses 0.0000 and 0.0005. On the quadratics it converges to 1.5455 for every $K$ we tried.</li>
+    </ul>
+  </section>
+
+  <section id="communication-efficiency">
+    <h2>Communication efficiency</h2>
+    <p>A model with $d$ parameters costs $32d$ bits per upload in float32. Beyond local steps, uploads can be compressed by an operator $\mathcal C:\mathbb R^d \to \mathbb R^d$ whose output is cheap to send. The two kinds behave very differently.</p>
+    <p><b>Unbiased compressors</b> just add noise to SGD. QSGD (Alistarh et al., 2017) with $s$ levels sends the norm $\|v\|$, the signs, and for each coordinate a level chosen at random so that it is right on average: with $\ell = \lfloor s|v_i|/\|v\|\rfloor$,
+    $$\mathcal Q_s(v)_i = \|v\|\operatorname{sign}(v_i)\cdot\begin{cases}(\ell+1)/s & \text{with probability } s|v_i|/\|v\| - \ell,\\ \ell/s & \text{otherwise.}\end{cases}$$
+    Then $\mathbb E\,\mathcal Q_s(v) = v$ and $\mathbb E\|\mathcal Q_s(v) - v\|^2 \le \min(d/s^2, \sqrt d/s)\,\|v\|^2$, so SGD's convergence theory applies with a larger variance. With $s = 1$ in $d = 200$ dimensions the code measures a relative variance of 10.06 against the bound 14.14, for about 432 bits instead of 6400.</p>
+    <p><b>Biased compressors</b> such as <b>top-$k$</b> (send only the $k$ largest coordinates) or scaled sign are often better in practice but can stall. In the code, 10 workers solve a least-squares problem in $d = 100$, each sending the top 20 coordinates of its own gradient. The excess loss starts at 60.66 and is still 15.8 after 5000 rounds. Each coordinate of the sum is assembled only from the workers for whom that coordinate happens to be large, so the sum of what is sent need not point downhill; in the stalled run it is almost orthogonal to the global gradient, and the iterate wanders instead of converging. <b>Error feedback</b> fixes this. Each worker keeps the residual of what it didn't send and adds it back next time:
+    $$p_t = \mathcal C(e_t + \eta g_t), \qquad e_{t+1} = e_t + \eta g_t - p_t, \qquad x_{t+1} = x_t - p_t.$$
+    The trick is the virtual sequence $\tilde x_t = x_t - e_t$: subtracting the two updates gives $\tilde x_{t+1} = \tilde x_t - \eta g_t$, exactly uncompressed SGD, and $x_t$ stays within $\|e_t\|$ of it. Since a contractive compressor keeps $\|e_t\|$ bounded, the compression error never accumulates (Karimireddy et al., 2019). With error feedback the same run reaches $2.4\times10^{-3}$ and then levels off near there. That floor is the offset $x_t - \tilde x_t = e_t$: the virtual iterate converges, but each worker's own gradient does not vanish at the optimum (only their sum does), so the residuals stay of order $\eta$ times a worker's gradient. A smaller step lowers the floor.</p>
+  </section>
+
+  <section id="privacy-and-secure-aggregation">
+    <h2>Privacy and secure aggregation</h2>
+    <p>Raw data never leaves the client, but updates are functions of the data, and they can give it away. The cleanest case is a linear layer $z = Wx + b$ followed by any loss, on a single example. Backpropagation gives $\nabla_W \ell = \delta x^\top$ and $\nabla_b \ell = \delta$ with $\delta = \partial\ell/\partial z$, so for any row with $\delta_i \ne 0$,
+    $$x = (\nabla_W\ell)_{i,:}\,/\,(\nabla_b\ell)_i,$$
+    exactly. For softmax cross-entropy the only negative entry of $\delta = \operatorname{softmax}(z) - e_y$ is at the label, so the label leaks too. The code recovers $x$ to machine precision. For deep networks and batches, "deep leakage from gradients" (Zhu et al., 2019) optimises dummy inputs until their gradient matches the shared one, and recovers recognisable images. Three layers of protection address different threats:</p>
+    <ul>
+      <li><b>Secure aggregation</b> (Bonawitz et al., 2017) stops the server from seeing individual updates. Every pair of clients $i &lt; j$ agrees on a random mask $m_{ij}$ by key exchange; client $i$ uploads $y_i = x_i + \sum_{j&gt;i} m_{ij} - \sum_{j&lt;i} m_{ji}$. Each $y_i$ looks like noise, but every mask appears once with each sign, so $\sum_i y_i = \sum_i x_i$. The real protocol works modulo an integer, derives masks from shared seeds, and secret-shares the seeds so the sum can still be unmasked if some clients drop out mid-round. In the code a masked upload has norm 244 against the true update's 1.7, and the sum is exact to $3\times10^{-14}$.</li>
+      <li><b>User-level differential privacy</b> stops the <i>sum</i> from revealing any one person. DP-FedAvg (McMahan et al., 2018) clips each client's whole update to norm $S$, adds $\mathcal N(0, \sigma^2S^2I)$ to the sum and divides by the number of clients. This is <Ref to="ml/trust/differential-privacy#dp-sgd">DP-SGD</Ref> with users in place of examples, so the guarantee covers everything one user contributes, and the noise is shared among many clients, so its cost shrinks as more clients take part.</li>
+      <li><b>Robust aggregation</b> limits clients who lie. A single client can move an average anywhere, so no weighted average tolerates even one Byzantine client. Krum (Blanchard et al., 2017) picks the update with the smallest total squared distance to its nearest neighbours; coordinate-wise medians and trimmed means are other choices. Targeted attacks are subtler: in <b>model replacement</b> (Bagdasaryan et al., 2020) one attacker scales a backdoored update so that, after averaging, it replaces the global model, which norm clipping limits.</li>
+    </ul>
+    <p>The layers pull against each other. Secure aggregation hides exactly the individual updates a robust aggregator or an anomaly detector would want to inspect, and DP noise makes honest updates harder to tell from malicious ones. Combining them is an active research area.</p>
+  </section>
+
+  <section id="client-drift">
+    <h2>Rigour: the fixed point of FedAvg</h2>
+    <p>Let every client be a quadratic, $f_k(w) = \frac12(w - c_k)^\top A_k(w - c_k)$ with $A_k$ symmetric positive definite, weights $p_k$, full participation and full-batch local gradient steps of size $\eta$ with $\eta\|A_k\| &lt; 2$.</p>
+    <p><b>The global minimiser.</b> $\nabla F(w) = \sum_k p_kA_k(w - c_k) = 0$ gives $w^\star = \bigl(\sum_k p_kA_k\bigr)^{-1}\sum_k p_kA_kc_k$, a curvature-weighted average of the client optima.</p>
+    <p><b>One round.</b> A local step is $v - c_k \leftarrow (I - \eta A_k)(v - c_k)$, so after $K$ steps from $w$,
+    $$v_k = c_k + R_k(w - c_k), \qquad R_k = (I - \eta A_k)^K.$$
+    Averaging, $w_{t+1} = Tw_t + \sum_k p_k(I - R_k)c_k$ with $T = \sum_k p_kR_k$. Each $R_k$ is symmetric with eigenvalues in $(-1, 1)$, so $\|T\| \le \sum_k p_k\|R_k\| &lt; 1$; the map is a contraction and converges to its unique fixed point
+    $$\bar w_K = \Bigl(\sum_k p_k(I - R_k)\Bigr)^{-1}\sum_k p_k(I - R_k)\,c_k.$$</p>
+    <p><b>When it is right.</b> FedAvg's answer is a weighted average of the client optima with weights $I - R_k$, the true answer one with weights $A_k$. They agree when:</p>
+    <ul>
+      <li>$K = 1$: then $I - R_k = \eta A_k$, and the $\eta$ cancels.</li>
+      <li>all $A_k = A$: both weightings are the same for every client, and both give $\sum_kp_kc_k$. Drift needs clients that differ in <i>curvature</i>, not just in their optima.</li>
+      <li>all $c_k = c$: every client agrees, and both give $c$.</li>
+    </ul>
+    <p>Otherwise they differ. For small $\eta$, $I - R_k = K\eta A_k - \binom K2\eta^2A_k^2 + O(\eta^3)$; dividing by $K\eta$ and expanding,
+    $$\bar w_K - w^\star = \frac{(K-1)\eta}{2}\Bigl(\sum_k p_kA_k\Bigr)^{-1}\sum_k p_kA_k^2\,(w^\star - c_k) + O(\eta^2),$$
+    which vanishes when all $A_k$ are equal because $\sum_kp_kA_k(w^\star - c_k) = 0$. For $K \to \infty$, $R_k \to 0$ and $\bar w_\infty = \sum_kp_kc_k$, the plain average of the client optima. The scalar table above is this formula with $A_k = a_k$.</p>
+    <p><b>Why SCAFFOLD is exact.</b> With exact control variates computed at the round's start $x$, the corrected local step is $v \leftarrow v - \eta\bigl(A_k(v - c_k) - A_k(x - c_k) + \nabla F(x)\bigr) = v - \eta\bigl(A_k(v - x) + \nabla F(x)\bigr)$. Summing the geometric series,
+    $$v_k = x - A_k^{-1}(I - R_k)\,\nabla F(x), \qquad x_{t+1} = x_t - \Bigl(\sum_kp_kA_k^{-1}(I - R_k)\Bigr)\nabla F(x_t).$$
+    This is preconditioned gradient descent on $F$ with a positive definite preconditioner, so its only fixed point is $\nabla F = 0$, the true minimiser, for every $K$. It converges when the preconditioned step is small enough; for large $K$ the preconditioner approaches $\sum_kp_kA_k^{-1}$, which can be too big, and in practice SCAFFOLD uses a separate server step size.</p>
+    <p>The same picture holds beyond quadratics: Karimireddy et al. prove that FedAvg's rounds to accuracy $\epsilon$ must grow with the heterogeneity $G$ and that SCAFFOLD's do not.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/federated-learning.py</code> runs four experiments in NumPy in about ten seconds. The heart of FedAvg, FedProx and SCAFFOLD is one loop:</p>
+<pre><code>for i, (X, y) in enumerate(clients):
+    v = w.copy()
+    for _ in range(K):
+        g = grad(v, X, y)
+        if method == "fedprox": g = g + mu * (v - w)          # proximal pull towards the global model
+        if method == "scaffold": g = g - ci[i] + cg           # control variates correct the drift
+        v -= eta * g
+    if method == "scaffold":
+        cnew = ci[i] - cg + (w - v) / (K * eta); dcs.append(cnew - ci[i]); ci[i] = cnew
+    news.append(v)
+w = np.mean(news, axis=0)</code></pre>
+<pre><code>1. global minimiser sum(a c)/sum(a) = 1.5455
+   K =   5: FedAvg fixed point 1.2277 (simulated 1.2277), error 0.3177
+   K = 100: FedAvg fixed point 1.3333 (simulated 1.3333), error 0.2121
+   SCAFFOLD, K =  20: converges to 1.5455
+2. excess global training loss after 50 rounds
+   IID clients:           K = 1: 0.0872 for all three;  K = 10: FedAvg 0.0005, FedProx 0.0007, SCAFFOLD 0.0005
+   heterogeneous clients: K = 1: 0.0025 for all three;  K = 100: FedAvg 0.1096, FedProx 0.0878, SCAFFOLD 0.0005
+3. 10 workers sending top-20 of 100 coordinates; excess loss starts at 60.66
+   without error feedback: after 100 / 1000 / 5000 rounds 3.95e+01 / 1.16e+01 / 1.58e+01
+   with error feedback   : after 100 / 1000 / 5000 rounds 3.16e+01 / 1.12e+00 / 2.41e-03
+4. one-example gradient of a linear softmax layer: x recovered from gW[0]/gb[0], max error 0.0e+00</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/federated-learning/scenes/compression.html">Compress the uploads</a> runs the top-$k$ experiment live: choose how many coordinates each worker sends and watch the loss with and without error feedback.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"The data never leaves the device" is not a privacy guarantee.</b> Updates can reveal examples exactly; privacy needs secure aggregation and differential privacy on top.</li>
+      <li><b>Tuning on IID splits.</b> Local steps that help on shuffled data can hurt on real, heterogeneous clients. Simulate realistic splits, by user or by label.</li>
+      <li><b>Comparing methods per step instead of per round.</b> The cost that matters is communication; compare at equal rounds and equal bits.</li>
+      <li><b>Ignoring who participates.</b> Clients that are online, charging and on Wi-Fi are not a random sample of users; the model can be biased towards them.</li>
+      <li><b>Averaging as if every client were honest.</b> One client can move a plain average arbitrarily far.</li>
+      <li><b>Dropping error feedback when compressing.</b> Biased compressors without it can stall far from the optimum.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nn/stochastic-optimisation#convergence">Stochastic optimisation</Ref>: FedAvg is SGD with rare averaging; QSGD is SGD with extra variance.</li>
+      <li>← <Ref to="ml/trust/differential-privacy#dp-sgd">Differential privacy</Ref>: DP-FedAvg is DP-SGD over users.</li>
+      <li>→ <Ref to="ml/trust/poisoning-and-backdoors#backdoors">Poisoning and backdoors</Ref>: in federated training the poison arrives as a model update.</li>
+      <li>→ <Ref to="computing/distributed/consensus#byzantine-consensus">Byzantine consensus</Ref>: the fault model behind robust aggregation.</li>
+      <li>→ <a href="/ml/trust/fairness/">Fairness</a>: one global model can serve some clients much worse than others.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kairouz et al., "Advances and open problems in federated learning"</b> (2021). The field's survey.</li>
+      <li><b>McMahan et al., "Communication-efficient learning of deep networks from decentralized data"</b> (2017). FedAvg.</li>
+      <li><b>Karimireddy et al., "SCAFFOLD"</b> (2020), and <b>Woodworth et al., "Minibatch vs local SGD with heterogeneous data"</b> (2020).</li>
+      <li><b>Bonawitz et al., "Practical secure aggregation for privacy-preserving machine learning"</b> (2017).</li>
+      <li><b>Karimireddy et al., "Error feedback fixes SignSGD and other gradient compression schemes"</b> (2019).</li>
+    </ul>
+  </section>
+</article>

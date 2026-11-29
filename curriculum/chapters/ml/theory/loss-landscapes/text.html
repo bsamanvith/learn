@@ -1,0 +1,121 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>Loss landscapes of deep networks</h1>
+  <p class="lede">Training a network is a walk on a surface with millions of dimensions, and classical intuition says such a surface should be a maze of bad local minima. Experiments show something else: very wide, flat valleys, minima that are joined to each other by low paths, a few sharp directions and a great many flat ones, and an optimiser that rides along the edge of what its step size allows. This chapter shows how the surface is studied, what has been found, and which conclusions survive a careful look.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/optimisation/nonconvex-optimisation#saddle-points">critical points and saddles</Ref>, <Ref to="ml/theory/implicit-bias#sgd-noise">the 2/η stability bound</Ref>, <Ref to="ml/nn/training-deep-networks#scale-invariance">rescaling symmetries</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="visualising-landscapes">
+    <h2>Visualising landscapes</h2>
+    <p>A loss $L(\theta)$ over $\theta \in \mathbb R^P$ with $P$ in the millions can't be drawn. What can be drawn is its restriction to a line or a plane through parameter space:
+    $$t \mapsto L\bigl((1 - t)\theta_0 + t\theta_1\bigr), \qquad (a, b) \mapsto L(\theta^* + a\,d_1 + b\,d_2).$$</p>
+    <p><b>The straight path from initialisation.</b> Goodfellow, Vinyals and Saxe (2015) evaluated the loss on the segment from the initial weights $\theta_0$ to the trained weights $\theta_1$ and found, for many architectures, a smooth and almost monotone decrease: no obstacles between start and finish, although gradient descent itself took a long curved route. In the code (a 64-unit tanh network on two spirals) the loss along that segment is $0.79, 0.91, 1.00, 0.98, 0.83, 0.60, 0.36, 0.18, 0.07, 0.03, 0.01$ at $t = 0, 0.1, \dots, 1$: a small bump near the start, then a steady fall.</p>
+    <p><b>Random planes and filter normalisation.</b> Pick two random Gaussian directions $d_1, d_2$ and plot the loss on the plane through $\theta^*$. A naive plot misleads, because networks with the same function can have very different weight scales (the next sections make this exact), and a fixed step in a random direction is a large perturbation for small weights and a negligible one for large weights. Li et al. (2018) rescale each direction filter by filter,
+    $$d_{i,j} \leftarrow \frac{d_{i,j}}{\|d_{i,j}\|}\,\|\theta^*_{i,j}\|$$
+    for filter $j$ of layer $i$, so that a step of size 1 changes each filter by its own norm. With this normalisation they found that skip connections turn a chaotic, many-minima surface into a single smooth bowl, and that wider networks have smoother surfaces.</p>
+    <p>Two cautions apply to every such picture. A two-dimensional slice of a million-dimensional function shows almost nothing of it: a random direction is almost orthogonal to the few directions where curvature is large. And a slice through one point says nothing about how the optimiser got there. The Hessian spectrum, computed rather than drawn, is a more reliable summary: Sagun et al. (2017) and Ghorbani et al. (2019) found a bulk of eigenvalues near zero and a handful of large outliers, roughly one per class.</p>
+  </section>
+
+  <section id="mode-connectivity">
+    <h2>Mode connectivity</h2>
+    <p>Train the same architecture twice from different random seeds and you get two networks, A and B, with similar loss and accuracy but completely different weights. Are they in different valleys?</p>
+    <p>On the straight line between them, yes. In the code, both networks have training loss about 0.013 and test accuracy 0.999, but the loss at points on the segment rises to 7.6, and the midpoint classifies only 46% of test points correctly, worse than chance. Yet Garipov et al. (2018) and Draxler et al. (2018) found that a simple curve avoids the barrier. A quadratic Bézier curve
+    $$\phi_c(t) = (1 - t)^2\theta_A + 2t(1 - t)\,c + t^2\theta_B$$
+    has one free control point $c$; train it by sampling $t \sim U[0, 1]$ and taking a gradient step on $L(\phi_c(t))$ with respect to $c$. In the code, after 6000 such steps the maximum loss along the curve is 0.17 and the network at its middle has test accuracy 0.978. The minima are not isolated points but parts of one connected low-loss set.</p>
+    <p>Why the straight line fails has a clean partial answer: <b>permutation symmetry</b>. Permuting the hidden units of a layer, together with the matching rows and columns of the adjacent weight matrices, leaves the function unchanged. For a tanh network, flipping the sign of a unit's incoming and outgoing weights does too. So every minimum has $H!\,2^H$ exact copies for a 64-unit layer, about $2.3 \times 10^{108}$, and A and B are likely to sit in different copies. Matching B's units to A's by solving an assignment problem on their weight vectors (Ainsworth et al., 2023, "weight matching"), the code finds a permuted $B'$ that computes exactly the same function as $B$, and now the straight line from A to $B'$ has maximum loss 0.022 and its midpoint has test accuracy 0.999. Entezari et al. (2022) conjectured that, for wide enough networks, all solutions found by SGD are linearly connected once permutations are accounted for.</p>
+    <p>Linear connectivity also appears without permutation, whenever two runs share their early training. Frankle et al. (2020) found that two copies of a network trained from the same point, with different minibatch orders, are linearly connected once that shared point is a little way into training. This is why weight averaging works: stochastic weight averaging along one run, and <b>model soups</b>, which average models fine-tuned from the same pre-trained weights, both lie inside one basin and often beat every model in the average.</p>
+  </section>
+
+  <section id="sharpness-and-flatness">
+    <h2>Sharpness and flatness</h2>
+    <p>Near a minimum, $L(\theta^* + \delta) \approx L(\theta^*) + \frac12\delta^\top H\delta$ with $H = \nabla^2L(\theta^*)$. Two common measures of sharpness:
+    $$\lambda_{\max}(H), \qquad S_\rho(\theta^*) = \max_{\|\delta\| \le \rho}L(\theta^* + \delta) - L(\theta^*) \approx \tfrac12\rho^2\lambda_{\max}(H).$$
+    The top eigenvalue is computed without forming $H$, by power iteration on Hessian-vector products, each costing about two gradient evaluations (by finite differences, as in the code, or exactly with Pearlmutter's trick). The code's network A has $\lambda_{\max} = 1.60$.</p>
+    <p>The idea that flat minima generalise better is old (Hochreiter and Schmidhuber, 1997). The intuition: training and test losses are slightly shifted versions of each other, and at a flat minimum the shift costs little. Keskar et al. (2017) found that large-batch training reaches sharper minima and generalises worse than small-batch training, and in the large study of Jiang et al. (2020), sharpness-based measures were among the best predictors of the generalisation gap across thousands of trained networks. <b>Sharpness-aware minimisation</b> (SAM, Foret et al., 2021) acts on this directly. It minimises $\max_{\|\delta\| \le \rho}L(\theta + \delta)$, approximating the inner maximiser to first order by $\hat\delta = \rho\nabla L/\|\nabla L\|$, so each step evaluates the gradient at the perturbed point:
+    $$\theta \leftarrow \theta - \eta\,\nabla L\bigl(\theta + \rho\,\nabla L(\theta)/\|\nabla L(\theta)\|\bigr).$$
+    It costs two gradients per step and improves accuracy on many image benchmarks.</p>
+    <p>But sharpness can't be the whole explanation, because it depends on the parameterisation. Dinh et al. (2017) pointed out that a ReLU network computes the same function with weights $(\alpha W_1, W_2/\alpha)$ for any $\alpha &gt; 0$, and that this rescaling can make a minimum arbitrarily sharp or flat. In the code, rescaling a trained two-layer ReLU network with $\alpha = 1, 2, 5$ leaves every output identical and the loss at 0.0109, but changes $\lambda_{\max}$ from 2.81 to 1.59 to 8.95. The rigour section proves the general statement. Measures that respect the symmetries, such as sharpness normalised by the weight scale, or PAC-Bayes bounds that weigh flatness against distance from initialisation, are the defensible versions of the flat-minima idea; see <a href="/ml/theory/pac-bayes/">PAC-Bayes bounds</a>.</p>
+  </section>
+
+  <section id="edge-of-stability">
+    <h2>Edge of stability</h2>
+    <p>Classical analysis of gradient descent on an $L$-smooth function takes $\eta &lt; 2/L$, so that every step decreases the loss. Near a minimum, $L$ is the sharpness, and <Ref to="ml/theory/implicit-bias#sgd-noise">a minimum sharper than $2/\eta$ is unstable</Ref>. Cohen et al. (2021) measured the sharpness throughout full-batch training of real networks and found two phases:</p>
+    <ol>
+      <li><b>Progressive sharpening.</b> The sharpness rises steadily as training proceeds.</li>
+      <li><b>Edge of stability.</b> When it reaches $2/\eta$ it stops rising and hovers just around $2/\eta$, while the loss keeps decreasing over long times but no longer monotonically.</li>
+    </ol>
+    <p>The code reproduces this with the squared loss. The sharpness at initialisation is 16.5. With $\eta = 0.05$ ($2/\eta = 40$) it climbs steadily, $16.6, 18.9, 21.3, 24.4, 28.0, 34.8, 40.2$ over 8000 steps, reaching the threshold at the end. With $\eta = 0.1$ ($2/\eta = 20$) it climbs to about 21 by step 1000 and then holds at $19.7, 20.2, 20.2, 19.8, 19.9$, while the loss goes $0.166, 0.274, 0.222, 0.132, 0.092$: up and down, but downwards overall. With $\eta = 0.2$, the threshold 10 is below the initial sharpness and training diverges within 22 steps.</p>
+    <p>Why doesn't GD diverge once it is at the edge? Damian et al. (2023) give a mechanism, self-stabilisation. When the iterate starts to oscillate along the top eigenvector, the oscillation grows; the third-order term of the loss then makes the gradient have a component that decreases the sharpness, which pulls the sharpness back below $2/\eta$ and damps the oscillation. The net effect is gradient descent on the loss subject to the constraint $\lambda_{\max} \le 2/\eta$: the step size acts as an implicit sharpness regulariser. The playground shows the simplest model with this behaviour, $L(a, b) = \frac12(ab - 1)^2$, where the minima form a hyperbola whose sharpness $a^2 + b^2$ varies along it, and a large step lands on a flatter minimum than a small one.</p>
+  </section>
+
+  <section id="rescaling-and-sharpness">
+    <h2>Rigour: rescaling, stability and sharpness</h2>
+    <div class="result"><span class="label">Proposition 1 (linear stability)</span><p>Let $\theta^*$ be a minimum of a twice continuously differentiable $L$ with Hessian $H$. If $\lambda_{\max}(H) &gt; 2/\eta$, the set of starting points from which gradient descent with step $\eta$ converges to $\theta^*$ has empty interior near $\theta^*$. If $\lambda_{\max}(H) &lt; 2/\eta$ and $H \succ 0$, gradient descent converges to $\theta^*$ from every point close enough to it.</p></div>
+    <p><i>Proof sketch.</i> The GD map $G(\theta) = \theta - \eta\nabla L(\theta)$ has Jacobian $I - \eta H$ at its fixed point $\theta^*$, with eigenvalues $1 - \eta\lambda_i$. If every $|1 - \eta\lambda_i| &lt; 1$, which with $H \succ 0$ means $\lambda_{\max} &lt; 2/\eta$, the fixed point is attracting (a contraction in a neighbourhood). If some $1 - \eta\lambda_i &lt; -1$, the fixed point has an unstable direction, and (when $I - \eta H$ is invertible, so that $G$ is a local diffeomorphism) by the stable manifold theorem the points converging to it lie on a lower-dimensional manifold, which has empty interior. $\square$</p>
+    <div class="result"><span class="label">Proposition 2 (Dinh et al., 2017)</span><p>Let $f(x; W_1, W_2) = W_2\,\mathrm{relu}(W_1x)$ and $\theta^* = (W_1, W_2)$ a minimum of $L$ with $H_{11} = \nabla^2_{W_1}L(\theta^*) \ne 0$. Then for every $M$ there is an $\alpha &gt; 0$ such that $\theta_\alpha = (\alpha W_1, W_2/\alpha)$ computes the same function and has $\lambda_{\max}(\nabla^2L(\theta_\alpha)) &gt; M$.</p></div>
+    <p><i>Proof.</i> Since $\mathrm{relu}(\alpha z) = \alpha\,\mathrm{relu}(z)$ for $\alpha &gt; 0$, $f(x; \alpha W_1, W_2/\alpha) = f(x; W_1, W_2)$ for all $x$, so $L(T_\alpha\theta) = L(\theta)$ for all $\theta$, where $T_\alpha = \operatorname{diag}(\alpha I, \alpha^{-1}I)$. Differentiating twice, $T_\alpha\nabla^2L(T_\alpha\theta)T_\alpha = \nabla^2L(\theta)$, so
+    $$\nabla^2L(\theta_\alpha) = T_\alpha^{-1}HT_\alpha^{-1}.$$
+    At a minimum $H \succeq 0$, and $H_{11} \ne 0$ means it has a unit eigenvector $v_1$ with eigenvalue $\mu &gt; 0$. Take $v = (v_1, 0)$. Then
+    $$\lambda_{\max}(\nabla^2L(\theta_\alpha)) \ge v^\top T_\alpha^{-1}HT_\alpha^{-1}v = \alpha^{-2}v_1^\top H_{11}v_1 = \mu/\alpha^2,$$
+    which exceeds $M$ for $\alpha &lt; \sqrt{\mu/M}$. $\square$</p>
+    <p>So "flat minima generalise" can't be a theorem about $\lambda_{\max}$ alone: the same function is both flat and sharp. A useful flatness measure must be invariant under such symmetries, or must be paired with a scale, as PAC-Bayes does with the distance from the prior.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/loss-landscapes.py</code> trains small tanh and ReLU networks on two spirals with hand-written backpropagation, then runs each experiment. Sharpness is computed by power iteration on finite-difference Hessian-vector products:</p>
+<pre><code>def hvp(th, v, eps=1e-4): return (grad(th + eps * v) - grad(th - eps * v)) / (2 * eps)
+def sharpness(th, iters=100):
+    v = rng.normal(size=P); v /= np.linalg.norm(v)
+    for _ in range(iters): w = hvp(th, v); lam = v @ w; v = w / np.linalg.norm(w)
+    return lam</code></pre>
+<pre><code>2. straight line A -> B: max loss 7.596 (endpoints 0.014, 0.012); midpoint test accuracy 0.458
+   trained quadratic Bezier curve A -> B: max loss 0.168; test accuracy at its middle 0.978
+   straight line A -> permuted B: max loss 0.022; midpoint test accuracy 0.999
+3. ReLU net with layer 1 scaled by 1.0, layer 2 by 1/1.0: loss 0.0109, sharpness 2.81
+   ReLU net with layer 1 scaled by 2.0, layer 2 by 1/2.0: loss 0.0109, sharpness 1.59
+   ReLU net with layer 1 scaled by 5.0, layer 2 by 1/5.0: loss 0.0109, sharpness 8.95
+4. full-batch GD on the squared loss; sharpness at initialisation 16.50
+   eta = 0.1 (2/eta = 20)
+     t=1000: loss 0.197, sharpness 21.3
+     t=2000: loss 0.166, sharpness 19.7
+     t=3000: loss 0.274, sharpness 20.2
+     t=8000: loss 0.092, sharpness 19.9
+   eta = 0.2 (2/eta = 10)
+     diverged by step 22</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/theory/loss-landscapes/scenes/edge-of-stability.html">Big steps find flat minima</a> runs gradient descent on $\frac12(ab - 1)^2$ from a start you drag, and tracks the sharpness against $2/\eta$.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Reading too much into a picture.</b> A 2D slice samples a vanishing fraction of directions, and unnormalised directions make sharpness comparisons between networks meaningless.</li>
+      <li><b>Flatness without a scale.</b> Rescaling, batch normalisation and weight decay all change sharpness without changing the function.</li>
+      <li><b>Assuming monotone loss means a bug.</b> At the edge of stability the full-batch loss oscillates while training is working.</li>
+      <li><b>Averaging unrelated networks.</b> Weight averaging works within a basin (same pre-training, or the same early trajectory). Averaging independently trained networks without aligning permutations gives garbage, as the code's 46% midpoint shows.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="math/optimisation/nonconvex-optimisation#saddle-points">Nonconvex optimisation</Ref>: saddles, critical points and benign landscapes.</li>
+      <li>← <Ref to="ml/theory/implicit-bias#sgd-noise">Implicit bias</Ref>: the stability bound and SGD's preference for flat regions.</li>
+      <li>← <Ref to="ml/nn/training-deep-networks#scale-invariance">Training deep networks</Ref>: scale invariance from normalisation.</li>
+      <li>→ <Ref to="ml/theory/pac-bayes#non-vacuous-bounds">PAC-Bayes</Ref> turns flatness into a bound.</li>
+      <li>→ <Ref to="ml/nn/stochastic-optimisation#noise">Stochastic optimisation</Ref>: the noise that pushes towards flat minima.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Li, Xu, Taylor, Studer &amp; Goldstein, "Visualizing the loss landscape of neural nets"</b> (2018). Filter normalisation and the effect of skip connections.</li>
+      <li><b>Garipov et al., "Loss surfaces, mode connectivity, and fast ensembling of DNNs"</b> (2018). Low-loss curves, trained as above.</li>
+      <li><b>Ainsworth, Hayase &amp; Srinivasa, "Git re-basin"</b> (2023). Permutation alignment and merging.</li>
+      <li><b>Dinh, Pascanu, Bengio &amp; Bengio, "Sharp minima can generalize for deep nets"</b> (2017). The rescaling argument.</li>
+      <li><b>Cohen et al., "Gradient descent on neural networks typically occurs at the edge of stability"</b> (2021).</li>
+    </ul>
+  </section>
+</article>

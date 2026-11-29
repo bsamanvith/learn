@@ -1,0 +1,86 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Natural language processing</div>
+  <h1>Predicting the next word by counting</h1>
+  <p class="lede">An n-gram model predicts each word from the few before it, with probabilities read off from counts. This tour builds one, generates from it, shows why raw counts fail on new text and how smoothing repairs them, and proves that the fraction of words seen once estimates the probability of everything never seen.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nlp/text-processing">text processing</Ref>, <Ref to="math/probability/markov-chains">Markov chains</Ref> · <b>Next:</b> <a href="/ml/arch/embeddings/">word embeddings</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-game" class="slide">
+    <h2>Shannon's game</h2>
+    <p class="say">Shannon (1951) had people guess a hidden text letter by letter. English turned out to carry about one bit per letter: most of it is predictable.</p>
+    <p class="q" data-step>"the United States of ___". What probability would you give to "America"?</p>
+    <p class="say" data-step>Nearly all of it. A <b>language model</b> plays this game for every position: given a context, a probability for every possible next word. The better the model, the more probability it puts on what actually comes next.</p>
+  </section>
+
+  <section id="tour-markov" class="slide">
+    <h2>Forget all but the last few words</h2>
+    <p class="say">The chain rule splits any sentence probability into next-word predictions, but their contexts never repeat. The <b>Markov assumption</b> keeps only the last $n - 1$ words:</p>
+    <div class="eq" data-step>$$P(w_1\dots w_T)\approx\prod_tP(w_t\mid w_{t-n+1}\dots w_{t-1}), \qquad P_\text{MLE}(w\mid h) = \frac{c(h\,w)}{c(h\,\cdot)} .$$</div>
+    <p class="say" data-step>Counting is maximum likelihood. Start symbols <code>&lt;s&gt;</code> give the first words a context, and a stop symbol <code>&lt;/s&gt;</code> lets the model decide when a sentence ends.</p>
+  </section>
+
+  <section id="tour-generate" class="slide">
+    <h2>Generating, and what it can't see</h2>
+    <p class="say">Models trained on a toy English where subjects agree with verbs, and a phrase like "near the cats" can come between them. Change $n$ and generate.</p>
+    <figure class="plate" data-scene="ngram-generate">
+      <div class="stage">
+        <canvas aria-label="Left: sentences sampled from an n-gram model. Right: bars of the model's next-word probabilities after the prompt 'the dog near the cats', with singular verbs in orange and plural verbs in teal."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="n" role="group" aria-label="Order n"><button type="button" data-v="1">unigram</button><button type="button" data-v="2">bigram</button><button type="button" data-v="3">trigram</button><button type="button" data-v="4">4-gram</button><button type="button" data-v="5">5-gram</button></div>
+            <button type="button" data-act="regen">Generate again</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Below $n = 5$ the subject "dog" is outside the window, so the model agrees with the nearer noun "cats". Every bit of memory costs a factor of the vocabulary in contexts to count.</p>
+  </section>
+
+  <section id="tour-zeros" class="slide">
+    <h2>The zero problem</h2>
+    <p class="say">An n-gram never seen in training gets probability zero, and one zero makes the whole test text impossible: its perplexity is infinite.</p>
+    <p class="say" data-step>By Zipf's law this is the normal case. In the chapter's code, every test bigram was seen, but some test trigram already wasn't, and the share of new n-grams grows with $n$. <b>Smoothing</b> moves probability from seen n-grams to unseen ones.</p>
+  </section>
+
+  <section id="tour-smoothing" class="slide">
+    <h2>Moving the mass</h2>
+    <ul class="say">
+      <li><b>Add-one</b>: $\frac{c(h\,w) + 1}{c(h\,\cdot) + V}$. With $V = 50{,}000$ a context seen 100 times gives 99.7% of its mass to words never seen after it.</li>
+      <li data-step><b>Absolute discounting</b>: subtract $D\approx0.75$ from each nonzero count and give the freed mass, exactly $D\,N_{1+}(h\,\cdot)/c(h\,\cdot)$, to the shorter context's model.</li>
+      <li data-step><b>Kneser–Ney</b>: the shorter model asks how many different words $w$ follows, not how often it occurs. "Francisco" is frequent but follows only "San", so it shouldn't be a likely guess after a new word.</li>
+    </ul>
+  </section>
+
+  <section id="tour-perplexity" class="slide">
+    <h2>Perplexity</h2>
+    <div class="eq">$$\operatorname{PP} = 2^{H},\qquad H = -\frac1N\sum_i\log_2q(w_i\mid h_i) .$$</div>
+    <p class="say" data-step>A model as uncertain as a uniform choice among $k$ words has perplexity $k$. On Wall Street Journal text with a 20,000-word vocabulary: about 960 for unigrams, 170 for bigrams, 110 for trigrams.</p>
+    <p class="say" data-step>No model beats the true distribution on average: the excess cross-entropy is a KL divergence, which is never negative.</p>
+  </section>
+
+  <section id="tour-theorem" class="slide">
+    <h2>Rigour: estimating the unseen</h2>
+    <div class="result"><div class="label">Theorem (Good–Turing)</div><p>For $n$ independent draws from any distribution, with $N_1$ the number of types seen once and $M_0$ the total probability of the types not seen, $0\le\mathbb E[N_1/n] - \mathbb E[M_0]\le1/n$.</p></div>
+    <p class="say" data-step><b>Proof.</b> $\mathbb E[M_0] = \sum_jp_j(1 - p_j)^n$ and $\mathbb E[N_1/n] = \sum_jp_j(1 - p_j)^{n-1}$. The difference is $\sum_jp_j\cdot p_j(1 - p_j)^{n-1}$; each factor $x(1 - x)^{n-1}$ is at most $1/n$, and the $p_j$ sum to 1. $\blacksquare$</p>
+    <p class="say" data-step>No knowledge of the distribution needed. A context should hold back about the share of its continuations that were seen once.</p>
+  </section>
+
+  <section id="tour-limits" class="slide">
+    <h2>Where counting stops</h2>
+    <p class="say">$V^n$ possible n-grams: $10^{20}$ 4-grams for a 100,000-word vocabulary. A 5-gram model on the toy language has the subject in view and still picks the right verb form only 40% of the time on 20,000 sentences, and 85% on 300,000.</p>
+    <p class="say" data-step>Counts don't share: "the cat sleeps" says nothing about "the fox sleeps". Bengio et al. (2003) replaced the table with a neural network over <a href="/ml/arch/embeddings/">word embeddings</a>, and <a href="/ml/arch/rnns/">recurrent networks</a> removed the fixed window.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why does an unsmoothed trigram model usually have infinite test perplexity?</summary><div><p>Some test trigram is unseen in training, gets probability 0, and makes the product of probabilities 0.</p></div></details>
+    <details><summary>2. A model spreads probability uniformly over 8 words at every step. What is its perplexity?</summary><div><p>8, which is $2^3$ for a cross-entropy of 3 bits per word.</p></div></details>
+    <details><summary>3. What does Kneser–Ney's continuation probability measure?</summary><div><p>The number of distinct words a word follows, normalised by the number of bigram types: how likely it is to appear after a new context.</p></div></details>
+    <details><summary>4. In a sample of 1,000 words, 300 types were seen exactly once. Estimate the probability that the next word is a new type.</summary><div><p>$N_1/n = 0.3$, which by the theorem is within $1/1000$ of the expected missing mass.</p></div></details>
+    <p class="say">Next: <a href="/ml/arch/embeddings/">word embeddings</a>, which let similar words share what they have learned.</p>
+  </section>
+
+</article>

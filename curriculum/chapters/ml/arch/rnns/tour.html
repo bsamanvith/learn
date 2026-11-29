@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Architectures</div>
+  <h1>Memory through time</h1>
+  <p class="lede">A recurrent network reads a sequence one step at a time with the same weights, carrying a state forward. This tour shows why that state tends to forget, why forgetting and vanishing gradients are one fact, and how the LSTM's additive cell gets around it.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="ml/nn/training-deep-networks">training deep networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref> · <b>Next:</b> <a href="/ml/arch/attention/">attention</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-loop" class="slide">
+    <h2>One cell, applied again and again</h2>
+    <p class="say">Read $\mathbf x_1, \mathbf x_2, \dots$ one at a time and keep a state: $\mathbf h_t = \tanh(W\mathbf h_{t-1} + U\mathbf x_t + \mathbf b)$. The same $W$, $U$, $\mathbf b$ at every step, so the parameter count doesn't grow with the length.</p>
+    <p class="q" data-step>Unroll it for $T$ steps. What kind of network is that?</p>
+    <p class="say" data-step>A feed-forward network $T$ layers deep, with every layer sharing its weights. Training it is ordinary backpropagation on that graph: <b>backpropagation through time</b>.</p>
+  </section>
+
+  <section id="tour-bptt" class="slide">
+    <h2>Gradients add up over uses</h2>
+    <p class="say">$W$ is used at every step, so its gradient is a sum over steps: $\bar W = \sum_t\bar{\mathbf z}_t\mathbf h_{t-1}^\top$. The signal reaching $\mathbf h_t$ comes from its own output and from $\mathbf h_{t+1}$, through $W^\top$.</p>
+    <p class="say" data-step>It needs all $T$ states in memory. Truncated BPTT backpropagates only through the last $k$ steps, and can then only learn dependencies about $k$ steps long.</p>
+  </section>
+
+  <section id="tour-product" class="slide">
+    <h2>A product of $T - t$ Jacobians</h2>
+    <p class="say">How much does step $T$ depend on step $t$? $\;\partial\mathbf h_T/\partial\mathbf h_t = \prod_s D_sW$, with $D_s$ the tanh slopes, all in $(0, 1]$.</p>
+    <p class="q" data-step>So what bounds its size?</p>
+    <p class="say" data-step>$\sigma_{\max}(W)^{T-t}$. Below 1, the influence of the past decays exponentially. Above 1 it can blow up, and clipping is the fix for that half.</p>
+  </section>
+
+  <section id="tour-phase" class="slide">
+    <h2>Watch a state forget</h2>
+    <p class="say">A 2-D RNN whose $W$ is a rotation scaled by $a$, so $\lVert W\rVert = a$. Sixteen runs start on a circle and read the same inputs. Change $a$, the rotation and the input strength.</p>
+    <figure class="plate" data-scene="rnn-phase">
+      <div class="stage">
+        <canvas aria-label="Left: sixteen trajectories of a two-dimensional tanh RNN in the square from minus one to one. Right: the spread of the runs over time on a log scale, with the bound a to the t dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rp-a">gain a <input id="rp-a" type="range" data-k="a" min="0.5" max="2.5" step="0.05"><output data-out="a"></output></label>
+            <label for="rp-th">rotation ° <input id="rp-th" type="range" data-k="th" min="0" max="90" step="1"><output data-out="th"></output></label>
+            <label for="rp-u">input u <input id="rp-u" type="range" data-k="u" min="0" max="1.5" step="0.05"><output data-out="u"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>With $a &lt; 1$ the runs merge faster than $a^t$: the state soon depends only on recent inputs. With large $a$ and weak inputs they settle in different places and keep their start. In between, strong inputs saturate the tanh and make even $a &gt; 1$ forget.</p>
+  </section>
+
+  <section id="tour-same" class="slide">
+    <h2>Forgetting is vanishing</h2>
+    <p class="say">The runs' distance is the Jacobian integrated along a path between the starts. So if $\lVert W\rVert &lt; 1$, both the state's memory of step $t$ and the gradient back to step $t$ shrink like $\lVert W\rVert^{T-t}$.</p>
+    <p class="q" data-step>Why can't training just fix this?</p>
+    <p class="say" data-step>To store a bit robustly, noise must be pulled back to an attractor, which means contracting there, which means the gradient through those steps vanishes (Bengio et al., 1994). A plain RNN can't have both.</p>
+  </section>
+
+  <section id="tour-lstm" class="slide">
+    <h2>An additive memory</h2>
+    <p class="say">The LSTM adds a cell: $\mathbf c_t = \mathbf f_t\odot\mathbf c_{t-1} + \mathbf i_t\odot\mathbf g_t$, with gates $\mathbf f, \mathbf i, \mathbf o \in (0, 1)$ computed from the input and state.</p>
+    <p class="say" data-step>Along the cell, the Jacobian is just $\operatorname{diag}(\mathbf f_t)$: no weight matrix, no tanh slope. With $\mathbf f \approx 1$ the path is neutral, neither shrinking nor growing, and the network chooses when to close it.</p>
+    <p class="say" data-step>It is the skip connection of a ResNet, run through time, with a learned gate on it.</p>
+  </section>
+
+  <section id="tour-eigen" class="slide">
+    <h2>Eigenvalues decide the long run</h2>
+    <p class="say">For a linear recurrence, $\partial\mathbf h_T/\partial\mathbf h_t = W^{T-t}$, and $\lVert W^n\rVert^{1/n} \to \rho(W)$, the largest eigenvalue size.</p>
+    <p class="say" data-step>$\left(\begin{smallmatrix}0.9 &amp; 5\\ 0 &amp; 0.9\end{smallmatrix}\right)$ has $\rho = 0.9$ but norm 5.16: its powers grow to 19 before they decay. Orthogonal initialisation, with every singular value 1, avoids that. State-space models keep a linear recurrence's eigenvalues just inside the unit circle on purpose.</p>
+  </section>
+
+  <section id="tour-limits" class="slide">
+    <h2>What recurrence can't fix</h2>
+    <ul class="say">
+      <li><b>Sequential</b>: step $t$ waits for step $t - 1$, so a GPU can't parallelise over time.</li>
+      <li data-step><b>Bottleneck</b>: a translation model squeezes the whole sentence into one vector $\mathbf h_T$.</li>
+    </ul>
+    <p class="say" data-step>Attention removed the bottleneck by letting the decoder look back at every state; the transformer then dropped the recurrence entirely.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Why is the gradient for $W$ a sum over time steps?</summary><div><p>$W$ is shared: it is used once per step, and the gradient of a parameter used several times is the sum of the gradients of each use.</p></div></details>
+    <details><summary>2. What bounds $\lVert\partial\mathbf h_T/\partial\mathbf h_t\rVert$ for a tanh RNN?</summary><div><p>$\sigma_{\max}(W)^{T-t}$, since each step's Jacobian $D_sW$ has tanh slopes at most 1.</p></div></details>
+    <details><summary>3. Why does a contracting RNN forget its initial state?</summary><div><p>The difference between two runs is the Jacobian integrated along a segment between the starts, and that Jacobian has norm at most $\lVert W\rVert^T$.</p></div></details>
+    <details><summary>4. What is the Jacobian of $\mathbf c_t$ with respect to $\mathbf c_{t-1}$ along the cell path?</summary><div><p>$\operatorname{diag}(\mathbf f_t)$: the forget gate only, so with gates near 1 the gradient passes almost unchanged.</p></div></details>
+    <p class="say">Next: <a href="/ml/arch/attention/">attention</a>, which lets a model look back at every state instead of one summary.</p>
+  </section>
+
+</article>

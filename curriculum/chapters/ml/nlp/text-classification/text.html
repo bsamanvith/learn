@@ -1,0 +1,255 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Natural language processing</div>
+  <h1>Text classification and sentiment</h1>
+  <p class="lede">Is this e-mail spam? Is this review positive? Which section of the newspaper does this article belong in? Text classification assigns a label to a document, and a surprisingly strong answer ignores word order completely: count the words, weight them, and add up the evidence. This chapter builds the bag-of-words representation and TF-IDF, the two linear classifiers that dominate the field's baselines (naive Bayes and logistic regression), the worked task of sentiment, and the evaluation that keeps a classifier honest when one class is rare. The rigour section proves that naive Bayes is itself a linear classifier, and why it learns faster but ends up worse than logistic regression.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nlp/text-processing">text processing</Ref>, <Ref to="ml/classical/generative-classifiers">generative classifiers</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref></span><span><b>Math pulled in:</b> sparse vectors and cosine similarity, Bayes' rule in log space, multinomial likelihoods, Hoeffding's inequality and the union bound</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: who wrote it, and is it spam?</h2>
+    <p>Twelve of the Federalist Papers, published anonymously in 1787–88, were claimed by both Alexander Hamilton and James Madison. In 1964 the statisticians Frederick Mosteller and David Wallace settled the question by counting words: not the words about politics, which both men used, but small function words. Hamilton wrote "upon" about three times per thousand words; Madison almost never did. Combining the evidence of dozens of such words with Bayes' rule gave overwhelming odds for Madison on all twelve papers.</p>
+    <p>Thirty-four years later the same recipe, counting words per class and multiplying the evidence, became the first statistical spam filters, and Paul Graham's 2002 essay "A Plan for Spam" made it the standard. The recipe is naive Bayes. It ignores grammar, order and meaning, and on many tasks it is still within a few points of models a thousand times bigger. Understanding why tells you what any text classifier is actually using.</p>
+  </section>
+
+  <section id="bag-of-words-and-tf">
+    <h2>Bag of words and TF-IDF</h2>
+    <p>A <b>bag of words</b> represents a document $d$ by its count vector $\mathbf x\in\mathbb N^{V}$, one entry per vocabulary word: $x_w$ is the number of times $w$ occurs in $d$. Order is discarded: "the dog bit the man" and "the man bit the dog" get the same vector. The vectors are <b>sparse</b>: a review of 200 words has at most 200 nonzero entries out of a vocabulary of 50,000, so they are stored as lists of (index, count) pairs and every algorithm in this chapter runs in time proportional to the number of nonzeros.</p>
+    <p>Variants change what a count means. <b>Binary</b> features record only presence, $x_w = \mathbf 1[w\in d]$, which often works better for sentiment because repeating a word rarely makes a review more positive. <b>N-gram features</b> add bigrams (and sometimes trigrams) as extra "words", which restores a little order: "not good" becomes a feature of its own. The <b>hashing trick</b> maps each feature string to one of $2^{20}$ or so buckets with a hash function, so there is no vocabulary to store and new words still get a column, at the price of occasional collisions.</p>
+    <p><b>TF-IDF.</b> For retrieval and for similarity between documents, frequent words like "the" should count for less than rare, specific ones. With $N$ documents of which $\operatorname{df}(w)$ contain $w$, the <b>inverse document frequency</b> (Spärck Jones, 1972) and the TF-IDF weight are</p>
+    <div class="eq">$$\operatorname{idf}(w) = \log\frac{N}{\operatorname{df}(w)}, \qquad \text{tf-idf}(w, d) = \bigl(1 + \log x_w\bigr)\cdot\operatorname{idf}(w) \quad (x_w &gt; 0),$$</div>
+    <p>with the sublinear term $1 + \log x_w$ in place of the raw count, and each document vector is then scaled to unit length. A word in every document gets weight 0; a word in one document of a million gets $\log 10^6\approx13.8$. Two documents are compared by the <b>cosine similarity</b> $\mathbf u^\top\mathbf v/(\lVert\mathbf u\rVert\lVert\mathbf v\rVert)$ of their vectors, which ignores document length. TF-IDF with cosine similarity was the backbone of search engines for decades (<a href="/ml/nlp/information-extraction-and-qa/">information extraction and question answering</a> uses its probabilistic successor, BM25).</p>
+  </section>
+
+  <section id="naive-bayes-and-logistic-regression">
+    <h2>Naive Bayes and logistic regression for text</h2>
+    <p><b>Multinomial naive Bayes</b> (<Ref to="ml/classical/generative-classifiers">generative classifiers</Ref>) models a document of class $y$ as words drawn independently from a class-specific distribution $\boldsymbol\theta_y$ over the vocabulary. Bayes' rule then gives</p>
+    <div class="eq">$$\log P(y\mid\mathbf x) = \log\pi_y + \sum_wx_w\log\theta_{w\mid y} + \text{const}, \qquad \hat\theta_{w\mid y} = \frac{\text{count}(w, y) + \alpha}{\sum_{w'}\text{count}(w', y) + \alpha V},$$</div>
+    <p>where $\pi_y$ is the class prior, $\text{count}(w, y)$ the number of times $w$ occurs in training documents of class $y$, and $\alpha = 1$ is Laplace smoothing, needed for the same reason as in <a href="/ml/nlp/n-gram-language-models/">n-gram models</a>: one unseen word would otherwise send a class's probability to zero. Training is one pass of counting. Computation is in log space, since a product of hundreds of probabilities underflows.</p>
+    <p>The independence assumption is false (words come in phrases, and a review that says "brilliant" probably says "wonderful" too) and naive Bayes's probabilities are badly overconfident as a result: correlated words are counted as independent evidence. But classification needs only the sign of the log-odds, and correlated evidence usually points the right way.</p>
+    <p><b>Logistic regression</b> (<Ref to="ml/classical/logistic-regression">logistic regression</Ref>) fits the log-odds directly, $\log\frac{P(1\mid\mathbf x)}{P(0\mid\mathbf x)} = b + \mathbf w^\top\mathbf x$, by minimising the regularised log-loss. With $V$ in the tens of thousands, the L2 (or L1) penalty is essential: most features are rare, and an unregularised model would give each rare word that happens to co-occur with one class an unbounded weight. Proposition 1 below shows that multinomial naive Bayes has exactly this form too, so the two are the same model class trained in two ways: <b>generatively</b>, by fitting $P(\mathbf x\mid y)$ and inverting, or <b>discriminatively</b>, by fitting $P(y\mid\mathbf x)$ directly. Ng and Jordan (2002) showed the trade-off that the code reproduces: naive Bayes approaches its (worse) limit with far fewer examples, and logistic regression overtakes it once the data is plentiful.</p>
+    <p>Two strong baselines combine the strengths. <b>NB-SVM</b> (Wang and Manning, 2012) scales each binary feature by its naive-Bayes log-count ratio and trains a linear SVM on the result; with bigrams it was for years hard to beat on sentiment. <b>fastText</b> (Joulin et al., 2017) averages learned word and bigram embeddings and applies a linear softmax; it matched the deep models of its time on topic and sentiment benchmarks and trains on a billion words in minutes on a CPU. Fine-tuned transformers (<a href="/ml/nlp/pretrained-encoders/">pretrained encoders</a>) now win on accuracy, but these linear models are the baseline any new method must beat, and the first thing to try.</p>
+  </section>
+
+  <section id="sentiment-analysis">
+    <h2>Sentiment analysis</h2>
+    <p><b>Sentiment analysis</b> labels a text by the attitude it expresses: positive or negative, a star rating, or an emotion. Pang, Lee and Vaithyanathan (2002) set the template on movie reviews, with labels taken from the reviewers' own star ratings. Naive Bayes, maximum entropy (logistic regression) and SVMs on unigram presence features all reached 78–83% accuracy, against 58–69% for word lists written by people. The 50,000-review IMDB dataset (Maas et al., 2011) became the standard benchmark; linear models with bigrams reach about 89–91% on it, and fine-tuned transformers about 95%.</p>
+    <p>What makes sentiment harder than topic classification is that a few words carry the label and their meaning depends on context:</p>
+    <ul>
+      <li><b>Negation</b> flips polarity: "not bad", "never boring", "I didn't love it". Bigram features capture the commonest cases; an older trick prefixes every word between a negation and the next punctuation mark with <code>NOT_</code>.</li>
+      <li><b>Contrast</b>: "the acting is brilliant but the plot is a mess" usually takes the sentiment of the clause after "but".</li>
+      <li><b>Domain</b>: "unpredictable" is good in a thriller review and bad in a car review, so a classifier trained on one domain degrades on another.</li>
+      <li><b>Sarcasm and irony</b> ("great, another sequel") defeat word counting altogether.</li>
+    </ul>
+    <p>The chapter's code makes a synthetic version of the task, with known structure, to see each effect clearly. Each review is mostly topic words; about one word in five is a sentiment slot that agrees with the label 80% of the time, and a third of the slots are negated opposites, so a positive review can say "not bad". With words only, both classifiers level off at 70% accuracy, because "not" and "bad" separately can't say whether the slot was positive. Adding bigrams lifts naive Bayes to 85% and logistic regression to 89% at 3,000 training reviews, and the bigram <code>not_bad</code> gets a large positive weight while <code>bad</code> stays negative.</p>
+  </section>
+
+  <section id="evaluation">
+    <h2>Evaluation</h2>
+    <p>Accuracy is the right measure only when classes are balanced and errors cost the same. Neither holds for spam, fraud, toxic comments or rare diseases. With 5% positives, a classifier that always says "negative" is 95% accurate and useless. The <b>confusion matrix</b> counts true and false positives and negatives ($TP, FP, TN, FN$), and from it</p>
+    <div class="eq">$$\text{precision} = \frac{TP}{TP + FP}, \qquad \text{recall} = \frac{TP}{TP + FN}, \qquad F_1 = \frac{2\,\text{precision}\cdot\text{recall}}{\text{precision} + \text{recall}} .$$</div>
+    <p>Precision asks "of what I flagged, how much was right?", recall "of what was there, how much did I find?", and $F_1$ is their harmonic mean, which is low if either is. A classifier outputs a score, and the <b>threshold</b> on it trades one for the other; the <b>precision–recall curve</b> traces all thresholds at once. With $K$ classes, <b>macro-averaging</b> computes $F_1$ per class and averages, so rare classes count as much as common ones; <b>micro-averaging</b> pools the counts, so it is dominated by the common classes. <Ref to="ml/classical/evaluating-classifiers">Evaluating classifiers</Ref> develops ROC curves, calibration and cross-validation.</p>
+    <figure class="plate" data-scene="threshold-pr">
+      <div class="stage">
+        <canvas aria-label="Left: score densities of the negative and positive classes, scaled by class size, with a movable threshold. Right: the precision-recall curve for the chosen class balance with the current threshold marked."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="tp-thr">threshold <input id="tp-thr" type="range" data-k="thr" min="-3" max="4" step="0.05"><output data-out="thr"></output></label>
+            <label for="tp-pi">positives <input id="tp-pi" type="range" data-k="logprior" min="-3" max="-0.3" step="0.05"><output data-out="logprior"></output></label>
+            <label for="tp-sep">separation <input id="tp-sep" type="range" data-k="sep" min="0.5" max="5" step="0.1"><output data-out="sep"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> Scores are Gaussian with unit variance for each class. At 5% positives, a threshold of 0 keeps accuracy high and precision low, because the negatives above it outnumber the positives. Drag the share of positives down to 0.1%: the same classifier's precision collapses, although nothing about it changed. Precision depends on the base rate; recall and the ROC curve don't.</p>
+    <p>The code shows this on the synthetic reviews with 5% positive. Logistic regression with the default threshold of 0 is 94.8% accurate, exactly the "always negative" rate, and finds 0.4% of the positives. Moving the threshold to maximise $F_1$ raises recall to 55% at 53% precision without changing the model. On imbalanced data, choose the threshold on held-out data for the measure you care about, or reweight the classes in the loss.</p>
+  </section>
+
+  <section id="generative-vs-discriminative">
+    <h2>Rigour: naive Bayes is linear, and learns faster</h2>
+    <div class="result">
+      <div class="label">Proposition 1 (multinomial naive Bayes is a linear classifier)</div>
+      <p>For two classes, the naive-Bayes posterior log-odds is an affine function of the count vector:</p>
+      <div class="eq">$$\log\frac{P(1\mid\mathbf x)}{P(0\mid\mathbf x)} = \log\frac{\pi_1}{\pi_0} + \sum_wx_w\log\frac{\theta_{w\mid1}}{\theta_{w\mid0}} .$$</div>
+    </div>
+    <p><b>Proof.</b> Under the multinomial model a document with counts $\mathbf x$ and length $L = \sum_wx_w$ has $P(\mathbf x\mid y) = \frac{L!}{\prod_wx_w!}\prod_w\theta_{w\mid y}^{x_w}$, if we also give the length a distribution $P(L)$ that doesn't depend on the class. By Bayes' rule, $P(y\mid\mathbf x)\propto\pi_y P(\mathbf x\mid y)$. In the ratio for $y = 1$ and $y = 0$, the length probability and the multinomial coefficient cancel, leaving $\frac{\pi_1}{\pi_0}\prod_w(\theta_{w\mid1}/\theta_{w\mid0})^{x_w}$, whose logarithm is the claim. $\blacksquare$</p>
+    <p>So naive Bayes and logistic regression on counts define the same set of decision rules $\{\mathbf x : b + \mathbf w^\top\mathbf x &gt; 0\}$. They differ only in how they pick $\mathbf w$: naive Bayes sets $w_w = \log(\theta_{w\mid1}/\theta_{w\mid0})$ from per-class counts, one word at a time; logistic regression chooses all weights jointly to fit the labels.</p>
+    <div class="result">
+      <div class="label">Proposition 2 (logistic regression wins in the limit)</div>
+      <p>Let $\ell(q) = \mathbb E[-\log q(y\mid\mathbf x)]$ be the expected log-loss of a conditional model $q$ under the true distribution. Let $q_\text{NB}$ be the posterior of any naive-Bayes model, and $q_\text{LR}$ the logistic model with the smallest expected log-loss. Then $\ell(q_\text{LR})\le\ell(q_\text{NB})$. If the data really are generated by a multinomial naive-Bayes model, the true posterior is itself logistic in $\mathbf x$.</p>
+    </div>
+    <p><b>Proof.</b> By Proposition 1, $q_\text{NB}(1\mid\mathbf x) = \sigma(b + \mathbf w^\top\mathbf x)$ for some $b$ and $\mathbf w$, so $q_\text{NB}$ belongs to the logistic family, and the minimiser over that family can't do worse. The second statement is Proposition 1 applied to the true parameters. $\blacksquare$</p>
+    <p>That covers the limit of infinite data. With little data the order reverses, and the reason is how many examples each method needs to estimate its parameters. For naive Bayes with binary features (the Bernoulli version, where $\theta_{w\mid y} = P(x_w = 1\mid y)$), each parameter is an average of independent indicators.</p>
+    <div class="result">
+      <div class="label">Theorem (naive Bayes needs only logarithmically many examples)</div>
+      <p>Suppose each class has $m$ training documents and there are $V$ binary features. With probability at least $1 - \delta$, every estimate $\hat\theta_{w\mid y}$ (the fraction of class-$y$ documents containing $w$) is within $\varepsilon$ of $\theta_{w\mid y}$ as soon as</p>
+      <div class="eq">$$m \ \ge\ \frac{1}{2\varepsilon^2}\log\frac{4V}{\delta} .$$</div>
+    </div>
+    <p><b>Proof.</b> $\hat\theta_{w\mid y}$ is the mean of $m$ independent indicators with mean $\theta_{w\mid y}$, so Hoeffding's inequality gives $P(|\hat\theta_{w\mid y} - \theta_{w\mid y}| &gt; \varepsilon)\le2e^{-2m\varepsilon^2}$. There are $2V$ such parameters; by the union bound, the probability that any of them is off by more than $\varepsilon$ is at most $4Ve^{-2m\varepsilon^2}$, which is at most $\delta$ under the stated condition. $\blacksquare$</p>
+    <p>The sample size grows with $\log V$: doubling the vocabulary adds a constant number of examples. Ng and Jordan (2002) completed the argument: once all parameters are accurate, naive Bayes's error is close to its asymptotic error (with care for the features whose ratios are near the decision boundary), while a discriminative linear classifier in $V$ dimensions needs a number of examples that grows linearly in $V$ in the worst case, since its VC dimension is $V + 1$. Hence the typical picture, which the code reproduces with bigram features: naive Bayes is ahead at 10 to 100 training reviews, the curves cross between 100 and 300, and logistic regression finishes 4 points higher.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>The synthetic review generator, count features with and without bigrams, multinomial naive Bayes as a linear classifier, L2-regularised logistic regression trained with Adam, learning curves, the learned weights, and an imbalanced test with precision, recall and $F_1$.</p>
+<pre><code>import numpy as np
+from collections import Counter
+
+# Synthetic reviews. Each sentiment slot expresses the review's label with probability
+# 0.8 (reviews are mixed), and a third of the slots are negated opposites: a positive
+# slot may read "not bad". Everything else is topic words with Zipf-like frequencies.
+rng = np.random.default_rng(0)
+POS = "good great excellent wonderful love best fun perfect enjoyed brilliant".split()
+NEG = "bad awful boring terrible worst hate poor dull waste disappointing".split()
+TOPIC = ("the a and of to is it this film movie was in that with for as but on plot story "
+         "actor acting scene scenes music director character characters time ending script "
+         "camera cast one all just very really even about more some what there than his her "
+         "they out who so most only also much first two then still too way").split()
+zipf = 1 / np.arange(1, len(TOPIC) + 1); zipf /= zipf.sum()
+
+def review(y):
+    out = []
+    for _ in range(rng.integers(12, 40)):
+        if rng.random() &lt; 0.2:
+            pol = y if rng.random() &lt; 0.8 else 1 - y
+            if rng.random() &lt; 0.3: out += ["not", rng.choice(NEG if pol else POS)]
+            else: out.append(rng.choice(POS if pol else NEG))
+        else: out.append(TOPIC[rng.choice(len(TOPIC), p=zipf)])
+    return out
+
+def data(n, prior=0.5):
+    y = (rng.random(n) &lt; prior).astype(int); return [review(t) for t in y], y
+
+def featurise(docs, vocab, bigrams):
+    X = np.zeros((len(docs), len(vocab)))
+    for i, d in enumerate(docs):
+        toks = d + ([a + "_" + b for a, b in zip(d, d[1:])] if bigrams else [])
+        for t in toks:
+            j = vocab.get(t)
+            if j is not None: X[i, j] += 1
+    return X
+
+def vocab_of(docs, bigrams):
+    c = Counter(t for d in docs for t in d + ([a + "_" + b for a, b in zip(d, d[1:])] if bigrams else []))
+    return {t: j for j, t in enumerate(sorted(t for t, k in c.items() if k &gt;= 3))}
+
+def naive_bayes(X, y, alpha=1.0):
+    # Multinomial NB is a linear classifier: log-odds = b + x . w
+    th = [(X[y == k].sum(0) + alpha) / (X[y == k].sum() + alpha * X.shape[1]) for k in (0, 1)]
+    w = np.log(th[1]) - np.log(th[0]); b = np.log(np.mean(y) / (1 - np.mean(y)))
+    return w, b
+
+def logistic(X, y, lam=1e-2, steps=400):
+    w, b = np.zeros(X.shape[1]), 0.0; m = np.zeros(X.shape[1] + 1); v = np.zeros_like(m)
+    for t in range(1, steps + 1):          # Adam on the L2-regularised mean log-loss
+        p = 1 / (1 + np.exp(-(X @ w + b)))
+        g = np.concatenate([X.T @ (p - y) / len(y) + lam * w, [np.mean(p - y)]])
+        m = 0.9 * m + 0.1 * g; v = 0.999 * v + 0.001 * g * g
+        step = 0.1 * (m / (1 - 0.9 ** t)) / (np.sqrt(v / (1 - 0.999 ** t)) + 1e-8)
+        w -= step[:-1]; b -= step[-1]
+    return w, b
+
+acc = lambda w, b, X, y: np.mean(((X @ w + b) &gt; 0) == y)
+test_docs, yte = data(4000)
+print("train n   NB-uni  LR-uni  NB-bi   LR-bi   (test accuracy, mean of 5 draws)")
+for n in (10, 30, 100, 300, 1000, 3000):
+    r = np.zeros(4)
+    for _ in range(5):
+        docs, y = data(n)
+        for k, bi in enumerate((False, True)):
+            voc = vocab_of(docs, bi); X, Xt = featurise(docs, voc, bi), featurise(test_docs, voc, bi)
+            r[2 * k] += acc(*naive_bayes(X, y), Xt, yte) / 5; r[2 * k + 1] += acc(*logistic(X, y), Xt, yte) / 5
+    print(f"{n:&gt;7}   " + "  ".join(f"{a:.3f} " for a in r))
+
+# What naive Bayes learned: the largest and smallest log-odds weights, with bigrams
+docs, y = data(3000); voc = vocab_of(docs, True); w, b = naive_bayes(featurise(docs, voc, True), y)
+uni = sorted((w[j], t) for t, j in voc.items() if "_" not in t)
+print("most positive words:", ", ".join(f"{t} {v:+.2f}" for v, t in uni[::-1][:5]))
+print("most negative words:", ", ".join(f"{t} {v:+.2f}" for v, t in uni[:5]))
+print("bad, not_bad, good, not_good, not:", ", ".join(f"{w[voc[t]]:+.2f}" for t in ("bad", "not_bad", "good", "not_good", "not")))
+
+# Class imbalance: 5% positives. Accuracy flatters; precision, recall and F1 don't.
+docs, y = data(3000, prior=0.05); dt, yt = data(10000, prior=0.05)
+voc = vocab_of(docs, True); X, Xt = featurise(docs, voc, True), featurise(dt, voc, True)
+w, b = logistic(X, y); s = Xt @ w + b
+def prf(pred):
+    tp = np.sum(pred &amp; (yt == 1)); p = tp / max(pred.sum(), 1); r = tp / yt.sum()
+    return np.mean(pred == yt), p, r, 2 * p * r / max(p + r, 1e-12)
+print("always negative : accuracy %.3f  precision %.3f  recall %.3f  F1 %.3f" % prf(np.zeros_like(yt, dtype=bool)))
+print("LR, threshold 0 : accuracy %.3f  precision %.3f  recall %.3f  F1 %.3f" % prf(s &gt; 0))
+best = max(np.quantile(s, np.linspace(0.5, 0.999, 300)), key=lambda t: prf(s &gt; t)[3])
+print("LR, best F1     : accuracy %.3f  precision %.3f  recall %.3f  F1 %.3f" % prf(s &gt; best))
+
+# train n   NB-uni  LR-uni  NB-bi   LR-bi   (test accuracy, mean of 5 draws)
+#      10   0.527   0.511   0.525   0.513 
+#      30   0.567   0.545   0.589   0.564 
+#     100   0.630   0.624   0.716   0.701 
+#     300   0.655   0.650   0.771   0.792 
+#    1000   0.691   0.686   0.823   0.869 
+#    3000   0.701   0.701   0.852   0.893 
+# most positive words: brilliant +0.60, fun +0.59, good +0.53, enjoyed +0.50, wonderful +0.50
+# most negative words: awful -0.55, disappointing -0.52, worst -0.49, terrible -0.47, waste -0.45
+# bad, not_bad, good, not_good, not: -0.40, +1.57, +0.53, -1.22, +0.03
+# always negative : accuracy 0.948  precision 0.000  recall 0.000  F1 0.000
+# LR, threshold 0 : accuracy 0.948  precision 1.000  recall 0.004  F1 0.008
+# LR, best F1     : accuracy 0.951  precision 0.526  recall 0.552  F1 0.539</code></pre>
+    <p class="muted">The learning curves show both effects of this chapter. Bigrams are worth 15 to 19 points, because they let the models read "not bad" as positive. And with bigrams, naive Bayes leads at small training sizes while logistic regression leads from 300 reviews on, as the rigour section predicts. The weights show naive Bayes's double counting: in a model with bigrams, each sentiment word gets a modest unigram weight and its bigrams add more for the same occurrence. The last three lines are the imbalance lesson: the default threshold looks as accurate as doing nothing, and only a threshold chosen for $F_1$ makes the model useful.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> In a collection of 1,000 documents, "the" occurs in all of them, "goal" in 100 and "offside" in 5. Compute their idf values (natural log). A document contains "goal" 3 times and "offside" once: what are their tf-idf weights before normalisation?</li>
+      <li><span class="tag warm-up">warm-up</span> A spam filter flags 50 e-mails, of which 40 are spam; there were 80 spam e-mails in total among 1,000. Compute precision, recall, $F_1$ and accuracy.</li>
+      <li><span class="tag core">core</span> Train multinomial naive Bayes by hand, with $\alpha = 1$, on two positive documents "good fun", "fun fun" and two negative ones "bad film", "good grief" (vocabulary: good, fun, bad, film, grief). Classify "good good bad".</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that $F_1$ is the harmonic mean of precision and recall, that it is at most their arithmetic mean, and that $F_1 = 2TP/(2TP + FP + FN)$, which doesn't involve $TN$. Why is ignoring $TN$ the point?</li>
+      <li><span class="tag core">core</span> A classifier has recall 0.9 and false-positive rate 0.05 at some threshold. Compute its precision when positives are 50%, 5% and 0.1% of the data.</li>
+      <li><span class="tag core">core</span> Explain why naive Bayes's predicted probabilities are overconfident when a feature is duplicated (every document contains both $w$ and an exact copy $w'$). What happens to its log-odds, and to logistic regression's?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that macro-averaged and micro-averaged $F_1$ can rank two classifiers in opposite orders, with an example of three classes.</li>
+      <li><span class="tag hard">hard</span> <b>Bernoulli naive Bayes is linear too.</b> With binary features and $\theta_{w\mid y} = P(x_w = 1\mid y)$, show that the log-odds is $b + \sum_wx_w\log\frac{\theta_{w\mid1}(1 - \theta_{w\mid0})}{\theta_{w\mid0}(1 - \theta_{w\mid1})}$ with a constant $b$ that involves every word, present or not.</li>
+      <li><span class="tag hard">hard</span> <b>The VC side.</b> Show that linear classifiers $\operatorname{sign}(b + \mathbf w^\top\mathbf x)$ on $\mathbb R^V$ can shatter $V + 1$ points, and explain how this lower-bounds the number of examples logistic regression can need.</li>
+      <li><span class="tag hard">hard</span> With Laplace smoothing, how does a word seen once in class 1 and never in class 0 affect the naive-Bayes log-odds, as a function of the class token totals and $V$? Why does that make naive Bayes sensitive to rare words, and how does logistic regression's L2 penalty treat the same word?</li>
+      <li><span class="tag code">code</span> Replace counts by binary features and by tf-idf in the code. Which helps naive Bayes, and which helps logistic regression?</li>
+      <li><span class="tag code">code</span> Add the <code>NOT_</code> transformation (prefix every word after "not" until the next sentiment slot, or for the next word only) and compare it with bigrams, with words only.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> idf(the) $= \log1 = 0$, idf(goal) $= \log10 = 2.30$, idf(offside) $= \log200 = 5.30$. Weights: goal $(1 + \log3)\cdot2.30 = 2.10\cdot2.30 = 4.83$; offside $1\cdot5.30 = 5.30$. One mention of the rare word outweighs three of the common one.</p>
+        <p><b>2.</b> $TP = 40$, $FP = 10$, $FN = 40$, $TN = 910$. Precision 0.8, recall 0.5, $F_1 = 0.615$, accuracy 0.95.</p>
+        <p><b>3.</b> Positive tokens: good 1, fun 3 (total 4); negative: good 1, bad 1, film 1, grief 1 (total 4). With $\alpha = 1$ and $V = 5$: $\theta_{\text{good}\mid+} = 2/9$, $\theta_{\text{bad}\mid+} = 1/9$; $\theta_{\text{good}\mid-} = 2/9$, $\theta_{\text{bad}\mid-} = 2/9$. Equal priors; log-odds $= 2\log\frac{2/9}{2/9} + \log\frac{1/9}{2/9} = -\log2$: negative, with $P(+) = 1/3$.</p>
+        <p><b>4.</b> $\frac2{1/P + 1/R} = \frac{2PR}{P + R}$, and the harmonic mean is at most the arithmetic mean (AM–HM). Substituting $P = TP/(TP + FP)$ and $R = TP/(TP + FN)$ gives $2TP/(2TP + FP + FN)$. When negatives are the vast majority, $TN$ is huge and uninformative, and any measure that includes it (like accuracy) is dominated by it.</p>
+        <p><b>5.</b> Precision $= 0.9\pi/(0.9\pi + 0.05(1 - \pi))$: 0.947 at $\pi = 0.5$, 0.486 at 0.05, 0.018 at 0.001.</p>
+        <p><b>6.</b> Each occurrence now adds the weight of $w$ twice, so every log-odds contribution of $w$ doubles and the probabilities move towards 0 or 1. Logistic regression splits the weight between $w$ and $w'$ (with L2, equally), leaving the log-odds unchanged.</p>
+        <p><b>7.</b> Take 1,000 examples: class A 900, B 50, C 50. Classifier 1 gets all of A right, and only 10 of each small class, mistaking the other 40 for the other small class: accuracy (= micro-$F_1$) 0.92, per-class $F_1$ 1, 0.2 and 0.2, macro-$F_1$ 0.47. Classifier 2 sends 45 A examples each to B and C and gets 45 of each small class right, sending 5 to A: accuracy 0.90, per-class $F_1$ 0.94, 0.64 and 0.64, macro-$F_1$ 0.74. Micro prefers classifier 1, macro prefers classifier 2.</p>
+        <p><b>8.</b> $\log P(\mathbf x\mid y) = \sum_w[x_w\log\theta_{w\mid y} + (1 - x_w)\log(1 - \theta_{w\mid y})] = \sum_w\log(1 - \theta_{w\mid y}) + \sum_wx_w\log\frac{\theta_{w\mid y}}{1 - \theta_{w\mid y}}$. Subtract the two classes: the first sums give the constant, the second the stated weights.</p>
+        <p><b>9.</b> Put the $V + 1$ points at the origin and the unit vectors $\mathbf e_1, \dots, \mathbf e_V$, and let $l_0, l_1, \dots, l_V\in\{\pm1\}$ be any labelling. Set $b = l_0/2$ and $w_i = 2l_i$: then $\operatorname{sign}(b) = l_0$ and $\operatorname{sign}(b + w_i) = l_i$. So the VC dimension is at least $V + 1$, and the fundamental theorem of statistical learning says that, in the worst case over distributions, learning a linear rule to accuracy $\varepsilon$ needs a number of examples proportional to $V$.</p>
+        <p><b>10.</b> Its weight is $\log\frac{2/(T_1 + V)}{1/(T_0 + V)} = \log2 + \log\frac{T_0 + V}{T_1 + V}$, about $\log2$ for balanced classes: a single sighting moves the log-odds as much as a reliable word with a 2:1 ratio. There are thousands of such words, so their noise adds up. The L2 penalty shrinks a weight that is supported by one example towards zero, because that example contributes little to the loss gradient.</p>
+        <p><b>11.</b> Expect binary features to help naive Bayes (they reduce its overcounting of repeated words) and tf-idf to make little difference to regularised logistic regression on this synthetic data, where informative words aren't systematically rare.</p>
+        <p><b>12.</b> Prefixing the next word only, <code>NOT_bad</code>, is equivalent to the bigram <code>not_bad</code> with fewer features, and should perform about as well as bigrams; prefixing longer spans adds noise here, since the synthetic negation covers one word.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nlp/text-processing">Text processing</Ref> makes the tokens; <Ref to="ml/classical/generative-classifiers">generative classifiers</Ref> and <Ref to="ml/classical/logistic-regression">logistic regression</Ref> are the two models, here in their sparse, high-dimensional form.</li>
+      <li>← <Ref to="ml/classical/evaluating-classifiers">Evaluating classifiers</Ref> develops precision–recall and ROC curves, calibration and cross-validation.</li>
+      <li>→ <a href="/ml/arch/embeddings/">Word embeddings</a> replace sparse counts with dense vectors that share strength between similar words; <a href="/ml/nlp/pretrained-encoders/">pretrained encoders</a> classify with a fine-tuned transformer.</li>
+      <li>→ <a href="/ml/nlp/information-extraction-and-qa/">Information extraction and QA</a> builds retrieval on TF-IDF's successor, BM25.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Jurafsky &amp; Martin, <i>Speech and Language Processing</i></b>, ch. 4–5 (free online). Naive Bayes, sentiment, logistic regression and evaluation.</li>
+      <li><b>Manning, Raghavan &amp; Schütze, <i>Introduction to Information Retrieval</i></b>, ch. 6 and 13 (free online). TF-IDF, the vector space model, and text classification with naive Bayes.</li>
+      <li><b>Ng &amp; Jordan, "On discriminative vs. generative classifiers"</b> (NeurIPS 2001). The learning-curve crossover, proved and measured.</li>
+      <li><b>Pang, Lee &amp; Vaithyanathan, "Thumbs up?"</b> (EMNLP 2002), and <b>Wang &amp; Manning, "Baselines and bigrams"</b> (ACL 2012).</li>
+      <li><b>Joulin et al., "Bag of tricks for efficient text classification"</b> (EACL 2017). fastText.</li>
+    </ul>
+  </section>
+</article>

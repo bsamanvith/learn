@@ -1,0 +1,221 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>PAC learning and VC dimension</h1>
+  <p class="lede">Why should a rule that fits a thousand examples work on the thousand-and-first? Learning theory answers with a guarantee. Under stated assumptions, with a stated number of samples, the learned rule is probably approximately correct. This chapter sets up that framework, proves the guarantee for finite hypothesis classes with <Ref to="math/probability/concentration">Hoeffding's inequality and a union bound</Ref>, and replaces "how many hypotheses" by the right measure of size for infinite classes, the VC dimension. The fundamental theorem says that finite VC dimension is exactly what makes learning possible, and the no-free-lunch theorem says that without some such restriction nothing can be learned at all.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="math/probability/concentration">concentration inequalities</Ref>, <Ref to="ml/classical/generalisation">generalisation</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="pac">
+    <h2>The PAC framework</h2>
+    <p>Examples $(\mathbf x, y)$ are drawn independently from an unknown distribution $\mathcal D$ over $\mathcal X \times \{0, 1\}$. A hypothesis $h : \mathcal X \to \{0, 1\}$ has <b>risk</b> $R(h) = P_{\mathcal D}(h(\mathbf x) \ne y)$, and on a sample $S$ of size $n$ it has <b>empirical risk</b> $\hat R_S(h) = \frac1n\sum_i\mathbb 1[h(\mathbf x_i) \ne y_i]$, as in <Ref to="ml/classical/generalisation">generalisation</Ref>. A learner looks at $S$ and returns a hypothesis from a class $\mathcal H$ fixed in advance.</p>
+    <p>Two numbers describe how good a guarantee is. The <b>accuracy</b> $\varepsilon$ is how close to the best possible risk we want to be. The <b>confidence</b> $1 - \delta$ is how often we want that to happen, since an unlucky sample can always mislead.</p>
+    <div class="result"><span class="label">Definition</span><p>$\mathcal H$ is <b>agnostic PAC-learnable</b> if there are a learner $A$ and a function $n_{\mathcal H}(\varepsilon, \delta)$ such that for every distribution $\mathcal D$ and all $\varepsilon, \delta \in (0, 1)$, a sample of size $n \ge n_{\mathcal H}(\varepsilon, \delta)$ gives, with probability at least $1 - \delta$,
+    $$R(A(S)) \le \min_{h\in\mathcal H}R(h) + \varepsilon .$$
+    In the <b>realisable</b> case some $h^* \in \mathcal H$ has $R(h^*) = 0$, and the requirement is $R(A(S)) \le \varepsilon$. "Probably" is the $\delta$, "approximately correct" the $\varepsilon$ (Valiant, 1984).</p></div>
+    <p>Two things make this demanding. The guarantee holds for <em>every</em> distribution, with no assumption on $\mathcal D$ except independence. And the sample size may depend on $\varepsilon$, $\delta$ and $\mathcal H$, but not on $\mathcal D$. The natural learner is <b>empirical risk minimisation</b> (ERM): return any $h \in \mathcal H$ with the smallest $\hat R_S(h)$. The question is when ERM's training error tells us its true error.</p>
+  </section>
+
+  <section id="finite">
+    <h2>Finite classes</h2>
+    <p>Start with the realisable case and a finite class. Call $h$ <b>bad</b> if $R(h) &gt; \varepsilon$. ERM returns a hypothesis with zero training error, so it can only fail if some bad hypothesis is consistent with all $n$ examples. For one bad $h$, each example catches it with probability more than $\varepsilon$, so</p>
+    <div class="eq">$$P\bigl(h \text{ consistent with } S\bigr) \le (1 - \varepsilon)^n \le e^{-\varepsilon n}.$$</div>
+    <p>A <Ref to="math/probability/concentration">union bound</Ref> over at most $|\mathcal H|$ bad hypotheses gives $P(\text{ERM fails}) \le |\mathcal H|e^{-\varepsilon n}$. Set this to $\delta$:</p>
+    <div class="eq">$$n \ \ge\ \frac{\log|\mathcal H| + \log(1/\delta)}{\varepsilon} \quad\Longrightarrow\quad R(\mathrm{ERM}(S)) \le \varepsilon \ \text{ with probability} \ge 1 - \delta .$$</div>
+    <p>The size of the class enters only through its logarithm: the number of bits needed to name a hypothesis. The code tests this on 1,000 threshold functions $h_t(x) = \mathbb 1[x \ge t]$. With $n = 100$ the bound promises error at most 0.099 in 95% of samples; the actual 95th percentile is 0.030. The bound is loose by a constant factor, but it has the right rate, $1/n$, at every $n$.</p>
+    <p>Without realisability, use <Ref to="math/probability/concentration">Hoeffding's inequality</Ref>: for one fixed $h$, $P(|\hat R_S(h) - R(h)| &gt; \varepsilon) \le 2e^{-2n\varepsilon^2}$. A union bound over $\mathcal H$ makes it hold for all $h$ at once:</p>
+    <div class="eq">$$n \ \ge\ \frac{\log(2|\mathcal H|/\delta)}{2\varepsilon^2} \quad\Longrightarrow\quad \sup_{h\in\mathcal H}\bigl|\hat R_S(h) - R(h)\bigr| \le \varepsilon \ \text{ with probability} \ge 1 - \delta .$$</div>
+    <p>This is <b>uniform convergence</b>, and it is all ERM needs. If $\hat h$ minimises empirical risk and $h^\circ$ minimises true risk, then $R(\hat h) \le \hat R(\hat h) + \varepsilon \le \hat R(h^\circ) + \varepsilon \le R(h^\circ) + 2\varepsilon$. The price of not assuming a perfect hypothesis is $1/\varepsilon^2$ instead of $1/\varepsilon$: estimating an error rate near 0 is much easier than estimating one near ½.</p>
+  </section>
+
+  <section id="vc">
+    <h2>VC dimension</h2>
+    <p>Most useful classes are infinite: thresholds at any real $t$, all lines in the plane, all networks of a given size. Counting hypotheses gives $\log|\mathcal H| = \infty$. The way out is to notice that on a finite sample, an infinite class only behaves like a finite one. What matters is how many different labellings it can produce.</p>
+    <p>For points $C = \{\mathbf x_1, \dots, \mathbf x_n\}$, let $\mathcal H_C$ be the set of labellings $(h(\mathbf x_1), \dots, h(\mathbf x_n))$ that hypotheses in $\mathcal H$ produce. $\mathcal H$ <b>shatters</b> $C$ if $\mathcal H_C$ contains all $2^n$ labellings.</p>
+    <div class="result"><span class="label">Definition</span><p>The <b>VC dimension</b> of $\mathcal H$ is the size of the largest set it shatters, or $\infty$ if it shatters arbitrarily large sets (Vapnik and Chervonenkis, 1971). The <b>growth function</b> $\Pi_{\mathcal H}(n) = \max_{|C| = n}|\mathcal H_C|$ counts the most labellings on any $n$ points.</p></div>
+    <p>To show the VC dimension is $d$, you need one set of $d$ points that is shattered, and an argument that <em>no</em> set of $d + 1$ points is. Some examples:</p>
+    <ul>
+      <li><b>Thresholds</b> $\mathbb 1[x \ge t]$ on the line: VC dimension 1. One point gets both labels. For two points $x_1 &lt; x_2$, the labelling $(1, 0)$ is impossible.</li>
+      <li><b>Intervals</b> $\mathbb 1[a \le x \le b]$: VC dimension 2. Three points can't be labelled $(1, 0, 1)$. An interval picks out a contiguous run of the sorted points or nothing, so $\Pi(n) = \binom{n+1}{2} + 1$.</li>
+      <li><b>Half-planes</b> in $\mathbb R^2$: VC dimension 3. Three points in general position are shattered. For four points, Radon's theorem splits them into two groups whose convex hulls intersect, and no line can put the groups on opposite sides. In $\mathbb R^d$, half-spaces have VC dimension $d + 1$.</li>
+      <li><b>Sines</b> $\mathbb 1[\sin(\omega x) &gt; 0]$: VC dimension $\infty$, with one parameter. Counting parameters is not the same as measuring capacity.</li>
+    </ul>
+    <p>The code checks the half-plane case by trying every labelling with a perceptron, which converges exactly on the separable ones. Three random points: all 8 labellings. Four: 14 of 16, always missing two. Five: 22 of 32. These match Cover's (1965) count $2\sum_{i=0}^{2}\binom{n-1}{i}$ for $n$ points in general position in the plane.</p>
+  </section>
+
+  <section id="fundamental">
+    <h2>The fundamental theorem</h2>
+    <p>The growth function is what replaces $|\mathcal H|$. Below the VC dimension it equals $2^n$. Above it, something remarkable happens: it drops from exponential to polynomial.</p>
+    <div class="result"><span class="label">Sauer–Shelah lemma</span><p>If $\mathcal H$ has VC dimension $d$, then for all $n$, $\ \Pi_{\mathcal H}(n) \le \sum_{i=0}^{d}\binom ni \le \left(\frac{en}{d}\right)^d$ for $n \ge d$.</p></div>
+    <p>For intervals, $d = 2$, the code finds the bound is met exactly: 56 labellings of 10 points instead of 1,024, and 211 of 20 points instead of a million. The rigour section proves the lemma.</p>
+    <p>With a polynomial growth function, the union-bound argument goes through with $\log\Pi_{\mathcal H}(2n) \approx d\log n$ in place of $\log|\mathcal H|$. That step needs a "ghost sample" to make the union finite, the same symmetrisation trick that the <a href="/ml/theory/rademacher/">Rademacher chapter</a> uses. The result is one of the central theorems of the subject.</p>
+    <div class="result"><span class="label">Theorem</span><p><b>(Fundamental theorem of statistical learning.)</b> For binary classification with the 0–1 loss, the following are equivalent:</p>
+    <ol>
+      <li>$\mathcal H$ has finite VC dimension $d$.</li>
+      <li>$\mathcal H$ has the uniform convergence property.</li>
+      <li>ERM is an agnostic PAC learner for $\mathcal H$.</li>
+      <li>$\mathcal H$ is PAC-learnable at all, by any algorithm.</li>
+    </ol>
+    <p>The sample complexity is $n_{\mathcal H}(\varepsilon, \delta) = \Theta\bigl((d + \log(1/\delta))/\varepsilon^2\bigr)$ in the agnostic case and $\Theta\bigl((d + \log(1/\delta))/\varepsilon\bigr)$, up to a $\log(1/\varepsilon)$ factor in the upper bound, in the realisable case.</p></div>
+    <p>Equivalently, uniform convergence holds at rate $\sup_h|R(h) - \hat R_S(h)| = O\bigl(\sqrt{(d\log(n/d) + \log(1/\delta))/n}\bigr)$. The code measures this gap for thresholds with 20% label noise: its average times $\sqrt n$ stays near 0.9 from $n = 100$ to $n = 10{,}000$, the $1/\sqrt n$ rate.</p>
+    <p>The lower bounds matter as much as the upper ones. No algorithm, however clever, beats $d/\varepsilon^2$ samples on every distribution, so the VC dimension is the right measure of a class's capacity for worst-case learning. What the theorem does <em>not</em> say is that VC dimension explains every successful learner. A network with millions of parameters has an enormous VC dimension and still generalises from far fewer samples. The worst-case distribution is not the one it meets in practice, and the <a href="/ml/theory/double-descent/">double descent chapter</a> takes up that puzzle.</p>
+  </section>
+
+  <section id="no-free-lunch">
+    <h2>No free lunch</h2>
+    <p>Why restrict to a class $\mathcal H$ at all? Why not learn any function? Because then nothing can be learned.</p>
+    <div class="result"><span class="label">Theorem</span><p><b>(No free lunch.)</b> Let $A$ be any learner for binary classification on a domain $\mathcal X$, and let $n \le |\mathcal X|/2$. There is a distribution $\mathcal D$ on $\mathcal X \times \{0, 1\}$ with a perfect labelling function $f$, so $R(f) = 0$, such that $\ \mathbb E_S\,R(A(S)) \ge \tfrac14$, and hence $P\bigl(R(A(S)) \ge \tfrac18\bigr) \ge \tfrac17$.</p></div>
+    <p><b>Proof idea.</b> Take $2n$ points of $\mathcal X$, put the uniform distribution on them, and average over all $2^{2n}$ labelling functions $f$. A sample of $n$ draws sees at most half the points. On an unseen point, the label is equally likely to be 0 or 1 whatever the sample shows, so any prediction there is wrong half the time. The expected error, averaged over $f$, is at least $\tfrac12 \cdot \tfrac12 = \tfrac14$, so some $f$ does at least that badly. The second claim follows by Markov's inequality applied to $1 - R$. $\blacksquare$</p>
+    <p>The code runs this with $2m = 8$ points and $m = 4$ draws, and a learner that memorises what it saw and guesses 0 elsewhere. Averaged over all 256 targets, its error is 0.294, which is ½ times the expected fraction of unseen points, $(7/8)^4 = 0.586$.</p>
+    <p>A corollary: a class of infinite VC dimension shatters arbitrarily large sets, which contain this construction, so it is not PAC-learnable. Every learner that works does so because of an <b>inductive bias</b>, a restriction or preference that rules out most functions before seeing data. Choosing $\mathcal H$ is choosing the bias. Convolutions, attention and smoothness priors are all such choices.</p>
+  </section>
+
+  <section id="sauer">
+    <h2>Rigour: the Sauer–Shelah lemma</h2>
+    <p class="muted"><b>Depth D3.</b> Here is the proof that finite VC dimension forces polynomial growth, the step that turns infinite classes into finite ones.</p>
+    <div class="result"><span class="label">Lemma</span><p>For any finite set $C$, $\ |\mathcal H_C| \le \bigl|\{B \subseteq C : \mathcal H \text{ shatters } B\}\bigr|$. Consequently, if $\mathcal H$ has VC dimension $d$ and $|C| = n$, then $|\mathcal H_C| \le \sum_{i=0}^{d}\binom ni$.</p></div>
+    <p><b>Proof.</b> Induction on $n = |C|$. For $n = 1$: if $\mathcal H_C$ has two labellings, $C$ is shattered and both sides are 2. If it has one, the right side counts the empty set, which is always shattered, so it is at least 1.</p>
+    <p>For the step, write $C = \{c_1\} \cup C'$. Split the labellings of $C$ by what they do on $C'$:</p>
+    <ul>
+      <li>$Y_0 = \{\text{labellings of } C' \text{ produced by } \mathcal H\} = \mathcal H_{C'}$.</li>
+      <li>$Y_1 = \{\mathbf b \in \mathcal H_{C'} : \text{both } (0, \mathbf b) \text{ and } (1, \mathbf b) \text{ are in } \mathcal H_C\}$.</li>
+    </ul>
+    <p>Each labelling of $C'$ in $\mathcal H_{C'}$ extends to one or two labellings of $C$, and to two exactly when it is in $Y_1$. So $|\mathcal H_C| = |Y_0| + |Y_1|$.</p>
+    <p>By induction, $|Y_0|$ is at most the number of subsets of $C'$ shattered by $\mathcal H$. For $Y_1$, let $\mathcal H' = \{h \in \mathcal H : \text{some } g \in \mathcal H \text{ agrees with } h \text{ on } C' \text{ and differs at } c_1\}$, so that $Y_1 = \mathcal H'_{C'}$. By induction applied to $\mathcal H'$, $|Y_1|$ is at most the number of subsets $B \subseteq C'$ shattered by $\mathcal H'$. If $\mathcal H'$ shatters $B$, then $\mathcal H$ shatters $B \cup \{c_1\}$: every labelling of $B$ comes with both values at $c_1$.</p>
+    <p>So $|Y_0| + |Y_1|$ is at most (subsets of $C'$ shattered by $\mathcal H$) + (subsets of $C$ that contain $c_1$ and are shattered by $\mathcal H$). These are two disjoint families of shattered subsets of $C$, which proves the first claim.</p>
+    <p>For the second claim, no set larger than $d$ is shattered, so we count subsets of size at most $d$: $\sum_{i\le d}\binom ni$. $\blacksquare$</p>
+    <p>For $n \ge d$, the polynomial form follows from a neat trick:</p>
+    <div class="eq">$$\sum_{i=0}^{d}\binom ni \le \left(\frac nd\right)^d\sum_{i=0}^{d}\binom ni\left(\frac dn\right)^i \le \left(\frac nd\right)^d\left(1 + \frac dn\right)^n \le \left(\frac{en}{d}\right)^d .$$</div>
+    <p>The lemma is sharp: intervals meet it with equality, as the code shows. Sauer (1972) and Shelah (1972) proved it independently, Shelah for model theory. Vapnik and Chervonenkis had a version in 1971 for learning.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments, one per idea:</p>
+    <ul>
+      <li>ERM on a finite class of thresholds, against the realisable bound.</li>
+      <li>Counting which labellings a line can realise, with a perceptron as the separability test.</li>
+      <li>The growth function of intervals against Sauer's bound.</li>
+      <li>The uniform-convergence gap for thresholds.</li>
+      <li>An exact no-free-lunch average.</li>
+    </ul>
+<pre><code>import numpy as np
+from math import comb, log, sqrt
+rng = np.random.default_rng(0)
+
+# 1. A finite class in the realisable case: thresholds h_t(x) = 1[x &gt;= t] on a grid of 1000 values of t
+T = np.linspace(0, 1, 1000); t_star = T[613]; delta = 0.05
+print("n     95th pct error of ERM   bound (log|H| + log(1/δ))/n")
+for n in [10, 30, 100, 300, 1000]:
+    errs = []
+    for _ in range(2000):
+        x = rng.random(n); y = x &gt;= t_star
+        lo = x[~y].max() if (~y).any() else 0.0              # every threshold in (lo, min positive] is consistent
+        t_hat = T[np.searchsorted(T, lo, side="right")]        # ERM: the smallest consistent threshold
+        errs.append(abs(t_hat - t_star))                       # x is uniform, so the error is the gap
+    print(f"{n:5d}  {np.quantile(errs, 0.95):.4f}                  {(log(1000) + log(1 / delta)) / n:.4f}")
+
+# 2. Shattering: which labellings of n points in the plane can a line (with bias) realise?
+def separable(X, y, epochs=3000):
+    Xb = np.c_[X, np.ones(len(X))]; w = np.zeros(3); s = 2 * y - 1
+    for _ in range(epochs):
+        mistakes = 0
+        for xi, si in zip(Xb, s):
+            if si * (xi @ w) &lt;= 0: w += si * xi; mistakes += 1
+        if not mistakes: return True
+    return False                                               # the perceptron never settled
+for n in [3, 4, 5]:
+    counts = []
+    for _ in range(5):
+        X = rng.normal(size=(n, 2))
+        labs = [np.array([(m &gt;&gt; i) &amp; 1 for i in range(n)]) for m in range(2 ** n)]
+        counts.append(sum(separable(X, y) for y in labs))
+    cover = 2 * sum(comb(n - 1, i) for i in range(3))
+    print(f"n = {n}: separable labellings {counts} of {2 ** n}; Cover's count 2·Σ_(i&lt;=2) C(n-1, i) = {cover}")
+
+# 3. The growth function of intervals on a line (VC dimension 2) against 2^n and Sauer's bound
+print("n   intervals   Sauer (d=2)   2^n")
+for n in [2, 3, 5, 10, 20]:
+    # an interval picks out a contiguous run of the sorted points, or nothing
+    print(f"{n:2d}  {n * (n + 1) // 2 + 1:9d}   {sum(comb(n, i) for i in range(3)):11d}   {2 ** n}")
+
+# 4. Uniform convergence for thresholds (VC dimension 1), with 20% label noise
+def sup_gap(n):
+    x = np.sort(rng.random(n)); y = (x &gt;= 0.5) ^ (rng.random(n) &lt; 0.2)
+    t = np.r_[0, x, 1.0]                                      # empirical risk only changes at data points
+    emp = np.array([np.mean((x &gt;= ti) != y) for ti in t])
+    true = 0.2 + 0.6 * np.abs(t - 0.5)                        # exact risk of h_t under this distribution
+    return np.max(np.abs(emp - true))
+print("n      E sup_h |R(h) - R_hat(h)|   × √n")
+for n in [100, 1000, 10000]:
+    g = np.mean([sup_gap(n) for _ in range(200)])
+    print(f"{n:5d}  {g:.4f}                     {g * sqrt(n):.3f}")
+
+# 5. No free lunch: a domain of 2m points, a learner that sees m labelled draws
+m = 4; X = np.arange(2 * m); tot = 0
+for lab in range(2 ** (2 * m)):
+    f = np.array([(lab &gt;&gt; i) &amp; 1 for i in range(2 * m)])
+    for _ in range(50):
+        S = rng.integers(0, 2 * m, m); seen = np.zeros(2 * m, bool); seen[S] = True
+        h = np.where(seen, f, 0)                               # memorise what was seen, guess 0 elsewhere
+        tot += np.mean(h != f)
+print(f"no free lunch: average error over all {2 ** (2 * m)} target functions = {tot / (2 ** (2 * m) * 50):.4f} (each unseen point is a coin flip)")
+
+# n     95th pct error of ERM   bound (log|H| + log(1/δ))/n
+#    10  0.2583                  0.9903
+#    30  0.0941                  0.3301
+#   100  0.0300                  0.0990
+#   300  0.0100                  0.0330
+#  1000  0.0030                  0.0099
+# n = 3: separable labellings [8, 8, 8, 8, 8] of 8; Cover's count 2·Σ_(i&lt;=2) C(n-1, i) = 8
+# n = 4: separable labellings [14, 14, 14, 14, 14] of 16; Cover's count 2·Σ_(i&lt;=2) C(n-1, i) = 14
+# n = 5: separable labellings [22, 22, 22, 22, 22] of 32; Cover's count 2·Σ_(i&lt;=2) C(n-1, i) = 22
+# n   intervals   Sauer (d=2)   2^n
+#  2          4             4   4
+#  3          7             7   8
+#  5         16            16   32
+# 10         56            56   1024
+# 20        211           211   1048576
+# n      E sup_h |R(h) - R_hat(h)|   × √n
+#   100  0.0909                     0.909
+#  1000  0.0297                     0.939
+# 10000  0.0096                     0.956
+# no free lunch: average error over all 256 target functions = 0.2939 (each unseen point is a coin flip)</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> How many samples does the realisable finite-class bound need for $|\mathcal H| = 2^{20}$, $\varepsilon = 0.01$, $\delta = 0.01$? How does the answer change if $|\mathcal H|$ squares?</li>
+      <li><span class="tag core">core</span> Show that axis-aligned rectangles in the plane have VC dimension 4. Give four points that are shattered, and explain why no five points are.</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Prove that ERM is within $2\varepsilon$ of the best hypothesis whenever $\sup_h|\hat R_S(h) - R(h)| \le \varepsilon$. Where exactly is the minimality of $\hat h$ used?</li>
+      <li><span class="tag core">core</span> Show that half-spaces through the origin in $\mathbb R^d$, $\mathbb 1[\mathbf w^\top\mathbf x &gt; 0]$, shatter the $d$ standard basis vectors. Why can't they shatter $d + 1$ points? (Hint: $d + 1$ vectors in $\mathbb R^d$ are linearly dependent.)</li>
+      <li><span class="tag core">core</span> Show that $\{\mathbb 1[\sin(\omega x) &gt; 0] : \omega &gt; 0\}$ shatters $\{2^{-1}, 2^{-2}, \dots, 2^{-n}\}$ for every $n$, so its VC dimension is infinite.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Use Sauer's lemma and the realisable union bound with $\Pi_{\mathcal H}(2n)$ in place of $|\mathcal H|$ to show that half-planes need $n = O\bigl((\log(1/\varepsilon) + \log(1/\delta))/\varepsilon\bigr)$ samples. (You may assume the ghost-sample bound $P(\text{fail}) \le 2\Pi_{\mathcal H}(2n)2^{-\varepsilon n/2}$.)</li>
+      <li><span class="tag hard">hard</span> In the no-free-lunch proof, why does the argument need $n \le |\mathcal X|/2$? What happens to the bound if the learner may see the whole domain?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $n \ge (20\log2 + \log100)/0.01 = (13.86 + 4.61)/0.01 \approx 1{,}847$. Squaring $|\mathcal H|$ doubles $\log|\mathcal H|$ to 27.7, giving about 3,233: the cost grows with the logarithm.</p>
+        <p><b>2.</b> The four points $(\pm1, 0), (0, \pm1)$ are shattered: for any subset, the smallest rectangle containing it excludes the others. Given five points, take the leftmost, rightmost, topmost and bottommost (at most four points). Label them 1 and some remaining point 0. Any rectangle containing the four extreme points contains their bounding box, which contains the fifth point.</p>
+        <p><b>3.</b> $R(\hat h) \le \hat R(\hat h) + \varepsilon$ by uniform convergence. Then $\hat R(\hat h) \le \hat R(h^\circ)$ because $\hat h$ minimises empirical risk. Finally $\hat R(h^\circ) \le R(h^\circ) + \varepsilon$, again by uniform convergence. Only the middle step uses ERM.</p>
+        <p><b>4.</b> For labels $b_1, \dots, b_d$ take $w_i = 2b_i - 1$: then $\mathbf w^\top\mathbf e_i = w_i$ has the right sign. For $d + 1$ points there are coefficients $c_i$, not all zero, with $\sum c_i\mathbf x_i = 0$. Label $\mathbf x_i$ with 1 when $c_i &gt; 0$ and 0 otherwise. If $\mathbf w$ realised it, then $0 = \mathbf w^\top\sum c_i\mathbf x_i = \sum_{c_i&gt;0}c_i\mathbf w^\top\mathbf x_i + \sum_{c_i\le0}c_i\mathbf w^\top\mathbf x_i$. The first sum is positive if any $c_i &gt; 0$, and the second is $\ge 0$ because $c_i \le 0$ and $\mathbf w^\top\mathbf x_i \le 0$. So the total is positive, a contradiction. If all $c_i \le 0$, flip the signs of the $c_i$ and repeat the argument.</p>
+        <p><b>5.</b> For labels $b_1, \dots, b_n$ choose $\omega = \pi\bigl(1 + \sum_i(1 - b_i)2^i\bigr)$. Then $\omega2^{-k} = \pi\bigl(2^{-k} + \sum_i(1 - b_i)2^{i-k}\bigr)$. Terms with $i &gt; k$ are even multiples of $\pi$ and don't matter. The term $i = k$ adds $\pi$ exactly when $b_k = 0$. The remaining terms, with $i &lt; k$, plus $2^{-k}$ add up to less than 1 in units of $\pi$. So $\sin(\omega2^{-k}) &gt; 0$ exactly when $b_k = 1$.</p>
+        <p><b>6.</b> Sauer gives $\Pi(2n) \le (2en/3)^3$. The failure probability is at most $2(2en/3)^3 2^{-\varepsilon n/2} \le \delta$ when $\varepsilon n/2 \ge 3\log_2(2en/3) + \log_2(2/\delta)$. Solving, $n = O\bigl((\log(1/\varepsilon) + \log(1/\delta))/\varepsilon\bigr)$ for a fixed dimension; in general $O\bigl((d\log(1/\varepsilon) + \log(1/\delta))/\varepsilon\bigr)$.</p>
+        <p><b>7.</b> It guarantees that at least half the domain is unseen, so each target is at least half unknown. If $n$ draws can cover all $2n$ points, the unseen fraction shrinks, and as $n \to \infty$ on a finite domain a memorising learner reaches zero error. Every finite domain is learnable, with sample complexity of order $|\mathcal X|$. The theorem bites when the domain is large compared with the sample.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Shalev-Shwartz &amp; Ben-David, <i>Understanding Machine Learning</i></b> (2014, free), ch. 2–6. PAC, VC, no free lunch and the fundamental theorem, with complete proofs. The best place to start.</li>
+      <li><b>Mohri, Rostamizadeh &amp; Talwalkar, <i>Foundations of Machine Learning</i></b> (2nd ed., 2018, free), ch. 2–3. The same results with Rademacher complexity alongside.</li>
+      <li><b>Valiant, "A theory of the learnable"</b> (Communications of the ACM, 1984). The paper that defined PAC learning.</li>
+      <li><b>Vapnik &amp; Chervonenkis, "On the uniform convergence of relative frequencies of events to their probabilities"</b> (1971). Where VC dimension and uniform convergence began.</li>
+      <li><b>Blumer, Ehrenfeucht, Haussler &amp; Warmuth, "Learnability and the Vapnik–Chervonenkis dimension"</b> (JACM, 1989). The link between VC dimension and PAC learnability.</li>
+    </ul>
+  </section>
+</article>

@@ -1,0 +1,67 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Learning theory</div>
+  <h1>Bigger than the data, and still fine</h1>
+  <p class="lede">Textbooks say to stop growing a model before it can memorise the training set. Modern networks are far past that point and generalise anyway. This tour shows what happens in between: test error explodes exactly where the model can just barely interpolate, then falls again as the model keeps growing. Then it explains why. Gradient descent picks the smallest interpolant, and noise is harmless when it can hide in many weak directions.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/regularisation">regularisation</Ref>, <Ref to="math/linalg/svd">the pseudo-inverse</Ref> · <b>Next:</b> <a href="/ml/theory/neural-tangent-kernel/">the neural tangent kernel</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-puzzle" class="slide">
+    <h2>Networks memorise random labels</h2>
+    <p class="say">Zhang et al. (2017) replaced CIFAR-10's labels with random ones. Standard networks still reached zero training error. On true labels the same networks generalise well.</p>
+    <p class="q" data-step>So what is wrong with "training error + capacity"?</p>
+    <p class="say" data-step>The capacity of a class that fits random labels is maximal, so <Ref to="ml/theory/rademacher">capacity bounds</Ref> are vacuous. Yet among the many networks that fit the true labels, training reliably finds one that generalises. The answer has to be about <em>which</em> interpolant gets chosen.</p>
+  </section>
+
+  <section id="tour-curve" class="slide">
+    <h2>The double-descent curve</h2>
+    <p class="say">Fit 24 noisy points with the first $p$ Fourier features ($\cos kx$ and $\sin kx$, the $k$-th scaled down by $1/(1+k)$). For $p &lt; n$ use least squares; for $p \ge n$ take the interpolant with the smallest coefficient norm. Slide $p$ through $n = 24$.</p>
+    <figure class="plate" data-scene="dd-curve">
+      <div class="stage">
+        <canvas aria-label="Left: 24 noisy data points, the true function dashed, and the fitted curve with p Fourier features. Right: test error against p on a log scale, with a spike at p equal to 24 and a second descent beyond it."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="dd-p">features p <input id="dd-p" type="range" data-k="p" min="1" max="120" step="1"><output data-out="p"></output></label>
+            <div class="seg" data-opt="fit" role="group" aria-label="Fit"><button type="button" data-v="minnorm">min-norm</button><button type="button" data-v="ridge">ridge λ = 0.001</button></div>
+            <button type="button" data-act="regen">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>At $p = n$ there is exactly one interpolant, and to thread every noisy point it needs huge coefficients; watch $\lVert\mathbf a\rVert$. With more features there are many interpolants, the smallest one is smooth, and the error comes back down. Switch to ridge and the spike disappears: the peak belongs to unregularised interpolation, not to big models.</p>
+  </section>
+
+  <section id="tour-minnorm" class="slide">
+    <h2>Gradient descent picks the minimum norm</h2>
+    <p class="say">With $p &gt; n$ the interpolants of $F\mathbf a = \mathbf y$ form a flat of dimension $p - n$. The one closest to the origin is $\hat{\mathbf a} = F^+\mathbf y$, the only one in the row space of $F$.</p>
+    <div class="eq" data-step>$$\nabla\tfrac12\lVert F\mathbf a - \mathbf y\rVert^2 = F^\top(F\mathbf a - \mathbf y) \in \operatorname{row}(F) \quad\Rightarrow\quad \mathbf a_0 = 0 \ \text{ stays in the row space} \ \Rightarrow\ \mathbf a_t \to F^+\mathbf y .$$</div>
+    <p class="say" data-step>No penalty was asked for; the bias comes from where training starts and the directions it can move. The code confirms it to machine precision. This is <b>implicit regularisation</b>, and on separable classification data, gradient descent on the logistic loss similarly turns towards the max-margin direction.</p>
+  </section>
+
+  <section id="tour-exact" class="slide">
+    <h2>The exact curve</h2>
+    <p class="say">With isotropic Gaussian features, $\lVert\boldsymbol\theta\rVert = r$ and noise variance $\sigma^2$, the min-norm estimator's excess risk is known exactly:</p>
+    <div class="eq" data-step>$$\mathbb E\lVert\hat{\boldsymbol\theta} - \boldsymbol\theta\rVert^2 = \begin{cases}\sigma^2\dfrac{p}{n - p - 1}, &amp; p &lt; n - 1,\\[1.5ex] r^2\Bigl(1 - \dfrac np\Bigr) + \sigma^2\dfrac{n}{p - n - 1}, &amp; p &gt; n + 1 .\end{cases}$$</div>
+    <p class="say" data-step>Both branches blow up at $p = n$: that is the spike. Beyond it, variance falls like $\sigma^2n/p$ while the bias (the part of $\boldsymbol\theta$ outside a random $n$-dimensional subspace) grows. The proof needs only the mean of an inverse Wishart matrix; the chapter does it in full.</p>
+  </section>
+
+  <section id="tour-benign" class="slide">
+    <h2>Benign overfitting</h2>
+    <p class="say">The interpolant fits the noise. That is harmless when the noise can be spread over many directions that carry little variance. Bartlett et al. (2020) made this precise with two effective ranks of the spectrum's tail:</p>
+    <div class="eq" data-step>$$r_k = \frac{\sum_{i&gt;k}\lambda_i}{\lambda_{k+1}}, \quad R_k = \frac{\bigl(\sum_{i&gt;k}\lambda_i\bigr)^2}{\sum_{i&gt;k}\lambda_i^2}; \qquad \text{benign} \iff \frac{k^*}{n} \to 0 \text{ and } \frac{n}{R_{k^*}} \to 0 .$$</div>
+    <p class="say" data-step>A few strong directions carry the signal; a long weak tail acts like a ridge penalty nobody added. In the code, with $n = 200$ and $p = 4{,}000$: an isotropic spectrum gives excess risk 0.963, but 5 strong directions plus a weak tail give 0.023. The playground lets you shape the spectrum.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Test error can rise to a spike at the interpolation threshold $p \approx n$ and fall again beyond it.</li>
+      <li data-step>The spike is the unique interpolant's huge norm; ridge removes it.</li>
+      <li data-step>Gradient descent from zero finds the minimum-norm interpolant: implicit regularisation.</li>
+      <li data-step>Interpolating noise is benign when a long tail of weak directions absorbs it. Next: <a href="/ml/theory/neural-tangent-kernel/">the neural tangent kernel</a>, where wide networks become exactly such linear models.</li>
+    </ul>
+  </section>
+
+</article>

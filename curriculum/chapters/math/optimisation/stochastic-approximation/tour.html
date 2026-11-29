@@ -1,0 +1,92 @@
+<header class="lesson-head">
+  <div class="eyebrow">Optimisation · 8</div>
+  <h1>Stochastic approximation</h1>
+  <p class="lede">Training a network, estimating a value function and tracking a quantile all have the same form: find where an average is zero when each sample of the average is noisy. Robbins and Monro showed in 1951 that a simple iteration works, provided the steps shrink neither too fast nor too slow. This deck covers why, how fast, how to read the iteration as a noisy ODE, why averaging the iterates is nearly free statistical efficiency, and why TD learning and Q-learning are the same algorithm in disguise.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Change the schedule in the lab.</span><span><b>Builds on:</b> <a href="/math/optimisation/gd-rates/">GD rates</a>, <a href="/math/probability/limit-theorems/">limit theorems</a> · <b>Feeds:</b> <a href="/ml/nn/stochastic-optimisation/">stochastic optimisation</a>, <a href="/rl/value/monte-carlo-and-td/">TD learning</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>Which steps get there?</h2>
+    <p class="say">Readings $X_t \sim \mathcal N(3, 1)$ arrive one at a time. To estimate the mean, update $\theta_t = \theta_{t-1} - \alpha_t(\theta_{t-1} - X_t)$ from $\theta_0 = 0$. Four choices of step: a constant $0.1$, $\alpha_t = 1/t$, $\alpha_t = t^{-0.6}$, and $\alpha_t = 1/t^2$.</p>
+    <p class="q" data-step>After 10,000 readings, which ones are close to 3, and which is the best?</p>
+    <p class="say" data-step>$1/t$ is the best. It makes $\theta_t$ exactly the sample mean, with mean squared error $10^{-4}$. $t^{-0.6}$ gets $2\times10^{-3}$. The constant step never settles: it jitters with error $0.052$, its noise floor. And $1/t^2$ is stuck at error $0.28$. Its first step jumps to $X_1$, but all later steps add up to only $\pi^2/6 - 1 \approx 0.64$, so the estimate stays dominated by the first few noisy readings and never averages them away. The steps must add up to infinity, but their squares must not.</p>
+  </section>
+
+  <section id="robbins-monro" class="slide">
+    <h2>Robbins–Monro</h2>
+    <p class="say">We want a root of $h(\theta) = \mathbb E[H(\theta, \xi)]$ but can only sample $H(\theta, \xi)$. Iterate</p>
+    <div class="eq">$$\theta_{t+1} = \theta_t - \alpha_t H(\theta_t, \xi_{t+1}) = \theta_t - \alpha_t\big(h(\theta_t) + M_{t+1}\big),$$</div>
+    <p class="say">where $M_{t+1}$ is zero-mean noise. SGD is the case $H = \nabla\ell$ and $h = \nabla f$.</p>
+    <div class="result" data-step>
+      <div class="label">Robbins–Monro conditions</div>
+      <p>$\displaystyle\sum_t\alpha_t = \infty$ so the iterate can travel any distance, and $\displaystyle\sum_t\alpha_t^2 < \infty$ so the injected noise $\sum\alpha_tM_{t+1}$ converges (<Ref to="math/probability/limit-theorems">a law of large numbers</Ref>). With a stability condition, such as $(\theta - \theta^*)h(\theta) > 0$, $\theta_t \to \theta^*$ almost surely.</p>
+    </div>
+    <p class="say" data-step>Example: the 0.9-quantile of $\mathrm{Exp}(1)$ is the root of $h(\theta) = P(X \le \theta) - 0.9$. With $H = \mathbf 1\{X \le \theta\} - 0.9$ and $\alpha_t = 20/(t + 100)$, 20,000 samples give $2.3036 \pm 0.025$; the truth is $\ln 10 = 2.3026$. Nothing is stored and nothing is sorted.</p>
+  </section>
+
+  <section id="sgd-rates" class="slide">
+    <h2>How fast: the 1/t step and its trap</h2>
+    <p class="say">On $f = \frac\lambda2\theta^2$ with unit gradient noise and $\alpha_t = c/t$, the error behaves like</p>
+    <div class="eq">$$\mathbb E\theta_t^2 \approx \frac{c^2}{(2c\lambda - 1)\,t}\quad\text{if } c\lambda > \tfrac12, \qquad \mathbb E\theta_t^2 \sim t^{-2c\lambda}\quad\text{if } c\lambda < \tfrac12 .$$</div>
+    <p class="say" data-step>Simulated with $\lambda = 1$, the log–log slopes are $-1.01$ for $c = 2$, $-0.99$ for $c = 1$, $-0.50$ for $c = 0.25$, and $-0.20$ for $c = 0.1$. Take $c$ a little too small, and $1/t$ becomes $t^{-0.2}$: a hundredfold more steps cut the error only by a factor of 2.5. The best constant needs the curvature, which you don't know.</p>
+    <p class="say" data-step>Without strong convexity, SGD with step $\propto 1/\sqrt t$ gets $\mathbb E f(\bar\theta_T) - f^* = O(1/\sqrt T)$; with $\lambda$-strong convexity and $\alpha_t = 1/(\lambda t)$, $O(1/(\lambda T))$. Both rates are optimal for noisy first-order methods. With a constant step, the iterate converges fast, then hovers at a floor proportional to $\alpha$ (<Ref to="math/optimisation/gd-rates">GD rates</Ref>, <Ref to="ml/nn/stochastic-optimisation">SGD in practice</Ref>).</p>
+  </section>
+
+  <section id="sa-lab-slide" class="slide">
+    <h2>Lab: schedules on a noisy quadratic</h2>
+    <p class="say">The quadratic has curvatures $1$ and $0.2$. Each step sees the gradient plus Gaussian noise of size $\sigma$. The left panel shows one run; the right panel shows the mean squared error over 40 runs on log–log axes, with the best possible error dashed.</p>
+    <p class="q" data-step>With $\alpha_t = c/(t + 5)$, find the $c$ below which the last iterate stops decaying like $1/t$. With $t^{-0.6}$, which curve reaches the dashed line?</p>
+    <figure class="plate" data-scene="sa-lab" data-step>
+      <div class="stage">
+        <canvas aria-label="Noisy gradient iterates on a quadratic, their running average, and the mean squared error against step count on log-log axes."></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="rule" role="group" aria-label="Step-size rule"><button type="button" data-v="const">constant</button><button type="button" data-v="inv">c/t</button><button type="button" data-v="pow">c·t^−0.6</button></div>
+          <div class="sliders">
+            <label for="sa-c">c <input id="sa-c" type="range" data-k="c" min="0.1" max="8" step="0.05"><output data-out="c"></output></label>
+            <label for="sa-sig">noise σ <input id="sa-sig" type="range" data-k="sig" min="0" max="2" step="0.05"><output data-out="sig"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The threshold is $c = 2.5$, where $c\lambda_{\min} = \frac12$. Below it the flat direction decays like $t^{-2c\lambda_{\min}}$. With $t^{-0.6}$ the last iterate decays like $t^{-0.6}$, but its running average follows the dashed line, the best any method can do.</p>
+  </section>
+
+  <section id="ode-method" class="slide">
+    <h2>The ODE method</h2>
+    <p class="say">Put the iterates on a clock that ticks by $\alpha_t$: $\tau_t = \sum_{s<t}\alpha_s$. Over a stretch of clock time the noise averages out, because its variance $\sum\alpha_s^2$ is small, while the drift adds up. So the iterates follow the <b>mean ODE</b></p>
+    <div class="eq">$$\dot\theta = -h(\theta).$$</div>
+    <div class="result" data-step>
+      <div class="label">Kushner–Clark, Benaïm, Borkar</div>
+      <p>Under the Robbins–Monro conditions, with bounded iterates and Lipschitz $h$, the interpolated iterates are an asymptotic pseudo-trajectory of the ODE, and they converge almost surely to a compact connected internally chain transitive set of it, for example a globally asymptotically stable equilibrium.</p>
+    </div>
+    <p class="say" data-step>So convergence questions become stability questions (<a href="/math/ode/stability-and-phase-portraits/">stability and phase portraits</a>). On a double well with step $0.01$, the noisy iterate at clock times 5 and 10 is $0.988$ and $1.010$; the ODE is at $0.998$ and $1.000$.</p>
+  </section>
+
+  <section id="averaging" class="slide">
+    <h2>Polyak–Ruppert averaging</h2>
+    <p class="say">Use steps that shrink more slowly than $1/t$, say $t^{-0.6}$, and report the running average $\bar\theta_T = \frac1T\sum_t\theta_t$ instead of the last iterate.</p>
+    <div class="result" data-step>
+      <div class="label">Polyak and Juditsky, 1992</div>
+      <p>With $\alpha_t \propto t^{-\gamma}$, $\frac12 < \gamma < 1$, $\sqrt T(\bar\theta_T - \theta^*) \to \mathcal N\big(0,\ A^{-1}\Sigma A^{-\top}\big)$, where $A = \nabla h(\theta^*)$ and $\Sigma$ is the noise covariance. That is the best covariance any estimator can have, and it needs no knowledge of $A$.</p>
+    </div>
+    <p class="say" data-step>On a least-squares problem with curvatures $1$ and $0.1$, the optimal value of $T\cdot\mathbb E\lVert\bar\theta - \theta^*\rVert^2$ is $11.0$. The $t^{-0.6}$ last iterate gets $77.2$, and its average gets $12.8$. For least squares even a <b>constant</b> step works once averaged: $13.4$, against $15{,}424$ for the last iterate.</p>
+  </section>
+
+  <section id="rl-connection" class="slide">
+    <h2>TD learning and Q-learning</h2>
+    <p class="say">TD(0) updates a value estimate towards a bootstrapped target: $V(s) \leftarrow V(s) + \alpha\big(r + \gamma V(s') - V(s)\big)$. Its mean update is $\mathcal T V - V$, where $\mathcal T$ is the Bellman operator. So TD is Robbins–Monro for the fixed point $V = \mathcal TV$, and its ODE $\dot V = \mathcal TV - V$ is stable because $\mathcal T$ is a contraction (<Ref to="rl/value/monte-carlo-and-td">TD learning</Ref>). Q-learning is the same for the optimality operator.</p>
+    <p class="say" data-step>On the five-state random walk, a constant step of $0.1$ stalls at RMS error $0.056$ after 1000 episodes; a constant $0.02$ reaches $0.025$, and a decaying $10/(n + 100)$ reaches $0.016$. Constant steps are the usual choice in RL anyway, because the target moves as the policy changes, and a floor that tracks is better than convergence to a stale answer.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Does αₜ = 1/√t satisfy the Robbins–Monro conditions?</summary><div><p>No: $\sum1/\sqrt t = \infty$ is fine, but $\sum1/t = \infty$ too. It still converges for convex problems with averaging, but not by the classical theorem.</p></div></details>
+    <details><summary>2. Which step makes the iterate equal to the running sample mean when estimating a mean?</summary><div><p>$\alpha_t = 1/t$: then $\theta_t = \frac{t-1}t\theta_{t-1} + \frac1tX_t$.</p></div></details>
+    <details><summary>3. Why does a constant step leave a noise floor?</summary><div><p>Each step injects noise of size $\alpha\sigma$, and contraction removes a fraction $\alpha\lambda$ of the error; they balance at variance about $\alpha\sigma^2/(2\lambda)$.</p></div></details>
+    <details><summary>4. What is the mean ODE of TD(0)?</summary><div><p>$\dot V = \mathcal TV - V$ for the policy's Bellman operator $\mathcal T$ (weighted by how often each state is visited).</p></div></details>
+    <p class="say">Next: <a href="/ml/nn/stochastic-optimisation/">SGD in practice</a>, or <a href="/rl/value/monte-carlo-and-td/">TD learning</a>.</p>
+  </section>
+</article>

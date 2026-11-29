@@ -354,4 +354,311 @@
     }
     return { el: root, tick(dt) { if (S.play && !L.reduced() && dt > 0) S.t = (S.t + dt / 6000) % 1.15; draw(); } };
   });
+
+  // ---------- simplicial homology · ranks of boundary matrices ----------
+  // Rank of an integer matrix (array of rows), over ℚ (floating point; entries are small integers) or over ℤ/2.
+  const rankOf = (M, two) => {
+    const A = M.map(r => r.map(x => two ? ((x % 2) + 2) % 2 : x)); let r = 0;
+    const rows = A.length, cols = rows ? A[0].length : 0;
+    for (let c = 0; c < cols && r < rows; c++) {
+      let p = -1; for (let i = r; i < rows; i++) if (Math.abs(A[i][c]) > 1e-9) { p = i; break; }
+      if (p < 0) continue;
+      [A[r], A[p]] = [A[p], A[r]];
+      for (let i = 0; i < rows; i++) if (i !== r && Math.abs(A[i][c]) > 1e-9) {
+        const f = A[i][c] / A[r][c]; A[i] = A[i].map((v, j) => two ? (v + A[r][j]) % 2 : v - f * A[r][j]);
+      }
+      r++;
+    }
+    return r;
+  };
+  const betti = (nV, nE, nF, D1, D2, two) => {
+    const r1 = nE ? rankOf(D1, two) : 0, r2 = nF ? rankOf(D2, two) : 0;
+    return { r1, r2, b: [nV - r1, nE - r1 - r2, nF - r2] };
+  };
+
+  // Build a complex on a 4 × 3 grid: tap an edge to add or remove it, tap inside a triangle to fill it.
+  L.register("pm-complex", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const NX = 4, NY = 3, vid = (i, j) => j * NX + i;
+    const allE = [], allT = [];
+    for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+      if (i + 1 < NX) allE.push([vid(i, j), vid(i + 1, j)]);
+      if (j + 1 < NY) allE.push([vid(i, j), vid(i, j + 1)]);
+      if (i + 1 < NX && j + 1 < NY) {
+        allE.push([vid(i, j), vid(i + 1, j + 1)]);
+        allT.push([vid(i, j), vid(i + 1, j), vid(i + 1, j + 1)], [vid(i, j), vid(i + 1, j + 1), vid(i, j + 1)]);
+      }
+    }
+    const ekey = (a, b) => a < b ? `${a}-${b}` : `${b}-${a}`;
+    const S = { E: new Set(), T: new Set() };
+    const ring = () => { S.T.clear(); S.E.clear(); [[0, 1], [1, 2], [2, 3], [3, 7], [7, 11], [11, 10], [10, 9], [9, 8], [8, 4], [4, 0]].forEach(([a, b]) => S.E.add(ekey(a, b))); };
+    const fillAll = () => { allE.forEach(([a, b]) => S.E.add(ekey(a, b))); allT.forEach((t, i) => S.T.add(i)); };
+    const presets = {
+      ring,
+      holes: () => { S.E.clear(); S.T.clear(); fillAll(); [0, 1, 10, 11].forEach(i => S.T.delete(i)); },
+      fill: () => { S.E.clear(); S.T.clear(); fillAll(); },
+      clear: () => { S.E.clear(); S.T.clear(); },
+    };
+    ring();
+    wire(root, S, presets, () => {});
+    let P = null;
+    L.drag(cv, {
+      hit: (x, y) => {
+        if (!P) return null;
+        // nearest edge midpoint, or the triangle whose centroid is nearest, whichever is closer
+        let best = null, bd = 1e9;
+        allE.forEach(([a, b], i) => { const d = Math.hypot((P[a][0] + P[b][0]) / 2 - x, (P[a][1] + P[b][1]) / 2 - y); if (d < bd) { bd = d; best = ["e", i]; } });
+        allT.forEach((t, i) => { const cx = (P[t[0]][0] + P[t[1]][0] + P[t[2]][0]) / 3, cy = (P[t[0]][1] + P[t[1]][1] + P[t[2]][1]) / 3, d = Math.hypot(cx - x, cy - y); if (d < bd) { bd = d; best = ["t", i]; } });
+        return bd < 40 ? best : null;
+      },
+      move: (h) => {
+        if (S.lock) return; S.lock = 1;
+        if (h[0] === "e") { const [a, b] = allE[h[1]], k = ekey(a, b);
+          if (S.E.has(k)) { S.E.delete(k); allT.forEach((t, i) => { if ([[t[0], t[1]], [t[1], t[2]], [t[0], t[2]]].some(([p, q]) => ekey(p, q) === k)) S.T.delete(i); }); } else S.E.add(k); }
+        else { const i = h[1], t = allT[i]; if (S.T.has(i)) S.T.delete(i); else { S.T.add(i); [[t[0], t[1]], [t[1], t[2]], [t[0], t[2]]].forEach(([p, q]) => S.E.add(ekey(p, q))); } }
+      },
+      end: () => { S.lock = 0; },
+    });
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.95), narrow = W < 600;
+      const gw = narrow ? W - 40 : W * 0.6, sx = gw / (NX - 1), sy = Math.min(sx, (H - 60) / (NY - 1)), ox = narrow ? 20 : 28, oy = 34;
+      P = Array.from({ length: NX * NY }, (_, v) => [ox + (v % NX) * sx, oy + (NY - 1 - Math.floor(v / NX)) * sy]);
+      // faint candidates
+      k.setLineDash([3, 4]); k.strokeStyle = alpha(C.muted, 0.35); k.lineWidth = 1;
+      allE.forEach(([a, b]) => { k.beginPath(); k.moveTo(...P[a]); k.lineTo(...P[b]); k.stroke(); }); k.setLineDash([]);
+      allT.forEach((t, i) => { if (!S.T.has(i)) return; k.fillStyle = alpha(C.accent, 0.28); k.beginPath(); k.moveTo(...P[t[0]]); k.lineTo(...P[t[1]]); k.lineTo(...P[t[2]]); k.closePath(); k.fill(); });
+      const E = allE.filter(([a, b]) => S.E.has(ekey(a, b)));
+      k.strokeStyle = C.ink; k.lineWidth = 2.4; E.forEach(([a, b]) => { k.beginPath(); k.moveTo(...P[a]); k.lineTo(...P[b]); k.stroke(); });
+      const used = new Set(E.flat());
+      P.forEach((p, v) => dot(k, p[0], p[1], used.has(v) ? 5 : 3, used.has(v) ? C.ink : alpha(C.muted, 0.5)));
+      label(k, "tap an edge, or inside a triangle", 8, 16, { size: 12, color: C.ink });
+      // chain complex: vertices = used ones; boundary matrices
+      const V = [...used].sort((a, b) => a - b), vi = new Map(V.map((v, i) => [v, i]));
+      const D1 = V.map(() => E.map(() => 0)); E.forEach(([a, b], j) => { D1[vi.get(b)][j] += 1; D1[vi.get(a)][j] -= 1; });
+      const ei = new Map(E.map(([a, b], j) => [ekey(a, b), j])), T = allT.filter((_, i) => S.T.has(i));
+      const D2 = E.map(() => T.map(() => 0));
+      T.forEach((t, j) => { const [a, b, c] = [...t].sort((x, y) => x - y); D2[ei.get(ekey(a, b))][j] += 1; D2[ei.get(ekey(b, c))][j] += 1; D2[ei.get(ekey(a, c))][j] -= 1; });
+      const { r1, r2, b } = betti(V.length, E.length, T.length, D1, D2, false), chi = V.length - E.length + T.length;
+      if (!narrow) {
+        const x0 = W * 0.68, lines = [["V (vertices)", V.length], ["E (edges)", E.length], ["F (triangles)", T.length], ["rank ∂₁", r1], ["rank ∂₂", r2], ["b₀ = V − rank ∂₁", b[0]], ["b₁ = E − rank ∂₁ − rank ∂₂", b[1]], ["χ = V − E + F", chi], ["b₀ − b₁", b[0] - b[1]]];
+        lines.forEach(([t, v], i) => { label(k, t, x0, 50 + i * 22, { size: 12, color: i >= 5 ? C.ink : C.muted }); label(k, String(v), W - 12, 50 + i * 22, { size: 13, color: i === 5 || i === 6 ? C.accent : C.ink, align: "right" }); });
+      }
+      out.innerHTML = `V = ${V.length}, E = ${E.length}, F = ${T.length}; rank ∂₁ = ${r1}, rank ∂₂ = ${r2}. ` +
+        `<b>b₀ = ${b[0]}</b> piece${b[0] === 1 ? "" : "s"}, <b>b₁ = ${b[1]}</b> independent loop${b[1] === 1 ? "" : "s"} that bound nothing (holes). ` +
+        `χ = V − E + F = ${chi} = b₀ − b₁. Fill a triangle and one cycle becomes a boundary; remove an edge and a cycle may break.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Surfaces as squares with sides glued, triangulated on a 3 × 3 grid; homology over ℚ and over ℤ/2.
+  const SURF = {
+    sphere: { name: "sphere", H: "H₀ = ℤ, H₁ = 0, H₂ = ℤ", sides: { b: ["a", 1], l: ["a", 1], t: ["b", 1], r: ["b", 1] } },
+    torus: { name: "torus", H: "H₀ = ℤ, H₁ = ℤ², H₂ = ℤ", sides: { b: ["a", 1], t: ["a", 1], l: ["b", 1], r: ["b", 1] } },
+    klein: { name: "Klein bottle", H: "H₀ = ℤ, H₁ = ℤ ⊕ ℤ/2, H₂ = 0", sides: { b: ["a", 1], t: ["a", 1], l: ["b", 1], r: ["b", -1] } },
+    rp2: { name: "projective plane", H: "H₀ = ℤ, H₁ = ℤ/2, H₂ = 0", sides: { b: ["a", 1], t: ["a", -1], l: ["b", 1], r: ["b", -1] } },
+    mobius: { name: "Möbius band", H: "H₀ = ℤ, H₁ = ℤ, H₂ = 0", sides: { l: ["b", 1], r: ["b", -1] } },
+    cylinder: { name: "cylinder", H: "H₀ = ℤ, H₁ = ℤ, H₂ = 0", sides: { l: ["b", 1], r: ["b", 1] } },
+  };
+  const gluedSquare = (kind, n) => {
+    const moves = ([i, j]) => {
+      const o = [];
+      if ((kind === "torus" || kind === "cylinder") && (i === 0 || i === n)) o.push([n - i, j]);
+      if ((kind === "klein" || kind === "mobius") && (i === 0 || i === n)) o.push([n - i, n - j]);
+      if ((kind === "torus" || kind === "klein") && (j === 0 || j === n)) o.push([i, n - j]);
+      if (kind === "rp2" && (i === 0 || i === n || j === 0 || j === n)) o.push([n - i, n - j]);
+      if (kind === "sphere") { if (j === 0) o.push([0, i]); if (i === 0) o.push([j, 0]); if (i === n) o.push([j, n]); if (j === n) o.push([n, i]); }
+      return o;
+    };
+    const key = p => p[0] * 100 + p[1];
+    const vc = new Map();
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
+      const seen = new Map([[key([i, j]), [i, j]]]), todo = [[i, j]];
+      while (todo.length) { const q = todo.pop(); moves(q).forEach(r => { if (!seen.has(key(r))) { seen.set(key(r), r); todo.push(r); } }); }
+      vc.set(key([i, j]), Math.min(...seen.keys()));
+    }
+    const sideMaps = (p, q) => {
+      const m = [];
+      const vert = p[0] === q[0] && (p[0] === 0 || p[0] === n), hor = p[1] === q[1] && (p[1] === 0 || p[1] === n);
+      if ((kind === "torus" || kind === "cylinder") && vert) m.push(x => [n - x[0], x[1]]);
+      if ((kind === "klein" || kind === "mobius") && vert) m.push(x => [n - x[0], n - x[1]]);
+      if ((kind === "torus" || kind === "klein") && hor) m.push(x => [x[0], n - x[1]]);
+      if (kind === "rp2" && (vert || hor)) m.push(x => [n - x[0], n - x[1]]);
+      if (kind === "sphere") {
+        if (p[1] === 0 && q[1] === 0) m.push(x => [0, x[0]]);
+        if (p[0] === 0 && q[0] === 0) m.push(x => [x[1], 0]);
+        if (p[0] === n && q[0] === n) m.push(x => [x[1], n]);
+        if (p[1] === n && q[1] === n) m.push(x => [n, x[0]]);
+      }
+      return m;
+    };
+    const ecanon = (p, q) => {
+      const reps = [[p, q], ...sideMaps(p, q).map(f => [f(p), f(q)])];
+      let best = null;
+      reps.forEach(([a, b]) => { const s = key(a) < key(b) ? `${key(a)}-${key(b)}` : `${key(b)}-${key(a)}`; if (best === null || s < best) best = s; });
+      for (const [a, b] of reps) { if (`${key(a)}-${key(b)}` === best) return [best, 1]; if (`${key(b)}-${key(a)}` === best) return [best, -1]; }
+    };
+    const tris = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const a = [i, j], b = [i + 1, j], c = [i + 1, j + 1], d = [i, j + 1]; tris.push([a, b, c], [a, c, d]); }
+    const V = [...new Set(vc.values())].sort((x, y) => x - y), vi = new Map(V.map((v, i) => [v, i])), E = new Map();
+    tris.forEach(t => [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].forEach(([p, q]) => { const [e] = ecanon(p, q); if (!E.has(e)) E.set(e, E.size); }));
+    const D1 = V.map(() => Array(E.size).fill(0));
+    [...E.keys()].forEach((e, j) => { const [a, b] = e.split("-").map(Number); D1[vi.get(vc.get(b))][j] += 1; D1[vi.get(vc.get(a))][j] -= 1; });
+    const D2 = [...E.keys()].map(() => Array(tris.length).fill(0));
+    tris.forEach((t, j) => [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]].forEach(([p, q]) => { const [e, s] = ecanon(p, q); D2[E.get(e)][j] += s; }));
+    return { vc, key, V, nE: E.size, tris, D1, D2 };
+  };
+  L.register("pm-surfaces", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "torus" }, cache = {};
+    wire(root, S, {}, () => {});
+    const n = 3;
+    const arrowOn = (k, x0, y0, x1, y1, dir, heads, color) => {
+      const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, ux = (x1 - x0) / Math.hypot(x1 - x0, y1 - y0) * dir, uy = (y1 - y0) / Math.hypot(x1 - x0, y1 - y0) * dir;
+      for (let h = 0; h < heads; h++) { const cx = mx + ux * (h * 9 - (heads - 1) * 4.5), cy = my + uy * (h * 9 - (heads - 1) * 4.5);
+        k.fillStyle = color; k.beginPath(); k.moveTo(cx + ux * 7, cy + uy * 7); k.lineTo(cx - ux * 5 - uy * 6, cy - uy * 5 + ux * 6); k.lineTo(cx - ux * 5 + uy * 6, cy - uy * 5 - ux * 6); k.closePath(); k.fill(); }
+    };
+    function draw() {
+      const Sf = SURF[S.f], G = cache[S.f] || (cache[S.f] = gluedSquare(S.f, n));
+      const { k, W, H } = shape(cv, 0.5, 1.25), narrow = W < 600;
+      const side = narrow ? Math.min(W - 60, H * 0.55) : Math.min(H - 70, W * 0.42), ox = narrow ? (W - side) / 2 : 36, oy = 40, st = side / n;
+      const X = i => ox + i * st, Y = j => oy + side - j * st;
+      G.tris.forEach(t => { k.fillStyle = alpha(C.accent, 0.1); k.beginPath(); k.moveTo(X(t[0][0]), Y(t[0][1])); k.lineTo(X(t[1][0]), Y(t[1][1])); k.lineTo(X(t[2][0]), Y(t[2][1])); k.closePath(); k.fill();
+        k.strokeStyle = alpha(C.muted, 0.6); k.lineWidth = 1; k.stroke(); });
+      // sides and their gluing arrows
+      const sides = { b: [0, 0, n, 0], t: [0, n, n, n], l: [0, 0, 0, n], r: [n, 0, n, n] };
+      Object.entries(sides).forEach(([s, [i0, j0, i1, j1]]) => {
+        const g = Sf.sides[s], col = g ? (g[0] === "a" ? C.accent : C.data) : C.ink;
+        k.strokeStyle = col; k.lineWidth = g ? 3 : 2; k.beginPath(); k.moveTo(X(i0), Y(j0)); k.lineTo(X(i1), Y(j1)); k.stroke();
+        if (g) { arrowOn(k, X(i0), Y(j0), X(i1), Y(j1), g[1], g[0] === "a" ? 1 : 2, col);
+          const lx = (X(i0) + X(i1)) / 2 + (s === "l" ? -16 : s === "r" ? 12 : 0), ly = (Y(j0) + Y(j1)) / 2 + (s === "b" ? 18 : s === "t" ? -8 : 4);
+          label(k, g[0], lx, ly, { size: 13, color: col, align: "center" }); }
+      });
+      // vertices labelled by their class after gluing
+      const names = new Map(G.V.map((v, i) => [v, "PQRSTUVWXYZABCDEFGHIJK"[i]]));
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
+        const c = G.vc.get(G.key([i, j])); dot(k, X(i), Y(j), 9, C.panel, C.ink, 1.3);
+        label(k, names.get(c), X(i), Y(j) + 4, { size: 11, color: C.ink, align: "center" });
+      }
+      label(k, `${Sf.name}: glue sides with matching letters and arrows`, 8, 18, { size: 12, color: C.ink });
+      const nV = G.V.length, nE = G.nE, nF = G.tris.length, q = betti(nV, nE, nF, G.D1, G.D2, false), t2 = betti(nV, nE, nF, G.D1, G.D2, true), chi = nV - nE + nF;
+      if (!narrow) {
+        const x0 = ox + side + 40, rows = [["V, E, F", `${nV}, ${nE}, ${nF}`], ["χ = V − E + F", chi], ["rank ∂₁, ∂₂ over ℚ", `${q.r1}, ${q.r2}`], ["Betti over ℚ", q.b.join(", ")], ["Betti over ℤ/2", t2.b.join(", ")], ["b₀ − b₁ + b₂", q.b[0] - q.b[1] + q.b[2]]];
+        rows.forEach(([a, v], i) => { label(k, a, x0, 70 + i * 26, { size: 12 }); label(k, String(v), W - 12, 70 + i * 26, { size: 13, color: C.ink, align: "right" }); });
+        label(k, Sf.H, x0, 70 + rows.length * 26 + 10, { size: 13, color: C.accent });
+      }
+      const diff = t2.b[1] !== q.b[1];
+      out.innerHTML = `The ${Sf.name} from 9 squares cut into 18 triangles: after gluing, V = ${nV}, E = ${nE}, F = ${nF}, so <b>χ = ${chi}</b>. ` +
+        `Betti numbers over ℚ: <b>${q.b.join(", ")}</b>; over ℤ/2: <b>${t2.b.join(", ")}</b>. Integer homology: ${Sf.H}. ` +
+        (diff ? "The two disagree because of the ℤ/2 in H₁: a loop that is not a boundary, but twice it is. " : "") + `And b₀ − b₁ + b₂ = ${q.b[0] - q.b[1] + q.b[2]} = χ, whatever the coefficients.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- fixed points · Banach's contraction principle as a cobweb ----------
+  // Left: y = f(x) and y = x, with the cobweb of iterates from x₀. Right: log₁₀ of the error |xₙ − x*| against n.
+  const FIX = {
+    cos: { name: "cos x", f: Math.cos, d: x => -Math.sin(x), lo: 0, hi: 1.2, x0: 0.05, k: Math.sin(1), kTxt: "sin 1 ≈ 0.841 on [0, 1]",
+      note: "cos maps [0, 1] into itself with |cos'| ≤ sin 1 < 1: a contraction, so the iterates converge to the unique fixed point 0.739085…" },
+    newton: { name: "(x + 2/x)/2", f: x => (x + 2 / x) / 2, d: x => (1 - 2 / (x * x)) / 2, lo: 0.9, hi: 2.1, x0: 2, k: 0.5, kTxt: "½ on [1, 2]",
+      note: "Newton's method for √2 is a contraction of [1, 2] with constant ½, and near √2 its derivative is 0, so the error is squared at each step: quadratic convergence." },
+    half: { name: "x/2 + 1", f: x => x / 2 + 1, d: () => 0.5, lo: -0.5, hi: 3.5, x0: 0, k: 0.5, kTxt: "½ everywhere",
+      note: "An affine map with slope ½: the error halves exactly at each step, the textbook contraction." },
+    logistic: { name: "3.3x(1 − x)", f: x => 3.3 * x * (1 - x), d: x => 3.3 * (1 - 2 * x), lo: 0, hi: 1, x0: 0.2, k: 3.3, kTxt: "|f'(x*)| = 1.3 > 1",
+      note: "Not a contraction: at the fixed point x* = 0.697 the slope is −1.3, so the iterates are pushed away and settle into a 2-cycle. Banach's hypothesis matters." },
+  };
+  L.register("pm-contraction", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "cos", x0: FIX.cos.x0, n: 0, t: 0 };
+    const show = knobs(root, S, 2);
+    const reset = () => { S.n = 0; S.t = 0; };
+    wire(root, S, { run: reset }, () => { S.x0 = FIX[S.f].x0; show(); reset(); });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    function draw() {
+      const F = FIX[S.f], { k, a, b, narrow } = panes(cv, { frac: 0.55, wide: 0.46, narrow: 1.6 });
+      const steps = 14, nShow = Math.min(steps, Math.floor(S.n));
+      const lo = F.lo, hi = F.hi, B = L.box(lo, hi, lo, hi, a.x + 34, a.y + 22, Math.min(a.w, a.h) - 50, Math.min(a.w, a.h) - 50);
+      k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(B.left, B.top, B.width, B.height);
+      k.strokeStyle = alpha(C.muted, 0.7); k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.X(lo), B.Y(lo)); k.lineTo(B.X(hi), B.Y(hi)); k.stroke(); k.setLineDash([]);
+      k.save(); k.beginPath(); k.rect(B.left, B.top, B.width, B.height); k.clip();
+      k.strokeStyle = C.accent; k.lineWidth = 2.4; k.beginPath();
+      for (let i = 0; i <= 200; i++) { const x = lo + (hi - lo) * i / 200, y = F.f(x); i ? k.lineTo(B.X(x), B.Y(y)) : k.moveTo(B.X(x), B.Y(y)); } k.stroke();
+      // iterates
+      const xs = [S.x0]; for (let i = 0; i < 60; i++) xs.push(F.f(xs[i]));
+      let xstar = xs[59]; if (S.f === "logistic") xstar = 1 - 1 / 3.3;
+      k.strokeStyle = C.data; k.lineWidth = 1.6; k.beginPath(); k.moveTo(B.X(xs[0]), B.Y(lo));
+      for (let i = 0; i < nShow; i++) { k.lineTo(B.X(xs[i]), B.Y(xs[i + 1])); k.lineTo(B.X(xs[i + 1]), B.Y(xs[i + 1])); }
+      k.stroke(); k.restore();
+      dot(k, B.X(xs[0]), B.Y(lo), 5, C.data); dot(k, B.X(xstar), B.Y(xstar), 5, C.ink, C.panel, 1.5);
+      label(k, `y = ${F.name}`, B.left + 4, B.top - 6, { size: 12, color: C.accent }); label(k, "y = x", B.X(hi) - 40, B.Y(hi) + 16, { size: 11 });
+      label(k, fmt(lo, 1), B.left, B.top + B.height + 14, { size: 10 }); label(k, fmt(hi, 1), B.left + B.width, B.top + B.height + 14, { size: 10, align: "right" });
+      // error plot
+      const E = L.box(0, steps, -16, 1, b.x + 36, b.y + 22, b.w - 46, b.h - 52);
+      k.strokeStyle = alpha(C.line, 0.9); k.strokeRect(E.left, E.top, E.width, E.height);
+      [-15, -10, -5, 0].forEach(v => { label(k, `1e${v}`, E.left - 4, E.Y(v) + 4, { size: 10, align: "right" }); k.strokeStyle = alpha(C.line, 0.5); k.beginPath(); k.moveTo(E.left, E.Y(v)); k.lineTo(E.left + E.width, E.Y(v)); k.stroke(); });
+      const err = i => Math.max(-16, Math.log10(Math.abs(xs[i] - xstar) + 1e-17));
+      k.fillStyle = C.data; for (let i = 0; i <= nShow; i++) { dot(k, E.X(i), E.Y(err(i)), 3.5, C.data); }
+      if (F.k < 1) { const e0 = Math.log10(Math.abs(xs[1] - xs[0]) / (1 - F.k)); k.strokeStyle = alpha(C.bad, 0.8); k.setLineDash([5, 4]); k.beginPath(); k.moveTo(E.X(0), E.Y(e0)); k.lineTo(E.X(steps), E.Y(Math.max(-16, e0 + steps * Math.log10(F.k)))); k.stroke(); k.setLineDash([]); }
+      label(k, "error |xₙ − x*| (log scale)", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      if (!narrow && F.k < 1) label(k, "dashed: Banach's bound", E.left + 4, E.top + E.height + 26, { size: 11, color: C.bad });
+      out.innerHTML = `x₀ = ${fmt(S.x0, 2)}, x${nShow} = <b>${fmt(xs[nShow], 8)}</b>, fixed point x* = ${fmt(xstar, 8)}. Contraction constant: ${F.kTxt}. ${F.note}`;
+    }
+    return { el: root, tick(dt) { if (S.n < 14 && dt > 0) S.n = L.reduced() ? 14 : S.n + dt / 350; draw(); } };
+  });
+
+  // ---------- fixed points · Sperner's lemma finds Brouwer's fixed point ----------
+  // The triangle {p ≥ 0, p₁ + p₂ + p₃ = 1} cut into n² small triangles. Each grid point p gets the colour of the first coordinate
+  // that f decreases (a Sperner labelling); cells with all three colours are shaded. They cluster at the fixed point of f.
+  const SPM = {
+    markov: { name: "p ↦ pM (a Markov chain)", f: p => [0.6 * p[0] + 0.2 * p[1] + 0.3 * p[2], 0.3 * p[0] + 0.5 * p[1] + 0.2 * p[2], 0.1 * p[0] + 0.3 * p[1] + 0.5 * p[2]], fix: [0.38, 0.34, 0.28] },
+    twist: { name: "a nonlinear map", f: p => { const q = [p[1] * p[1] + 0.2 * p[0], p[2] + 0.3 * p[0] * p[0], 0.1 + p[0] * p[1]], s = q[0] + q[1] + q[2]; return q.map(v => v / s); }, fix: null },
+    random: { name: "random Sperner labels", f: null, fix: null },
+  };
+  L.register("pm-sperner", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "markov", n: 10, seed: 3 };
+    const show = knobs(root, S, 0);
+    wire(root, S, { relabel: () => { S.seed++; } }, () => {});
+    const cols = () => [C.accent, C.data, C.good];
+    function draw() {
+      const M = SPM[S.f], n = Math.round(S.n), { k, W, H } = shape(cv, 0.5, 1.0), narrow = W < 600;
+      const side = Math.min(narrow ? W - 40 : W * 0.56, (H - 50) / 0.87), ox = narrow ? (W - side) / 2 : 24, oy = H - 22;
+      const corners = [[ox, oy], [ox + side, oy], [ox + side / 2, oy - side * 0.866]];
+      const P = p => [p[0] * corners[0][0] + p[1] * corners[1][0] + p[2] * corners[2][0], p[0] * corners[0][1] + p[1] * corners[1][1] + p[2] * corners[2][1]];
+      const r = L.rng(S.seed * 7919 + n), lab = new Map(), key = (i, j) => i * 1000 + j;
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) {
+        const p = [i / n, j / n, (n - i - j) / n];
+        let l;
+        if (M.f) { const q = M.f(p); l = [0, 1, 2].find(c => q[c] < p[c] - 1e-12); if (l === undefined) l = p.indexOf(Math.max(...p)); }
+        else { const ok = [0, 1, 2].filter(c => p[c] > 0); l = ok[Math.floor(r() * ok.length)]; }
+        lab.set(key(i, j), l);
+      }
+      const pt = (i, j) => P([i / n, j / n, (n - i - j) / n]);
+      let full = [], fullC = [];
+      for (let i = 0; i < n; i++) for (let j = 0; j < n - i; j++) {
+        const cells = [[[i, j], [i + 1, j], [i, j + 1]]]; if (i + j + 1 < n) cells.push([[i + 1, j], [i, j + 1], [i + 1, j + 1]]);
+        cells.forEach(c => {
+          const ls = new Set(c.map(([a, b]) => lab.get(key(a, b)))), q = c.map(([a, b]) => pt(a, b));
+          const isFull = ls.size === 3;
+          k.fillStyle = isFull ? alpha(C.bad, 0.55) : alpha(C.muted, 0.06); k.beginPath(); k.moveTo(...q[0]); k.lineTo(...q[1]); k.lineTo(...q[2]); k.closePath(); k.fill();
+          k.strokeStyle = alpha(C.muted, 0.45); k.lineWidth = 0.8; k.stroke();
+          if (isFull) { full.push(q); fullC.push(c.reduce((s, [a, b]) => [s[0] + a / n / 3, s[1] + b / n / 3, s[2] + (n - a - b) / n / 3], [0, 0, 0])); }
+        });
+      }
+      const rad = Math.max(2.2, Math.min(5, side / n / 4));
+      for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) { const [x, y] = pt(i, j); dot(k, x, y, rad, cols()[lab.get(key(i, j))]); }
+      ["e₁", "e₂", "e₃"].forEach((t, c) => label(k, t, corners[c][0] + (c === 0 ? -16 : c === 1 ? 6 : -6), corners[c][1] + (c === 2 ? -8 : 4), { size: 12, color: cols()[c] }));
+      let fixTxt = "";
+      if (M.fix) { const [x, y] = P(M.fix); k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(x, y, 8, 0, 2 * Math.PI); k.stroke();
+        fixTxt = ` The ring marks the true fixed point (${M.fix.map(v => fmt(v, 2)).join(", ")}), the chain's stationary distribution.`; }
+      else if (M.f) { let p = [1 / 3, 1 / 3, 1 / 3]; for (let t = 0; t < 4000; t++) { const q = M.f(p); p = p.map((v, c) => 0.9 * v + 0.1 * q[c]); } const [x, y] = P(p); k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(x, y, 8, 0, 2 * Math.PI); k.stroke(); fixTxt = ` The ring marks the fixed point, about (${p.map(v => fmt(v, 2)).join(", ")}).`; }
+      if (!narrow) {
+        const x0 = ox + side + 30;
+        [["colour of point p:", C.ink], ["first i with f(p)ᵢ < pᵢ", C.muted], ["", C.muted], ["fully coloured cells:", C.ink], [String(full.length) + (full.length % 2 ? " (odd)" : " (even?!)"), C.bad]].forEach(([t, c], i) => label(k, t, x0, 40 + i * 20, { size: 12, color: c }));
+      }
+      out.innerHTML = `${M.name}, n = ${n}: <b>${full.length}</b> fully coloured cell${full.length === 1 ? "" : "s"} (Sperner: always odd). ` +
+        (M.f ? `A corner never gets the colours of the opposite side, because f cannot decrease a coordinate that is already 0. Every fully coloured cell has points where each coordinate goes down, so as n grows they shrink onto a point where none does: a fixed point.${fixTxt}` :
+          "Any labelling where the points of each side use only that side's two corner colours has an odd number of fully coloured cells. Press relabel.");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

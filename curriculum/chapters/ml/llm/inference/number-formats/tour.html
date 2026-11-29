@@ -1,0 +1,85 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Sixteen numbers to choose from</h1>
+  <p class="lede">Decoding is limited by how many bytes of weights you read per token, so storing each weight in 4 bits instead of 16 makes it nearly four times faster. To use 4 bits you must pick which 16 numbers a weight may become, and a scale that stretches them over the data. This tour shows how those choices are made: even grids or floating-point ones, where to clip, how often to change the scale, and the 4-bit formats that modern GPUs now support directly.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="computing/numerical/floating-point">floating point</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Fewer bytes, faster tokens</h2>
+    <p class="say">An 8B model in 16-bit weights is 15 GB. On an H100 a decode step at small batch takes about 4.5 ms, almost all of it reading those 15 GB.</p>
+    <p class="q" data-step>Store the weights in 4 bits, plus a little for scales (4.25 bits in all). How long does the step take now?</p>
+    <div class="result" data-step>
+      <div class="label">About 1.2 ms</div>
+      <p>The model shrinks to 4.0 GB and the step is still bandwidth bound, so it gets 3.8 times faster. The question is how much accuracy you lose. With careful formats and scales, at 4 bits the answer is very little; done naively, the model is ruined.</p>
+    </div>
+  </section>
+
+  <section id="tour-grid" class="slide">
+    <h2>A grid and a scale</h2>
+    <p class="say">The simplest quantiser divides by a scale $s$, rounds to the nearest integer, and clips to the $b$-bit range: $Q(x) = s\cdot\mathrm{clip}(\mathrm{round}(x/s))$. Inside the range, rounding moves each value by at most $s/2$.</p>
+    <p class="q" data-step>If values are spread evenly across the grid, what is the error's variance? What does one more bit buy?</p>
+    <p class="say" data-step>The error is uniform on $[-s/2, s/2]$, so its variance is $s^2/12$. One more bit halves $s$, which divides the error variance by 4: about 6 dB of signal-to-noise per bit. The code measures 22.9 dB at 4 bits and 48.1 dB at 8.</p>
+  </section>
+
+  <section id="tour-clip" class="slide">
+    <h2>Where to clip</h2>
+    <p class="say">Weights are roughly bell shaped. Stretching 15 levels out to the largest weight wastes most of them on the empty tails; clipping sooner gives finer steps for typical weights but squashes the outliers. Move the clip and watch the two errors trade.</p>
+    <figure class="plate" data-scene="quant-grid">
+      <div class="stage">
+        <canvas aria-label="Left: a bell-shaped density with vertical ticks at the representable values of a 4-bit format, spread out to a clip point; the tails beyond the clip are shaded. Right: the mean squared error as a function of the clip, with a marked minimum."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="f" role="group" aria-label="Format"><button type="button" data-v="int4">INT4</button><button type="button" data-v="nf4">NF4</button><button type="button" data-v="fp4">FP4</button></div>
+            <div class="seg" data-opt="d" role="group" aria-label="Data"><button type="button" data-v="gauss">Gaussian</button><button type="button" data-v="laplace">Laplace</button></div>
+            <label for="qg-c">clip <input id="qg-c" type="range" data-k="c" min="1" max="8" step="0.05"><output data-out="c"></output></label>
+            <button type="button" data-act="best">Best clip</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-outliers" class="slide">
+    <h2>One scale is not enough</h2>
+    <p class="say">LLM weight matrices have a few input channels much larger than the rest. With one scale for the whole tensor, those outliers set the step, and ordinary weights round to almost nothing.</p>
+    <p class="q" data-step>In the code, 1% of channels are 20 times larger. At 4 bits, how much of the weights' energy is lost with one scale per tensor, and with one per group of 128?</p>
+    <div class="result" data-step>
+      <div class="label">22% against 8%</div>
+      <p>One scale per output row barely helps (21%), because every row contains the outlier channels. Groups along the input dimension keep each outlier's damage inside its own group. A 16-bit scale per 128 weights costs 0.125 bits per weight; groups of 32 cost 0.5 bits and bring the error to 2.6%.</p>
+    </div>
+  </section>
+
+  <section id="tour-fp8" class="slide">
+    <h2>Floating point in 8 bits</h2>
+    <p class="say">FP8 comes in two flavours. E4M3 has 4 exponent bits and 3 mantissa bits, and reaches 448. E5M2 has a bigger range (57,344) but coarser steps. In both, the gap between neighbours grows with the value, so the <i>relative</i> error stays below $2^{-(m+1)}$: 6% for E4M3.</p>
+    <p class="q" data-step>With one scale per tensor, INT8 beats E4M3 on Gaussian data (39 dB against 32). Which wins on heavy-tailed data?</p>
+    <p class="say" data-step>E4M3, by a mile: 32 dB against 7 dB on a Student-t with 3 degrees of freedom. Its SQNR doesn't depend on the distribution at all, because its error is relative. INT8's even steps are set by the largest value, which a heavy tail pushes far out. That is why FP8 suits activations and gradients, whose ranges are wide and unpredictable.</p>
+  </section>
+
+  <section id="tour-nf4" class="slide">
+    <h2>Levels where the weights are</h2>
+    <p class="say">NF4, from QLoRA, places its 16 levels at quantiles of a normal distribution, scaled so the largest is ±1, with an exact zero. They are dense near 0, where most weights are, and sparse in the tails.</p>
+    <p class="q" data-step>On Gaussian data with one well-chosen clip, INT4's error is 0.0129 per unit variance. How close does NF4 come to the best that any 16 levels could do?</p>
+    <p class="say" data-step>NF4 reaches 0.0099; the MSE-optimal 16 levels for a Gaussian (Lloyd and Max's) reach 0.0095. With one scale per 64 weights, NF4's error is 0.0085 against INT4's 0.0116: shaping the grid to the data is worth more than halving the group size.</p>
+  </section>
+
+  <section id="tour-mx" class="slide">
+    <h2>Formats in the hardware</h2>
+    <p class="say">The newest GPUs multiply 4-bit floats directly. MXFP4 stores FP4 values (±0, 0.5, 1, 1.5, 2, 3, 4, 6) in blocks of 32 sharing one 8-bit power-of-two scale: 4.25 bits per weight. NVFP4 uses blocks of 16 with an FP8 scale: 4.5 bits.</p>
+    <p class="q" data-step>Why would anyone choose a power-of-two scale, which can't fit the block's maximum exactly?</p>
+    <p class="say" data-step>Multiplying by $2^k$ is just adding $k$ to the exponent, so hardware can apply it for free. The cost is that the block's largest value may use only half the range, which wastes up to one bit. In the code MXFP4's error is 0.0132; NVFP4's finer scale and smaller blocks bring it to 0.0090.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is the rounding error variance of a uniform quantiser with step $s$?</summary><p>$s^2/12$, if values spread across the grid; each extra bit gives about 6 dB.</p></details>
+    <details><summary>Why is the best clip well inside the largest value?</summary><p>Clipping adds error only for the few values beyond it, but it shrinks the step, and so the rounding error, for all the rest.</p></details>
+    <details><summary>Why does FP8's error not depend on the data's distribution?</summary><p>Its steps grow in proportion to the value, so the relative error is bounded by $2^{-(m+1)}$ at every magnitude within range.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/weight-quantisation/">weight quantisation</a>: GPTQ and AWQ choose how to round, using the data, so that a layer's output, not its weights, stays close.</p>
+  </section>
+
+</article>

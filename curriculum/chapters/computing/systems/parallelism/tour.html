@@ -1,0 +1,63 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Splitting a model across thousands of GPUs</h1>
+  <p class="lede">No single chip can train a frontier model in reasonable time, or even hold it. This tour covers the three ways to divide the work, by data, by tensor and by pipeline, and the communication each costs.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and memory</Ref>, <Ref to="ml/nn/stochastic-optimisation">stochastic optimisation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-data" class="slide">
+    <h2>Data parallelism</h2>
+    <p class="say">Give every GPU a full copy of the model and its own slice of the batch. Each computes a gradient; then they average, so every copy takes the same step.</p>
+    <p class="say" data-step>The result is exactly what one GPU would compute with the combined batch. The averaging is an all-reduce.</p>
+  </section>
+
+  <section id="tour-ring" class="slide">
+    <h2>Ring all-reduce</h2>
+    <p class="say">Arrange the GPUs in a ring and cut each gradient into $p$ chunks. Pass chunks to the right, adding as you go, then pass the finished sums around.</p>
+    <figure class="plate" data-scene="ring-allreduce">
+      <div class="stage">
+        <canvas aria-label="Four GPUs on a ring, each holding four gradient chunks shaded by how many GPUs' contributions they contain. Arrows show which chunks move at each step of reduce-scatter and then all-gather, until every chunk on every GPU holds all four contributions."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="pt-s">step <input id="pt-s" type="range" data-k="step" min="0" max="6" step="1"><output data-out="step"></output></label>
+            <button type="button" data-act="play">Pause</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Each GPU sends $2(p - 1)/p < 2$ times the gradient size, whatever $p$ is. No algorithm can send less.</p>
+  </section>
+
+  <section id="tour-memory" class="slide">
+    <h2>The memory problem, and ZeRO</h2>
+    <p class="say">Adam in mixed precision stores 16 bytes per parameter: 1,120 GB for a 70B model, on every data-parallel GPU.</p>
+    <p class="say" data-step>ZeRO shards that state across the GPUs instead of copying it. Across 64 GPUs, full sharding (FSDP) needs 17.5 GB each.</p>
+  </section>
+
+  <section id="tour-tensor" class="slide">
+    <h2>Tensor parallelism</h2>
+    <p class="say">Split each layer's matrices. Megatron splits the MLP's first matrix by columns and the second by rows:</p>
+    <div class="eq" data-step>$$Y = \sum_{i=1}^{t}\mathrm{GeLU}(XA_i)\,B_i ,$$</div>
+    <p class="say" data-step>one all-reduce per MLP, every layer. That needs fast links, so it stays inside one NVLink server.</p>
+  </section>
+
+  <section id="tour-pipeline" class="slide">
+    <h2>Pipeline parallelism</h2>
+    <p class="say">Give each GPU a group of layers, and feed $m$ micro-batches through like an assembly line. The idle time while the pipeline fills and drains is the bubble:</p>
+    <div class="eq" data-step>$$\text{bubble} = \frac{p - 1}{m + p - 1}.$$</div>
+    <p class="say" data-step>The 1F1B schedule has the same bubble as GPipe but keeps only $p$ micro-batches of activations, not $m$. The playground draws both.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Data parallel: replicate, then all-reduce gradients at under $2\times$ their size per GPU.</li>
+      <li data-step>Shard optimiser state, gradients and parameters (ZeRO, FSDP) to remove the replication.</li>
+      <li data-step>Tensor parallel inside a node, pipeline across nodes, data parallel across everything; Llama 3 used $8\times16\times128$.</li>
+    </ul>
+  </section>
+
+</article>

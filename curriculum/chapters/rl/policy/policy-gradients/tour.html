@@ -1,0 +1,70 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Reinforcement learning</div>
+  <h1>Policy gradients in eight slides</h1>
+  <p class="lede">Instead of learning values and acting greedily, parametrise the policy and climb the expected return directly. The score-function trick turns the gradient of an expectation into an expectation the agent can sample, and the unknown dynamics drop out. This tour derives the policy gradient theorem, REINFORCE and the variance-cutting baseline, then actor–critic methods and generalised advantage estimation, the gradient estimator inside PPO and RLHF.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="rl/value/dqn">function approximation and DQN</Ref>, <Ref to="rl/value/monte-carlo-and-td">Monte Carlo and TD</Ref>, <Ref to="ml/classical/softmax-regression">softmax regression</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="idea" class="slide">
+    <h2>Climb the return directly</h2>
+    <div class="eq">$$J(\theta) = \mathbb E_{\tau\sim\pi_\theta}\Big[\sum_t\gamma^tR_{t+1}\Big].$$</div>
+    <p class="q" data-step>Why do this when Q-learning works?</p>
+    <p class="say" data-step>Continuous actions (no argmax over torques), stochastic optimal policies (games, partial observability), smooth changes (a small change in $\theta$ is a small change in behaviour), and policies that are simpler than their values.</p>
+  </section>
+
+  <section id="score" class="slide">
+    <h2>The score-function trick</h2>
+    <div class="eq">$$\nabla_\theta\mathbb E_{x\sim p_\theta}[f(x)] = \mathbb E_{x\sim p_\theta}\big[f(x)\nabla_\theta\log p_\theta(x)\big].$$</div>
+    <p class="say" data-step>For a trajectory, $\log p_\theta(\tau) = \sum_t\log\pi_\theta(A_t\mid S_t) + $ (dynamics terms with no $\theta$), so the environment drops out. Causality then lets each action be credited only with the rewards after it: $\nabla J = \mathbb E\big[\sum_t\gamma^tG_t\nabla\log\pi_\theta(A_t\mid S_t)\big]$.</p>
+  </section>
+
+  <section id="theorem" class="slide">
+    <h2>The policy gradient theorem</h2>
+    <div class="eq">$$\nabla J(\theta) = \sum_s\eta(s)\sum_aQ^\pi(s, a)\nabla\pi_\theta(a\mid s).$$</div>
+    <p class="say" data-step>No gradient of the state distribution $\eta$ appears, though $\theta$ changes it. For a tabular <Ref to="ml/classical/softmax-regression">softmax</Ref>, $\partial J/\partial\theta_{sa} = \eta(s)\pi(a\mid s)A^\pi(s, a)$: raise actions better than average, in proportion to how often they come up.</p>
+  </section>
+
+  <section id="reinforce" class="slide">
+    <h2>REINFORCE and baselines</h2>
+    <p class="say">$\theta\leftarrow\theta + \alpha G_t\nabla\log\pi(A_t\mid S_t)$ is unbiased but noisy. Any action-independent $b(s)$ can be subtracted, since $\mathbb E_a[\nabla\log\pi] = 0$.</p>
+    <figure class="plate" data-scene="pg-baseline" data-step>
+      <div class="stage">
+        <canvas aria-label="A reward curve with a Gaussian policy's samples, and histograms of single-sample policy-gradient estimates with and without a baseline"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>policy mean μ <input type="range" data-k="mu" min="-3" max="5" step="0.1"><output data-out="mu"></output></label>
+            <label>policy spread σ <input type="range" data-k="sigma" min="0.2" max="2" step="0.05"><output data-out="sigma"></output></label>
+            <button type="button" data-act="resample">Resample</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Same mean, less spread. Shrink σ and the estimator without a baseline blows up.</p>
+  </section>
+
+  <section id="actor-critic" class="slide">
+    <h2>Actor–critic</h2>
+    <p class="say">Learn the baseline $\hat v$ with <Ref to="rl/value/monte-carlo-and-td">TD</Ref>, then let it replace the return too: $\theta\leftarrow\theta + \alpha\,\delta_t\nabla\log\pi(A_t\mid S_t)$, with $\mathbb E[\delta_t\mid S_t, A_t] = A^\pi(S_t, A_t)$ if the critic is right.</p>
+    <p class="say" data-step><b>GAE</b> interpolates with the λ-return of TD errors: $\hat A_t = \sum_l(\gamma\lambda)^l\delta_{t+l}$. $\lambda = 0$ is low-variance, critic-biased; $\lambda = 1$ is the return minus the baseline.</p>
+    <div class="result" data-step>
+      <div class="label">In the chapter's code (CartPole, 3 seeds)</div>
+      <p>At the same step size, GAE with $\lambda = 0.95$ balances for 500 steps in every seed; $\lambda = 0$ and $\lambda = 1$ both fail.</p>
+    </div>
+  </section>
+
+  <section id="continuous" class="slide">
+    <h2>Continuous actions</h2>
+    <div class="eq">$$\nabla_\theta\log\mathcal N(a; m_\theta(s), \sigma^2) = \frac{a - m_\theta(s)}{\sigma^2}\nabla_\theta m_\theta(s).$$</div>
+    <p class="say" data-step>An action that did better than expected pulls the mean towards it; distant successes widen $\sigma$. As $\sigma\to0$ the score blows up, one reason deterministic policy gradients (DDPG) differentiate through $Q$ instead.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check</h2>
+    <details><summary>Why can a baseline change the variance but not the mean of the gradient estimate?</summary><p>$\mathbb E_{a\sim\pi}[b(s)\nabla\log\pi(a\mid s)] = b(s)\nabla\sum_a\pi(a\mid s) = b(s)\nabla1 = 0$; the variance depends on how $b$ correlates with $G\psi^2$.</p></details>
+    <details data-step><summary>What is GAE with $\lambda = 1$, and with $\lambda = 0$?</summary><p>$\lambda = 1$: $G_t - \hat v(S_t)$, REINFORCE with a baseline (unbiased, noisy). $\lambda = 0$: the TD error $\delta_t$ (low variance, biased by the critic).</p></details>
+  </section>
+
+</article>

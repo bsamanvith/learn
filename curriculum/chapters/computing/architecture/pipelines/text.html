@@ -1,0 +1,213 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Computer architecture</div>
+  <h1>Pipelining and instruction-level parallelism</h1>
+  <p class="lede">A processor that ran one instruction at a time, start to finish, would waste almost all of its circuitry almost all of the time. This chapter overlaps instructions in a five-stage pipeline, classifies what forces it to wait, shows how forwarding and branch prediction recover most of the loss, describes the out-of-order machinery inside every fast core, and proves the dataflow limit that bounds what any of it can achieve.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/architecture/instruction-sets">instruction sets</Ref>; helpful: <Ref to="computing/architecture/digital-logic#sequential-circuits">clocked circuits</Ref></span><span><b>Used in:</b> <Ref to="computing/security/software-vulnerabilities">Spectre and other speculative attacks</Ref>, <a href="/computing/architecture/caches-and-memory-hierarchy/">caches</a>, <a href="/computing/architecture/parallel-hardware/">parallel hardware</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-five-stage-pipeline">
+    <h2>The five-stage pipeline</h2>
+    <p>Executing a RISC-V instruction takes five steps: <b>IF</b> (fetch the instruction at <code>pc</code> from the instruction cache), <b>ID</b> (decode it and read its source registers), <b>EX</b> (compute in the ALU: an arithmetic result, an address, or a branch condition), <b>MEM</b> (load or store, for memory instructions) and <b>WB</b> (write the result to the register file). A single-cycle design does all five in one long clock cycle, and the circuitry for each step sits idle 80% of the time.</p>
+    <p><b>Pipelining</b> puts a register (a bank of <Ref to="computing/architecture/digital-logic#sequential-circuits">flip-flops</Ref>) between consecutive steps, so each step becomes a <b>stage</b> that works on a different instruction every cycle. In cycle $t$, instruction $t$ is in IF, $t-1$ in ID, $t-2$ in EX and so on. With $k$ stages and no interruptions, $n$ instructions finish in $k + n - 1$ cycles, so the throughput tends to one instruction per cycle (CPI → 1).</p>
+    <p><b>How much faster?</b> If the unpipelined logic has delay $T$ and is cut into $k$ equal stages, each with register overhead $o$ (clock-to-q plus setup), the cycle time is $T/k + o$. Compared with one instruction every $T + o$, the speed-up on a long stream is</p>
+    <div class="eq">$$S(k) = \frac{T + o}{T/k + o} \;\longrightarrow\; \frac{T + o}{o} \quad (k \to \infty) ,$$</div>
+    <p>so register overhead alone caps the gain, and stages are never perfectly balanced (the slowest sets the clock). Worse, the deeper the pipeline, the more cycles a mispredicted branch throws away, so the stall term grows with $k$. Balancing the two gives an optimum depth, which for real workloads has settled around 14 to 20 stages; the Pentium 4's 31 was past it. Note what pipelining does <i>not</i> do: each instruction's latency stays $k$ cycles (slightly longer in time, because of the overhead). It improves throughput only.</p>
+  </section>
+
+  <section id="hazards">
+    <h2>Hazards</h2>
+    <p>A <b>hazard</b> is a situation in which the next instruction cannot proceed in the next cycle. There are three kinds.</p>
+    <ul>
+      <li><b>Structural</b>: two instructions need the same unit in the same cycle, for example one memory port for both IF and MEM. Designs avoid these by duplicating resources (separate instruction and data caches).</li>
+      <li><b>Data</b>: an instruction reads a register that an earlier, still-running instruction will write (a read-after-write, or <b>true</b>, dependence).</li>
+      <li><b>Control</b>: the next instruction to fetch depends on a branch that hasn't been resolved.</li>
+    </ul>
+    <p><b>Data hazards and forwarding.</b> In the five-stage pipeline a result is written in WB, but a dependent instruction right behind wants it in its ID. If the register file writes in the first half of a cycle and reads in the second, the consumer's ID can coincide with the producer's WB, so a back-to-back dependence costs 2 stall cycles. The tour's six-instruction example (a load, three dependent ALU operations, an independent one, and a store) needs 18 cycles this way, against the ideal 10.</p>
+    <p>But the value exists much earlier: an ALU result is ready at the end of EX. <b>Forwarding</b> (bypassing) adds multiplexers in front of the ALU that take an operand directly from the EX/MEM or MEM/WB pipeline registers, chosen by comparing register numbers. Then a dependent ALU instruction runs with no stall. The exception is a <b>load-use</b> hazard: a loaded value is available only at the end of MEM, one cycle too late for an immediately following EX, so the hardware inserts one bubble (or the compiler schedules an independent instruction into the slot). With forwarding the example takes 11 cycles: 10 plus the single load-use stall. Unpipelined, it would take 30.</p>
+    <p><b>The CPI accounting.</b> With stalls, $\text{CPI} = 1 + \sum_\text{hazard types} (\text{frequency}) \times (\text{penalty})$. For a typical mix where 25% of instructions are loads and 40% of those are followed by a user, and 15% are branches mispredicted 8% of the time at 3 cycles each, $\text{CPI} = 1 + 0.25\cdot0.4\cdot1 + 0.15\cdot0.08\cdot3 = 1.136$. Deeper pipelines raise every penalty, which is why they need better prediction.</p>
+  </section>
+
+  <section id="branch-prediction-and-speculation">
+    <h2>Branch prediction and speculation</h2>
+    <p>Roughly one instruction in five or six is a branch. If the pipeline waited for each one to resolve in EX, it would lose two or more cycles per branch, and a modern core, which resolves branches 10 to 20 stages after fetch, would lose far more. Instead, the fetch stage <b>predicts</b> both whether a branch is taken and where it goes (a <b>branch target buffer</b> caches the targets of recent branches; a return-address stack predicts <code>ret</code>), and keeps fetching.</p>
+    <p><b>Simple predictors.</b> <i>Static</i> rules such as "backward branches taken, forward not taken" catch loops. A <b>1-bit</b> predictor remembers each branch's last outcome. A <b>2-bit saturating counter</b> counts up on taken and down on not-taken, between 0 and 3, and predicts taken when it is at 2 or 3. On a loop branch that is taken $n - 1$ times and then not taken, re-entered many times, the 1-bit predictor misses twice per loop (at the exit, then at the first iteration of the next run) for accuracy $(n-2)/n$, and the 2-bit counter misses only at the exit, $(n-1)/n$. For $n = 6$ that is 66.7% against 83.3%, as the code shows.</p>
+    <p><b>History.</b> A <b>two-level</b> predictor (Yeh and Patt, 1991) keeps a shift register of the last $h$ outcomes, and uses it (often XORed with the branch address, as in gshare) to index a table of 2-bit counters. It learns any pattern whose next outcome is determined by the last $h$ outcomes: with 8 bits of history it predicts the loop of 6 perfectly and an alternating branch, which defeats both counters entirely, after a couple of rounds. Modern predictors (TAGE, perceptron predictors) combine several history lengths and exceed 95% accuracy on typical code. No predictor can beat $\max(p, 1-p)$ on branches that are independent random coin flips: the code's random branch with $P(\text{taken}) = 0.7$ gives about 70% at best, and the adaptive predictors do worse than "always taken" because they chase noise.</p>
+    <p><b>Speculation.</b> Instructions fetched after a prediction execute <b>speculatively</b>: their results are held aside until the branch resolves. If the prediction was right they commit; if wrong, they are squashed and fetch restarts at the correct target, costing roughly the number of stages between fetch and resolution. Squashed instructions never change architectural state, the registers and memory the ISA defines, but they can change microarchitectural state such as which lines are in the cache. <Ref to="computing/security/software-vulnerabilities">Spectre</Ref> exploits exactly this gap: mistrain a bounds check so it is predicted "in bounds", let speculation read out of bounds and use the secret byte to choose which cache line to touch, then measure which line loads fast.</p>
+  </section>
+
+  <section id="out-of-order-execution">
+    <h2>Out-of-order execution</h2>
+    <p>An in-order pipeline stalls every later instruction behind one waiting one, even independent ones, and a load that misses the cache may wait hundreds of cycles. An <b>out-of-order</b> (OoO) core decouples the order of execution from the order of the program:</p>
+    <ol>
+      <li><b>Fetch and decode</b> several instructions per cycle along the predicted path (a <b>superscalar</b> front end, 4 to 8 wide today).</li>
+      <li><b>Rename</b>: each architectural destination register is mapped to a fresh physical register from a pool of a few hundred. This removes <b>false dependences</b>: write-after-read and write-after-write conflicts that come only from reusing a register name. Only true (read-after-write) dependences remain.</li>
+      <li><b>Issue</b>: instructions wait in a scheduler (reservation stations) and are sent to execution units as soon as their source operands are ready, regardless of program order. This is Tomasulo's algorithm (1967), in essence.</li>
+      <li><b>Retire</b>: a <b>reorder buffer</b> holds every in-flight instruction in program order, and commits them from its head only when complete and no longer speculative. An exception or mispredict discards everything younger, so to software the machine still appears to execute one instruction at a time (precise exceptions).</li>
+    </ol>
+    <p>The window, a few hundred instructions, lets the core find independent work while a cache miss is outstanding, which is often where most of OoO's benefit comes from: it overlaps several misses (memory-level parallelism). Inside, the core is a dataflow machine running the program's dependence graph; outside, the sequential contract of the <Ref to="computing/architecture/instruction-sets">ISA</Ref> is preserved. Memory operations need extra care, because whether a load depends on an earlier store is known only once both addresses are computed; cores speculate on that too, and replay on a conflict.</p>
+  </section>
+
+  <section id="dataflow-limit">
+    <h2>Rigour: the dataflow limit</h2>
+    <p class="muted"><b>Depth D3.</b> How much can any amount of renaming, prediction and width achieve? A clean model gives a sharp answer.</p>
+    <p>Model a program as a DAG on $N$ instructions, with an edge $i \to j$ when $j$ reads a value $i$ produces (true dependences only: renaming has removed the others, and assume perfect branch prediction). Each instruction takes one cycle, can start the cycle after all its parents have finished, and at most $w$ instructions start per cycle. Let $D$ be the number of instructions on the longest path in the DAG (the <b>critical path</b>).</p>
+    <div class="result">
+      <div class="label">Theorem (Graham 1966; Brent 1974)</div>
+      <p>Every schedule takes at least $T^* = \max(\lceil N/w\rceil, D)$ cycles. A greedy schedule, which in every cycle starts any $\min(w, \#\text{ready})$ ready instructions, takes at most $N/w + D$ cycles, so it is within a factor 2 of optimal.</p>
+    </div>
+    <p><i>Proof.</i> Lower bound: at most $w$ instructions finish per cycle, and the instructions on the critical path must run in $D$ different cycles, one after another. Upper bound: call a cycle <b>full</b> if greedy starts $w$ instructions in it, <b>partial</b> otherwise. There are at most $N/w$ full cycles. In a partial cycle every ready instruction starts, in particular every instruction all of whose parents have finished. Let $d(t)$ be the length of the longest path among instructions not yet started at the start of cycle $t$. Every source of that remaining DAG is ready, so in a partial cycle all of them start, and $d$ drops by at least 1. Hence there are at most $D$ partial cycles. $\blacksquare$</p>
+    <p>The theorem explains the shape of the code's experiment: 2,000 instructions, each reading two of the previous twelve results, have a critical path of 573. Width 1 takes 2,000 cycles, width 2 takes 1,005, width 4 takes 606, and width 8 and width 64 both hit the floor of 573. The available <b>instruction-level parallelism</b> $N/D \approx 3.5$ is a property of the program, not the hardware. Studies of real programs with a realistic window find ILP of a few instructions per cycle, which is why cores stopped widening around 4 to 8 and transistors went into more cores, wider vector units and <a href="/computing/architecture/parallel-hardware/">accelerators</a> instead, all of which need parallelism the programmer or compiler exposes explicitly. The same bound, $T_p \le W/p + D$, governs parallel algorithms on $p$ processors, with $W$ the total work and $D$ the span.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>A cycle-level schedule of the tour's six instructions with and without forwarding, the CPI formula, four branch predictors on three patterns, and a greedy out-of-order scheduler on a random dependence graph compared with the dataflow bounds.</p>
+<pre><code>import random
+
+# 1. A five-stage in-order pipeline. Each instruction: (text, register written, registers read, is a load)
+PROG = [("lw  x1, 0(x2)", 1, [2], True), ("add x3, x1, x4", 3, [1, 4], False), ("sub x5, x3, x6", 5, [3, 6], False),
+        ("or  x7, x8, x9", 7, [8, 9], False), ("and x10, x5, x7", 10, [5, 7], False), ("sw  x10, 8(x2)", 0, [10, 2], False)]
+
+def schedule(prog, forwarding):
+    """Cycle in which each instruction enters IF, ID, EX, MEM, WB (cycles counted from 1)."""
+    s = []
+    for i, (_, _, reads, _) in enumerate(prog):
+        st = []
+        for k in range(5):
+            c = 1 if k == 0 else st[k - 1] + 1
+            if i:
+                c = max(c, s[i - 1][k] + 1)                 # one instruction per stage per cycle
+                if k &lt; 4: c = max(c, s[i - 1][k + 1])        # in order: wait until the one ahead moves on
+            if k == 2:                                        # EX needs its operands
+                for p in range(i):
+                    _, w, _, load = prog[p]
+                    if w and w in reads:
+                        if forwarding: c = max(c, s[p][3] + 1 if load else s[p][2] + 1)
+                        else:          c = max(c, s[p][4] + 1)  # registers written in WB's first half, read in ID's second
+            st.append(c)
+        s.append(st)
+    return s
+
+for fw in (False, True):
+    s = schedule(PROG, fw)
+    total = s[-1][4]
+    print(f"forwarding {'on ' if fw else 'off'}: {total} cycles, {total - (len(PROG) + 4)} stalls")
+print(f"unpipelined: {5 * len(PROG)} cycles")
+
+# 2. CPI with hazards: CPI = 1 + (stalls per instruction). A classic mix:
+loads, load_use, branches, mispredict, penalty = 0.25, 0.4, 0.15, 0.08, 3
+cpi = 1 + loads * load_use * 1 + branches * mispredict * penalty
+print(f"CPI = 1 + 0.25*0.4*1 + 0.15*0.08*3 = {cpi:.3f}")
+
+# 3. Branch predictors on three branch patterns
+def predictors():
+    class Static:   name = "always taken";  guess = lambda s: 1; update = lambda s, o: None
+    class OneBit:
+        name = "1-bit";   st = 1
+        def guess(s): return s.st
+        def update(s, o): s.st = o
+    class TwoBit:
+        name = "2-bit";   st = 2
+        def guess(s): return int(s.st &gt;= 2)
+        def update(s, o): s.st = min(3, s.st + 1) if o else max(0, s.st - 1)
+    class History:
+        name = "8-bit history"
+        def __init__(s): s.h, s.tab = 0, {}
+        def guess(s): return int(s.tab.get(s.h, 2) &gt;= 2)
+        def update(s, o):
+            c = s.tab.get(s.h, 2); s.tab[s.h] = min(3, c + 1) if o else max(0, c - 1); s.h = ((s.h &lt;&lt; 1) | o) &amp; 255
+    return [Static(), OneBit(), TwoBit(), History()]
+
+def accuracy(outcomes):
+    ps, hits = predictors(), [0] * 4
+    for o in outcomes:
+        for j, p in enumerate(ps):
+            hits[j] += p.guess() == o; p.update(o)
+    return [h / len(outcomes) for h in hits]
+
+random.seed(1)
+pats = {"loop of 6 (TTTTTN...)": [int(t % 6 != 5) for t in range(6000)],
+        "alternating (TNTN...)": [t % 2 for t in range(6000)],
+        "random, P(T) = 0.7":    [int(random.random() &lt; 0.7) for _ in range(6000)]}
+print(f"{'pattern':24s}" + "".join(f"{p.name:&gt;15s}" for p in predictors()))
+for name, o in pats.items():
+    print(f"{name:24s}" + "".join(f"{a:15.3f}" for a in accuracy(o)))
+
+# 4. The dataflow limit: an ideal out-of-order core issuing up to w instructions per cycle,
+#    each taking 1 cycle once its inputs are ready. Greedy scheduling meets max(N/w, depth) within a factor 2.
+random.seed(2)
+N = 2000
+deps = [[j for j in random.sample(range(max(0, i - 12), i), min(i, 2))] for i in range(N)]  # each reads 2 recent results
+depth = [0] * N
+for i in range(N):
+    depth[i] = 1 + max((depth[j] for j in deps[i]), default=0)
+D = max(depth)
+for w in (1, 2, 4, 8, 64):
+    done, finish, t, ready = [False] * N, [0] * N, 0, []
+    left = N
+    while left:
+        t += 1
+        avail = [i for i in range(N) if not done[i] and all(done[j] and finish[j] &lt; t for j in deps[i])][:w]
+        for i in avail: done[i], finish[i] = True, t
+        left -= len(avail)
+    print(f"width {w:2d}: {t:4d} cycles   lower bound max(N/w, D) = {max(-(-N // w), D):4d}   greedy bound N/w + D = {N // w + D:4d}")
+
+# forwarding off: 18 cycles, 8 stalls
+# forwarding on : 11 cycles, 1 stalls
+# unpipelined: 30 cycles
+# CPI = 1 + 0.25*0.4*1 + 0.15*0.08*3 = 1.136
+# pattern                    always taken          1-bit          2-bit  8-bit history
+# loop of 6 (TTTTTN...)             0.833          0.667          0.833          1.000
+# alternating (TNTN...)             0.500          0.000          0.000          0.999
+# random, P(T) = 0.7                0.701          0.583          0.638          0.642
+# width  1: 2000 cycles   lower bound max(N/w, D) = 2000   greedy bound N/w + D = 2573
+# width  2: 1005 cycles   lower bound max(N/w, D) = 1000   greedy bound N/w + D = 1573
+# width  4:  606 cycles   lower bound max(N/w, D) =  573   greedy bound N/w + D = 1073
+# width  8:  573 cycles   lower bound max(N/w, D) =  573   greedy bound N/w + D =  823
+# width 64:  573 cycles   lower bound max(N/w, D) =  573   greedy bound N/w + D =  604</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A 5-stage pipeline with no stalls runs 100 instructions. How many cycles does it take, and what is its CPI? What about 10 instructions?</li>
+      <li><span class="tag warm-up">warm-up</span> Classify each dependence in <code>add x1,x2,x3; sub x4,x1,x5; add x1,x6,x7; sw x1,0(x4)</code> as read-after-write, write-after-read or write-after-write. Which survive renaming?</li>
+      <li><span class="tag core">core</span> Draw the pipeline diagram of the tour's example with forwarding, and mark which forwarding path each dependence uses.</li>
+      <li><span class="tag core">core</span> Reorder the tour's six instructions (keeping the program's meaning) so that forwarding needs no stall at all.</li>
+      <li><span class="tag core">core</span> Logic of total delay 2,000 ps is split into $k$ equal stages with 50 ps of register overhead each. Compute the cycle time and throughput for $k = 1, 5, 10, 20, 40$. What is the limit?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Derive the steady-state accuracies of the 1-bit and 2-bit predictors on a loop branch taken $n-1$ times then not taken, repeated. Why does the 2-bit counter's advantage vanish as $n \to \infty$?</li>
+      <li><span class="tag core">core</span> A core has a 15-cycle mispredict penalty; 20% of instructions are branches. What prediction accuracy keeps CPI below 1.3, assuming a base CPI of 1?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that the greedy bound $N/w + D$ is tight up to small terms: build a DAG for which some greedy schedule takes close to $N/w + D - 1$ cycles while the optimum is close to $\max(N/w, D)$.</li>
+      <li><span class="tag hard">hard</span> A loop computes <code>s += a[i]</code> for a million elements with a 4-cycle floating-point add. What does the dataflow limit say its speed is, however wide the core? How does using four partial sums change the critical path, and what does that do to the result's rounding?</li>
+      <li><span class="tag hard">hard</span> Explain why Spectre needs both speculation and a cache. Would a core that executes speculatively but undoes every cache change on a squash be immune? What would it cost?</li>
+      <li><span class="tag code">code</span> Add a gshare predictor (history XOR branch address) to the code, and run it on a trace with two interleaved loop branches of different lengths. Compare it with per-branch 2-bit counters.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $5 + 100 - 1 = 104$ cycles, CPI 1.04; for 10 instructions, 14 cycles, CPI 1.4. Fill and drain matter only for short runs.</p>
+        <p><b>2.</b> <code>sub</code> reads <code>x1</code> written by the first add: RAW. The second <code>add</code> writes <code>x1</code> after <code>sub</code> reads it (WAR) and after the first add wrote it (WAW). <code>sw</code> reads <code>x1</code> from the second add (RAW) and <code>x4</code> from <code>sub</code> (RAW). Renaming gives the second add's <code>x1</code> a new physical register, removing the WAR and WAW; the three RAW dependences remain.</p>
+        <p><b>3.</b> lw IF–WB in cycles 1–5; add stalls once in ID, gets <code>x1</code> by the MEM/WB→EX path, EX in cycle 5; sub gets <code>x3</code> by EX/MEM→EX, EX in 6; or EX in 7; and gets <code>x5</code> from sub via MEM/WB→EX and <code>x7</code> from or via EX/MEM→EX, EX in 8; sw gets <code>x10</code> via EX/MEM→EX, EX in 9, WB in 11. Total 11 cycles.</p>
+        <p><b>4.</b> Move the independent <code>or x7, x8, x9</code> into the load-use slot: <code>lw; or; add; sub; and; sw</code>. Now <code>add</code>'s EX comes two cycles after the load's EX, so the loaded value forwards from MEM/WB in time: 10 cycles.</p>
+        <p><b>5.</b> Cycle time $2000/k + 50$ ps: 2,050, 450, 250, 150, 100 ps, throughputs 0.49, 2.2, 4.0, 6.7, 10 GHz (instructions per ns). The limit is $1/50\text{ ps} = 20$ per ns, never reached; and in reality branch penalties grow with $k$ and erase the gain long before.</p>
+        <p><b>6.</b> 1-bit: the exit is mispredicted (it predicts taken, from the last iteration), then the first iteration of the next run is mispredicted (it predicts not taken, from the exit). Two misses per $n$: $(n-2)/n$. 2-bit: in steady state it sits at strong-taken; the exit drops it to weak-taken, which still predicts taken next time: one miss per $n$, $(n-1)/n$. The difference is $1/n \to 0$: for long loops both are near perfect.</p>
+        <p><b>7.</b> $1 + 0.2 \times 15 \times m \le 1.3$ needs a miss rate $m \le 0.1$: at least 90% accuracy. At 97% the CPI is 1.09.</p>
+        <p><b>8.</b> Take a chain of $D$ instructions plus $M$ independent ones, all ready at once, with $M$ a multiple of $w$. A greedy schedule that breaks ties badly runs the independent ones first, $w$ per cycle, never starting the chain head, which takes $M/w$ full cycles, then runs the chain alone in $D$ partial cycles: $M/w + D$ in total. The optimum starts the chain in cycle 1 and packs the independent instructions alongside it, finishing in about $\max(D, (M + D)/w)$. With $M = (w-1)D$, so $N = M + D = wD$, greedy takes $(w-1)D/w + D \approx 2D$ while the optimum is $D$: the ratio tends to $2 - 1/w$. This is why real schedulers prefer the oldest instruction, which tends to lie on the critical path.</p>
+        <p><b>9.</b> Each add depends on the previous one: $D = 10^6$ adds of 4 cycles, so at least 4 million cycles, one element per 4 cycles, at any width. Four accumulators make four independent chains of $2.5\times10^5$ each, plus three final adds: one element per cycle. The sum is now associated differently, so in floating point the result can differ in the last bits; compilers do this reassociation only when allowed (<code>-ffast-math</code>).</p>
+        <p><b>10.</b> Speculation lets the core run a bounds-violating load whose result is discarded; the cache is the side channel that carries the secret out of the squashed work into architectural observations (timing). A core that rolled back all microarchitectural state on a squash would close this channel (proposals like InvisiSpec do roughly this), at the cost of extra buffering and lost performance, since speculative loads could no longer warm the cache for the correct path.</p>
+        <p><b>11.</b> Per-branch 2-bit counters miss each loop's exit once per run. Gshare with enough history learns both exits, because the history of the interleaved outcomes distinguishes the last iteration, provided both loops fit in the history length and the table is big enough to avoid aliasing.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Patterson &amp; Hennessy, <i>Computer Organization and Design, RISC-V Edition</i></b>, ch. 4. Builds the datapath and then the pipeline, with forwarding and hazard detection in detail.</li>
+      <li><b>Hennessy &amp; Patterson, <i>Computer Architecture: A Quantitative Approach</i></b>, ch. 3 and Appendix C. Dynamic scheduling, speculation, and measured limits of ILP.</li>
+      <li><b>Tomasulo, "An efficient algorithm for exploiting multiple arithmetic units"</b> (1967). Register renaming and out-of-order issue, eight pages, still the design inside every big core.</li>
+      <li><b>Kocher et al., "Spectre attacks: exploiting speculative execution"</b> (2019). The bridge from this chapter to security.</li>
+    </ul>
+  </section>
+</article>

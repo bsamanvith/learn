@@ -1,0 +1,83 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Regression</div>
+  <h1>Generalised linear models in practice</h1>
+  <p class="lede">Probabilities live between 0 and 1, counts are never negative, and for both the variance moves with the mean. A generalised linear model keeps the linear predictor of regression, picks a response distribution with the right variance, and joins them with a link. This tour fits one by hand, step by step, then compares models by deviance and fixes their most common failure.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. The figures are live.</span><span><b>Builds on:</b> <Ref to="math/statistics/linear-models">linear models</Ref>, <Ref to="math/statistics/exponential-families">exponential families</Ref> · <b>Feeds:</b> <a href="/ml/classical/logistic-regression/">logistic regression</a>, <a href="/math/statistics/mixed-effects-models/">mixed-effects models</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-beetles" class="slide">
+    <h2>A death rate of 108%</h2>
+    <p class="say">In 1935 Chester Bliss exposed about 60 beetles at each of eight doses of carbon disulphide. The proportion killed rises from 6/59 to 60/60.</p>
+    <p class="q" data-step>Fit a straight line to the proportions. What does it predict at the highest dose?</p>
+    <p class="say" data-step>A death rate of <b>108.5%</b>. A straight line doesn't know that probabilities stop at 1. A logistic regression, $\log\frac{p}{1 - p} = \beta_0 + \beta_1x$, can't make that mistake, and changing its link to the asymmetric complementary log-log cuts the misfit (deviance) from 11.2 to 3.4.</p>
+  </section>
+
+  <section id="tour-three" class="slide">
+    <h2>Three choices</h2>
+    <div class="result" data-step>
+      <div class="label">A generalised linear model</div>
+      <div class="eq">$$y_i \sim \text{exponential family with } \operatorname{Var}y_i = \phi V(\mu_i), \qquad g(\mu_i) = \eta_i = x_i^\top\beta.$$</div>
+      <p>Binomial: $V = \mu(1 - \mu)$, logit link, $e^{\beta_j}$ an odds ratio. Poisson: $V = \mu$, log link, $e^{\beta_j}$ a rate ratio; exposure enters as an offset $\log t_i$. Gamma: $V = \mu^2$. Normal: $V = 1$, identity link, ordinary regression.</p>
+    </div>
+    <p class="say" data-step>Coefficients add on the link scale. On the probability scale a logistic coefficient moves $p$ by at most $\beta_j/4$ per unit, the slope of the logistic curve at $p = 1/2$.</p>
+  </section>
+
+  <section id="tour-irls" class="slide">
+    <h2>Fitting: weighted least squares, repeated</h2>
+    <p class="say">Near the current fit the link is nearly linear. So linearise the response, $z_i = \eta_i + (y_i - \mu_i)g'(\mu_i)$, weight each point by its precision on that scale, $w_i = 1/(V(\mu_i)g'(\mu_i)^2)$, fit a weighted straight line to $z$, and repeat.</p>
+    <figure class="plate" data-scene="glmirls">
+      <div class="stage">
+        <canvas aria-label="Left: proportions of beetles killed at eight doses with the current fitted curve. Right: the working response on the link scale with dot sizes proportional to the weights and the weighted least-squares line"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" role="group" aria-label="Link" data-opt="link"><button type="button" data-v="logit">logit</button><button type="button" data-v="probit">probit</button><button type="button" data-v="cloglog">cloglog</button></div>
+            <button type="button" data-act="step">One IRLS step</button>
+            <button type="button" data-act="converge">Converge</button>
+            <button type="button" data-act="reset">Reset</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>This is Fisher scoring, and for the canonical link it is exactly Newton's method on a concave log-likelihood: three steps get the logit fit $-60.72 + 34.27x$ to two decimals. The last weighted fit's covariance, $(X^\top WX)^{-1}$, gives the standard errors.</p>
+  </section>
+
+  <section id="tour-deviance" class="slide">
+    <h2>Deviance: the residual sum of squares, generalised</h2>
+    <div class="result" data-step>
+      <div class="label">Deviance and nested comparison</div>
+      <div class="eq">$$D = 2\phi\big[\ell(\text{saturated}) - \ell(\hat\beta)\big], \qquad \frac{D_0 - D_1}{\phi} \xrightarrow{d} \chi^2_{p_1 - p_0}.$$</div>
+      <p>For the normal model $D$ is the residual sum of squares. For nested GLMs the drop in deviance is a likelihood ratio statistic (<a href="/math/statistics/likelihood-ratio-tests/">Wilks</a>). For the beetles, dose removes 273 of the null deviance 284.2.</p>
+    </div>
+    <p class="say" data-step>The residual deviance is a goodness-of-fit test only when each observation is informative, like these groups of 60. For ungrouped 0/1 data it says nothing.</p>
+  </section>
+
+  <section id="tour-overdispersion" class="slide">
+    <h2>When counts vary too much</h2>
+    <p class="say">Counts whose underlying rate varies between units are more variable than Poisson. Turn up the extra variation: the counts are negative binomial with variance $\mu + \mu^2/k$, but we keep fitting a Poisson model.</p>
+    <figure class="plate" data-scene="glmoverdisp">
+      <div class="stage">
+        <canvas aria-label="Left: simulated counts against x with the Poisson fit and its two-standard-deviation band. Right: bars showing how often 95% intervals for the slope cover the truth, for Poisson and quasi-Poisson standard errors"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="gl-lk">extra variation 1/k <input id="gl-lk" type="range" data-k="lk" min="0" max="1.5" step="0.05"><output data-out="lk"></output></label>
+            <button type="button" data-act="resample">New data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Estimate $\phi$ by $X^2/(n - p)$ and multiply standard errors by $\sqrt{\hat\phi}$ (quasi-likelihood), or fit a negative binomial. With $k = 2$ in the text's simulation, Poisson intervals cover 79%; quasi-Poisson 95%.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. A logistic coefficient is 0.7. Odds ratio?</summary><div><p>$e^{0.7} = 2.01$: the odds double.</p></div></details>
+    <details><summary>2. What do you put in a Poisson model to turn counts into rates?</summary><div><p>An offset $\log(\text{exposure})$, with coefficient fixed at 1.</p></div></details>
+    <details><summary>3. How do you test whether a group of terms is needed?</summary><div><p>Compare deviances of the nested models: the drop is $\chi^2$ with as many degrees of freedom as dropped terms.</p></div></details>
+    <details><summary>4. Pearson $X^2 = 298$ on 114 degrees of freedom. What happens to a Poisson $z$ of 3.1?</summary><div><p>$\hat\phi = 2.61$, so $z = 3.1/\sqrt{2.61} = 1.92$.</p></div></details>
+    <p class="say">Next: <a href="/math/statistics/mixed-effects-models/">mixed-effects models</a>, which put random effects inside $\eta$. The score equations, concavity and quasi-likelihood are in the Text tab.</p>
+  </section>
+</article>

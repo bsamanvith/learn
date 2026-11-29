@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>Memory is an array of bytes</h1>
+  <p class="lede">Python hides memory; C hands it to you. Underneath both, memory is one long array of bytes, a pointer is an index into it, and every variable lives either in a function's stack frame or in a heap block that someone must free. This tour builds that picture and then steps through the bugs it makes possible.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 5 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/programming/programming-fundamentals">programming fundamentals</Ref> · <b>Next:</b> <a href="/computing/data-structures/arrays-and-lists/">arrays and lists</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-bytes" class="slide">
+    <h2>Six bytes of data, twelve bytes of struct</h2>
+    <div><pre><code>struct a { char c; int i; char d; };   // 1 + 4 + 1 bytes of fields
+struct b { int i; char c; char d; };</code></pre></div>
+    <p class="q" data-step>On a typical 64-bit machine, what is <code>sizeof(struct a)</code>? And <code>sizeof(struct b)</code>?</p>
+    <p class="say" data-step>12 and 8. An <code>int</code> must start at an address divisible by 4, so <code>struct a</code> wastes 3 bytes after <code>c</code> and 3 more at the end so that arrays of it stay aligned. Same fields, different order, 50% more memory. In C, layout is yours to see and to get wrong.</p>
+  </section>
+
+  <section id="the-memory-model" class="slide">
+    <h2>Bytes, addresses and alignment</h2>
+    <p class="say">To a C program, memory is an array of bytes indexed by <b>addresses</b>, 64-bit numbers on today's machines. Every object occupies <code>sizeof(T)</code> consecutive bytes: <code>char</code> 1, <code>int</code> 4, <code>double</code> and pointers 8.</p>
+    <p class="say" data-step><b>Alignment</b>: a <code>T</code> must start at a multiple of its alignment, usually its size, because the hardware loads aligned words in one access. The compiler inserts <b>padding</b> in structs to keep every field aligned.</p>
+    <p class="say" data-step><b>Byte order</b>: x86 and ARM are <b>little-endian</b>, storing the least significant byte first. The int <code>0x01020304</code> sits in memory as <code>04 03 02 01</code>. It matters the moment bytes cross a network or a file.</p>
+  </section>
+
+  <section id="pointers-and-arrays" class="slide">
+    <h2>Pointers are typed addresses</h2>
+    <p class="say">A <b>pointer</b> <code>int *p</code> holds an address and knows what lives there. <code>&amp;x</code> takes the address of <code>x</code>; <code>*p</code> reads or writes the <code>int</code> at <code>p</code>.</p>
+    <p class="say" data-step><b>Pointer arithmetic</b> counts in elements, not bytes: <code>p + i</code> is <code>i * sizeof(int)</code> bytes further on. Array indexing is defined by it: <code>a[i]</code> <i>means</i> <code>*(a + i)</code>.</p>
+    <p class="say" data-step>An array used in an expression <b>decays</b> to a pointer to its first element. Pass <code>int a[100]</code> to a function and it receives just an address: the length is gone, which is why C functions take a separate <code>n</code>, and why nothing stops <code>a[100]</code>.</p>
+  </section>
+
+  <section id="stack-and-heap" class="slide">
+    <h2>Two places to live: the stack and the heap</h2>
+    <p class="say">A function's locals live in its <b>stack frame</b>, pushed on call and popped on return. Allocation is one subtraction from the stack pointer, so it is nearly free, but the memory dies with the call.</p>
+    <p class="say" data-step>Memory that must outlive a call, or whose size is known only at run time, comes from the <b>heap</b>: <code>malloc(n)</code> returns the address of <code>n</code> fresh bytes, and they stay until you call <code>free</code> on that address, exactly once.</p>
+    <p class="say" data-step>So every heap block needs an <b>owner</b>: one piece of code responsible for freeing it. Python, Java and Go free blocks automatically once no reference remains (garbage collection); Rust checks ownership at compile time; C trusts you.</p>
+  </section>
+
+  <section id="memory-bugs" class="slide">
+    <h2>Step through five programs</h2>
+    <p class="say">Pick a program and step through it. The left side is the code; the right side shows each stack frame, each heap block and every pointer. Red marks the moment it goes wrong.</p>
+    <figure class="plate" data-scene="cs-memory" data-prog="ok">
+      <div class="stage">
+        <canvas aria-label="Left: a short C program with the current line highlighted. Right: the stack frames with their variables, the heap blocks with their contents and state, and arrows for pointers, dashed red when they dangle."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="prog" role="group" aria-label="Program"><button type="button" data-v="ok">correct</button><button type="button" data-v="dangling">dangling</button><button type="button" data-v="leak">leak</button><button type="button" data-v="uaf">use after free</button><button type="button" data-v="overflow">overflow</button></div>
+            <button type="button" data-act="back">Back</button>
+            <button type="button" data-act="step" class="primary">Step</button>
+            <button type="button" data-act="play">Play</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Each bug is <b>undefined behaviour</b>: the C standard places no requirement on what happens, so the program may work in testing and fail, or be exploited, in production. Tools like AddressSanitizer catch all five at run time during testing.</p>
+  </section>
+
+  <section id="tour-why" class="slide">
+    <h2>Why learn this if you write Python?</h2>
+    <p class="say">A Python list of a million ints is a million 8-byte pointers to separate int objects scattered on the heap; a NumPy array is 8 million contiguous bytes. Contiguous bytes, plus loops that run in C instead of the interpreter, are why NumPy is often 10–100× faster, and <Ref to="computing/architecture/caches-and-memory-hierarchy">caches</Ref> reward bytes that sit together.</p>
+    <p class="say" data-step>And the interpreter running your Python is a C program. About 70% of the security bugs Microsoft fixes are memory-safety bugs, which is why <Ref to="computing/security/software-vulnerabilities">exploits</Ref> so often start from an overflow or a use-after-free.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. <code>double a[10]; double *p = a + 3;</code> How many bytes past <code>a</code> is <code>p</code>?</summary><div><p>24: three elements of 8 bytes.</p></div></details>
+    <details><summary>2. Why can't a function return a pointer to one of its local variables?</summary><div><p>The local lives in the function's stack frame, which is popped on return; the next call reuses those bytes, so the pointer dangles.</p></div></details>
+    <details><summary>3. What is <code>sizeof(struct { char c; double x; int i; })</code> on x86-64, and how can you shrink it?</summary><div><p>24 (1 + 7 padding + 8 + 4 + 4 padding). Ordering fields by decreasing alignment, <code>double, int, char</code>, gives 16.</p></div></details>
+    <details><summary>4. A function allocates with <code>malloc</code> and returns without freeing or returning the pointer. What is the bug called, and does the program crash?</summary><div><p>A memory leak. No crash: the bytes are simply unreachable until the process ends, which matters for long-running programs.</p></div></details>
+    <p class="say">Next: <a href="/computing/data-structures/arrays-and-lists/">arrays and lists</a> put this layout to work.</p>
+  </section>
+</article>

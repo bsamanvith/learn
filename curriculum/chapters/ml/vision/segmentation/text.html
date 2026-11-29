@@ -1,0 +1,279 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Image segmentation</h1>
+  <p class="lede">A classifier gives an image one label and a detector gives it a list of boxes. Segmentation gives every pixel a label: road or pavement, tumour or healthy tissue, this person or that one. This chapter builds fully convolutional networks for per-pixel classes, extends detectors to per-object masks, meets the promptable models that segment whatever you point at, and treats the metrics carefully, ending with a proof that the best threshold for Dice or IoU is not 0.5 but half the best achievable Dice.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/vision/object-detection">object detection</Ref>, <Ref to="ml/arch/unets">U-Nets</Ref>; for promptable models, <Ref to="ml/arch/vit-and-clip">vision transformers</Ref>; for the rigour section, <Ref to="ml/classical/evaluating-classifiers">evaluating classifiers</Ref></span><span><b>Math pulled in:</b> receptive fields, dilated convolution, transposed convolution, bilinear interpolation, Jaccard index and Dice coefficient, bipartite matching, threshold optimisation</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: a label for every pixel</h2>
+    <p>A self-driving car needs to know which pixels are drivable road, not just that a road is somewhere in view. A radiotherapy plan needs the exact outline of a tumour, because the dose follows the outline. A photo editor needs to cut a person out of the background, hair included. In each case the output has the same shape as the input: an $H\times W$ map of labels.</p>
+    <p>Three tasks share that shape. <b>Semantic segmentation</b> assigns each pixel a class from a fixed list (road, car, sky), without distinguishing one car from another. <b>Instance segmentation</b> finds each object and gives it its own mask, so two adjacent cars get two masks. <b>Panoptic segmentation</b> does both: every pixel gets a class, and pixels of countable "things" (cars, people) also get an instance id, while amorphous "stuff" (sky, road) does not. A fourth, newer task, <b>promptable segmentation</b>, takes a click or a box and returns the mask of whatever it points at, for any kind of object.</p>
+  </section>
+
+  <section id="semantic-segmentation">
+    <h2>Semantic segmentation</h2>
+    <p><b>Per-pixel classification.</b> Treat each pixel as a classification problem with $K$ classes. A network maps the image $\mathbf x\in\mathbb R^{3\times H\times W}$ to logits $\mathbf z\in\mathbb R^{K\times H\times W}$, and the loss is the cross-entropy averaged over pixels,</p>
+    <div class="eq">$$\mathcal L = -\frac{1}{HW}\sum_{i=1}^{H}\sum_{j=1}^{W}\log\operatorname{softmax}(\mathbf z_{:, ij})_{y_{ij}} .$$</div>
+    <p>The question is what the logit at pixel $(i, j)$ can see. A pixel's own colour rarely determines its class: a grey pixel could be road, wall or sky. Its class depends on context, so each output needs a large <b>receptive field</b>, while still being sharp enough to place boundaries exactly. Every architecture below is a different answer to that tension.</p>
+    <p><b>Fully convolutional networks.</b> Long, Shelhamer and Darrell (2015) observed that a classification CNN is already almost a segmentation network: its fully connected layers are convolutions with kernels the size of their input, so rewriting them as $1\times1$ convolutions lets the network run on an image of any size and output a coarse map of class scores, one per $32\times32$ block. Upsampling that map back to full resolution gives a segmentation. To recover detail, the <b>FCN</b> adds the scores from earlier, higher-resolution layers ("skip connections"), and does the upsampling with a learned <b>transposed convolution</b>: the adjoint of a strided convolution, which spreads each input value over a $k\times k$ patch of a larger output. Initialised to bilinear interpolation, it starts as smooth upsampling and learns to sharpen.</p>
+    <p><b>Encoder–decoder networks.</b> The <Ref to="ml/arch/unets">U-Net</Ref> (Ronneberger et al., 2015) makes this symmetric: an encoder that halves the resolution and doubles the channels at each stage, a decoder that does the reverse, and skip connections that <i>concatenate</i> each encoder stage onto the decoder stage of the same resolution. The decoder gets both "what" (from deep, coarse features) and "where" (from shallow, sharp ones). Trained on a few dozen microscopy images with heavy elastic-deformation augmentation, it won the 2015 cell-tracking challenge, and it is still the default in medical imaging and, as the denoiser, in diffusion models.</p>
+    <p><b>Dilated convolutions.</b> Downsampling buys receptive field at the cost of resolution. A <b>dilated</b> (or atrous) convolution buys it without downsampling, by spacing the kernel's taps $r$ pixels apart:</p>
+    <div class="eq">$$(\mathbf w *_r \mathbf x)_{ij} = \sum_{a, b}w_{ab}\,x_{i + ra,\; j + rb} .$$</div>
+    <p>A $3\times3$ kernel with dilation $r$ spans $2r + 1$ pixels with the same nine weights. Stacking layers with dilations $1, 2, 4, \dots, 2^{L-1}$ gives each output a receptive field of $1 + 2(1 + 2 + \dots + 2^{L-1}) = 2^{L+1} - 1$ pixels on a side, exponential in depth, at full resolution (Yu &amp; Koltun, 2016). DeepLab (Chen et al., 2018) runs a classification backbone with its last strides replaced by dilations, then applies several dilation rates in parallel ("atrous spatial pyramid pooling") to see context at several scales.</p>
+    <figure class="plate wide" data-scene="dilation-rf">
+      <div class="stage">
+        <canvas aria-label="The input pixels that reach one output pixel through a stack of 3 by 3 convolutions, shaded by the number of paths, for ordinary and dilated stacks."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="dr-l">layers L <input id="dr-l" type="range" data-k="L" min="1" max="4" step="1"><output data-out="L"></output></label>
+            <div class="seg" data-opt="mode" role="group" aria-label="Dilation"><button type="button" data-v="plain">dilation 1, 1, 1, …</button><button type="button" data-v="dilated">dilation 1, 2, 4, …</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The input pixels that influence the centre output after $L$ layers of $3\times3$ convolutions, shaded by how many paths reach each one. Ordinary layers grow the field by 2 per layer; doubling dilations double it each time, with the same nine weights per layer and no loss of resolution. The checkerboard gaps at large dilation are the "gridding" artefact, which is why DeepLab mixes several rates.</p>
+    <p><b>Class imbalance.</b> In a street scene most pixels are road, building and sky; poles and traffic signs are a few percent. Per-pixel cross-entropy weights every pixel equally, so it is dominated by the big classes. Common fixes are class-weighted cross-entropy and losses built from the metric itself, such as the soft Dice loss $1 - 2\sum_ip_iy_i/(\sum_ip_i + \sum_iy_i)$ (Milletari et al., 2016), or the Lovász-softmax loss, a convex surrogate for IoU (Berman et al., 2018).</p>
+  </section>
+
+  <section id="instance-segmentation">
+    <h2>Instance segmentation</h2>
+    <p>Semantic segmentation can't count: two touching people form one "person" region. Instance segmentation needs the detector's notion of an object. <b>Mask R-CNN</b> (He et al., 2017) adds a third head to <Ref to="ml/vision/object-detection">Faster R-CNN</Ref>: for each proposed region, beside the class and the box refinement, a small fully convolutional network predicts a $28\times28$ mask. Two details made it work.</p>
+    <ul>
+      <li><b>One binary mask per class.</b> The mask head outputs $K$ masks with a per-pixel sigmoid, and the loss uses only the mask of the ground-truth class. Masks don't compete across classes; the classification head decides the class, and the mask head only decides shape.</li>
+      <li><b>RoIAlign.</b> Faster R-CNN's RoIPool rounded each region's coordinates to the feature grid, twice. A shift of half a feature cell is 8 pixels at stride 16: harmless for a class label, fatal for a mask. RoIAlign keeps the coordinates real and reads the features by <b>bilinear interpolation</b> at regularly spaced points in each bin. That alone improved mask AP by several points.</li>
+    </ul>
+    <p><b>Panoptic segmentation</b> (Kirillov et al., 2019) asks for both at once: a class for every pixel and an instance id for every "thing" pixel, with no overlaps. The newest architectures treat all three tasks the same way, as <b>set prediction of masks</b>: like <Ref to="ml/vision/object-detection">DETR</Ref>, a transformer decoder turns $N$ learned queries into $N$ (class, mask) pairs, each mask the dot product of the query's embedding with a per-pixel feature map, trained with a bipartite matching to the ground-truth segments. Mask2Former (Cheng et al., 2022) does semantic, instance and panoptic segmentation with one architecture.</p>
+  </section>
+
+  <section id="promptable-segmentation">
+    <h2>Promptable segmentation</h2>
+    <p>All of the above segment a fixed list of classes. The <b>Segment Anything Model</b> (SAM, Kirillov et al., 2023) segments anything a user points at: given an image and a prompt (one or more clicks marked foreground or background, a box, or a rough mask), it returns the mask of the indicated object. Three parts:</p>
+    <ul>
+      <li>a heavy <b>image encoder</b>, a <Ref to="ml/arch/vit-and-clip">vision transformer</Ref> pretrained as a masked autoencoder, run once per image;</li>
+      <li>a light <b>prompt encoder</b> that turns clicks and boxes into tokens (positional encodings plus a learned type embedding);</li>
+      <li>a light <b>mask decoder</b>, two transformer layers in which the prompt tokens and the image embedding attend to each other, ending in a dot product with upsampled image features to give the mask. It runs in about 50 ms in a web browser, so a user can click interactively once the image is encoded.</li>
+    </ul>
+    <p><b>Ambiguity.</b> A click on a shirt could mean the shirt or the person wearing it. Training a single output on such a prompt would average the answers into mush. SAM predicts <i>three</i> masks for every prompt (roughly part, object and whole), with a predicted IoU for each, and the loss is applied only to the best of the three: a "multiple choice" loss that lets each output specialise.</p>
+    <p><b>The data engine.</b> No dataset of the needed size existed, so the authors built one with the model in the loop: annotators corrected the model's masks, then the model proposed masks for annotators to complete, and finally it segmented images fully automatically from a grid of point prompts. The result, SA-1B, has 1.1 billion masks on 11 million images. SAM 2 (Ravi et al., 2024) extends the model to video with a memory of past frames, so a click in one frame segments the object through the clip.</p>
+  </section>
+
+  <section id="metrics">
+    <h2>Metrics</h2>
+    <p><b>Pixel accuracy</b>, the fraction of pixels labelled correctly, is dominated by the large classes: labelling every pixel "road" or "building" can score well while missing every pedestrian. The standard metric is the per-class <b>intersection over union</b>, the Jaccard index of the predicted and true pixel sets $A$ and $B$ of class $c$,</p>
+    <div class="eq">$$\operatorname{IoU}_c = \frac{|A\cap B|}{|A\cup B|} = \frac{\mathrm{TP}}{\mathrm{TP} + \mathrm{FP} + \mathrm{FN}}, \qquad \operatorname{mIoU} = \frac1K\sum_c\operatorname{IoU}_c ,$$</div>
+    <p>with the counts accumulated over the whole test set before dividing. Medical imaging prefers the <b>Dice coefficient</b>, which is the F1 score of the pixel classification:</p>
+    <div class="eq">$$\operatorname{Dice} = \frac{2|A\cap B|}{|A| + |B|} = \frac{2\mathrm{TP}}{2\mathrm{TP} + \mathrm{FP} + \mathrm{FN}} = \frac{2\operatorname{IoU}}{1 + \operatorname{IoU}} .$$</div>
+    <p>The last identity follows from $|A| + |B| = |A\cup B| + |A\cap B|$. So on one image Dice and IoU rank predictions identically; they differ only once averaged. Since $J\mapsto 2J/(1 + J)$ is concave, the mean Dice over images is at most $2\bar J/(1 + \bar J)$, by Jensen's inequality. Both overlap metrics are blind to <i>where</i> the errors are; the <b>boundary F-score</b> instead matches predicted and true boundary pixels within a small tolerance, and rewards sharp, well-placed outlines.</p>
+    <p><b>Panoptic quality.</b> A predicted segment is matched to a true segment of the same class when their IoU exceeds $\tfrac12$. Then</p>
+    <div class="eq">$$\mathrm{PQ} = \frac{\sum_{(p, g)\in\mathrm{TP}}\operatorname{IoU}(p, g)}{|\mathrm{TP}| + \tfrac12|\mathrm{FP}| + \tfrac12|\mathrm{FN}|} = \underbrace{\frac{\sum_{\mathrm{TP}}\operatorname{IoU}}{|\mathrm{TP}|}}_{\text{segmentation quality}}\times\underbrace{\frac{|\mathrm{TP}|}{|\mathrm{TP}| + \tfrac12|\mathrm{FP}| + \tfrac12|\mathrm{FN}|}}_{\text{recognition quality (an F1)}} .$$</div>
+    <div class="result">
+      <div class="label">Proposition (the IoU &gt; ½ matching is unique)</div>
+      <p>If the predicted segments are pairwise disjoint, each true segment $g$ has IoU greater than $\tfrac12$ with at most one of them (and symmetrically).</p>
+    </div>
+    <p><b>Proof.</b> If $\operatorname{IoU}(p, g) &gt; \tfrac12$ then $|p\cap g| &gt; \tfrac12|p\cup g| \ge \tfrac12|g|$, so $p$ covers more than half of $g$. Two disjoint segments can't both cover more than half of $g$. $\square$ So, unlike in detection, panoptic quality needs no assignment algorithm: the threshold makes the matching unique.</p>
+  </section>
+
+  <section id="optimal-threshold">
+    <h2>Rigour: the best threshold is half the best Dice</h2>
+    <p>A network trained with cross-entropy outputs, for each pixel, a probability $p_i$ that it belongs to the object. Thresholding at $\tfrac12$ maximises the expected <i>pixel accuracy</i>: that is the Bayes rule. But the metric is Dice or IoU, which ignore true negatives. Which threshold is right for them?</p>
+    <p>Suppose the probabilities are <b>calibrated</b>: pixel $i$ is foreground with probability $p_i$. For a predicted mask $A$, the expected counts are $\mathbb E\,\mathrm{TP} = \sum_{i\in A}p_i$, $\lvert A\rvert$ predicted pixels and $P = \sum_ip_i$ expected true pixels. Write the Dice and IoU of these expected counts as</p>
+    <div class="eq">$$D(A) = \frac{2\sum_{i\in A}p_i}{\lvert A\rvert + P}, \qquad J(A) = \frac{\sum_{i\in A}p_i}{\lvert A\rvert + P - \sum_{i\in A}p_i} .$$</div>
+    <p>(For an image of many pixels the realised counts concentrate around these, so they are what an average over images measures.)</p>
+    <div class="result">
+      <div class="label">Theorem (Lipton, Elkan &amp; Naryanaswamy, 2014, for F1)</div>
+      <p>Let $A^*$ maximise $D$ and let $D^* = D(A^*)$. Then every pixel in $A^*$ has $p_i \ge D^*/2$ and every pixel outside has $p_i \le D^*/2$. So thresholding the probabilities at $t^* = D^*/2$ is optimal. The same mask maximises $J$, and $t^* = J^*/(1 + J^*)$. Since $D^* \le 1$, $t^* \le \tfrac12$, with equality only for a perfect $D^* = 1$.</p>
+    </div>
+    <p><b>Proof.</b> Write $D(A) = N/M$ with $N = 2\sum_{A}p_i$ and $M = \lvert A\rvert + P$. Adding a pixel $i\notin A$ gives $(N + 2p_i)/(M + 1)$. This is a <i>mediant</i> of $N/M$ and $2p_i/1$, so it lies between them: it exceeds $N/M$ exactly when $2p_i &gt; N/M$. Since $A^*$ is optimal, adding any outside pixel can't help, so $2p_i \le D^*$ for $i\notin A^*$. Similarly, removing $i\in A^*$ gives $(N - 2p_i)/(M - 1)$, and $N/M$ is a mediant of that and $2p_i/1$, so removal helps exactly when $2p_i &lt; N/M$; optimality gives $2p_i \ge D^*$ for $i\in A^*$. Every pixel in $A^*$ therefore has a probability at least as large as every pixel outside, so $A^*$ is a threshold set, and $t^* = D^*/2$ separates it. For IoU, the identity $J = D/(2 - D)$ holds for these expected counts too (it is the same algebra as above), and $D\mapsto D/(2 - D)$ is increasing, so $J$ and $D$ have the same maximiser; then $t^* = D^*/2 = J^*/(1 + J^*)$. $\square$</p>
+    <figure class="plate wide" data-scene="dice-threshold">
+      <div class="stage">
+        <canvas aria-label="Left: a map of foreground probabilities with the mask at the current threshold outlined. Right: expected Dice and IoU against the threshold, with the line Dice equals two t dashed."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="dt-t">threshold t <input id="dt-t" type="range" data-k="t" min="0.02" max="0.98" step="0.01"><output data-out="t"></output></label>
+            <label for="dt-b">blur <input id="dt-b" type="range" data-k="blur" min="0.3" max="4" step="0.1"><output data-out="blur"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> A calibrated probability map of two blobs. The orange curve is the expected Dice of the mask $p \ge t$, the teal one its expected IoU, both peaking at the same $t^*$. The theorem says the peak sits exactly where the Dice curve crosses the dashed line $\text{Dice} = 2t$. Increase the blur: the network is less certain, $D^*$ falls, and the best threshold moves further below $\tfrac12$.</p>
+    <p>The practical reading: a network trained with cross-entropy and then thresholded at 0.5 is optimised for the wrong metric. The gap is small for confident networks, where $D^*$ is close to 1, and large for hard, uncertain targets such as small lesions. Tune the threshold on validation data, or train with a loss built from the metric itself.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 trains two networks to segment $24\times24$ noisy images containing two rectangles, one of horizontal stripes and one of vertical stripes, on plain noise. Every stripe pixel has the same brightness, so a single pixel can't reveal its class. The first network uses only $1\times1$ convolutions, so each output sees one pixel. The second uses $3\times3$ convolutions, for a $5\times5$ receptive field. Both are trained with per-pixel cross-entropy and Adam. Part 2 checks the identity Dice $= 2\,$IoU$/(1 + $IoU$)$ and Jensen's inequality for the means. Part 3 checks the threshold theorem on 200,000 calibrated probabilities.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+def im2col(X, k):
+    """X: (N, C, H, W) -&gt; (N, H-k+1, W-k+1, C*k*k): every k-by-k patch as a row."""
+    N, C, H, W = X.shape
+    s = X.strides
+    P = np.lib.stride_tricks.as_strided(X, (N, H - k + 1, W - k + 1, C, k, k), (s[0], s[2], s[3], s[1], s[2], s[3]))
+    return P.reshape(N, H - k + 1, W - k + 1, C * k * k)
+
+def conv(X, K, b):
+    """'Same' convolution: pad by k//2, so the output has one value per input pixel."""
+    F, C, k, _ = K.shape
+    Xp = np.pad(X, ((0, 0), (0, 0), (k // 2, k // 2), (k // 2, k // 2)))
+    cols = im2col(Xp, k)
+    return (cols @ K.reshape(F, -1).T + b).transpose(0, 3, 1, 2), (Xp, cols)
+
+def conv_back(dY, K, cache):
+    F, C, k, _ = K.shape
+    Xp, cols = cache
+    dYr = dY.transpose(0, 2, 3, 1)
+    dK = (dYr.reshape(-1, F).T @ cols.reshape(-1, C * k * k)).reshape(K.shape)
+    dcols = (dYr @ K.reshape(F, -1)).reshape(*dYr.shape[:3], C, k, k)
+    dXp = np.zeros_like(Xp)
+    for i in range(k):
+        for j in range(k):
+            dXp[:, :, i:i + dcols.shape[1], j:j + dcols.shape[2]] += dcols[:, :, :, :, i, j].transpose(0, 3, 1, 2)
+    p = k // 2
+    return dK, dYr.sum((0, 1, 2)), dXp[:, :, p:Xp.shape[2] - p, p:Xp.shape[3] - p]
+
+# Data: 24x24 noisy images with two rectangles, one of horizontal stripes (class 1) and one of
+# vertical stripes (class 2), on a background of plain noise (class 0). Every stripe pixel has the same
+# brightness, so a single pixel can't tell the classes apart: only its neighbourhood can.
+S = 24
+def make(n):
+    X, Y = 0.5 * rng.standard_normal((n, 1, S, S)), np.zeros((n, S, S), int)
+    yy, xx = np.mgrid[:S, :S]
+    for i in range(n):
+        for c in (1, 2):
+            h, w = rng.integers(6, 12, 2); y0, x0 = rng.integers(0, S - h), rng.integers(0, S - w)
+            m = (yy &gt;= y0) &amp; (yy &lt; y0 + h) &amp; (xx &gt;= x0) &amp; (xx &lt; x0 + w)
+            stripes = (yy % 2 == 0) if c == 1 else (xx % 2 == 0)
+            X[i, 0][m] += np.where(stripes[m], 1.5, -1.5); Y[i][m] = c
+    return X, Y
+
+def softmax_xent(Z, Y):
+    """Per-pixel softmax cross-entropy, averaged over every pixel. Z: (N, 3, H, W)."""
+    Z = Z - Z.max(1, keepdims=True); P = np.exp(Z); P /= P.sum(1, keepdims=True)
+    onehot = np.moveaxis(np.eye(3)[Y], -1, 1)
+    return -np.mean(np.log((P * onehot).sum(1) + 1e-12)), (P - onehot) / (Y.size), P
+
+def iou_dice(pred, Y, c):
+    a, b = pred == c, Y == c
+    inter, union = (a &amp; b).sum(), (a | b).sum()
+    return inter / union, 2 * inter / (a.sum() + b.sum())
+
+def train(layers, Xtr, Ytr, steps=400, lr=0.02):
+    """layers: list of kernel sizes and widths; ReLU between, the last layer has 3 channels."""
+    P, C = [], 1
+    for k, F in layers:
+        P.append([rng.standard_normal((F, C, k, k)) * np.sqrt(2 / (C * k * k)), np.zeros(F)]); C = F
+    m = [[np.zeros_like(a) for a in p] for p in P]; v = [[np.zeros_like(a) for a in p] for p in P]
+    def forward(X, keep=False):
+        caches, H = [], X
+        for l, (K, b) in enumerate(P):
+            Z, c = conv(H, K, b); caches.append((c, Z))
+            H = np.maximum(Z, 0) if l &lt; len(P) - 1 else Z
+        return H, caches
+    for t in range(1, steps + 1):
+        idx = rng.integers(0, len(Xtr), 32)
+        Z, caches = forward(Xtr[idx])
+        loss, dH, _ = softmax_xent(Z, Ytr[idx])
+        for l in reversed(range(len(P))):
+            c, Zl = caches[l]
+            if l &lt; len(P) - 1: dH = dH * (Zl &gt; 0)
+            dK, db, dH = conv_back(dH, P[l][0], c)
+            for j, g in enumerate((dK, db)):
+                m[l][j] = 0.9 * m[l][j] + 0.1 * g; v[l][j] = 0.999 * v[l][j] + 0.001 * g * g
+                P[l][j] -= lr * (m[l][j] / (1 - 0.9 ** t)) / (np.sqrt(v[l][j] / (1 - 0.999 ** t)) + 1e-8)
+    return lambda X: forward(X)[0]
+
+Xtr, Ytr = make(400); Xte, Yte = make(200)
+
+# 1. A per-pixel model (1x1 convolutions only) against a small fully convolutional network
+for name, layers in [("per-pixel (1x1 convs)   ", [(1, 8), (1, 8), (1, 3)]),
+                     ("FCN, 3x3 convs, RF 5x5  ", [(3, 8), (3, 8), (1, 3)])]:
+    net = train(layers, Xtr, Ytr)
+    pred = net(Xte).argmax(1)
+    ious = [iou_dice(pred, Yte, c)[0] for c in range(3)]
+    print(f"{name} pixel accuracy {np.mean(pred == Yte):.3f}   IoU per class " + " ".join(f"{u:.3f}" for u in ious) + f"   mIoU {np.mean(ious):.3f}")
+
+# 2. Dice and IoU are monotone in each other: Dice = 2 IoU / (1 + IoU) on every image
+pred = net(Xte).argmax(1)
+per = np.array([iou_dice(pred[i], Yte[i], 1) for i in range(len(Yte))])
+print(f"max |Dice - 2 IoU/(1+IoU)| over 200 images: {np.max(np.abs(per[:, 1] - 2 * per[:, 0] / (1 + per[:, 0]))):.1e}")
+print(f"mean IoU {per[:, 0].mean():.3f}, mean Dice {per[:, 1].mean():.3f}, 2m/(1+m) of the mean IoU {2 * per[:, 0].mean() / (1 + per[:, 0].mean()):.3f}")
+
+# 3. The best threshold. With calibrated probabilities p_i, include pixels in decreasing p; in expected
+#    counts, both Dice and IoU are best at threshold Dice*/2 = IoU*/(1 + IoU*), not at 0.5.
+p = rng.beta(0.3, 1.2, 200000); y = rng.random(p.size) &lt; p        # calibrated: P(y = 1 | p) = p
+order = np.argsort(-p); ps = p[order]
+TP = np.cumsum(ps); FP = np.cumsum(1 - ps); Pos = p.sum()                 # expected counts
+dice, iou = 2 * TP / (TP + FP + Pos), TP / (FP + Pos)
+i, j = dice.argmax(), iou.argmax()
+print(f"best Dice {dice[i]:.4f} at threshold {ps[i]:.4f};  Dice*/2 = {dice[i] / 2:.4f}")
+print(f"best IoU  {iou[j]:.4f} at threshold {ps[j]:.4f};  IoU*/(1 + IoU*) = {iou[j] / (1 + iou[j]):.4f}")
+print(f"threshold 0.5 gives Dice {dice[ps &gt;= 0.5][-1]:.4f}, IoU {iou[ps &gt;= 0.5][-1]:.4f}")
+
+# per-pixel (1x1 convs)    pixel accuracy 0.846   IoU per class 0.904 0.324 0.201   mIoU 0.476
+# FCN, 3x3 convs, RF 5x5   pixel accuracy 0.996   IoU per class 0.996 0.974 0.983   mIoU 0.984
+# max |Dice - 2 IoU/(1+IoU)| over 200 images: 1.1e-16
+# mean IoU 0.963, mean Dice 0.978, 2m/(1+m) of the mean IoU 0.981
+# best Dice 0.6520 at threshold 0.3260;  Dice*/2 = 0.3260
+# best IoU  0.4836 at threshold 0.3260;  IoU*/(1 + IoU*) = 0.3260
+# threshold 0.5 gives Dice 0.6071, IoU 0.4359
+</code></pre>
+    <p class="muted">The per-pixel model reaches 85% pixel accuracy, because most pixels are background, but its mIoU of 0.48 shows it can't separate the two striped classes: it never sees a neighbour. A $5\times5$ receptive field is enough to see stripe orientation and gets an mIoU of 0.98. In part 3 the best threshold is 0.326, not 0.5, exactly $D^*/2$; thresholding at 0.5 loses about 0.045 of Dice.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A test set has 1,000,000 pixels; 2% are "pole". A model predicts no poles at all, and is otherwise perfect on the other two classes, which split the rest. What are its pixel accuracy, the pole IoU and the mIoU over the three classes?</li>
+      <li><span class="tag core">core</span> Show that a stack of $L$ $3\times3$ convolutions with dilations $1, 2, 4, \dots, 2^{L-1}$ has a receptive field of $2^{L+1} - 1$ pixels on a side. How many undilated $3\times3$ layers would you need for the same receptive field?</li>
+      <li><span class="tag core">core</span> Prove $\operatorname{Dice} = 2\operatorname{IoU}/(1 + \operatorname{IoU})$, and show that the mean Dice over a set of images is at most $2\bar J/(1 + \bar J)$, where $\bar J$ is the mean IoU. When is it equal?</li>
+      <li><span class="tag core">core</span> RoIPool maps a region with corners $(x_1, y_1, x_2, y_2) = (37, 50, 141, 130)$ in image pixels onto a stride-16 feature map by rounding each coordinate to the nearest cell. How far, in image pixels, does each edge move? Why does this matter more for masks than for boxes?</li>
+      <li><span class="tag core">core</span> A one-dimensional transposed convolution with stride 2 and kernel $(\tfrac12, 1, \tfrac12)$ is applied to $(a, b, c)$. Write the output and show that, away from the ends, it is linear interpolation.</li>
+      <li><span class="tag core">core</span> Why does SAM predict three masks for each prompt and train only the best one? What would a single output trained with an ordinary loss learn on a click whose meaning is ambiguous?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>Thresholds for IoU.</b> Without going through Dice, prove directly that adding a pixel of probability $p$ to a mask increases the expected-count IoU $J$ exactly when $p &gt; J/(1 + J)$. Then explain why the theorem's optimal threshold can be far from $\tfrac12$ even for a perfectly calibrated network, by computing $t^*$ when every pixel has $p_i \in \{0.3, 0\}$ and a third of the pixels have $p = 0.3$.</li>
+      <li><span class="tag hard">hard</span> The proposition behind panoptic quality assumes the predicted segments are disjoint. Show by an example that without this, two predictions can both have IoU $&gt; \tfrac12$ with one true segment, and find the largest number of predictions that can, if each must differ from the others in at least one pixel.</li>
+      <li><span class="tag code">code</span> Add a third network to part 1 of the code with one $3\times3$ layer and then $1\times1$ layers, for a $3\times3$ receptive field. Where in the image does it make its errors? Compare with the windowed rule in the tour's figure.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Pixel accuracy 0.98. Pole IoU is 0 (no true positives). The other two classes absorb the pole pixels as false positives; if they split them in proportion, each still has IoU about $0.49/0.50 = 0.98$, so mIoU $\approx (0.98 + 0.98 + 0)/3 = 0.65$. The same model looks excellent by pixel accuracy and poor by mIoU.</p>
+        <p><b>2.</b> A $3\times3$ layer with dilation $r$ adds $2r$ to the receptive field's side, so the side is $1 + 2\sum_{l=0}^{L-1}2^l = 1 + 2(2^L - 1) = 2^{L+1} - 1$. Undilated layers add 2 each, so you would need $2^L - 1$ of them: exponentially many.</p>
+        <p><b>3.</b> With $a = |A\cap B|$ and $u = |A\cup B|$, $|A| + |B| = u + a$, so Dice $= 2a/(u + a) = 2(a/u)/(1 + a/u)$. The function $f(J) = 2J/(1 + J)$ has $f'' = -4/(1 + J)^3 &lt; 0$, so it is concave and Jensen gives $\overline{f(J)} \le f(\bar J)$, with equality when all images have the same IoU.</p>
+        <p><b>4.</b> $37/16 = 2.31 \to 2$ (32, 5 px), $50/16 = 3.13 \to 3$ (48, 2 px), $141/16 = 8.81 \to 9$ (144, 3 px), $130/16 = 8.13 \to 8$ (128, 2 px). Then the bins are rounded again. A box that is a few pixels off still has a high IoU with a large object, but a mask is compared pixel by pixel, and every pixel of misalignment along the whole outline costs; for small objects a 5-pixel shift is a large fraction of the object.</p>
+        <p><b>5.</b> Each input value $v$ at position $n$ adds $(\tfrac12v, v, \tfrac12v)$ at positions $2n - 1, 2n, 2n + 1$. The output is $(\tfrac a2, a, \tfrac{a + b}2, b, \tfrac{b + c}2, c, \tfrac c2)$: the inputs at even positions, their averages in between. That is linear interpolation, which is why FCNs initialise their transposed convolutions this way (bilinear in two dimensions).</p>
+        <p><b>6.</b> A click on a shirt is consistent with several masks (shirt, person, person and bag). A single output trained with a per-pixel loss would converge to the average of the valid answers, a blurry mask that matches none. With three outputs and a loss on only the best one, each output can commit to one interpretation; the predicted IoU lets the system rank them.</p>
+        <p><b>7.</b> $J = S/(M - S)$ with $S = \sum_Ap_i$, $M = |A| + P$. Adding $p$ gives $(S + p)/(M - S + 1 - p)$, a mediant of $S/(M - S)$ and $p/(1 - p)$, so it increases $J$ exactly when $p/(1 - p) &gt; J$, i.e. $p &gt; J/(1 + J)$. Example: with $n$ pixels, $n/3$ at $p = 0.3$, $P = 0.1n$. Taking those $n/3$ pixels gives $D = 2(0.1n)/(n/3 + 0.1n) = 0.2/0.433 = 0.46$, and taking none gives 0, so $D^* = 0.46$ and $t^* = 0.23$: every 0.3 pixel is included, although each is more likely background than not. Thresholding at 0.5 would predict nothing and score 0.</p>
+        <p><b>8.</b> Let $g$ have 10 pixels and let $p_1 = g$ and $p_2 = g$ minus one pixel: IoUs 1 and 0.9. The proof used $|p_1\cap g| + |p_2\cap g| \le |g|$, which needs disjointness. Without it there is no bound: every subset of $g$ with more than 5 pixels, and every superset of $g$ with fewer than 20, has IoU above $\tfrac12$, so the number is limited only by how many such distinct sets exist. Panoptic segmentation requires non-overlapping outputs precisely so that matching is unique.</p>
+        <p><b>9.</b> With a $3\times3$ receptive field each output sees three rows and three columns, enough to tell the stripe orientations apart, so interiors come out right: in one run it reached 99.3% pixel accuracy and mIoU 0.97. About 92% of its errors were on pixels next to a true boundary, which make up only 20% of the image, because there the window mixes stripes with background. The tour's windowed rule is a hand-made version of the same idea, with the same failure at boundaries.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/cnns">Convolutional networks</Ref> and their receptive fields set what each output pixel can see; <Ref to="ml/arch/unets">U-Nets</Ref> are the standard encoder–decoder; <Ref to="ml/vision/object-detection">object detection</Ref> supplies Mask R-CNN's proposals and DETR's set prediction.</li>
+      <li>← <Ref to="ml/classical/evaluating-classifiers">Evaluating classifiers</Ref>: Dice is the F1 score, and the threshold theorem is the F1 theorem; <Ref to="ml/arch/vit-and-clip">vision transformers</Ref> are SAM's image encoder.</li>
+      <li>→ <a href="/ml/vision/self-supervised-vision/">Self-supervised vision</a>: DINO's attention maps segment objects with no labels at all; <a href="/ml/vision/video-understanding/">video understanding</a> tracks masks through time, as SAM 2 does.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Long, Shelhamer &amp; Darrell, "Fully convolutional networks for semantic segmentation"</b> (CVPR 2015), and <b>Ronneberger, Fischer &amp; Brox, "U-Net"</b> (MICCAI 2015).</li>
+      <li><b>Chen et al., "DeepLab"</b> (TPAMI 2018), and <b>Yu &amp; Koltun, "Multi-scale context aggregation by dilated convolutions"</b> (ICLR 2016).</li>
+      <li><b>He, Gkioxari, Dollár &amp; Girshick, "Mask R-CNN"</b> (ICCV 2017). RoIAlign and the mask head.</li>
+      <li><b>Kirillov et al., "Panoptic segmentation"</b> (CVPR 2019), and <b>Cheng et al., "Mask2Former"</b> (CVPR 2022).</li>
+      <li><b>Kirillov et al., "Segment Anything"</b> (ICCV 2023), and <b>Ravi et al., "SAM 2"</b> (2024).</li>
+      <li><b>Lipton, Elkan &amp; Naryanaswamy, "Thresholding classifiers to maximize F1 score"</b> (2014), and <b>Berman, Rannen Triki &amp; Blaschko, "The Lovász-softmax loss"</b> (CVPR 2018).</li>
+      <li><b>Szeliski, <i>Computer Vision: Algorithms and Applications</i></b> (2nd ed., free online), the chapters on segmentation and recognition.</li>
+    </ul>
+  </section>
+</article>

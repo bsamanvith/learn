@@ -1,0 +1,72 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>What happens when you open a web page</h1>
+  <p class="lede">A web page is dozens of separate files, HTML, styles, scripts and images, each fetched with an HTTP request. How fast the page appears depends less on your bandwidth than on how many times a message has to cross the network and come back. This tour reads a real HTTP exchange, counts the round trips three generations of HTTP need, and shows why a cache holding a few percent of the web can answer most requests.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/networks/tcp-and-congestion-control">TCP and QUIC</Ref> · <b>Next:</b> <a href="/computing/databases/relational-model-and-sql/">databases</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-request" class="slide">
+    <h2>A request is just text</h2>
+    <p class="say">An HTTP/1.1 request is a few lines of text sent over a TCP connection:</p>
+    <pre><code>GET /api/items?id=7 HTTP/1.1
+Host: localhost
+User-Agent: learn/1.0</code></pre>
+    <p class="say" data-step>The server answers with a status line, headers and a body:</p>
+    <pre data-step><code>HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 49
+Cache-Control: max-age=60
+
+{"path": "/api/items?id=7", "agent": "learn/1.0"}</code></pre>
+    <p class="say" data-step>The <b>method</b> (GET, POST, PUT, DELETE) says what to do, the <b>path</b> names the resource, the <b>status code</b> says how it went: 2xx success, 3xx look elsewhere, 4xx your mistake, 5xx the server's. HTTP itself remembers nothing between requests; cookies carry state from one to the next.</p>
+  </section>
+
+  <section id="tour-browser" class="slide">
+    <h2>From bytes to pixels</h2>
+    <p class="say">The browser parses the HTML into a tree of elements, the <b>DOM</b>. As it meets links to stylesheets, scripts and images, it requests those too. It then matches CSS rules to elements, works out where every box goes (<b>layout</b>) and draws them (<b>paint</b>).</p>
+    <p class="q" data-step>A typical page needs 70 or more requests. If each waited for the one before, how long would it take at a 50 ms round trip?</p>
+    <p class="say" data-step>Over 3.5 seconds of waiting alone. So browsers fetch in parallel, and the protocols have been redesigned to need fewer round trips. The next slide counts them.</p>
+  </section>
+
+  <section id="tour-waterfall" class="slide">
+    <h2>Counting round trips</h2>
+    <p class="say">Before the first byte of HTML: a DNS lookup, a TCP handshake and a TLS handshake. Then the page and its resources. Compare four setups, and change the round-trip time.</p>
+    <figure class="plate" data-scene="net-waterfall">
+      <div class="stage">
+        <canvas aria-label="A waterfall chart with one row each for the DNS lookup, TCP handshake, TLS handshake, the HTML request and twelve sub-resources, each a bar spanning the round trips it takes, on a time axis in milliseconds."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="proto" role="group" aria-label="Protocol"><button type="button" data-v="h1">HTTP/1.1</button><button type="button" data-v="h2">HTTP/2</button><button type="button" data-v="h3">HTTP/3</button><button type="button" data-v="h30">HTTP/3, 0-RTT</button></div>
+            <label for="wf-r">round trip (ms) <input id="wf-r" type="range" data-k="rtt" min="10" max="200" step="5"><output data-out="rtt"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>HTTP/2 sends all requests at once over one connection. HTTP/3 runs on QUIC, which does the transport and encryption handshakes together, and a returning visitor can send the request in the very first packet. From 7 round trips to 3: at 100 ms, 0.7 s against 0.3 s.</p>
+  </section>
+
+  <section id="tour-api" class="slide">
+    <h2>APIs: HTTP for programs</h2>
+    <p class="say">Programs use HTTP too. A <b>REST</b> API treats each thing as a resource with a URL, and uses HTTP's methods on it: <code>GET /orders/42</code> reads an order, <code>PUT</code> replaces it, <code>DELETE</code> removes it, <code>POST /orders</code> creates a new one. Bodies are usually JSON.</p>
+    <p class="q" data-step>A phone app sends <code>POST /payments</code>, the connection drops, and it can't tell whether the payment went through. Is it safe to retry?</p>
+    <p class="say" data-step>Not automatically: POST isn't <b>idempotent</b>, so a retry may pay twice. GET, PUT and DELETE are idempotent: doing them twice has the same effect as once. Payment APIs therefore ask the client to send a unique <b>idempotency key</b>, and the server ignores repeats.</p>
+  </section>
+
+  <section id="tour-cache" class="slide">
+    <h2>The fastest request is the one you don't send</h2>
+    <p class="say"><code>Cache-Control: max-age=60</code> lets anyone who has the response reuse it for 60 seconds without asking. After that, a <b>conditional request</b> ("send it only if it changed since this version") usually gets a tiny <code>304 Not Modified</code>.</p>
+    <p class="say" data-step>A <b>CDN</b> runs caches in hundreds of cities, so most requests are answered 10 ms away instead of 120 ms. Popularity is very skewed: in a simulation with 10,000 objects and Zipf-distributed requests, a cache holding 1% of them serves 39% of requests, and one holding 10% serves 67%.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What do the status code classes 2xx, 3xx, 4xx and 5xx mean?</summary><p>Success, redirection (look elsewhere, or use your cached copy), client error and server error.</p></details>
+    <details><summary>What problem does HTTP/2 solve, and what does HTTP/3 add?</summary><p>HTTP/2 multiplexes many requests over one TCP connection instead of one request at a time per connection. HTTP/3 moves those streams onto QUIC, so a lost packet blocks only its own stream, and the handshakes take one round trip, or none when resuming.</p></details>
+    <details><summary>Which HTTP methods are idempotent, and why does it matter?</summary><p>GET, HEAD, PUT and DELETE (and OPTIONS). Repeating them has the same effect as doing them once, so clients and proxies can safely retry them after a failure.</p></details>
+    <p class="say">Next: <a href="/computing/databases/relational-model-and-sql/">databases</a>, where most of those responses come from.</p>
+  </section>
+
+</article>

@@ -1,0 +1,97 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>From prompt to tokens</h1>
+  <p class="lede">You send a chatbot a long question. Nothing happens for a moment, then the answer streams out at a steady pace. Those are two different computations with two different bottlenecks. By the end of this tour you'll be able to estimate, on the back of an envelope, how long each takes for any model on any GPU, and say which of the dozen tricks in this stream attacks which part.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. "Reveal" shows the next step.</span><span><b>Builds on:</b> <Ref to="ml/arch/transformer">the transformer</Ref>, <Ref to="ml/llm/language-modelling">language modelling</Ref>, <Ref to="computing/systems/roofline">the roofline model</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A pause, then a stream</h2>
+    <p class="say">An 8-billion-parameter model on one H100. You paste in a 2,000-token document and ask for a 500-token summary.</p>
+    <p class="q" data-step>The first word appears after about 30 ms. Each later word takes about 5 ms. Why is reading 2,000 tokens only six times slower than writing one?</p>
+    <div class="result" data-step>
+      <div class="label">Reading is parallel; writing is sequential</div>
+      <p>The prompt's tokens are all known, so the model processes them in one batched pass (<b>prefill</b>). Output tokens depend on each other, so they come one forward pass at a time (<b>decode</b>). Each decode pass reads all 15 GB of weights to do very little arithmetic.</p>
+    </div>
+  </section>
+
+  <section id="tour-flops" class="slide">
+    <h2>Two FLOPs per parameter per token</h2>
+    <p class="say">Almost every parameter sits in a weight matrix, and a matrix–vector product $W\mathbf x$ does one multiply and one add per entry of $W$.</p>
+    <div class="eq">$$\text{FLOPs per token} \approx 2N_\text{matmul} + \underbrace{4\,n_\text{layer}\,d\,t}_{\text{attention to } t \text{ earlier tokens}}$$</div>
+    <p class="q" data-step>For the 8B model, $N_\text{matmul} = 7.5\times10^9$ (the input embedding is a lookup, not a product). How much does attention add at a context of 8,192?</p>
+    <p class="say" data-step>$4\times32\times4096\times8192 = 4.3$ GFLOP against $15.0$: about 22% of the total. At 1,024 tokens it's 3.5%; at 32,768 it is more than half.</p>
+  </section>
+
+  <section id="tour-intensity" class="slide">
+    <h2>Arithmetic intensity</h2>
+    <p class="say">A step costs the larger of <i>FLOPs ÷ peak FLOP/s</i> and <i>bytes ÷ bandwidth</i>. Their ratio, FLOPs per byte moved, is the step's <b>arithmetic intensity</b>. An H100 does $989\times10^{12}$ FLOP/s and reads $3.35\times10^{12}$ B/s, so it needs about <b>295 FLOPs per byte</b> to keep its arithmetic busy.</p>
+    <p class="q" data-step>Weights in 16 bits are 2 bytes each and each is used for 2 FLOPs per token. What is the intensity of prefill with $P$ prompt tokens, and of decode with $B$ sequences?</p>
+    <div class="twocol" data-step>
+      <div class="why"><b>Prefill: about $P$</b><p>Every weight read once serves all $P$ tokens. A 2,000-token prompt: about 2,000 FLOP/B, far past the ridge. <b>Compute bound.</b></p></div>
+      <div class="why"><b>Decode: about $B$</b><p>Every weight read once serves one token for each of $B$ sequences. One user: about 1 FLOP/B, 300 times below the ridge. <b>Bandwidth bound.</b></p></div>
+    </div>
+  </section>
+
+  <section id="tour-timeline" class="slide">
+    <h2>Watch a request</h2>
+    <p class="say">Change the prompt, the answer's length, the batch and the weight precision. The bottom bars show which limit each phase hits.</p>
+    <figure class="plate" data-scene="pipeline-timeline">
+      <div class="stage">
+        <canvas aria-label="Top: a timeline of one request, a prefill block followed by a run of decode steps. Bottom: for prefill and for one decode step, bars comparing the time the arithmetic needs with the time reading memory needs."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="pt-p">prompt tokens <input id="pt-p" type="range" data-k="lp" min="6" max="15" step="1"><output data-out="lp"></output></label>
+            <label for="pt-o">output tokens <input id="pt-o" type="range" data-k="lo" min="2" max="12" step="1"><output data-out="lo"></output></label>
+            <label for="pt-b">batch <input id="pt-b" type="range" data-k="lb" min="0" max="9" step="1"><output data-out="lb"></output></label>
+            <div class="seg" data-opt="bits" role="group" aria-label="Weight precision"><button type="button" data-v="16">16-bit</button><button type="button" data-v="8">8-bit</button><button type="button" data-v="4">4-bit</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted" data-step>Try: 4-bit weights nearly quarter the time per token but barely touch the time to first token. Batch 256 costs each user little extra latency. Prompt 32,768 makes prefill's attention term bite.</p>
+  </section>
+
+  <section id="tour-latency" class="slide">
+    <h2>Three numbers describe a server</h2>
+    <div class="eq">$$\text{latency} = \underbrace{\text{TTFT}}_{\text{prefill}} + (n-1)\cdot\underbrace{\text{TPOT}}_{\text{one decode step}}$$</div>
+    <p class="say">Time to first token, time per output token, and throughput (tokens per second across all users). For our example: $31 + 499\times4.6\text{ ms} = 2.3$ s, at about 219 tokens/s for one user.</p>
+    <p class="q" data-step>Which one does a chat user notice most? A batch job summarising a million documents?</p>
+    <p class="say" data-step>A chat user feels TTFT and TPOT (reading speed is about 5–10 tokens/s, so TPOT under 100 ms feels instant). A batch job only cares about throughput, so it runs huge batches and accepts slow TPOT.</p>
+  </section>
+
+  <section id="tour-batch" class="slide">
+    <h2>Batching is nearly free, until the cache</h2>
+    <p class="say">With $B$ sequences, a decode step reads the weights once but each sequence's own <b>KV cache</b>: 128 KiB per token for this model.</p>
+    <p class="q" data-step>At context 8,192, what intensity can decode reach however large the batch?</p>
+    <div class="result" data-step>
+      <div class="label">About 18 FLOP/B: still bandwidth bound</div>
+      <p>Each sequence adds $2N_\text{matmul} + 4n_\text{layer}dt$ FLOPs but $t\times128$ KiB of cache reads, and the ratio tends to $(15.0 + 4.3)\text{ GFLOP}/1.07\text{ GB} \approx 18$. Long-context decode is limited by the cache, not the weights, which is why the next chapter is about <a href="/ml/llm/inference/kv-cache/">shrinking it</a>.</p>
+    </div>
+  </section>
+
+  <section id="tour-map" class="slide">
+    <h2>The map of tricks</h2>
+    <p class="say">Every technique in this stream attacks one term of $\max(\text{FLOPs}/\pi,\ \text{bytes}/\beta)$ or the number of sequential steps.</p>
+    <div class="twocol">
+      <div class="why"><b>Fewer bytes</b><p>Quantisation (weights, activations, cache), GQA and latent attention, paged and compressed caches, FlashAttention's tiling.</p></div>
+      <div class="why"><b>Fewer FLOPs</b><p>Sparsity and pruning, mixture of experts, distillation to smaller models.</p></div>
+    </div>
+    <div class="twocol" data-step>
+      <div class="why"><b>Fewer sequential steps</b><p>Speculative decoding and multi-token prediction: several tokens per pass of the big model.</p></div>
+      <div class="why"><b>Less idle hardware</b><p>Continuous batching, chunked prefill, prefill–decode disaggregation, offloading when memory is short.</p></div>
+    </div>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why is prefill compute bound and decode bandwidth bound?</summary><p>Prefill reuses each weight for all $P$ prompt tokens (intensity about $P$), decode for one token per sequence (intensity about $B$). The ridge is about 295 FLOP/B on an H100.</p></details>
+    <details><summary>A 70B model in 8-bit weights is split over two H100s. Roughly how many tokens per second can one user get?</summary><p>About $70.6\text{ GB} / (2\times3.35\text{ TB/s}) \approx 10.5$ ms per token plus a little for the cache: about 93 tokens/s.</p></details>
+    <details><summary>Why doesn't 4-bit quantisation of the weights speed up prefill much?</summary><p>Prefill is compute bound: it waits for arithmetic, not for reading weights. Fewer bytes only help bandwidth-bound steps (unless the arithmetic itself runs in lower precision).</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/kv-cache/">the KV cache</a>, the memory that decode reads besides the weights.</p>
+  </section>
+
+</article>

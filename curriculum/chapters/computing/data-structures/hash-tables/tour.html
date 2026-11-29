@@ -1,0 +1,75 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · CS core</div>
+  <h1>Hash tables: finding anything in one step</h1>
+  <p class="lede">A hash table turns a key into an array index, so looking it up costs about the same whether the table holds ten items or ten million. This tour shows why collisions are unavoidable, how chaining and probing handle them, why a random hash function beats any fixed one, and how fast costs grow as the table fills.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/data-structures/arrays-and-lists">arrays</Ref>, <Ref to="math/probability/random-variables#linearity">linearity of expectation</Ref> · <b>Next:</b> <a href="/computing/data-structures/trees-and-search-trees/">trees and search trees</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-birthday" class="slide">
+    <h2>Twenty-three people, 365 slots</h2>
+    <p class="say">Put people into 365 boxes by birthday. With 23 people, the chance that two share a box is already 51%.</p>
+    <p class="q" data-step>A table has $m = 1000$ slots. How many random keys until a collision is more likely than not?</p>
+    <p class="say" data-step>About 38, roughly $1.18\sqrt m$. Collisions arrive long before the table is anywhere near full, so a hash table can't avoid them. It has to <i>handle</i> them cheaply. That is the whole design problem.</p>
+  </section>
+
+  <section id="hash-functions" class="slide">
+    <h2>A hash function, and why it should be random</h2>
+    <p class="say">A hash function $h$ maps every key to a slot in $\{0, \dots, m - 1\}$. Any <i>fixed</i> $h$ has bad inputs: with more than $m(n-1)$ possible keys, some $n$ keys all land in one slot, and an attacker can pick those.</p>
+    <p class="say" data-step><b>Universal hashing</b> (Carter and Wegman, 1979): pick $h$ at random when the table is created, from a family such as</p>
+    <div class="eq" data-step>$$h_{a,b}(k) = \big((ak + b) \bmod p\big) \bmod m, \qquad p \text{ prime}, \ 1 \le a < p,\ 0 \le b < p .$$</div>
+    <p class="say" data-step>For <i>any</i> two distinct keys, $\Pr[h(x) = h(y)] \le 1/m$. The randomness is in the hash, not in the data, so no input is bad in expectation, just as random pivots protect quicksort.</p>
+  </section>
+
+  <section id="collision-resolution" class="slide">
+    <h2>Two ways to share a slot</h2>
+    <p class="say"><b>Chaining</b>: each slot holds a short list of the keys that hashed there. Search the list of slot $h(k)$.</p>
+    <p class="say" data-step><b>Open addressing</b>: every key lives in the array itself. On a collision, probe a fixed sequence of other slots, such as $h(k), h(k) + 1, h(k) + 2, \dots$ (linear probing), until you find the key or an empty slot.</p>
+    <p class="say" data-step>With chaining and a universal hash, the expected number of <i>other</i> keys in $k$'s slot is at most $(n - 1)/m < \alpha$, where $\alpha = n/m$ is the <b>load factor</b>, by <Ref to="math/probability/random-variables#linearity">linearity of expectation</Ref> over the other keys. So a search scans at most $1 + \alpha$ keys on average: $O(1)$ while $\alpha$ is bounded.</p>
+  </section>
+
+  <section id="probing" class="slide">
+    <h2>Watch the table fill up</h2>
+    <p class="say">Insert random keys and measure the average cost of a search. Switch between chaining and linear probing, and push the load factor towards 1.</p>
+    <figure class="plate" data-scene="cs-hashing">
+      <div class="stage">
+        <canvas aria-label="A row of table slots. With chaining, each slot is a column of stacked keys; with linear probing, each filled slot is coloured by how far its key was pushed from its home slot."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Collision handling"><button type="button" data-v="chain">chaining</button><button type="button" data-v="probe">linear probing</button></div>
+            <label for="ht-a">load α <input id="ht-a" type="range" data-k="alpha" min="0.05" max="0.95" step="0.01"><output data-out="alpha"></output></label>
+            <label for="ht-m">slots m <input id="ht-m" type="range" data-k="m" min="16" max="128" step="16"><output data-out="m"></output></label>
+            <button type="button" data-act="reseed">New random keys</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Chaining degrades gently: $1 + \alpha/2$ probes for a successful search. Linear probing builds <b>clusters</b>, runs of full slots that grow by swallowing their neighbours: an unsuccessful search takes $\tfrac12\big(1 + 1/(1 - \alpha)^2\big)$ probes, 2.5 at $\alpha = 0.5$ but 50.5 at $\alpha = 0.9$.</p>
+  </section>
+
+  <section id="load-factor-and-resizing" class="slide">
+    <h2>Keep the load factor bounded: resize</h2>
+    <p class="say">When $\alpha$ passes a threshold (Python's dict uses $2/3$, Java's HashMap $3/4$), allocate a table twice as large and reinsert every key with a new hash. That costs $\Theta(n)$ once.</p>
+    <p class="say" data-step>Exactly as for a <Ref to="computing/data-structures/arrays-and-lists">dynamic array</Ref>, doubling makes the total rehashing work over $n$ inserts $O(n)$: amortised $O(1)$ per insert. Combined with universal hashing, every operation is $O(1)$ expected amortised.</p>
+    <p class="q" data-step>Why must every key be rehashed, rather than copied to the same index?</p>
+    <p class="say" data-step>Its slot depends on $m$: $h(k) \bmod m$ changes when $m$ does. Copying slot by slot would leave keys where lookups no longer search.</p>
+  </section>
+
+  <section id="hashing-in-practice" class="slide">
+    <h2>Hashing everywhere</h2>
+    <p class="say">Python's <code>dict</code> and <code>set</code>, deduplicating a dataset, caching function results, counting words, building a tokeniser's vocabulary: all hash tables. Ordering is lost; in exchange, lookups don't need sorted data.</p>
+    <p class="say" data-step><b>Consistent hashing</b> spreads keys over servers so that adding one server moves only about $1/s$ of the keys instead of nearly all of them, by hashing both keys and servers onto a circle.</p>
+    <p class="say" data-step><b>Security</b>: in 2011 a crafted web request full of colliding keys could tie up a server for minutes. Since Python 3.3, string hashes are randomised per process. A random hash isn't just elegant theory.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. With chaining, $n = 600$ keys and $m = 400$ slots, how many keys does an unsuccessful search scan on average?</summary><div><p>$\alpha = 1.5$ keys (the expected length of a random slot's chain).</p></div></details>
+    <details><summary>2. What does "universal" promise, exactly?</summary><div><p>For every pair of distinct keys, a random member of the family makes them collide with probability at most $1/m$.</p></div></details>
+    <details><summary>3. Linear probing at $\alpha = 0.75$: how many probes for an unsuccessful search?</summary><div><p>$\tfrac12(1 + 1/0.25^2) = 8.5$.</p></div></details>
+    <details><summary>4. Why is $h(k) = k \bmod 1024$ a bad hash for memory addresses?</summary><div><p>Addresses are multiples of 8 or 16, so only every 8th or 16th slot is ever used, and keys that differ only in high bits always collide.</p></div></details>
+    <p class="say">Next: <a href="/computing/data-structures/trees-and-search-trees/">search trees</a> keep keys in order at $O(\log n)$ per operation. In the Playground, try the bad hash yourself.</p>
+  </section>
+</article>

@@ -1,0 +1,75 @@
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+id: ml/llm/inference/quantisation-aware-training
+title: Quantisation-aware training, FP8 training and ternary networks
+idea: 'Fake quantisation puts the rounding into the forward pass and the straight-through estimator passes gradients through it, so the network adapts to its grid: QAT recovers most of the quality lost at 2–4 bits, LSQ learns the step sizes, FP8 pretraining works with fine-grained scales and promoted accumulation, and BitNet trains ternary weights from scratch.'
+level: deeper
+depths:
+- D1
+- D2
+- D3
+minutes: 120
+status: written
+topics:
+- anchor: fake-quantisation
+  title: Fake quantisation
+  statement: QAT computes $\hat w = s\cdot\mathrm{clip}(\lfloor w/s\rceil)$ from full-precision latent weights in the forward pass, so the loss sees the deployed model's rounding error while small updates accumulate in the latent weights.
+- anchor: straight-through-estimator
+  title: The straight-through estimator
+  statement: Rounding has zero derivative almost everywhere, so the STE uses 1 inside the clipping range and 0 outside; it is biased, and a weight whose target lies between grid points dithers between them with the right average.
+- anchor: learned-step-size
+  title: Learned step sizes
+  statement: LSQ trains the step size with $\partial\hat w/\partial s = \lfloor w/s\rceil - w/s$ inside the range and $q_n$ or $q_p$ outside, scaled by $1/\sqrt{Nq_p}$; on the rounding MSE it finds the optimal clip.
+- anchor: fp8-training
+  title: FP8 training
+  statement: FP8 training uses E4M3 and E5M2, one scale per $1\times128$ activation tile and $128\times128$ weight block, and FP32 accumulation of partial sums every 128 products, which caps the roundoff bound at $(m-1)u$ (DeepSeek-V3).
+- anchor: ternary-networks
+  title: Ternary networks
+  statement: BitNet b1.58 rounds each weight matrix to $\gamma\cdot\{-1,0,1\}$ with $\gamma$ its mean absolute value, about 1.58 bits and 31% zeros for Gaussian weights, and trains this way from scratch so matmuls need only additions.
+requires:
+- to: ml/llm/inference/number-formats
+  why: QAT trains through the same quantisers.
+  depth: D1
+- to: ml/nn/backpropagation
+  why: The straight-through estimator modifies backpropagation.
+  depth: D2
+helps:
+- to: ml/llm/inference/weight-quantisation
+  why: PTQ is the baseline QAT improves on.
+- to: computing/systems/mixed-precision
+  why: FP8 training extends mixed precision.
+references:
+- cite: bengio2013-ste
+  why: The straight-through estimator.
+  depth: D1
+- cite: jacob2018-integer
+  why: Fake quantisation and integer-only inference.
+  depth: D1
+- cite: esser2020-lsq
+  why: Learned step size quantisation.
+  depth: D2
+- cite: nagel2022-oscillations
+  why: Weight oscillations under the STE and how to dampen them.
+  depth: D3
+- cite: liu2023-llm-qat
+  why: Data-free QAT for LLMs, including the KV cache.
+  depth: D2
+- cite: deepseek2024-v3
+  where: §3.3
+  why: FP8 pretraining with tile and block scales and promoted accumulation.
+  depth: D2
+- cite: wang2023-bitnet
+  why: Binary-weight transformers trained from scratch.
+  depth: D3
+- cite: ma2024-bitnet-b158
+  why: Ternary weights with absmean scaling.
+  depth: D2
+- cite: ma2025-bitnet-2b4t
+  why: An open 2B ternary model trained on 4 trillion tokens.
+  depth: D3
+fun_facts:
+- text: DeepSeek-V3 found that its GPUs' FP8 tensor cores kept only about 14 bits when accumulating, and worked around it by moving partial sums to FP32 on the CUDA cores every 128 products.
+  source: https://arxiv.org/abs/2412.19437
+- text: BitNet b1.58 2B4T stores its non-embedding weights in about 0.4 GB, a tenth of what the same model needs in BF16.
+  source: https://arxiv.org/abs/2504.12285
+courses:
+- llm-inference-and-efficiency

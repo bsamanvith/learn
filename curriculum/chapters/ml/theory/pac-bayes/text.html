@@ -1,0 +1,128 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Learning theory</div>
+  <h1>PAC-Bayes bounds</h1>
+  <p class="lede">Classical generalisation bounds charge a model for the size of the class it came from. For a network with millions of parameters that charge exceeds any possible error, and the bound says nothing. PAC-Bayes charges instead for how far a <em>distribution</em> over models has moved from a prior chosen in advance. A posterior that stays close to the prior, or that can be spread widely without hurting the training error, costs little, whatever the number of parameters. This chapter proves the theorem, shows how the choice of prior makes or breaks it, computes bounds that are actually informative, and shows that the optimal posterior is a Bayesian one.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/theory/rademacher#bound">generalisation bounds</Ref>, <Ref to="math/information/entropy-and-kl#kl">KL divergence</Ref>, <Ref to="math/probability/concentration#chernoff">Chernoff bounds</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-pac-bayes-theorem">
+    <h2>The PAC-Bayes theorem</h2>
+    <p>Data $S = (z_1, \dots, z_n)$ are drawn i.i.d. from $\mathcal D$. For a hypothesis $h$ with a loss in $[0, 1]$ (the 0-1 error, say), write $r(h) = \mathbb E_{z \sim \mathcal D}\ell(h, z)$ for its risk and $\hat r(h) = \frac1n\sum_i\ell(h, z_i)$ for its empirical risk. Instead of one hypothesis, take a distribution $Q$ over hypotheses, and predict by drawing $h \sim Q$ afresh each time (the <b>Gibbs classifier</b>). Its risks are averages: $r(Q) = \mathbb E_{h \sim Q}r(h)$ and $\hat r(Q) = \mathbb E_{h \sim Q}\hat r(h)$.</p>
+    <p>For Bernoulli parameters $q, p \in [0, 1]$ write $\mathrm{kl}(q \,\|\, p) = q\ln\frac qp + (1 - q)\ln\frac{1 - q}{1 - p}$, the KL divergence between coin flips.</p>
+    <div class="result"><span class="label">Theorem (PAC-Bayes-kl; Seeger 2002, Maurer 2004)</span><p>Let $P$ be a distribution over hypotheses chosen before seeing $S$, and $n \ge 8$. With probability at least $1 - \delta$ over $S$, for <em>all</em> distributions $Q$ simultaneously,
+    $$\mathrm{kl}\bigl(\hat r(Q) \,\|\, r(Q)\bigr) \le \frac{\mathrm{KL}(Q \,\|\, P) + \ln\frac{2\sqrt n}{\delta}}{n}.$$
+    In particular, by Pinsker's inequality $\mathrm{kl}(q \,\|\, p) \ge 2(p - q)^2$,
+    $$r(Q) \le \hat r(Q) + \sqrt{\frac{\mathrm{KL}(Q \,\|\, P) + \ln\frac{2\sqrt n}{\delta}}{2n}}.$$</p></div>
+    <p>Three features make this unlike a VC or <Ref to="ml/theory/rademacher#bound">Rademacher</Ref> bound. The complexity term is not a property of a class but of the pair $(Q, P)$: how many nats it takes to describe the posterior relative to the prior. The bound holds for every $Q$ at once, so $Q$ can be chosen after seeing the data, even by minimising the bound itself. And it bounds a randomised classifier; to bound a single network one either uses the Gibbs classifier, or adds a margin argument to pass from $Q$ to its mean.</p>
+    <p>To get a number for $r(Q)$ from the kl form, invert it: the bound is the largest $p$ with $\mathrm{kl}(\hat r \,\|\, p) \le c$, found by bisection. The kl form is much tighter than the square-root form when $\hat r$ is small. With $n = 1000$ and complexity term $20$ nats, the code gives a bound of $0.020$ at $\hat r = 0$ (the square-root form gives $0.100$), $0.106$ at $\hat r = 0.05$ ($0.150$) and $0.287$ at $\hat r = 0.2$ ($0.300$). Near zero training error the kl bound behaves like $c$ rather than $\sqrt c$.</p>
+    <p>A special case: if $Q$ is a point mass on $h$ and the class is countable, $\mathrm{KL}(Q \,\|\, P) = \ln\frac{1}{P(h)}$, and the theorem becomes the <b>Occam bound</b>: a hypothesis costs the number of nats needed to name it under the prior. For a uniform prior on $K$ hypotheses that is $\ln K$, recovering the finite-class bound.</p>
+  </section>
+
+  <section id="choosing-priors">
+    <h2>Choosing priors</h2>
+    <p>The prior must not depend on $S$. Within that rule there is a great deal of freedom, and since the bound grows with $\mathrm{KL}(Q \,\|\, P)$, a good prior is one that puts mass near where training will end up.</p>
+    <ul>
+      <li><b>Independent of the data.</b> A Gaussian $P = \mathcal N(0, \sigma_P^2I)$ over weights, or $\mathcal N(\theta_0, \sigma_P^2I)$ centred at the random initialisation, which is legitimate because $\theta_0$ is drawn before the data are seen. The KL then measures how far training moved the weights, divided by the prior scale.</li>
+      <li><b>A grid with a union bound.</b> Choosing $\sigma_P$ after seeing the data is not allowed, but choosing it from a finite grid of $k$ values is, at the cost of replacing $\delta$ by $\delta/k$: just $\ln k$ extra nats.</li>
+      <li><b>Learned on a separate split.</b> Train a prior on part of the data, then compute the bound on the rest. The bound uses fewer examples but can have a much smaller KL. This is how the tightest bounds for networks are obtained (Pérez-Ortiz et al., 2021).</li>
+      <li><b>Distribution-dependent but data-independent.</b> The prior may depend on $\mathcal D$ (not on $S$), for instance as the expected posterior; such priors can't be computed but can be bounded, and give the best possible constants (Catoni).</li>
+    </ul>
+    <p>The code shows the effect with linear classifiers in $d = 20$ dimensions. With the fixed prior $\mathcal N(0, I)$ and $n = 1000$ points, the best posterior found has KL 43.7 and bound 0.229. Learning the prior's direction on 500 points, and bounding on the other 500 with a union bound over six prior settings, reaches KL 1.03 and bound 0.204, despite using half the data.</p>
+  </section>
+
+  <section id="non-vacuous-bounds">
+    <h2>Non-vacuous bounds</h2>
+    <p>A bound is <b>vacuous</b> if it exceeds 1 (or the error of guessing), and for deep networks almost all classical bounds are. For halfspaces in 20 dimensions with 1000 points, the code's VC bound is already 1.095. For a network with more parameters than examples, VC bounds are hopeless by design: <Ref to="ml/theory/rademacher#bound">the class can fit random labels</Ref>.</p>
+    <p>PAC-Bayes escapes this because the KL term can be small even for huge models. Dziugaite and Roy (2017) took a trained network with weights $w$ and optimised a Gaussian posterior $Q = \mathcal N(\mu, \operatorname{diag}(s^2))$, starting from $\mu = w$, to minimise the bound directly (with a smooth surrogate for the 0-1 loss and a union bound over prior variances). The optimisation finds a posterior that is wide in flat directions, where perturbing the weights doesn't hurt, and narrow only where it must be. The resulting bound was below 0.2 on a binary version of MNIST, for networks with hundreds of thousands of parameters.</p>
+    <p>The code does the same for a linear classifier, where the Gibbs error of a Gaussian posterior has a closed form: for $w \sim \mathcal N(\mu, \sigma^2I)$, $y\,w^\top x \sim \mathcal N(y\,\mu^\top x, \sigma^2\|x\|^2)$, so
+    $$\Pr_{w \sim Q}\bigl(y\,w^\top x &lt; 0\bigr) = \Phi\Bigl(-\frac{y\,\mu^\top x}{\sigma\|x\|}\Bigr).$$
+    This is a margin: points classified with a large normalised margin contribute almost nothing. Putting the posterior at the logistic regression direction with $\sigma = 0.1$ gives KL 36.7 and bound 0.319; with $\sigma = 1$, KL is tiny (0.50) but the Gibbs error is 0.44 and the bound 0.50. Optimising $(\mu, \sigma)$ balances the two: KL 43.7, Gibbs training error 0.106, bound 0.229, against a Gibbs test error of 0.133 (label noise puts the best possible error at 0.10).</p>
+    <p>A second route is <b>compression</b>. If a trained network can be described in $b$ bits (after pruning, quantisation or restriction to a random subspace), put a prior on descriptions that gives a $b$-bit description probability about $2^{-b}$; the KL of a point mass on it is then about $b\ln 2$ nats, whatever the original parameter count. Zhou et al. (2019) obtained non-vacuous bounds on ImageNet this way, Lotfi et al. (2022) made them tight enough to compare architectures, and Lotfi et al. (2024) extended them to language models with billions of parameters. The lesson these bounds teach is that trained networks generalise to the extent that they are compressible: far simpler than their parameter count, in the sense the prior measures.</p>
+  </section>
+
+  <section id="links-to-bayes">
+    <h2>Links to Bayes</h2>
+    <p>Catoni's linear form of the bound trades off the two terms with a parameter $\lambda &gt; 0$ fixed in advance: with probability at least $1 - \delta$, for all $Q$,
+    $$r(Q) \le \hat r(Q) + \frac{\lambda}{8n} + \frac{\mathrm{KL}(Q \,\|\, P) + \ln\frac1\delta}{\lambda}$$
+    (for losses in $[0, 1]$; see Alquier, 2021). For fixed $\lambda$, the $Q$ minimising the right side minimises $\lambda\hat r(Q) + \mathrm{KL}(Q \,\|\, P)$, and by the variational formula proved in the rigour section the minimiser is the <b>Gibbs posterior</b>
+    $$Q^*_\lambda(h) \propto P(h)\,e^{-\lambda\hat r(h)}, \qquad \min_Q\bigl[\lambda\hat r(Q) + \mathrm{KL}(Q \,\|\, P)\bigr] = -\ln\mathbb E_{h \sim P}e^{-\lambda\hat r(h)}.$$
+    Replace the 0-1 loss by the negative log-likelihood, $\hat r(h) = -\frac1n\sum_i\ln p(y_i \mid x_i, h)$, and take $\lambda = n$: the Gibbs posterior is $P(h)\prod_ip(y_i \mid x_i, h)$ normalised, which is exactly Bayes' rule. The minimum value is the negative log marginal likelihood, and the objective $\lambda\hat r(Q) + \mathrm{KL}(Q \,\|\, P)$ over a restricted family of $Q$ is the negative <Ref to="math/statistics/variational-inference#the-elbo">evidence lower bound</Ref>. So variational inference minimises a PAC-Bayes bound, and the bound gives a frequentist guarantee for the posterior it finds (Germain et al., 2016), even when the model is misspecified.</p>
+    <p>In the code's finite class of 101 threshold classifiers ($n = 200$, 10% label noise), the best single threshold has an Occam bound of 0.233. Gibbs posteriors $Q \propto P\,e^{-\beta\hat r}$ give 0.273 at $\beta = 20$ (too hot: Gibbs error 0.158), 0.230 at $\beta = 100$, and 0.228 at $\beta = 400$, where they concentrate on the few best thresholds.</p>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/theory/pac-bayes/scenes/kl-tradeoff.html">The price of a posterior</a> lets you set the width and position of a Gaussian posterior and watch the two terms of the bound trade off.</p>
+  </section>
+
+  <section id="change-of-measure">
+    <h2>Rigour: proof of the PAC-Bayes-kl bound</h2>
+    <div class="result"><span class="label">Lemma (Donsker–Varadhan change of measure)</span><p>For distributions $Q \ll P$ and measurable $f$ with $\mathbb E_P e^f &lt; \infty$,
+    $$\mathbb E_Q[f] \le \mathrm{KL}(Q \,\|\, P) + \ln\mathbb E_P[e^f],$$
+    with equality when $dQ/dP = e^f/\mathbb E_Pe^f$.</p></div>
+    <p><i>Proof.</i> Let $G$ be the distribution with $dG/dP = e^f/\mathbb E_Pe^f$. Then
+    $$\mathrm{KL}(Q \,\|\, G) = \mathbb E_Q\Bigl[\ln\frac{dQ}{dP} - f + \ln\mathbb E_Pe^f\Bigr] = \mathrm{KL}(Q \,\|\, P) - \mathbb E_Q[f] + \ln\mathbb E_P[e^f].$$
+    The left side is at least 0 by Gibbs' inequality, with equality iff $Q = G$. $\square$ Taking $f = -\lambda\hat r$ gives the variational formula for the Gibbs posterior used above.</p>
+    <div class="result"><span class="label">Lemma (Maurer, 2004)</span><p>For a fixed $h$ and $n \ge 8$, $\mathbb E_S\bigl[e^{n\,\mathrm{kl}(\hat r(h) \,\|\, r(h))}\bigr] \le 2\sqrt n$.</p></div>
+    <p>We take this moment bound as given; it is a sharp computation with the binomial distribution, in the same spirit as a <Ref to="math/probability/concentration#chernoff">Chernoff bound</Ref>, and the cruder bound $n + 1$ follows from the method of types in a few lines (exercise 11).</p>
+    <p><i>Proof of the theorem.</i> Let $f(h) = n\,\mathrm{kl}(\hat r(h) \,\|\, r(h))$ and $Z = \mathbb E_{h \sim P}e^{f(h)}$, a random variable through $S$.</p>
+    <ol>
+      <li>Because $P$ doesn't depend on $S$, Fubini and Maurer's lemma give $\mathbb E_S[Z] = \mathbb E_{h \sim P}\mathbb E_S[e^{f(h)}] \le 2\sqrt n$.</li>
+      <li>By Markov's inequality, $\Pr_S\bigl(Z &gt; 2\sqrt n/\delta\bigr) \le \delta$. So with probability at least $1 - \delta$, $\ln Z \le \ln\frac{2\sqrt n}{\delta}$.</li>
+      <li>On that event, for every $Q$ at once, the change of measure gives $n\,\mathbb E_Q[\mathrm{kl}(\hat r(h) \,\|\, r(h))] \le \mathrm{KL}(Q \,\|\, P) + \ln\frac{2\sqrt n}{\delta}$. The event doesn't depend on $Q$, which is why $Q$ may be chosen after seeing the data.</li>
+      <li>The function $(q, p) \mapsto \mathrm{kl}(q \,\|\, p)$ is jointly convex, so by Jensen, $\mathrm{kl}(\hat r(Q) \,\|\, r(Q)) = \mathrm{kl}(\mathbb E_Q\hat r \,\|\, \mathbb E_Qr) \le \mathbb E_Q\,\mathrm{kl}(\hat r \,\|\, r)$. $\square$</li>
+    </ol>
+    <p>Where did the size of the hypothesis class go? It was replaced by $\mathrm{KL}(Q \,\|\, P)$ in step 3. The union bound over a finite class is the special case of a point-mass $Q$; the change of measure generalises it to arbitrary, even uncountable, classes, and lets a spread-out posterior pay less than any single hypothesis would.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/pac-bayes.py</code> inverts the kl bound by bisection, computes Occam and Gibbs bounds for threshold classifiers, and optimises a Gaussian posterior over linear classifiers using the closed-form Gibbs error:</p>
+<pre><code>def kl_inv(q, c):
+    """Largest p >= q with kl(q || p) <= c, by bisection."""
+    lo, hi = q, 1.0
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if kl_bern(q, mid) > c: hi = mid
+        else: lo = mid
+    return lo
+def gibbs_err(mu, s, X, Y):
+    return np.mean(ncdf(-Y * (X @ mu) / (s * np.linalg.norm(X, axis=1))))</code></pre>
+<pre><code>3. linear classifiers, d = 20, n = 1000, label noise 10% (Bayes error 0.10)
+   logistic regression: train error 0.111, test error 0.150
+   posterior at w/|w|, sigma 0.1: KL  36.65, Gibbs train error 0.187, Gibbs test error 0.215, bound 0.319
+   posterior at w/|w|, sigma 1.0: KL   0.50, Gibbs train error 0.439, Gibbs test error 0.444, bound 0.500
+   posterior optimised to minimise the bound: sigma 0.108, KL  43.74, Gibbs train error 0.106, Gibbs test error 0.133, bound 0.229
+   VC bound for halfspaces (VC dimension 21): ... = 1.095
+4. prior mean learned on the first 500 points; bound on the other 500, union bound over 6 prior settings
+   c = 3.0, prior sigma 0.1: KL   1.03, Gibbs train error 0.129, Gibbs test error 0.154, bound 0.204</code></pre>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>A data-dependent prior.</b> Tuning the prior on the data the bound is computed on invalidates it. Use a separate split, the initialisation, or a union bound over a grid fixed in advance.</li>
+      <li><b>Bounding the wrong classifier.</b> The theorem bounds the Gibbs (stochastic) classifier. The deterministic mean network needs an extra argument and is often better or worse than $Q$.</li>
+      <li><b>Square root when kl is available.</b> At small training error the square-root form can be several times looser.</li>
+      <li><b>Reading a tight bound as an explanation.</b> A bound found by optimising $Q$ shows that a nearby stochastic network generalises; it doesn't by itself say why SGD found that region.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/theory/rademacher#bound">Rademacher bounds</Ref> charge for the class; PAC-Bayes charges for the posterior.</li>
+      <li>← <Ref to="math/information/entropy-and-kl#kl">KL divergence</Ref> and <Ref to="math/probability/concentration#chernoff">Chernoff bounds</Ref> are the two ingredients of the proof.</li>
+      <li>→ <Ref to="ml/theory/loss-landscapes#sharpness-and-flatness">Loss landscapes</Ref>: flat minima admit wide posteriors and small bounds.</li>
+      <li>→ <Ref to="math/statistics/variational-inference#the-elbo">Variational inference</Ref> minimises a PAC-Bayes bound.</li>
+      <li>→ <Ref to="ml/probabilistic/bayesian-deep-learning#weight-space-posteriors">Bayesian deep learning</Ref> uses the same Gaussian posteriors over weights.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Alquier, "User-friendly introduction to PAC-Bayes bounds"</b> (2021, free). The best place to start.</li>
+      <li><b>Dziugaite &amp; Roy, "Computing nonvacuous generalization bounds for deep (stochastic) neural networks…"</b> (2017).</li>
+      <li><b>Lotfi et al., "PAC-Bayes compression bounds so tight that they can explain generalization"</b> (2022), and the 2024 follow-up for language models.</li>
+      <li><b>Germain, Bach, Lacoste &amp; Lacoste-Julien, "PAC-Bayesian theory meets Bayesian inference"</b> (2016).</li>
+    </ul>
+  </section>
+</article>

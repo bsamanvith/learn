@@ -1,0 +1,85 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>From one gate to an adder</h1>
+  <p class="lede">A processor is billions of switches, each computing something as simple as "not both". This tour shows why one kind of gate is enough for any function, builds an 8-bit adder you can watch think, finds out why the obvious adder is slow, and ends with the trick that makes one circuit add both signed and unsigned numbers.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="math/proof/logic-and-proof">propositional logic</Ref> · <b>Next:</b> <a href="/computing/architecture/instruction-sets/">instruction sets</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-nand" class="slide">
+    <h2>A puzzle: one gate to rule them all</h2>
+    <p class="say">A <b>NAND</b> gate outputs 0 only when both inputs are 1: $\;\overline{a\wedge b}$. Suppose a factory can make only NAND gates.</p>
+    <p class="q" data-step>Can you build NOT from NAND? Then AND? Then OR?</p>
+    <div class="eq" data-step>$$\neg a = \overline{a\wedge a},\qquad a\wedge b = \neg\,\overline{a\wedge b},\qquad a\vee b = \overline{\neg a \wedge \neg b}\ \ \text{(De Morgan)} .$$</div>
+    <p class="say" data-step>Two NANDs make an AND, three make an OR. And AND, OR, NOT can express <i>every</i> Boolean function, as the next slide shows. So a chip is, in principle, a sea of identical NAND gates. Real chips use a few gate types for speed, but NAND and NOR are the cheapest in CMOS.</p>
+  </section>
+
+  <section id="tour-dnf" class="slide">
+    <h2>Every function is an OR of ANDs</h2>
+    <p class="say">Take any truth table, say majority of three bits: output 1 when at least two inputs are 1. For each row with output 1, write the AND of the inputs, negated where the input is 0:</p>
+    <div class="eq" data-step>$$\operatorname{maj}(a,b,c) = \bar a bc \;\vee\; a\bar b c \;\vee\; ab\bar c \;\vee\; abc .$$</div>
+    <p class="say" data-step>Each term is 1 on exactly its own row, so the OR is 1 on exactly the 1-rows. This <b>sum of minterms</b> works for any table, which proves that $\{\wedge,\vee,\neg\}$, and hence NAND, is <b>functionally complete</b>.</p>
+    <p class="say" data-step>It is rarely the smallest circuit: majority simplifies to $ab \vee bc \vee ca$. Majority is also exactly the carry out of a one-bit adder, which is where we go next.</p>
+  </section>
+
+  <section id="tour-full-adder" class="slide">
+    <h2>Adding one column</h2>
+    <p class="say">Adding binary numbers by hand, each column takes two bits $a_i, b_i$ and a carry $c_i$ from the column on its right, and produces a sum bit and a carry out:</p>
+    <div class="eq" data-step>$$s_i = a_i \oplus b_i \oplus c_i, \qquad c_{i+1} = \operatorname{maj}(a_i, b_i, c_i) = a_ib_i \vee (a_i\oplus b_i)\,c_i .$$</div>
+    <p class="say" data-step>That box is a <b>full adder</b>, a handful of gates. Chain eight of them, each carry out feeding the next carry in, and you have an 8-bit <b>ripple-carry adder</b>.</p>
+    <p class="q" data-step>A circuit has no clock inside it: every gate computes as soon as its inputs settle. So how long does the adder take?</p>
+  </section>
+
+  <section id="tour-ripple" class="slide">
+    <h2>Watch the carry ripple</h2>
+    <p class="say">Each gate takes one unit of delay. Press <b>Add</b> and watch the sum bits settle from right to left. Then switch to the prefix adder.</p>
+    <figure class="plate" data-scene="ripple-adder">
+      <div class="stage">
+        <canvas aria-label="Eight full adders in a row, bit 7 on the left. Carries pass from right to left; each sum bit shows a question mark until its carry has arrived. A timeline below counts gate delays."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ra-a">a <input id="ra-a" type="range" data-k="a" min="0" max="255" step="1"><output data-out="a"></output></label>
+            <label for="ra-b">b <input id="ra-b" type="range" data-k="b" min="0" max="255" step="1"><output data-out="b"></output></label>
+            <div class="seg" data-opt="mode" role="group" aria-label="Carry logic"><button type="button" data-v="ripple">ripple carry</button><button type="button" data-v="prefix">prefix carry</button></div>
+            <button type="button" data-act="add">Add</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>In this model the carry into bit $i$ is ready after $2i + 1$ gate delays, so an $n$-bit ripple adder is <b>linear</b> in $n$: its carry out takes 17 delays for 8 bits and 129 for 64. A prefix adder's carry out needs $2\lceil\log_2 n\rceil + 1$: 7 for 8 bits, 13 for 64.</p>
+  </section>
+
+  <section id="tour-prefix" class="slide">
+    <h2>The trick: carries are a prefix sum</h2>
+    <p class="say">Give each bit a pair: <b>generate</b> $g_i = a_ib_i$ (this column makes a carry by itself) and <b>propagate</b> $p_i = a_i \oplus b_i$ (it passes an incoming carry on). For a block of columns, combine</p>
+    <div class="eq" data-step>$$(g, p) \circ (g', p') = (g \vee p\,g',\; p\,p') ,$$</div>
+    <p class="say" data-step>where $(g, p)$ is the higher block. The block generates a carry if its high part does, or its high part propagates one its low part generated. This operator is <b>associative</b>, so the carry into bit $i$, the combination of all blocks below it, can be computed by a balanced tree, like a parallel sum.</p>
+    <p class="say" data-step>All $n$ prefixes at once take $\lceil\log_2 n\rceil$ levels. That is the Kogge–Stone adder in every fast CPU, and the same <b>scan</b> runs in GPU kernels and in state-space models.</p>
+  </section>
+
+  <section id="tour-flipflop" class="slide">
+    <h2>Feedback makes memory</h2>
+    <p class="say">Wire two NOR gates in a loop and the circuit has two stable states. That is an <b>SR latch</b>: pulse S and it remembers 1, pulse R and it remembers 0. Gate it with a clock and you get a <b>flip-flop</b> that copies its input only at the rising clock edge.</p>
+    <p class="say" data-step>A processor is flip-flops (registers) with combinational logic between them. On each edge every register captures what the logic computed in the last cycle.</p>
+    <div class="result" data-step><span class="label">The clock-speed rule</span><p>$T_\text{clk} \ge t_\text{clk→q} + t_\text{logic, max} + t_\text{setup}$: the period must cover the slowest path from one register to the next. The adder's depth on the last slide is exactly such a path.</p></div>
+  </section>
+
+  <section id="tour-twos" class="slide">
+    <h2>One adder for signed numbers too</h2>
+    <p class="say">An 8-bit register holds 0 to 255. To hold $-128$ to $127$, read the top bit as $-128$ instead of $+128$. This is <b>two's complement</b>:</p>
+    <div class="eq" data-step>$$\text{value}(b_7\dots b_0) = -128\,b_7 + \sum_{i&lt;7} 2^i b_i .$$</div>
+    <p class="say" data-step>Both readings agree modulo 256, and the adder computes modulo 256. So the <b>same circuit</b> adds signed and unsigned numbers; only the overflow rule differs. Try $100 + 28$ on the adder slide: unsigned it's 128, signed it's $-128$, an overflow.</p>
+    <p class="say" data-step>Negation is "flip every bit, add 1", because $x + \bar x = 11111111_2 = -1$. And subtraction is $a + \bar b + 1$: set the adder's first carry in to 1.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Build XOR from NAND gates. How many do you need?</summary><p>Four: $t = \overline{ab}$, then $a\oplus b = \overline{\overline{a t}\;\overline{b t}}$.</p></details>
+    <details><summary>Why is a 64-bit ripple-carry adder slow, and how fast can a prefix adder be?</summary><p>The carry may have to pass through all 64 full adders, so the delay grows linearly (about 129 gate delays in our model). A prefix tree combines generate/propagate pairs in $\lceil\log_2 64\rceil = 6$ levels, about 13 delays.</p></details>
+    <details><summary>What is $10110011_2$ as an 8-bit two's complement number?</summary><p>$-128 + 32 + 16 + 2 + 1 = -77$. Unsigned it's $179 = 256 - 77$.</p></details>
+    <p class="say">Next: the <a href="/computing/architecture/instruction-sets/">instruction set</a>, the contract that tells software what this hardware can do.</p>
+  </section>
+
+</article>

@@ -1,0 +1,78 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Every program thinks it owns the memory</h1>
+  <p class="lede">Two programs can both store to address 0x1000 without clashing, a program can use more memory than the machine has, and a hundred processes can share one copy of the C library. All three come from one trick: every address a program uses is translated by hardware before it reaches memory. This tour follows one address through the translation, shows the cache that makes it fast, and asks what to throw out when memory is full.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/os/processes-and-threads">processes</Ref>, <Ref to="computing/architecture/caches-and-memory-hierarchy">caches</Ref> · <b>Next:</b> <a href="/computing/os/concurrency-and-synchronisation/">concurrency</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-pages" class="slide">
+    <h2>Pages and frames</h2>
+    <p class="say">Cut every process's address space into <b>pages</b> of 4 KiB, and physical memory into <b>frames</b> of the same size. Each process gets a <b>page table</b> saying which frame holds each of its pages, and whether it may read, write or execute it.</p>
+    <p class="say" data-step>A 32-bit virtual address then splits in two: the top 20 bits are the <b>page number</b>, looked up in the table, and the low 12 bits are the <b>offset</b> inside the page, copied straight across ($2^{12} = 4096$).</p>
+    <p class="q" data-step>One flat table entry per page, 4 bytes each, for a 32-bit address space. How big is the table, per process?</p>
+    <p class="say" data-step>$2^{20}$ entries × 4 bytes = 4 MiB, almost all of it describing pages the process never uses. Next slide: the fix.</p>
+  </section>
+
+  <section id="tour-levels" class="slide">
+    <h2>A tree of tables</h2>
+    <p class="say">Split the page number again: 10 bits pick an entry in a <b>page directory</b>, which points to a <b>page table</b>; the next 10 bits pick an entry there, which holds the frame. Regions of the address space nobody uses have no page table at all.</p>
+    <p class="say" data-step>A process with code at the bottom and a stack at the top needs one directory and two small tables: 12 KiB instead of 4 MiB. x86-64 does the same with four levels of 9 bits each over a 48-bit address.</p>
+  </section>
+
+  <section id="tour-walk" class="slide">
+    <h2>Follow an address</h2>
+    <p class="say">The hardware does this walk on every memory access, unless the translation is already in the <b>TLB</b>, a small cache of recent translations. Step through ten accesses of a running program.</p>
+    <figure class="plate" data-scene="os-page-walk">
+      <div class="stage">
+        <canvas aria-label="The 32 bits of a virtual address coloured into directory index, table index and offset; three boxes for the page directory, page table and physical page with the selected entries highlighted and arrows between them; and the four entries of the TLB, highlighted green on a hit and red on a miss."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <button type="button" data-act="next">Next access</button>
+            <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>A miss costs two extra memory reads (directory, then table) before the real access. A hit costs nothing extra. Since a page holds 1,024 neighbouring words, most accesses hit.</p>
+  </section>
+
+  <section id="tour-tlb" class="slide">
+    <h2>The cost of translation</h2>
+    <p class="say">With memory access time $m$ and TLB hit rate $h$, a two-level walk gives an effective access time of</p>
+    <div class="eq">$$h\cdot m + (1 - h)\cdot 3m.$$</div>
+    <p class="q" data-step>For $m = 100$ ns and $h = 99\%$?</p>
+    <p class="say" data-step>102 ns, against 300 ns with no TLB at all. A TLB with 1,536 entries of 4 KiB pages covers 6 MiB. Programs that sweep through more than that, such as databases and ML training, use <b>huge pages</b> of 2 MiB so each entry covers 512 times more.</p>
+  </section>
+
+  <section id="tour-fault" class="slide">
+    <h2>When the page isn't there</h2>
+    <p class="say">A page-table entry can be marked <b>not present</b>. Touching that page raises a <b>page fault</b>: the CPU traps into the kernel, which finds the page (on disk, in a file, or nowhere yet, in which case it hands out a zeroed frame), updates the entry and restarts the instruction. The program never notices, except for the time.</p>
+    <p class="say" data-step>This is <b>demand paging</b>: nothing is loaded until it is used, so a program can start before its whole file is read, and the total memory promised to all processes can exceed physical memory. When memory is full, the kernel must <b>evict</b> some page to make room.</p>
+  </section>
+
+  <section id="tour-evict" class="slide">
+    <h2>What to throw out?</h2>
+    <p class="say">The best victim is the page used <b>farthest in the future</b>: Belady's optimal policy, which needs to know the future. Real kernels approximate it by assuming the recent past predicts the future: evict the <b>least recently used</b> page (LRU), or its cheap approximation <b>clock</b>, which sweeps a hand over frames and evicts the first whose "referenced" bit is clear.</p>
+    <p class="q" data-step>Surely adding memory can't increase the number of faults?</p>
+    <p class="say" data-step>For FIFO it can. On the string 1 2 3 4 1 2 5 1 2 3 4 5, FIFO makes 9 faults with 3 frames and <b>10 with 4</b>: Belady's anomaly. LRU and the optimal policy never do this, for a reason the chapter proves. Try it in the playground.</p>
+  </section>
+
+  <section id="tour-share" class="slide">
+    <h2>Sharing for free</h2>
+    <p class="say">Two page tables may point at the <b>same frame</b>. That is how a hundred processes share one copy of the C library, and how <code>mmap</code> lets processes share a file's pages.</p>
+    <p class="say" data-step>It also makes <code>fork</code> cheap. Instead of copying the parent's memory, the kernel shares every page and marks it read-only in both. The first write to a page faults, and only then is that one page copied: <b>copy-on-write</b>. A child that writes 11 pages of a 256-page parent copies 11.</p>
+    <p class="say" data-step>LLM servers use the same idea for attention's KV cache: <Ref to="ml/llm/efficiency">PagedAttention</Ref> stores it in fixed-size blocks with a per-request block table, so memory isn't wasted on fragmentation and requests sharing a prompt share its blocks.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>With 4 KiB pages, which bits of a 32-bit address are the offset?</summary><p>The low 12 bits, since $2^{12} = 4096$.</p></details>
+    <details><summary>Why do multi-level page tables save memory?</summary><p>A table for an unused region of the address space is never allocated: its directory entry is just marked not present.</p></details>
+    <details><summary>What does the kernel do on a page fault for a page that was swapped out?</summary><p>Picks a free frame (evicting a victim if necessary), reads the page from swap into it, updates the page-table entry to present, and restarts the faulting instruction.</p></details>
+    <p class="say">Next: <a href="/computing/os/concurrency-and-synchronisation/">concurrency and synchronisation</a>, what happens when threads share all this memory.</p>
+  </section>
+
+</article>

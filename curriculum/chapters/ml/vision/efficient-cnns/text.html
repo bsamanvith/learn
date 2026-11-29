@@ -1,0 +1,238 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Efficient and mobile CNNs</h1>
+  <p class="lede">A ResNet-50 needs about four billion floating-point operations per image. A phone camera running at 30 frames a second, on a battery, can't afford that. This chapter is about getting most of the accuracy for a small fraction of the cost: splitting a convolution into a spatial part and a channel part, the inverted residual blocks of MobileNet, EfficientNet's rule for scaling depth, width and resolution together, and ConvNeXt, a CNN modernised to match vision transformers. The rigour section proves that a depthwise-separable convolution is exactly a rank constraint on the kernel, and shows why operation counts are a poor guide to speed.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/cnns">convolutional networks</Ref>, <Ref to="ml/arch/resnets">residual networks</Ref>; for the rigour section, <Ref to="math/linalg/svd">the singular value decomposition</Ref></span><span><b>Math pulled in:</b> operation counting, tensor factorisation, low-rank approximation (Eckart–Young), arithmetic intensity and the roofline model, geometric scaling laws</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: the cost of a convolution</h2>
+    <p>A convolution layer with $C_\text{in}$ input channels, $C_\text{out}$ output channels and $k\times k$ kernels, on an $H\times W$ feature map, does</p>
+    <div class="eq">$$k^2\,C_\text{in}\,C_\text{out}\,HW$$</div>
+    <p>multiply-adds (MACs). Every output value looks at a $k\times k$ window in <i>every</i> input channel. For one layer of a ResNet at $56\times56$ with 128 channels and $3\times3$ kernels that is 462 million MACs. VGG-16 needs about 15 billion per image.</p>
+    <p>The product $C_\text{in}C_\text{out}k^2$ couples two jobs: mixing information across space (the $k^2$) and mixing it across channels (the $C_\text{in}C_\text{out}$). The efficient architectures in this chapter mostly come from separating those jobs, and from spending the saved budget carefully.</p>
+  </section>
+
+  <section id="depthwise-separable-convolutions">
+    <h2>Depthwise-separable convolutions</h2>
+    <p>Split the layer in two:</p>
+    <ul>
+      <li>a <b>depthwise</b> convolution: one $k\times k$ filter <i>per input channel</i>, applied to that channel alone. Cost $k^2C_\text{in}HW$.</li>
+      <li>a <b>pointwise</b> ($1\times1$) convolution: a $C_\text{out}\times C_\text{in}$ matrix applied at every pixel, mixing channels. Cost $C_\text{in}C_\text{out}HW$.</li>
+    </ul>
+    <p>The ratio to the full convolution is</p>
+    <div class="eq">$$\frac{k^2C_\text{in}HW + C_\text{in}C_\text{out}HW}{k^2C_\text{in}C_\text{out}HW} = \frac{1}{C_\text{out}} + \frac{1}{k^2} .$$</div>
+    <p>With $3\times3$ kernels and many channels, that is about $\tfrac19$: an 8 to 9 times saving in operations and in parameters. The price is expressiveness. A full convolution can apply a different spatial filter for every (input, output) pair; a separable one applies one spatial filter per input channel, and the outputs can only take linear combinations of those filtered maps. The rigour section makes this exact: it is a rank-one constraint, one per input channel. In practice the constraint costs little accuracy, because networks are deep and the next layer's spatial filters see the mixed channels.</p>
+    <p>Depthwise-separable convolutions came from Laurent Sifre's 2014 thesis and became the core of Xception (Chollet, 2017) and the MobileNets. A related idea, <b>grouped convolution</b>, splits the channels into $g$ groups and convolves each group separately, cutting the cost by $g$; depthwise is the extreme $g = C_\text{in}$. ShuffleNet (Zhang et al., 2018) adds a channel shuffle between grouped layers so information still crosses groups.</p>
+  </section>
+
+  <section id="mobilenets-and-inverted-bottlenecks">
+    <h2>MobileNets and inverted bottlenecks</h2>
+    <p><b>MobileNetV1</b> (Howard et al., 2017) is a plain stack of depthwise-separable layers, with two knobs for trading accuracy against cost: a width multiplier $\alpha$ that thins every layer's channels, and a resolution multiplier $\rho$ for the input image. Since cost is quadratic in each, it scales roughly as $\alpha^2\rho^2$. At $\alpha = \rho = 1$ it reaches 70.6% ImageNet top-1 accuracy with 569 million MACs and 4.2 million parameters; VGG-16 gets 71.5% with about 27 times the computation.</p>
+    <p><b>MobileNetV2</b> (Sandler et al., 2018) introduced the block that most efficient CNNs still use, the <b>inverted residual</b>:</p>
+    <div class="eq">$$\underbrace{C\;\xrightarrow{1\times1,\ \text{ReLU6}}\;tC}_{\text{expand}}\;\xrightarrow{3\times3\ \text{depthwise},\ \text{ReLU6}}\;tC\;\xrightarrow{1\times1,\ \text{linear}}\;C, \qquad\text{plus a skip from input to output.}$$</div>
+    <p>Two choices stand out. It is <i>inverted</i>: a ResNet bottleneck block is wide at its ends and narrow in the middle, while this one is narrow at its ends, with the skip connection between the thin bottlenecks, and wide (expansion $t = 6$) where the cheap depthwise filtering happens. And the last projection is <b>linear</b>, with no ReLU. The argument: a ReLU zeroes every negative coordinate, which destroys information when the representation is low-dimensional, but loses little when it is high-dimensional and the information is spread redundantly over many channels. So the nonlinearities go in the wide part, and the narrow output stays linear. MobileNetV2 reaches 72.0% with 300 million MACs.</p>
+    <p><b>MobileNetV3</b> (Howard et al., 2019) found its layer widths and kernel sizes by neural architecture search, measuring real latency on a phone, and added <b>squeeze-and-excitation</b> (Hu et al., 2018): a tiny gate that pools each channel to one number, passes the vector through two small layers, and rescales the channels by the resulting sigmoid weights. It is <a href="/ml/arch/rnns/">gating</a> again, now across channels.</p>
+  </section>
+
+  <section id="compound-scaling">
+    <h2>Compound scaling</h2>
+    <p>Given a good small network, how should you spend $2\times$ more compute? Make it deeper, wider, or feed it larger images? Each alone saturates: very deep networks are hard to train and gain little, very wide ones miss higher-level features, and high resolution needs more depth and width to use the extra detail. EfficientNet (Tan &amp; Le, 2019) scales all three together. With a single knob $\varphi$,</p>
+    <div class="eq">$$\text{depth} \propto \alpha^\varphi, \qquad \text{width} \propto \beta^\varphi, \qquad \text{resolution} \propto \gamma^\varphi, \qquad \alpha\beta^2\gamma^2 \approx 2 .$$</div>
+    <p>The constraint fixes the cost: FLOPs grow linearly with depth and quadratically with width (both $C_\text{in}$ and $C_\text{out}$ grow) and with resolution ($H$ and $W$ grow), so each step of $\varphi$ multiplies FLOPs by $\alpha\beta^2\gamma^2 \approx 2$. A small grid search on the base network, EfficientNet-B0, itself found by architecture search, gave $\alpha = 1.2$, $\beta = 1.1$, $\gamma = 1.15$. Then B1 to B7 follow from $\varphi = 1, \dots, 7$, with no further search.</p>
+    <figure class="plate wide" data-scene="efficientnet-frontier">
+      <div class="stage">
+        <canvas aria-label="ImageNet top-1 accuracy against billions of FLOPs on a log scale for EfficientNet B0 to B7 and some earlier networks."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ef-p">φ <input id="ef-p" type="range" data-k="phi" min="0" max="7" step="1"><output data-out="phi"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The published accuracy and FLOPs of EfficientNet-B0 to B7 (orange) against earlier networks (teal), from Tan &amp; Le's table. Move $\varphi$: the dashed line is the cost that $0.39\text{B}\times1.92^\varphi$ predicts. The family sits well above the older networks at every budget, though accuracy gains shrink as the models grow.</p>
+    <p>EfficientNet-B7 reached 84.3% top-1, then state of the art, while being 8.4 times smaller than the previous best (GPipe). Scaling laws of this kind, a fixed exponent per resource, reappear much more strongly in <a href="/ml/llm/pretraining-and-scaling/">language models</a>.</p>
+  </section>
+
+  <section id="convnext">
+    <h2>ConvNeXt</h2>
+    <p>By 2021, <Ref to="ml/arch/vit-and-clip">vision transformers</Ref> and their hierarchical variant Swin had overtaken CNNs on ImageNet. Was that the architecture, or the decade of training tricks that came with it? Liu et al. (2022) took a ResNet-50 and modernised it one step at a time, keeping each change that helped:</p>
+    <ul>
+      <li><b>Training recipe</b> alone (AdamW, 300 epochs, Mixup, CutMix, RandAugment, label smoothing, stochastic depth): 76.1% to 78.8%.</li>
+      <li><b>Macro design</b>: a "patchify" stem (a $4\times4$ convolution with stride 4, like a ViT's patch embedding) and stage depths in the ratio 3 : 3 : 9 : 3, like Swin.</li>
+      <li><b>Depthwise convolutions</b> with large $7\times7$ kernels, an inverted bottleneck (expansion 4), and the depthwise layer moved to the start of the block, like attention before the MLP in a transformer.</li>
+      <li><b>Micro design</b>: GELU instead of ReLU, one activation and one normalisation per block instead of three, LayerNorm instead of BatchNorm, separate downsampling layers.</li>
+    </ul>
+    <p>The result, ConvNeXt-T, gets 82.1% at the same 4.5 GFLOPs as Swin-T's 81.3%. The lesson is that much of the transformer's advantage on images came from design choices and training, not from attention itself. ConvNeXt V2 (Woo et al., 2023) adds masked-autoencoder pretraining, the subject of <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>.</p>
+  </section>
+
+  <section id="separable-rank">
+    <h2>Rigour: separable means low rank, and FLOPs aren't time</h2>
+    <p>Write a convolution's kernel as a tensor $K\in\mathbb R^{C_\text{out}\times C_\text{in}\times k\times k}$, and for each input channel $i$ let $K_i\in\mathbb R^{C_\text{out}\times k^2}$ be its slice: row $o$ is the spatial filter that output $o$ applies to input $i$, flattened. A depthwise convolution with <b>channel multiplier</b> $t$ gives each input channel $t$ filters $\mathbf d_{i1}, \dots, \mathbf d_{it}\in\mathbb R^{k^2}$; a pointwise convolution then mixes the $tC_\text{in}$ maps with weights $P_{o, (i, s)}$.</p>
+    <div class="result">
+      <div class="label">Theorem (separable convolutions are per-channel low-rank kernels)</div>
+      <p>(a) A depthwise convolution with multiplier $t$ followed by a pointwise convolution computes the full convolution with kernel slices $K_i = \sum_{s=1}^tP_{:, (i, s)}\mathbf d_{is}^\top$, so $\operatorname{rank}K_i \le t$ for every $i$.</p>
+      <p>(b) Conversely, every kernel with $\operatorname{rank}K_i \le t$ for all $i$ is computed by such a pair.</p>
+      <p>(c) For any kernel $K$, the separable pair closest to it in Frobenius norm takes each $K_i$ to its truncated SVD of rank $t$, with squared error $\sum_i\sum_{s&gt;t}\sigma_s(K_i)^2$.</p>
+    </div>
+    <p><b>Proof.</b> (a) Output $o$ at a pixel is $\sum_{i, s}P_{o, (i, s)}\,(\mathbf d_{is}\star x_i)$, and convolution is linear in the filter, so this equals $\sum_i\big(\sum_sP_{o, (i, s)}\mathbf d_{is}\big)\star x_i$: a full convolution whose filter from input $i$ to output $o$ is $\sum_sP_{o, (i, s)}\mathbf d_{is}$. Stacking these rows over $o$ gives $K_i = \sum_sP_{:, (i, s)}\mathbf d_{is}^\top$, a sum of $t$ outer products, so its rank is at most $t$. (b) If $\operatorname{rank}K_i \le t$, write $K_i = U\Sigma V^\top$ and keep $t$ terms: set $P_{:, (i, s)} = \mathbf u_s$ and $\mathbf d_{is} = \sigma_s\mathbf v_s$ (zero if $s$ exceeds the rank). (c) The separable kernels are exactly the tensors with every slice of rank $\le t$, and the slices can be chosen independently. The squared Frobenius error is the sum over $i$ of $\lVert K_i - \hat K_i\rVert_F^2$, so each slice can be optimised on its own, and by the Eckart–Young theorem the best rank-$t$ approximation of $K_i$ is its truncated SVD, with error $\sum_{s&gt;t}\sigma_s(K_i)^2$. $\square$</p>
+    <p>So plain depthwise-separable ($t = 1$) means each input channel is seen through <i>one</i> spatial pattern, scaled differently for each output. Since $\operatorname{rank}K_i \le \min(C_\text{out}, k^2)$, multiplier $t = k^2$ always makes it exact, but at a cost of $k^2C_\text{in}(k^2 + C_\text{out})HW$, which is more than the full convolution's $k^2C_\text{in}C_\text{out}HW$: exactness never pays. The savings come from the bet that $t = 1$ is enough when the next layers can compensate.</p>
+    <p><b>Why FLOPs aren't time.</b> A processor can do some peak number of operations per second, $\pi$, and move some number of bytes per second from memory, $\beta$. A layer that does $F$ operations and must move at least $Q$ bytes takes at least $\max(F/\pi,\ Q/\beta)$ seconds. Its <b>arithmetic intensity</b> $I = F/Q$ decides which term wins: below the ridge point $\pi/\beta$ the layer is memory-bound and runs at only $\beta I$ operations per second (the <b>roofline</b>, Williams et al., 2009).</p>
+    <div class="result">
+      <div class="label">Proposition (depthwise convolutions are memory-bound)</div>
+      <p>In 4-byte floats, a depthwise $k\times k$ convolution on a $C\times H\times W$ map has arithmetic intensity at most $k^2/4$ FLOPs per byte, whatever $C$ is. A full convolution with $C$ channels in and out can reach about $k^2C/4$.</p>
+    </div>
+    <p><b>Proof.</b> Any implementation must read the input and write the output at least once: $Q \ge 4\cdot2CHW$ bytes. The depthwise layer does $F = 2k^2CHW$ FLOPs (a multiply and an add per MAC), so $I = F/Q \le 2k^2CHW/(8CHW) = k^2/4$. The full layer does $2k^2C^2HW$ FLOPs over traffic $4(2CHW + k^2C^2)$, which is about $k^2C/4$ when $HW$ is large. $\square$</p>
+    <p>For $3\times3$ kernels the bound is 2.25 FLOPs per byte, while a modern GPU's ridge point is in the tens to hundreds. So a depthwise layer runs at a few percent of peak, however it is written: MobileNets do far fewer operations than ResNets but are not proportionally faster on a GPU. ShuffleNet V2 (Ma et al., 2018) made the same point by measurement and turned it into design rules; MobileNetV3 and EfficientNetV2 were searched against measured latency rather than FLOPs.</p>
+    <figure class="plate wide" data-scene="roofline-ops">
+      <div class="stage">
+        <canvas aria-label="A roofline plot of attainable throughput against arithmetic intensity, with depthwise, pointwise and standard convolutions placed on it."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ro-b">bandwidth GB/s <input id="ro-b" type="range" data-k="bw" min="50" max="3000" step="50"><output data-out="bw"></output></label>
+            <label for="ro-p">peak TFLOP/s <input id="ro-p" type="range" data-k="peak" min="1" max="100" step="1"><output data-out="peak"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The three layers from the chapter's code on a roofline. The default numbers are roughly those of a data-centre GPU; a phone has far less bandwidth and peak. Wherever you put the ridge, the depthwise layer sits on the sloping, memory-bound part of the roof.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 counts the cost of one layer three ways, and of a MobileNetV2 block, including the arithmetic intensity from the proposition. Part 2 checks the theorem: it builds the best separable approximation of a random $8\times4\times3\times3$ kernel for several multipliers $t$, confirms that the error equals the discarded singular values, and runs the depthwise and pointwise convolutions explicitly to confirm they compute the full convolution with the approximated kernel. Part 3 checks EfficientNet's compound-scaling arithmetic against the published FLOPs of B0 to B7.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# 1. Cost of one layer on a 56x56 feature map with 128 channels in and out, 3x3 kernels.
+#    Multiply-adds (MACs), parameters, and arithmetic intensity: FLOPs per byte of compulsory memory traffic
+#    (read the input and the weights once, write the output once, 4-byte floats).
+def layer(name, macs, params, act_in, act_out):
+    intensity = 2 * macs / (4 * (act_in + act_out + params))
+    print(f"{name:34s} {macs / 1e6:8.1f}M MACs {params / 1e3:8.1f}k params   {intensity:6.1f} FLOPs/byte")
+    return macs
+H = W = 56; C = 128; k = 3; HW = H * W
+std = layer("standard 3x3 conv", k * k * C * C * HW, k * k * C * C, C * HW, C * HW)
+dw = layer("depthwise 3x3", k * k * C * HW, k * k * C, C * HW, C * HW)
+pw = layer("pointwise 1x1", C * C * HW, C * C, C * HW, C * HW)
+print(f"depthwise-separable / standard = {(dw + pw) / std:.3f};  1/C_out + 1/k^2 = {1 / C + 1 / k ** 2:.3f}")
+t, Cb = 6, 24                                       # MobileNetV2's block at 56x56: 24 -&gt; 144 -&gt; 24 channels
+mb = (Cb * t * Cb + k * k * t * Cb + t * Cb * Cb) * HW
+print(f"inverted residual block, {Cb} -&gt; {t * Cb} -&gt; {Cb} channels: {mb / 1e6:.1f}M MACs, of which depthwise {k * k * t * Cb * HW / mb:.1%}")
+
+# 2. A depthwise conv with channel multiplier t, then a 1x1 conv, is a full conv whose kernel K[o, i, :, :]
+#    has, for every input channel i, a (C_out x k^2) slice of rank &lt;= t. The best such kernel is the
+#    truncated SVD of each slice.
+def conv_full(X, K):                                   # 'valid' cross-correlation, X: (C_in, H, W)
+    Co, Ci, k, _ = K.shape; Ho, Wo = X.shape[1] - k + 1, X.shape[2] - k + 1
+    Y = np.zeros((Co, Ho, Wo))
+    for a in range(k):
+        for b in range(k):
+            Y += np.einsum("oi,ihw-&gt;ohw", K[:, :, a, b], X[:, a:a + Ho, b:b + Wo])
+    return Y
+def separable(K, t):
+    """Depthwise filters D (C_in, t, k, k) and pointwise weights P (C_out, C_in, t) from per-slice SVDs."""
+    Co, Ci, k, _ = K.shape
+    D, P, err = np.zeros((Ci, t, k, k)), np.zeros((Co, Ci, t)), 0.0
+    for i in range(Ci):
+        U, s, Vt = np.linalg.svd(K[:, i].reshape(Co, k * k), full_matrices=False)
+        D[i] = (Vt[:t] * s[:t, None]).reshape(t, k, k); P[:, i] = U[:, :t]
+        err += (s[t:] ** 2).sum()
+    return D, P, err
+def conv_separable(X, D, P):
+    Ci, t, k, _ = D.shape; Ho, Wo = X.shape[1] - k + 1, X.shape[2] - k + 1
+    Z = np.zeros((Ci, t, Ho, Wo))                     # depthwise: each input channel gets t filters of its own
+    for a in range(k):
+        for b in range(k):
+            Z += D[:, :, a, b][:, :, None, None] * X[:, None, a:a + Ho, b:b + Wo]
+    return np.einsum("ois,ishw-&gt;ohw", P, Z)           # pointwise: mix all C_in * t maps
+K = rng.standard_normal((8, 4, 3, 3)); X = rng.standard_normal((4, 20, 20)); Y = conv_full(X, K)
+for t in (1, 2, 4, 8):
+    D, P, err = separable(K, t)
+    Kt = np.einsum("ois,isab-&gt;oiab", P, D)            # the full kernel the separable pair implements
+    Ys = conv_separable(X, D, P)
+    print(f"t = {t}: ||K - K_t||^2 / ||K||^2 = {np.sum((K - Kt) ** 2) / np.sum(K ** 2):.3f} (SVD tail {err / np.sum(K ** 2):.3f})"
+          f"   max |separable(X) - conv(X, K_t)| = {np.abs(Ys - conv_full(X, Kt)).max():.1e}")
+
+# 3. Compound scaling: depth x 1.2, width x 1.1, resolution x 1.15 per step multiplies FLOPs by 1.2 * 1.1^2 * 1.15^2
+a, b, g = 1.2, 1.1, 1.15
+print(f"FLOPs factor per step: {a * b * b * g * g:.3f}")
+published = [0.39, 0.70, 1.0, 1.8, 4.2, 9.9, 19, 37]       # EfficientNet-B0..B7, billions of FLOPs (Tan &amp; Le, 2019)
+for phi, f in enumerate(published):
+    print(f"B{phi}: predicted {0.39 * (a * b * b * g * g) ** phi:5.1f}B FLOPs   published {f:5.2f}B")
+
+# standard 3x3 conv                     462.4M MACs    147.5k params    243.3 FLOPs/byte
+# depthwise 3x3                           3.6M MACs      1.2k params      2.2 FLOPs/byte
+# pointwise 1x1                          51.4M MACs     16.4k params     31.4 FLOPs/byte
+# depthwise-separable / standard = 0.119;  1/C_out + 1/k^2 = 0.119
+# inverted residual block, 24 -&gt; 144 -&gt; 24 channels: 25.7M MACs, of which depthwise 15.8%
+# t = 1: ||K - K_t||^2 / ||K||^2 = 0.634 (SVD tail 0.634)   max |separable(X) - conv(X, K_t)| = 5.3e-15
+# t = 2: ||K - K_t||^2 / ||K||^2 = 0.373 (SVD tail 0.373)   max |separable(X) - conv(X, K_t)| = 7.1e-15
+# t = 4: ||K - K_t||^2 / ||K||^2 = 0.113 (SVD tail 0.113)   max |separable(X) - conv(X, K_t)| = 7.1e-15
+# t = 8: ||K - K_t||^2 / ||K||^2 = 0.000 (SVD tail 0.000)   max |separable(X) - conv(X, K_t)| = 8.9e-15
+# FLOPs factor per step: 1.920
+# B0: predicted   0.4B FLOPs   published  0.39B
+# B1: predicted   0.7B FLOPs   published  0.70B
+# B2: predicted   1.4B FLOPs   published  1.00B
+# B3: predicted   2.8B FLOPs   published  1.80B
+# B4: predicted   5.3B FLOPs   published  4.20B
+# B5: predicted  10.2B FLOPs   published  9.90B
+# B6: predicted  19.6B FLOPs   published 19.00B
+# B7: predicted  37.5B FLOPs   published 37.00B
+</code></pre>
+    <p class="muted">The separable layer costs 0.119 of the standard one, exactly $1/C_\text{out} + 1/k^2$, and its depthwise half has an arithmetic intensity of 2.2 FLOPs per byte against 243 for the standard layer. In the MobileNetV2 block the depthwise layer is only 16% of the operations, but being memory-bound it takes a much larger share of the time. In part 2 the error is the SVD tail to three decimals, and the explicit depthwise-then-pointwise computation agrees with the full convolution to rounding error. With $C_\text{out} = 8$ the slices have rank at most 8, so $t = 8$ is exact. Part 3's predictions land within 10% of the published FLOPs for B0, B1 and B5 to B7; B2 to B4 were rounded to cheaper configurations.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A layer has $C_\text{in} = C_\text{out} = 512$, $k = 3$ and a $14\times14$ map. Compute the MACs of the full and the separable versions, and their ratio.</li>
+      <li><span class="tag warm-up">warm-up</span> MobileNetV1 with width multiplier $\alpha = 0.5$ and input $160\times160$ instead of $224\times224$: roughly what fraction of the original MACs does it need?</li>
+      <li><span class="tag core">core</span> Show that a grouped convolution with $g$ groups has $1/g$ of the parameters and MACs of the full convolution. Which constraint does it place on the kernel tensor $K$?</li>
+      <li><span class="tag core">core</span> Count the MACs per pixel of a MobileNetV2 block with input and output width $C$ and expansion $t$, and find the expansion at which it costs as much as a single full $3\times3$ convolution from $C$ to $C$ channels.</li>
+      <li><span class="tag core">core</span> Explain the linear-bottleneck argument with an example: take $\mathbf x\in\mathbb R^2$ uniformly on a circle, apply a random $2\times2$ matrix and a ReLU. Which points become indistinguishable? Repeat with a random $20\times2$ matrix before the ReLU.</li>
+      <li><span class="tag core">core</span> EfficientNet constrains $\alpha\beta^2\gamma^2 \approx 2$. Why do width and resolution enter squared but depth only linearly? How would the constraint change for a network of only depthwise-separable layers?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>The rank of a real kernel.</b> The filters "horizontal Sobel", "vertical Sobel" and the binomial blur $\tfrac1{16}(1, 2, 1)^\top(1, 2, 1)$, each applied to the luminance $0.3R + 0.6G + 0.1B$, form a $3\times3\times3\times3$ kernel. What is the rank of each input slice $K_R, K_G, K_B$? What is the smallest channel multiplier that computes it exactly, and what does $t = 1$ compute instead?</li>
+      <li><span class="tag hard">hard</span> Using the roofline, estimate the time of the three layers in part 1 of the code on a device with $\pi = 1$ TFLOP/s and $\beta = 30$ GB/s (a phone-class chip). Which takes longest per useful FLOP, and by how much?</li>
+      <li><span class="tag code">code</span> Extend part 2 of the code: instead of a random kernel, use the kernel of exercise 7. Confirm the ranks, and find the relative error $\lVert K - K_t\rVert_F/\lVert K\rVert_F$ for $t = 1$ and $t = 2$. Explain the numbers from the norms of the three filters.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Full: $9\cdot512\cdot512\cdot196 = 462{,}422{,}016 \approx 462$M. Separable: $9\cdot512\cdot196 + 512\cdot512\cdot196 = 903{,}168 + 51{,}380{,}224 \approx 52.3$M. Ratio $\approx 0.113 = 1/512 + 1/9$.</p>
+        <p><b>2.</b> Cost scales as $\alpha^2\rho^2 = 0.25\cdot(160/224)^2 = 0.25\cdot0.51 = 0.128$: about an eighth.</p>
+        <p><b>3.</b> Each output channel sees only the $C_\text{in}/g$ inputs of its group, so each filter has $k^2C_\text{in}/g$ weights instead of $k^2C_\text{in}$: parameters and MACs both drop by $g$. The kernel is block diagonal in its $(o, i)$ indices: $K_{o, i, :, :} = 0$ whenever $o$ and $i$ are in different groups.</p>
+        <p><b>4.</b> Expand $C\cdot tC$, depthwise $9tC$, project $tC\cdot C$: total $tC(2C + 9)$. The full convolution costs $9C^2$. They are equal at $t = 9C/(2C + 9)$, just under 4.5 for large $C$. So $t = 6$ costs about a third more than one full convolution of the narrow width, while mixing across a space six times wider.</p>
+        <p><b>5.</b> In two dimensions a ReLU after a random map sends a whole sector of the circle (where both coordinates are negative) to the origin, and other sectors onto an axis, where angle information is lost: different inputs collapse to the same output. After lifting to 20 dimensions, each point has many positive coordinates, and the map from the circle to the ReLU output is injective with high probability, so the information survives. Hence MobileNetV2 applies ReLUs only in the expanded space, and keeps the projection to the narrow bottleneck linear.</p>
+        <p><b>6.</b> FLOPs are proportional to depth (number of layers), to $C_\text{in}C_\text{out}$ (both scale with width, so width squared) and to $HW$ (both scale with resolution, so resolution squared). In a network dominated by depthwise layers, cost is linear in width ($k^2C$), so the constraint would be $\alpha\beta\gamma^2 \approx 2$; for real MobileNet-style blocks, the pointwise layers dominate, so the squared form is close.</p>
+        <p><b>7.</b> Each input slice has rows $\ell_c\,\mathbf s_x$, $\ell_c\,\mathbf s_y$, $\ell_c\,\mathbf b$ with $\ell_c$ the luminance weight of channel $c$; the three patterns are linearly independent, so every slice has rank 3 and $t = 3$ is the smallest exact multiplier. With $t = 1$ each input channel passes through a single spatial filter, the leading singular vector of its slice. The two Sobel filters are orthogonal with equal norms ($\lVert\mathbf s_x\rVert^2 = \lVert\mathbf s_y\rVert^2 = 12$) and the blur is orthogonal to both with a much smaller norm, so the leading direction is some edge filter in the span of the two Sobels (the tie makes the choice arbitrary). All three outputs become multiples of that one edge map: the blur is lost, and so is one edge direction. The playground shows this, with three more filters.</p>
+        <p><b>8.</b> Ridge point $\pi/\beta = 33$ FLOPs per byte. Depthwise: memory-bound, $F = 7.2$M FLOPs at $30\cdot2.2 = 66$ GFLOP/s takes about 0.11 ms. Pointwise: memory-bound just below the ridge, $103$M FLOPs at $30\cdot31 = 940$ GFLOP/s, about 0.11 ms. Standard: compute-bound, $925$M FLOPs at 1 TFLOP/s, about 0.92 ms. Per useful FLOP the depthwise layer is about 15 times slower than the standard one, so the separable pair's 8.4-fold saving in FLOPs becomes only about a 4-fold saving in time.</p>
+        <p><b>9.</b> Every slice is a multiple of the same $3\times9$ matrix with orthogonal rows of squared norms 12, 12 and $36/256 = 0.14$, so its singular values are $\sqrt{12}, \sqrt{12}, 0.375$ and its rank is 3. Dropping all but one gives relative error $\sqrt{(12 + 0.14)/24.14} = 0.71$; keeping two gives $\sqrt{0.14/24.14} = 0.076$, the blur alone being lost. The numbers are the same for every slice, since the slices differ only by the luminance weight.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/cnns">Convolutional networks</Ref> give the cost of a layer; <Ref to="ml/arch/resnets">residual networks</Ref> give the bottleneck block that MobileNetV2 inverts; <Ref to="math/linalg/svd">the SVD</Ref> and the Eckart–Young theorem give the best separable approximation.</li>
+      <li>← <Ref to="ml/arch/vit-and-clip">Vision transformers</Ref> supplied the design choices that ConvNeXt borrowed back.</li>
+      <li>→ <a href="/ml/vision/self-supervised-vision/">Self-supervised vision</a> pretrains these backbones without labels; <a href="/ml/vision/segmentation/">segmentation</a> and <a href="/ml/vision/object-detection/">detection</a> run them on every frame; the roofline returns in <a href="/ml/llm/pretraining-and-scaling/">scaling laws</a> and LLM inference, where decoding is memory-bound for the same reason.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Howard et al., "MobileNets"</b> (2017), <b>Sandler et al., "MobileNetV2: inverted residuals and linear bottlenecks"</b> (CVPR 2018), and <b>Howard et al., "Searching for MobileNetV3"</b> (ICCV 2019).</li>
+      <li><b>Chollet, "Xception"</b> (CVPR 2017), and <b>Ma et al., "ShuffleNet V2: practical guidelines for efficient CNN architecture design"</b> (ECCV 2018). The second is the best short argument that FLOPs are not speed.</li>
+      <li><b>Tan &amp; Le, "EfficientNet"</b> (ICML 2019) and <b>"EfficientNetV2"</b> (ICML 2021).</li>
+      <li><b>Liu et al., "A ConvNet for the 2020s"</b> (CVPR 2022), and <b>Radosavovic et al., "Designing network design spaces"</b> (CVPR 2020).</li>
+      <li><b>Williams, Waterman &amp; Patterson, "Roofline"</b> (CACM 2009).</li>
+    </ul>
+  </section>
+</article>

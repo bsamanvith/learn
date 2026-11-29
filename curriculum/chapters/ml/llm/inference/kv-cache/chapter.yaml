@@ -1,0 +1,81 @@
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+id: ml/llm/inference/kv-cache
+title: 'The KV cache: MQA, GQA, MLA and cache compression'
+idea: Caching keys and values turns quadratic recomputation into linear reads, and then the cache itself becomes the memory bottleneck that MQA, GQA, latent attention, windowing and eviction attack.
+level: core
+depths:
+- D1
+- D2
+- D3
+minutes: 130
+status: written
+topics:
+- anchor: caching-keys-and-values
+  title: Caching keys and values
+  statement: Because causal attention never changes past keys and values, storing them reduces the per-step attention cost from recomputing $O(t)$ projections to reading them.
+- anchor: cache-size-arithmetic
+  title: Cache size arithmetic
+  statement: The cache holds $2\,L\,n_\text{kv}\,d_\text{head}$ numbers per token, so for long contexts and large batches it can exceed the weights.
+- anchor: mqa-and-gqa
+  title: Multi-query and grouped-query attention
+  statement: Sharing each key-value head among $g$ query heads divides the cache by $g$ at a small quality cost.
+- anchor: latent-attention
+  title: Multi-head latent attention
+  statement: MLA caches one low-rank latent vector per token and absorbs the up-projections into the query and output matrices, so the cache shrinks without collapsing heads.
+- anchor: windows-sinks-and-eviction
+  title: Windows, sinks and eviction
+  statement: Sliding windows, attention sinks and score-based eviction keep a bounded cache by discarding tokens, trading exactness for memory.
+requires:
+- to: ml/llm/inference/inference-pipeline
+  why: The cache exists to make the decode loop cheap.
+  depth: D1
+- to: ml/arch/attention
+  why: The cache stores attention's keys and values.
+  depth: D2
+- to: ml/llm/efficiency
+  why: The overview introduced the cache and GQA; this chapter derives the variants.
+  depth: D1
+helps:
+- to: math/linalg/low-rank-approximation
+  why: Latent attention is a low-rank factorisation of the key-value projection.
+applies_in:
+- to: ml/llm/long-context
+  why: Long contexts are limited by cache memory.
+references:
+- cite: shazeer2019-mqa
+  why: Multi-query attention and the bandwidth argument for it, in six pages.
+  depth: D1
+- cite: ainslie2023-gqa
+  where: §2–3
+  why: Grouped-query attention, and uptraining a multi-head checkpoint by mean-pooling.
+  depth: D2
+- cite: deepseek2024-v2
+  where: §2.1
+  why: Multi-head latent attention, the absorption trick and decoupled rotary keys, with ablations against MHA.
+  depth: D2
+- cite: deepseek2024-v3
+  where: §2.1
+  why: MLA at 671B parameters, the cache sizes quoted here.
+  depth: D2
+- cite: jiang2023-mistral
+  why: Sliding-window attention with a rolling cache, and its receptive field.
+  depth: D1
+- cite: xiao2023-attention-sinks
+  why: Why window attention collapses and how keeping four sink tokens fixes it.
+  depth: D2
+- cite: zhang2023-h2o
+  why: 'Heavy-hitter eviction: keep recent tokens and those with the most accumulated attention.'
+  depth: D2
+- cite: li2024-snapkv
+  why: Choosing which prompt tokens to keep from the attention of the prompt's last positions.
+  depth: D2
+- cite: meng2025-transmla
+  why: Proof that GQA is a special case of MLA and conversion of GQA checkpoints.
+  depth: D3
+fun_facts:
+- text: 'Shazeer''s multi-query attention paper was titled ''Fast Transformer Decoding: One Write-Head is All You Need'' and appeared in 2019, but it took until 2023''s grouped-query compromise for key-value head sharing to become the default in open models.'
+  source: https://arxiv.org/abs/1911.02150
+- text: Xiao and colleagues found that adding a single learnable 'sink token' at the start of every pretraining sequence was enough to make a model stream stably with only that one sink kept in its cache.
+  source: https://arxiv.org/abs/2309.17453
+courses:
+- llm-inference-and-efficiency

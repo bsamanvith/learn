@@ -1,0 +1,70 @@
+# Written by the LLM inference and training thread, 2026-11-29. Field guide: curriculum/README.md.
+id: ml/llm/inference/activation-and-kv-quantisation
+title: 'Quantising activations and the KV cache: LLM.int8, SmoothQuant and rotations'
+idea: Activations are hard to quantise because a few channels are huge in nearly every token and an integer matmul allows only per-token and per-output-channel scales; LLM.int8 splits the outliers off, SmoothQuant migrates their range into the weights, Hadamard rotations spread them for 4-bit activations, and the KV cache quantises keys per channel and values per token.
+level: deeper
+depths:
+- D1
+- D2
+- D3
+minutes: 120
+status: written
+topics:
+- anchor: outlier-features
+  title: Outlier features
+  statement: Beyond a few billion parameters a handful of hidden dimensions are tens of times larger than the rest in almost every token; since an integer matmul only allows per-token and per-output-channel scales, they set the step for every other channel.
+- anchor: mixed-precision-decomposition
+  title: Mixed-precision decomposition
+  statement: LLM.int8 multiplies the few outlier columns in 16 bits and the rest in INT8, which preserves quality almost exactly but costs speed.
+- anchor: smoothquant
+  title: SmoothQuant
+  statement: Because $XW = (X\,\mathrm{diag}(s)^{-1})(\mathrm{diag}(s)W)$, choosing $s_j = \max|X_j|^\alpha / \max|W_j|^{1-\alpha}$ gives each channel the range $\sqrt{A_jB_j}$ in both operands at $\alpha = 1/2$, enough for W8A8.
+- anchor: rotations
+  title: Rotations for W4A4
+  statement: A Hadamard rotation $XW = (XR)(R^\top W)$, merged into the weights through RMSNorm's rotation invariance, spreads outliers across channels and makes 4-bit activations and KV caches work (QuaRot, SpinQuant).
+- anchor: kv-cache-quantisation
+  title: KV cache quantisation
+  statement: Keys have per-channel outliers and values do not, so quantising keys per channel and values per token (KIVI, KVQuant) shrinks the cache to 2–4 bits and multiplies the tokens that fit.
+requires:
+- to: ml/llm/inference/weight-quantisation
+  why: Activation quantisation builds on the weight methods.
+  depth: D2
+- to: ml/llm/inference/kv-cache
+  why: KV-cache quantisation shrinks the cache.
+  depth: D1
+helps:
+- to: ml/llm/inference/number-formats
+  why: FP8 and FP4 formats are the production alternative to INT8 and INT4 for activations.
+references:
+- cite: dettmers2022-llm-int8
+  why: Outlier features and mixed-precision decomposition.
+  depth: D1
+- cite: xiao2023-smoothquant
+  why: Migrating quantisation difficulty from activations to weights.
+  depth: D1
+- cite: ashkboos2024-quarot
+  why: Rotations for 4-bit weights, activations and KV cache.
+  depth: D2
+- cite: liu2024-spinquant
+  why: Learned rotations for W4A4KV4.
+  depth: D3
+- cite: liu2024-kivi
+  why: Per-channel keys and per-token values at 2 bits.
+  depth: D2
+- cite: hooper2024-kvquant
+  why: KV cache quantisation for multi-million-token contexts.
+  depth: D3
+- cite: sun2024-massive-activations
+  why: Massive activations and their role as attention biases.
+  depth: D3
+- cite: deepseek2024-v3
+  where: §3.3
+  why: FP8 training with fine-grained tile and block scales.
+  depth: D3
+fun_facts:
+- text: 'The outlier features of LLM.int8() appear abruptly: Dettmers et al. saw them spread to nearly all layers once models passed about 6.7 billion parameters.'
+  source: https://arxiv.org/abs/2208.07339
+- text: Some activations in Llama-2 models exceed the median by a factor of about 10,000, almost always on the first token or a delimiter.
+  source: https://arxiv.org/abs/2402.17762
+courses:
+- llm-inference-and-efficiency

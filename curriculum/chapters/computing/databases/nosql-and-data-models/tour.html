@@ -1,0 +1,64 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>When the data doesn't fit in tables</h1>
+  <p class="lede">Around 2009, companies with more data than one machine could hold started using databases that gave up SQL, joins and sometimes transactions in exchange for spreading data over hundreds of machines. They became known as NoSQL. Some store bare key–value pairs, some whole JSON documents, some graphs. This tour shows how a key–value store decides which machine holds a key, why it writes so fast, and what documents and graphs make easy.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/databases/relational-model-and-sql">the relational model</Ref> · <b>Next:</b> <a href="/computing/databases/vector-databases/">vector databases</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-kv" class="slide">
+    <h2>Just a giant dictionary</h2>
+    <p class="say">A <b>key–value store</b> has three operations: <code>put(key, value)</code>, <code>get(key)</code>, <code>delete(key)</code>. The value is opaque bytes: a session, a shopping cart, a user profile. No joins, no queries on the contents.</p>
+    <p class="say" data-step>That poverty is the point. If every operation names one key, the keys can be split across many machines and every request goes to exactly one of them. Adding machines adds capacity.</p>
+    <p class="q" data-step>With 4 machines, put key $k$ on machine $\text{hash}(k) \bmod 4$. What happens when a 5th machine arrives?</p>
+    <p class="say" data-step>Almost everything moves: a key stays only if its hash gives the same remainder mod 4 and mod 5, which happens for 1 key in 5. The code measures 80% of keys moving.</p>
+  </section>
+
+  <section id="tour-ring" class="slide">
+    <h2>Consistent hashing</h2>
+    <p class="say">Instead, hash both keys and machines onto a circle. Each key belongs to the first machine clockwise from it. Add a fifth node, E, and see which keys move.</p>
+    <figure class="plate" data-scene="db-ring">
+      <div class="stage">
+        <canvas aria-label="A circle with 60 small key dots and larger node dots for nodes A to D, three points each, keys coloured by owning node. Turning on node E adds three more points; keys that change owner are drawn larger and outlined."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="e" role="group" aria-label="Node E"><button type="button" data-v="off">4 nodes</button><button type="button" data-v="on">add node E</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Only keys in the arcs E takes over move, and they all move to E: about a fifth. Each node sits at many points (<b>virtual nodes</b>) so that the arcs, and the load, even out. With 100 points per node, the code's five nodes hold between 15% and 24% of the keys each.</p>
+  </section>
+
+  <section id="tour-lsm" class="slide">
+    <h2>Writes as appends</h2>
+    <p class="say">Many key–value stores (Cassandra, RocksDB, HBase) store data in a <b>log-structured merge tree</b>. Writes go into a sorted table in memory. When it fills, it is written to disk as one sorted, immutable file in a single sequential write.</p>
+    <p class="say" data-step>Disks love sequential writes, so writes are fast. Reads pay instead: a key might be in any file, newest first. Background <b>compaction</b> merges files and drops overwritten values, and a small <b>Bloom filter</b> per file answers "definitely not here" for most files, with 10 bits per key giving false alarms under 1% of the time.</p>
+  </section>
+
+  <section id="tour-docs" class="slide">
+    <h2>Documents and graphs</h2>
+    <p class="say">A <b>document store</b> (MongoDB, Couchbase) keeps a whole object together, nested:</p>
+    <pre><code>{"_id": "o42", "customer": {"name": "Ada", "city": "London"},
+ "lines": [{"sku": "pen", "qty": 3}, {"sku": "ink", "qty": 1}]}</code></pre>
+    <p class="say" data-step>One read fetches the order with its lines, no join. But "all orders containing ink" means looking inside every document, and data shared between documents (a product's price) gets copied or referenced by hand.</p>
+    <p class="say" data-step>A <b>graph database</b> (Neo4j) stores people and their friendships as vertices and edges, and walks them directly. In the code's network of 10,000 people with 10 friends each, person 0 has 5 people within one hop, 46 within two and 474 within three: each hop is a join in SQL, but a pointer chase in a graph.</p>
+  </section>
+
+  <section id="tour-tradeoffs" class="slide">
+    <h2>Pick the model that fits the queries</h2>
+    <p class="say">Tables are best when data is shared and queried in many ways. Documents are best when data is read as whole objects. Graphs are best when the questions are about connections. Key–value is best when you only ever ask by key.</p>
+    <p class="say" data-step>The early NoSQL systems also gave up transactions and immediate consistency, to stay fast and available across data centres. Since then, the lines have blurred: PostgreSQL stores JSON, MongoDB has transactions, and distributed SQL databases (Spanner, CockroachDB) scale like key–value stores.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why does consistent hashing move so few keys when a node joins?</summary><p>A key moves only if the new node's point lands between the key and its old owner on the ring, so the new node takes over only its own arcs: on average 1/(n+1) of the keys, all moving to it.</p></details>
+    <details><summary>Why are LSM trees fast to write and slower to read?</summary><p>Writes are buffered in memory and flushed as sequential sorted files; a read may have to look in several files, which Bloom filters and compaction keep in check.</p></details>
+    <details><summary>When would you choose a document store over tables?</summary><p>When data is mostly read and written as self-contained aggregates (an order with its lines, a profile with its settings) and many-to-many relationships are rare.</p></details>
+    <p class="say">Next: <a href="/computing/databases/vector-databases/">vector databases</a>, where the query is "what is most similar to this?"</p>
+  </section>
+
+</article>

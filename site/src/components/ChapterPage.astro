@@ -320,6 +320,10 @@ const issueUrl = `${REPO}/issues/new?` + new URLSearchParams({ title: `[suggesti
   const tabs = [...document.querySelectorAll<HTMLAnchorElement>("[data-tab]")];
   const panels = new Map([...document.querySelectorAll<HTMLElement>("[data-panel]")].map((p) => [p.dataset.panel!, p]));
   root.classList.add("js-tabs");
+  const tabRow = document.querySelector<HTMLElement>(".ch-tabs")!;
+  const edge = () => tabRow.classList.toggle("more-right", tabRow.scrollLeft + tabRow.clientWidth < tabRow.scrollWidth - 4);
+  tabRow.addEventListener("scroll", edge, { passive: true });
+  addEventListener("resize", edge);
   function show(key: string, { scroll = false } = {}) {
     if (!panels.has(key)) key = "start";
     for (const [k, p] of panels) p.hidden = k !== key;
@@ -328,6 +332,10 @@ const issueUrl = `${REPO}/issues/new?` + new URLSearchParams({ title: `[suggesti
     // Canvases measured while hidden have no width: let the scenes and decks re-measure.
     window.dispatchEvent(new Event("resize"));
     if (scroll) document.querySelector(".ch-tabs")!.scrollIntoView({ block: "start" });
+    // Keep the chosen tab in view in a row that scrolls sideways (phones), and fade the edge while more is hidden.
+    const sel = tabs.find((t) => t.dataset.tab === key);
+    if (sel && tabRow.scrollWidth > tabRow.clientWidth) tabRow.scrollTo({ left: Math.max(0, sel.offsetLeft - tabRow.clientWidth / 2 + sel.offsetWidth / 2) });
+    edge();
     for (const f of panels.get(key)!.querySelectorAll<HTMLIFrameElement>("iframe[data-src]")) f.dispatchEvent(new Event("learn:show"));
   }
   // An address like #tour opens that part; #some-id opens the part that holds it (a slide, a section, a problem).
@@ -337,7 +345,21 @@ const issueUrl = `${REPO}/issues/new?` + new URLSearchParams({ title: `[suggesti
     if (panels.has(h)) return show(h);
     const el = document.getElementById(h);
     const p = el?.closest<HTMLElement>("[data-panel]");
-    if (p) { show(p.dataset.panel!); requestAnimationFrame(() => el!.scrollIntoView()); }
+    if (p) { show(p.dataset.panel!); land(el!); }
+  }
+  // Figures, fonts and formulas above the target keep changing height while the page loads, so the first
+  // jump can land short. Jump again as they settle, unless the reader has started scrolling.
+  function land(el: HTMLElement) {
+    let moved = false;
+    const stop = () => { moved = true; };
+    addEventListener("wheel", stop, { once: true, passive: true });
+    addEventListener("touchmove", stop, { once: true, passive: true });
+    addEventListener("keydown", stop, { once: true });
+    const go = () => { if (!moved) el.scrollIntoView({ block: "start" }); };
+    requestAnimationFrame(go);
+    document.fonts?.ready.then(go);
+    if (document.readyState !== "complete") addEventListener("load", () => { go(); setTimeout(go, 400); }, { once: true });
+    for (const t of [300, 900, 1800]) setTimeout(go, t);
   }
   for (const t of tabs) t.addEventListener("click", (e) => {
     e.preventDefault();
@@ -345,7 +367,8 @@ const issueUrl = `${REPO}/issues/new?` + new URLSearchParams({ title: `[suggesti
     show(t.dataset.tab!);
   });
   document.addEventListener("click", (e) => {
-    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-go]");
+    // Only links: the tour deck's own buttons (Next, Previous, One page) also carry data-go.
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[data-go]");
     if (!a) return;
     e.preventDefault();
     history.replaceState(null, "", `#${a.dataset.go}`);

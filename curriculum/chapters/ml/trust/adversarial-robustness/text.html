@@ -1,0 +1,160 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Trustworthy ML</div>
+  <h1>Adversarial examples and robustness</h1>
+  <p class="lede">A network that classifies images better than people can be fooled by a perturbation no person can see. This chapter states the attacker's problem precisely, derives the standard attacks from the geometry of norms, explains why accurate high-dimensional models are fragile, sets up adversarial training as a min–max problem and proves its gradient, and ends with a defence whose guarantee is a theorem: randomised smoothing, proved with the Neyman–Pearson lemma.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/nn/backpropagation">backpropagation</Ref>, <Ref to="math/optimisation/minimax-and-games">minimax problems</Ref>, the Gaussian distribution</span></div>
+</header>
+
+<article class="lesson">
+  <section id="adversarial-examples">
+    <h2>Adversarial examples</h2>
+    <p>Fix a classifier $f_\theta : \mathbb R^d \to \{1, \dots, K\}$ given by logits $z_\theta(\mathbf x)$ and a loss $\ell(z, y)$, usually cross-entropy. A <b>threat model</b> says what the attacker may change. The most studied is a norm ball: the attacker sees $(\mathbf x, y)$ and may submit any $\mathbf x' = \mathbf x + \boldsymbol\delta$ with $\|\boldsymbol\delta\|_p \le \varepsilon$. For images, $p = \infty$ with $\varepsilon = 8/255$ (every pixel moves by at most 8 grey levels) and $p = 2$ with $\varepsilon = 0.5$ are the common benchmarks.</p>
+    <div class="result"><span class="label">Definition</span><p>An <b>adversarial example</b> for $(\mathbf x, y)$ is a point $\mathbf x + \boldsymbol\delta$ with $\|\boldsymbol\delta\| \le \varepsilon$ and $f_\theta(\mathbf x + \boldsymbol\delta) \ne y$. The <b>robust accuracy</b> at radius $\varepsilon$ is $P\bigl(f_\theta(\mathbf x + \boldsymbol\delta) = y \text{ for all } \|\boldsymbol\delta\| \le \varepsilon\bigr)$. The attacker's surrogate problem is
+    $$\boldsymbol\delta^\star \in \arg\max_{\|\boldsymbol\delta\| \le \varepsilon}\ \ell\bigl(z_\theta(\mathbf x + \boldsymbol\delta), y\bigr).$$</p></div>
+    <p>This is a <em>maximisation</em> over inputs with the weights fixed, and the gradient it needs, $\nabla_{\mathbf x}\ell$, is what <Ref to="ml/nn/backpropagation">backpropagation</Ref> computes if you carry the chain rule one step past the first layer.</p>
+    <h3>FGSM: one step of steepest ascent</h3>
+    <p>Linearise: $\ell(\mathbf x + \boldsymbol\delta) \approx \ell(\mathbf x) + \boldsymbol\delta^\top\mathbf g$ with $\mathbf g = \nabla_{\mathbf x}\ell$. Maximising a linear function over a norm ball is the definition of the <b>dual norm</b>:</p>
+    <div class="eq">$$\max_{\|\boldsymbol\delta\|_p \le \varepsilon}\boldsymbol\delta^\top\mathbf g = \varepsilon\|\mathbf g\|_q, \qquad \tfrac1p + \tfrac1q = 1 .$$</div>
+    <p>For $p = \infty$ the maximiser is $\boldsymbol\delta = \varepsilon\,\mathrm{sign}(\mathbf g)$ and the gain is $\varepsilon\|\mathbf g\|_1$: push every coordinate as far as allowed in the direction that helps. That is the <b>fast gradient sign method</b> (FGSM). For $p = 2$ the maximiser is $\varepsilon\mathbf g/\|\mathbf g\|_2$, the normalised gradient. Both are one step of steepest ascent in the geometry of the threat model.</p>
+    <h3>PGD: iterate and project</h3>
+    <p>Real losses are not linear over the whole ball. <b>Projected gradient descent</b> (PGD; here ascent) starts at a random point of the ball and repeats</p>
+    <div class="eq">$$\boldsymbol\delta_{t+1} = \Pi_{\|\boldsymbol\delta\|\le\varepsilon}\bigl(\boldsymbol\delta_t + \alpha\,\mathrm{sign}(\nabla_{\mathbf x}\ell(\mathbf x + \boldsymbol\delta_t))\bigr),$$</div>
+    <p>where the projection onto the $L_\infty$ box is coordinate-wise clipping to $[-\varepsilon, \varepsilon]$ (and to the valid pixel range). Madry et al. found that the maxima PGD reaches from many random starts have very similar loss values, which is evidence (not a proof) that PGD finds nearly the worst point a first-order method can. On the chapter's small network for two moons, FGSM and 20-step PGD agree closely: robust accuracy 0.919 and 0.920 at $\varepsilon = 0.15$, 0.529 and 0.524 at $\varepsilon = 0.3$. On deep image networks the gap is large, because their loss is far from linear over the ball.</p>
+    <p>Other attacks change the objective (Carlini–Wagner minimises $\|\boldsymbol\delta\|$ subject to misclassification, through a margin loss), the access (black-box attacks estimate gradients from queries, or transfer examples crafted on another model) or the threat model (patches, rotations, and for language models, adversarial token suffixes found by greedy coordinate search).</p>
+  </section>
+
+  <section id="why-they-exist">
+    <h2>Why they exist</h2>
+    <h3>The linear explanation</h3>
+    <p>Take a linear score $s(\mathbf x) = \mathbf w^\top\mathbf x + b$. An $L_\infty$ perturbation of size $\varepsilon$ changes it by at most $\varepsilon\|\mathbf w\|_1$, attained by $\boldsymbol\delta = -\varepsilon\,y\,\mathrm{sign}(\mathbf w)$. So a point with label $y \in \{\pm1\}$ is robust at radius $\varepsilon$ exactly when</p>
+    <div class="eq">$$y\,s(\mathbf x) &gt; \varepsilon\|\mathbf w\|_1 .$$</div>
+    <p>Now compare norms. By Cauchy–Schwarz $\|\mathbf w\|_1 \le \sqrt d\|\mathbf w\|_2$, with equality when all entries have equal size. A model whose weights are spread over many inputs (as an image model's are) has $\|\mathbf w\|_1 \approx \sqrt d\|\mathbf w\|_2$. With $\|\mathbf w\|_2 = 1$ and $\varepsilon = 0.01$ the code finds the score moves by 0.032 at $d = 10$, 0.316 at $d = 1{,}000$, 1.000 at $d = 10{,}000$ and 3.162 at $d = 100{,}000$. A 224×224 colour image has $d \approx 150{,}000$. Each pixel changes invisibly; the score changes by many margins. Goodfellow et al. argued that deep networks, built from ReLUs and near-linear pieces to make them easy to train, inherit this.</p>
+    <h3>Robust and non-robust features</h3>
+    <p>The linear story explains <em>how</em> a small $\boldsymbol\delta$ can matter, but not why accurate models put weight where it can be attacked. Tsipras et al. give a model where they must. Let $y$ be $\pm1$ with equal probability and</p>
+    <div class="eq">$$x_1 = \begin{cases} y &amp; \text{w.p. } p \\ -y &amp; \text{w.p. } 1 - p\end{cases}, \qquad x_2, \dots, x_{d+1} \overset{\text{iid}}{\sim} \mathcal N(\eta y, 1), \qquad \eta = 2/\sqrt d .$$</div>
+    <p>The <b>robust feature</b> $x_1$ alone gives accuracy $p$, and no perturbation smaller than 1 can change it. The <b>non-robust features</b> are each almost useless, but their average $\bar x = \frac1d\sum_{j\ge2}x_j \sim \mathcal N(\eta y, 1/d)$ has signal $\eta = 2/\sqrt d$ and noise $1/\sqrt d$, so $\mathrm{sign}(\bar x)$ is right with probability $\Phi(2) \approx 0.977$. Yet an $L_\infty$ attack of size $2\eta$ shifts every $x_j$ from mean $\eta y$ to $-\eta y$: the averaged feature now points the wrong way with the same confidence.</p>
+    <div class="result"><span class="label">Proposition (robustness at odds with accuracy)</span><p>In this model, any classifier with standard accuracy at least $1 - \gamma$ has robust accuracy at radius $\varepsilon = 2\eta$ at most $\frac{p}{1-p}\gamma$.</p></div>
+    <p><i>Proof sketch.</i> Under the attack $x_j \mapsto x_j - 2\eta y$ for $j \ge 2$, the distribution of the weak features given $y$ becomes their distribution given $-y$. So the attacked input with label $y$ and robust feature $x_1$ is distributed exactly like a clean input with label $-y$ whose robust feature happens to read $x_1$. A classifier robust on a point must answer $y$ on the attacked input, hence must answer "not the clean label" on a clean input of the opposite class whose $x_1$ disagrees with its label. Clean inputs whose $x_1$ disagrees with the label have probability $1 - p$; matching each robustly classified point with one of these, weighted by the likelihood ratio $p/(1 - p)$ of the two ways $x_1$ can be produced, bounds the robust mass by $\frac{p}{1-p}$ times the clean error. (Tsipras et al., Theorem 2.1, give the full coupling.) $\square$</p>
+    <p>The code trains logistic regression on 4,000 samples with $d = 1{,}000$ and $p = 0.9$. Standard training reaches clean accuracy 0.975 and robust accuracy 0.079 at $\varepsilon = 2\eta$, with weight 1.58 on $x_1$ and mean weight 0.092 on the others. Ilyas et al. then showed that real image datasets contain such features: they relabel images using only the non-robust features a standard model has learned, train on that, and still get non-trivial accuracy on the original test set. Adversarial examples are, in this view, the model using real signal that people don't perceive.</p>
+  </section>
+
+  <section id="adversarial-training">
+    <h2>Adversarial training</h2>
+    <p>If the test-time attacker solves the inner problem, train against it. <b>Adversarial training</b> (Madry et al., 2018) minimises the robust risk</p>
+    <div class="eq">$$\min_\theta\ \rho(\theta), \qquad \rho(\theta) = \mathbb E_{(\mathbf x, y)}\Bigl[\max_{\|\boldsymbol\delta\| \le \varepsilon}\ell\bigl(\theta; \mathbf x + \boldsymbol\delta, y\bigr)\Bigr],$$</div>
+    <p>a saddle-point problem of the kind studied in <Ref to="math/optimisation/minimax-and-games">minimax and games</Ref>. In practice the inner max is approximated by $k$ steps of PGD on each mini-batch, and the outer step is SGD on the loss at the perturbed points. Why is that the right gradient?</p>
+    <div class="result"><span class="label">Theorem (Danskin)</span><p>Let $\Delta$ be compact, $\phi(\theta, \boldsymbol\delta)$ continuous with $\nabla_\theta\phi$ continuous on $\Theta \times \Delta$, and $F(\theta) = \max_{\boldsymbol\delta\in\Delta}\phi(\theta, \boldsymbol\delta)$. Then $F$ has directional derivatives $F'(\theta; \mathbf v) = \max_{\boldsymbol\delta \in \Delta^\star(\theta)}\mathbf v^\top\nabla_\theta\phi(\theta, \boldsymbol\delta)$, where $\Delta^\star(\theta)$ is the set of maximisers. If the maximiser $\boldsymbol\delta^\star$ is unique, $F$ is differentiable at $\theta$ with $\nabla F(\theta) = \nabla_\theta\phi(\theta, \boldsymbol\delta^\star)$.</p></div>
+    <p><i>Proof of the unique-maximiser case.</i> Lower bound: for any $t &gt; 0$, $F(\theta + t\mathbf v) \ge \phi(\theta + t\mathbf v, \boldsymbol\delta^\star)$, so $\liminf_{t\downarrow0}\frac{F(\theta + t\mathbf v) - F(\theta)}{t} \ge \mathbf v^\top\nabla_\theta\phi(\theta, \boldsymbol\delta^\star)$. Upper bound: pick maximisers $\boldsymbol\delta_t$ at $\theta + t\mathbf v$. By compactness every sequence $t_n \to 0$ has a subsequence with $\boldsymbol\delta_{t_n} \to \bar{\boldsymbol\delta}$, and by continuity $\bar{\boldsymbol\delta}$ maximises $\phi(\theta, \cdot)$, so $\bar{\boldsymbol\delta} = \boldsymbol\delta^\star$. Then $F(\theta + t\mathbf v) - F(\theta) \le \phi(\theta + t\mathbf v, \boldsymbol\delta_t) - \phi(\theta, \boldsymbol\delta_t) = t\,\mathbf v^\top\nabla_\theta\phi(\theta + s_t\mathbf v, \boldsymbol\delta_t)$ for some $s_t \in (0, t)$ by the mean value theorem, and the right side over $t$ tends to $\mathbf v^\top\nabla_\theta\phi(\theta, \boldsymbol\delta^\star)$ by continuity of $\nabla_\theta\phi$. The two bounds agree for every $\mathbf v$, and the directional derivative is linear in $\mathbf v$, so it is a gradient. $\square$</p>
+    <p>The ReLU network losses are not smooth, and PGD returns an approximate maximiser, so Danskin is a justification rather than a guarantee. But it says the procedure is not a heuristic hack: at an exact inner maximiser, the gradient at the attacked point is a (directional) gradient of the robust objective.</p>
+    <h3>An exact case: robust logistic regression</h3>
+    <p>For a linear model and an $L_\infty$ attack the inner max has a closed form. With margin $m = y\,\mathbf w^\top\mathbf x$ and logistic loss $\log(1 + e^{-m})$, which decreases in $m$,</p>
+    <div class="eq">$$\max_{\|\boldsymbol\delta\|_\infty \le \varepsilon}\log\bigl(1 + e^{-y\mathbf w^\top(\mathbf x + \boldsymbol\delta)}\bigr) = \log\bigl(1 + e^{-(y\mathbf w^\top\mathbf x - \varepsilon\|\mathbf w\|_1)}\bigr).$$</div>
+    <p>So adversarial training of a linear model <em>is</em> logistic regression with the margin reduced by $\varepsilon\|\mathbf w\|_1$: an $L_1$ penalty inside the loss. It punishes spreading weight over many coordinates, which is exactly what the non-robust features need. In the Tsipras model the code finds the robust model puts weight 2.85 on $x_1$ and mean weight 0.009 on the rest. Its clean accuracy falls from 0.975 to 0.903, and its robust accuracy rises from 0.079 to 0.903: it has become the robust feature and nothing else, and the proposition says no classifier can do much better on both.</p>
+    <p>On real data the same trade-off appears: robust models lose clean accuracy, need more data (Schmidt et al. proved a sample-complexity gap in a Gaussian model), and overfit in a distinctive way (robust test accuracy peaks and then falls during long training). They also have a pleasant side effect: their input gradients look like the object, and they can be used to generate images.</p>
+  </section>
+
+  <section id="certified-robustness">
+    <h2>Certified robustness</h2>
+    <p>An empirical robust accuracy is only as good as the attacks tried. Many published defences worked by <b>obfuscated gradients</b>: a non-differentiable preprocessing step, randomness, or saturation that makes $\nabla_{\mathbf x}\ell$ useless while leaving the decision boundary where it was. Athalye et al. broke them with three tricks: replace a non-differentiable layer by the identity on the backward pass (BPDA), average gradients over the randomness (EOT), and reparameterise. The lesson: report robust accuracy against adaptive attacks written for the defence, or prove something.</p>
+    <p>A <b>certificate</b> at $\mathbf x$ is a radius $r$ such that $f(\mathbf x + \boldsymbol\delta) = f(\mathbf x)$ for all $\|\boldsymbol\delta\| &lt; r$, established by a proof rather than a search. Three families:</p>
+    <ul>
+      <li><b>Lipschitz margins.</b> If every logit difference $z_i - z_j$ is $L$-Lipschitz in $\|\cdot\|_2$, a point with margin $m$ between the top two logits is certified at $r = m/L$. Bounding $L$ by the product of layer spectral norms is easy and loose; networks built to be 1-Lipschitz layer by layer make it tight.</li>
+      <li><b>Exact and relaxed verification.</b> Mixed-integer programming decides robustness exactly for ReLU networks (NP-hard in general). Linear and interval relaxations (IBP, CROWN) bound every neuron's range over the ball, are sound but incomplete, and can be trained against.</li>
+      <li><b>Randomised smoothing.</b> Replace $f$ by a smoothed classifier and certify it. It scales to ImageNet and any architecture, because it only needs to evaluate $f$.</li>
+    </ul>
+    <p>The <b>smoothed classifier</b> of a base classifier $f$ at noise level $\sigma$ is</p>
+    <div class="eq">$$g(\mathbf x) = \arg\max_c\ P_{\boldsymbol\epsilon\sim\mathcal N(0, \sigma^2I)}\bigl(f(\mathbf x + \boldsymbol\epsilon) = c\bigr).$$</div>
+    <p>If the top class $A$ has probability at least $\underline{p_A}$ and every other class at most $\overline{p_B}$, the next section proves that $g$ is constant on the $L_2$ ball of radius</p>
+    <div class="eq">$$R = \frac\sigma2\bigl(\Phi^{-1}(\underline{p_A}) - \Phi^{-1}(\overline{p_B})\bigr) \ \ge\ \sigma\,\Phi^{-1}(\underline{p_A}) \quad\text{when } \overline{p_B} = 1 - \underline{p_A}.$$</div>
+    <p>We can't compute $p_A$ exactly, so <b>certification</b> samples: guess $A$ from $n_0$ noisy copies, then draw $n$ fresh ones, count $k$ votes for $A$, and take a one-sided lower confidence bound $\underline{p_A}$ at level $1 - \alpha$ (Clopper–Pearson; the code uses the simpler Hoeffding bound $k/n - \sqrt{\log(1/\alpha)/2n}$). If $\underline{p_A} \le \frac12$ it abstains. The certificate then holds with probability at least $1 - \alpha$ over the sampling.</p>
+    <p>The code certifies the standard two-moons network, with $n = 10{,}000$ and $\alpha = 0.001$. With $\sigma = 0.25$: certified accuracy 0.990 at $r = 0$, 0.973 at $r = 0.1$ and 0.873 at $r = 0.25$. With $\sigma = 0.1$ no point is certified at $r = 0.25$: the Hoeffding bound caps $\underline{p_A}$ at $1 - 0.0186$, so $R \le 0.1\,\Phi^{-1}(0.9814) = 0.208$, which is exactly the median radius found. Larger $\sigma$ certifies larger radii but blurs the boundary, and clean accuracy falls to 0.950 at $\sigma = 0.5$. This trade-off between noise, radius and accuracy is the price of a guarantee.</p>
+  </section>
+
+  <section id="smoothing-theorem">
+    <h2>Rigour: the smoothing certificate</h2>
+    <div class="result"><span class="label">Theorem (Cohen, Rosenfeld &amp; Kolter, 2019)</span><p>Let $f : \mathbb R^d \to \mathcal Y$ be any measurable classifier, $\boldsymbol\epsilon \sim \mathcal N(0, \sigma^2 I)$ and $g$ as above. Suppose $A \in \mathcal Y$ and $\underline{p_A}, \overline{p_B} \in [0, 1]$ satisfy
+    $$P(f(\mathbf x + \boldsymbol\epsilon) = A) \ge \underline{p_A} \ge \overline{p_B} \ge \max_{c \ne A}P(f(\mathbf x + \boldsymbol\epsilon) = c).$$
+    Then $g(\mathbf x + \boldsymbol\delta) = A$ for all $\|\boldsymbol\delta\|_2 &lt; R = \frac\sigma2\bigl(\Phi^{-1}(\underline{p_A}) - \Phi^{-1}(\overline{p_B})\bigr)$.</p></div>
+    <p><b>Lemma (Neyman–Pearson).</b> Let $X$ and $Y$ have densities $\mu_X, \mu_Y$, and let $S = \{\mathbf z : \mu_Y(\mathbf z)/\mu_X(\mathbf z) \le t\}$ for some $t &gt; 0$. If a set $B$ has $P(X \in B) \ge P(X \in S)$, then $P(Y \in B) \ge P(Y \in S)$. Symmetrically, if $S' = \{\mu_Y/\mu_X \ge t\}$ and $P(X \in B) \le P(X \in S')$, then $P(Y \in B) \le P(Y \in S')$.</p>
+    <p><i>Proof of the lemma.</i> $P(Y \in B) - P(Y \in S) = \int_{B\setminus S}\mu_Y - \int_{S\setminus B}\mu_Y \ge t\int_{B\setminus S}\mu_X - t\int_{S\setminus B}\mu_X = t\bigl(P(X \in B) - P(X \in S)\bigr) \ge 0$, using $\mu_Y &gt; t\mu_X$ off $S$ and $\mu_Y \le t\mu_X$ on $S$. The second statement is the same argument with the inequalities reversed. $\square$</p>
+    <p><i>Proof of the theorem.</i> Let $X = \mathbf x + \boldsymbol\epsilon$ and $Y = \mathbf x + \boldsymbol\delta + \boldsymbol\epsilon$. For Gaussians with the same covariance the likelihood ratio is monotone in one direction:
+    $$\frac{\mu_Y(\mathbf z)}{\mu_X(\mathbf z)} = \exp\Bigl(\frac{\boldsymbol\delta^\top(\mathbf z - \mathbf x) - \|\boldsymbol\delta\|^2/2}{\sigma^2}\Bigr),$$
+    so its sublevel sets are half-spaces $\{\boldsymbol\delta^\top(\mathbf z - \mathbf x) \le \beta\}$. Choose the half-space $S = \{\boldsymbol\delta^\top(\mathbf z - \mathbf x) \le \sigma\|\boldsymbol\delta\|\Phi^{-1}(\underline{p_A})\}$, which has $P(X \in S) = \underline{p_A}$ because $\boldsymbol\delta^\top\boldsymbol\epsilon \sim \mathcal N(0, \sigma^2\|\boldsymbol\delta\|^2)$. The set $B = \{f = A\}$ has $P(X \in B) \ge \underline{p_A}$, so by the lemma
+    $$P(f(Y) = A) \ge P(Y \in S) = \Phi\Bigl(\Phi^{-1}(\underline{p_A}) - \frac{\|\boldsymbol\delta\|}{\sigma}\Bigr).$$
+    For any $c \ne A$, take $S' = \{\boldsymbol\delta^\top(\mathbf z - \mathbf x) \ge \sigma\|\boldsymbol\delta\|\Phi^{-1}(1 - \overline{p_B})\}$ with $P(X \in S') = \overline{p_B}$; the second half of the lemma gives $P(f(Y) = c) \le \Phi\bigl(\Phi^{-1}(\overline{p_B}) + \|\boldsymbol\delta\|/\sigma\bigr)$. Class $A$ wins at $\mathbf x + \boldsymbol\delta$ if $\Phi^{-1}(\underline{p_A}) - \|\boldsymbol\delta\|/\sigma &gt; \Phi^{-1}(\overline{p_B}) + \|\boldsymbol\delta\|/\sigma$, which is $\|\boldsymbol\delta\| &lt; R$. $\square$</p>
+    <p><b>Tightness.</b> Let $f$ be the linear classifier $f(\mathbf z) = A$ if $\mathbf u^\top(\mathbf z - \mathbf x) \le \sigma\Phi^{-1}(p_A)$ and $B$ otherwise, with $\|\mathbf u\| = 1$. Then $P(f(\mathbf x + \boldsymbol\epsilon) = A) = p_A$, and moving $\mathbf x$ by $\boldsymbol\delta = r\mathbf u$ gives $P(f = A) = \Phi(\Phi^{-1}(p_A) - r/\sigma)$, which reaches $\frac12$ at $r = \sigma\Phi^{-1}(p_A)$. So the radius cannot be improved without assuming more about $f$. The smoothed classifier of a linear classifier is the linear classifier itself, and the certificate is its exact distance to the boundary.</p>
+    <p><b>Going deeper.</b> The smoothed classifier's soft score $\mathbf x \mapsto \Phi^{-1}(P(f(\mathbf x + \boldsymbol\epsilon) = A))$ is $1/\sigma$-Lipschitz (Salman et al.), which gives the same radius by the Lipschitz-margin argument. For $L_\infty$ threats, Gaussian smoothing certifies only $R_\infty = R_2/\sqrt d$, and there are impossibility results showing that no smoothing distribution does much better in high dimension: the curse of dimension that made attacks easy returns for certificates.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Four experiments, all in NumPy: how far an $L_\infty$ step moves a linear score as $d$ grows; standard versus adversarial training in the robust/non-robust feature model; FGSM and PGD against a small network; and randomised-smoothing certificates. The file is <code>code/adversarial-robustness.py</code>; the essential parts:</p>
+<pre><code>def fit_linear(X, y, eps=0.0, steps=3000, lr=0.5, lam=1e-3):
+    # the exact robust logistic loss for L-inf attacks: margin minus eps * ||w||_1
+    w = np.zeros(X.shape[1])
+    for _ in range(steps):
+        m = y * (X @ w) - eps * np.abs(w).sum(); s = -1 / (1 + np.exp(m))
+        g = (X * (s * y)[:, None]).mean(0) - eps * s.mean() * np.sign(w) + 2 * lam * w
+        w -= lr * g
+    return w
+
+def pgd(P, X, y, eps, steps=20, alpha=None):
+    alpha = alpha or 2.5 * eps / steps; Xa = X + rng.uniform(-eps, eps, X.shape)
+    for _ in range(steps):
+        Xa = Xa + alpha * np.sign(input_grad(P, Xa, y)); Xa = X + np.clip(Xa - X, -eps, eps)
+    return Xa
+
+def smooth_certify(P, x, sigma, n0=100, n=10000, alpha=0.001):
+    c = int(np.mean(forward(P, x + sigma * rng.normal(size=(n0, 2)))[1] &gt; 0) &gt; 0.5)
+    k = np.sum((forward(P, x + sigma * rng.normal(size=(n, 2)))[1] &gt; 0) == c)
+    pA = k / n - np.sqrt(np.log(1 / alpha) / (2 * n))        # one-sided lower bound
+    return (c, sigma * Phi_inv(pA)) if pA &gt; 0.5 else (None, 0.0)</code></pre>
+<pre><code>1b. robust feature x_1 (90% right) + 1000 weak features N(±0.0632, 1); attack eps = 2*eta = 0.1265
+   standard                  : clean acc 0.975, robust acc at eps = 2 eta 0.079, weight on x_1 1.578 vs mean |weight| on the rest 0.0921
+   adversarial (eps = 2 eta) : clean acc 0.903, robust acc at eps = 2 eta 0.903, weight on x_1 2.845 vs mean |weight| on the rest 0.0094
+
+3. standard training: clean test accuracy 0.995
+   eps (L-inf)   FGSM acc   PGD-20 acc
+    0.05         0.987      0.987
+    0.10         0.966      0.966
+    0.15         0.919      0.920
+    0.20         0.829      0.829
+    0.30         0.529      0.524
+
+4. randomised smoothing (n = 10,000 noise draws, Hoeffding lower bound, alpha = 0.001)
+   sigma = 0.10: certified accuracy at r = 0: 0.997, r = 0.1: 0.987, r = 0.25: 0.000, median certified radius 0.208
+   sigma = 0.25: certified accuracy at r = 0: 0.990, r = 0.1: 0.973, r = 0.25: 0.873, median certified radius 0.375
+   sigma = 0.50: certified accuracy at r = 0: 0.950, r = 0.1: 0.910, r = 0.25: 0.817, median certified radius 0.460</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/ml/trust/adversarial-robustness/scenes/smoothing.html">Certify a point</a> runs the same certification live on a two-dimensional classifier.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"The attack failed, so the model is robust."</b> Failure of one attack is weak evidence. Gradient masking makes attacks fail without moving the boundary; check that robust accuracy decreases as $\varepsilon$ grows to the point of zero, that more PGD steps and restarts don't help the attacker, and that black-box attacks don't beat white-box ones.</li>
+      <li><b>Comparing radii across norms.</b> An $L_2$ radius of 0.5 and an $L_\infty$ radius of $8/255 \approx 0.031$ are different threat models; on a 3,072-dimensional CIFAR image the $L_\infty$ box contains points at $L_2$ distance $0.031\sqrt{3072} \approx 1.74$.</li>
+      <li><b>Reporting the certificate of $f$.</b> Randomised smoothing certifies $g$, not the base network, and only with probability $1 - \alpha$. Predicting with $f$ on clean inputs and quoting $g$'s radius mixes two classifiers.</li>
+      <li><b>Robustness is not a property of the model alone.</b> It depends on the threat model. A model robust to small $L_p$ noise can be broken by a rotation, a patch, or a change of lighting.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/nn/backpropagation">Backpropagation</Ref> gives $\nabla_{\mathbf x}\ell$; <Ref to="math/optimisation/minimax-and-games">minimax problems</Ref> frame adversarial training.</li>
+      <li>← The certificate is a statement about the <Ref to="math/probability/the-gaussian">Gaussian measure of half-spaces</Ref>.</li>
+      <li>→ <a href="/ml/trust/poisoning-and-backdoors/">Poisoning and backdoors</a> attack training rather than testing; <a href="/ml/trust/distribution-shift/">distribution shift</a> is the non-adversarial cousin of the same failure.</li>
+      <li>→ Jailbreaks of language models are adversarial examples in token space; see <a href="/ml/llm/alignment/">alignment</a>.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kolter &amp; Madry, <i>Adversarial Robustness: Theory and Practice</i></b> (2018, free tutorial with code). Attacks, adversarial training, and certified defences in a single afternoon.</li>
+      <li><b>Goodfellow, Shlens &amp; Szegedy, "Explaining and harnessing adversarial examples"</b> (2015). The linearity argument and FGSM.</li>
+      <li><b>Madry et al., "Towards deep learning models resistant to adversarial attacks"</b> (2018). The robust optimisation view; read §2 for the min–max formulation.</li>
+      <li><b>Cohen, Rosenfeld &amp; Kolter, "Certified adversarial robustness via randomized smoothing"</b> (2019). The theorem proved above, the certification algorithm, and ImageNet results.</li>
+    </ul>
+  </section>
+</article>

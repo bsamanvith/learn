@@ -1,0 +1,182 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Operating systems</div>
+  <h1>File systems and storage</h1>
+  <p class="lede">A storage device offers an array of fixed-size blocks that survive power loss; programs want named, growable files in a tree of directories that stay consistent whatever happens. This chapter builds the Unix file abstraction from inodes and directories, models the performance of hard disks and SSDs and what that does to file-system design, shows how journaling and copy-on-write keep the structure consistent across crashes, and covers RAID and distributed storage. The rigour section proves parity recovery and derives the mean time to data loss.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/virtual-memory">virtual memory, mmap and the page cache</Ref></span><span><b>Used in:</b> <a href="/computing/databases/transactions/">database logging and recovery</a>, <a href="/computing/databases/query-processing-and-indexes/">B-trees and storage engines</a>, <a href="/computing/distributed/replication-and-consistency/">replication</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="files-and-directories">
+    <h2>Files and directories</h2>
+    <p>To a program, a <b>file</b> is a named, growable array of bytes. Unix programs reach it through a small API: <code>open</code> returns a <b>file descriptor</b>, a small integer indexing the process's table of open files; <code>read</code> and <code>write</code> transfer bytes at the current offset and advance it; <code>lseek</code> moves it; <code>fsync</code> forces the file's dirty data to the device; <code>close</code> releases the descriptor. Descriptors are inherited across <code>fork</code> and survive <code>exec</code>, which is how shells set up redirection and pipes.</p>
+    <p>On disk, the classic Unix design (ext2, and with extensions ext4) divides the device into blocks of $B = 4$ KiB and keeps: a <b>superblock</b> describing the file system; <b>bitmaps</b> recording which inodes and data blocks are free; a fixed table of <b>inodes</b>; and data blocks. An inode holds a file's type, size, owner, permissions, timestamps, link count and the location of its data. In ext2 that is 12 <b>direct</b> pointers, then a <b>single indirect</b> pointer to a block of $P = B/4 = 1024$ block numbers, then a <b>double</b> and a <b>triple indirect</b> pointer. The maximum file size is therefore</p>
+    <div class="eq">$$(12 + P + P^2 + P^3)\cdot B = 1{,}074{,}791{,}436 \times 4\ \text{KiB} \approx 4.004\ \text{TiB},$$</div>
+    <p>and a byte at any offset is reached with at most three pointer-block reads. The scheme is skewed towards small files, which most files are: anything up to 48 KiB needs no pointer blocks. A 1 MiB file needs 256 data blocks and one pointer block; a 1 GiB file needs 262,144 data blocks and 257 pointer blocks. Modern file systems (ext4, XFS, NTFS, APFS) store <b>extents</b> instead, runs of (start, length), so a large contiguous file needs a few entries rather than a million pointers.</p>
+    <p>A <b>directory</b> is a file whose contents are entries mapping names to inode numbers. Path lookup walks the tree: to open <code>/home/ana/notes.txt</code>, read the root directory's inode and data to find <code>home</code>'s inode number, then its inode and data to find <code>ana</code>, and so on: two reads per component, six for this path, without caching. The kernel caches inodes, directory entries and data blocks in memory (the dentry cache and the <Ref to="computing/os/virtual-memory">page cache</Ref>), so repeated lookups cost nothing. A file's name is not part of the file: several directory entries can name the same inode (<b>hard links</b>), the inode's link count records how many, and the inode and its blocks are freed when the count reaches zero and no process has the file open.</p>
+  </section>
+
+  <section id="disk-and-ssd-performance">
+    <h2>Disk and SSD performance</h2>
+    <p>A hard disk stores data on spinning platters, read by heads on an arm. Accessing a sector costs a <b>seek</b> to move the arm to its track (a few ms, depending on the distance), <b>rotational latency</b> waiting for the sector to come under the head (half a revolution on average: 4.17 ms at 7,200 rpm) and the <b>transfer</b> itself, at a rate of 100 to 250 MB/s. For a random 4 KiB read with a 4 ms seek and 200 MB/s,</p>
+    <div class="eq">$$t = 4 + 4.17 + \tfrac{4096}{200\cdot 10^6}\cdot 10^3 \approx 8.19\ \text{ms}, \qquad \frac{4096\ \text{B}}{8.19\ \text{ms}} \approx 0.5\ \text{MB/s},$$</div>
+    <p>while a 100 MiB sequential read runs at 197 MB/s: about 400 times faster per byte. Every disk file system is shaped by this ratio. The Berkeley Fast File System (McKusick et al., 1984) grouped the disk into cylinder groups and placed a file's inode, its data and its directory together, making Unix file access an order of magnitude faster. The <b>log-structured file system</b> (Rosenblum and Ousterhout, 1992) went further: buffer all writes in memory and write them to disk as one long sequential segment, including new versions of inodes, so writes always run at sequential speed; old versions are reclaimed by a cleaner. Disk schedulers reorder pending requests to shorten seeks (the elevator algorithm).</p>
+    <p><b>SSDs</b> store data in NAND flash: no seek and no rotation, so a random 4 KiB read takes tens of microseconds and an NVMe drive with deep queues does hundreds of thousands of them per second. Flash has its own constraints. It is read and written in <b>pages</b> of a few KiB, but a page can be written only after being erased, and erasure works on <b>blocks</b> of hundreds of KiB. Each block survives only a few thousand erase cycles. So an SSD never overwrites in place: its <b>flash translation layer</b> (FTL) writes each new version of a logical block to a fresh page, remaps the logical address, and <b>garbage-collects</b> blocks by copying their remaining valid pages elsewhere and erasing them, spreading wear evenly. This is a log-structured file system inside the drive. The copying makes the device write more than the host asked (<b>write amplification</b>), which is why SSDs keep spare capacity and why the <code>TRIM</code> command, telling the drive which blocks are free, helps.</p>
+  </section>
+
+  <section id="crash-consistency">
+    <h2>Crash consistency</h2>
+    <p>File-system operations update several blocks, but the device writes them one at a time, and the system can crash between any two. Appending one block to a file writes the data block D, the inode I (new size, new pointer) and the data bitmap B. Of the eight states a crash can leave, only "none" and "all three" are fully correct. Inode without bitmap: the block is in use but marked free, and may be allocated to another file, which then overwrites it. Bitmap without inode: a <b>leak</b>, a block marked used that nothing points to. Inode and bitmap without data: the file points to whatever garbage the block held before. Disk write caches and request reordering mean the order of writes in the code is no guarantee either, unless the system issues explicit flush or barrier commands.</p>
+    <p>Early Unix ran <b>fsck</b> after a crash: scan every inode, directory and bitmap and repair inconsistencies. That works but takes time proportional to the size of the disk, hours on large ones, and it cannot tell whether a data block holds the right contents. The modern answer is <b>journaling</b> (write-ahead logging), borrowed from databases. To perform an update:</p>
+    <ol>
+      <li>write a <i>transaction begin</i> block and the new versions of the blocks to be changed to a log area (the journal), and wait for them to reach the disk;</li>
+      <li>write a <i>commit</i> block, and wait. The transaction is now durable;</li>
+      <li><i>checkpoint</i>: write the blocks to their real locations;</li>
+      <li>later, free the journal space.</li>
+    </ol>
+    <p>On recovery, replay every transaction in the journal that has a commit block, and discard any that doesn't. Because the commit block is a single sector write, which the device performs atomically, each transaction is all-or-nothing. Recovery time is proportional to the journal, not the disk. <b>Full data journaling</b> logs data blocks too, so everything is written twice. <b>Ordered</b> (metadata) journaling, ext4's default, writes the data block in place first, then journals only the inode and bitmap; this is the order the chapter's playground shows, and every crash point leaves either the old file or the new one. Writeback mode drops the ordering and risks garbage after a crash.</p>
+    <p><b>Copy-on-write</b> file systems (ZFS, Btrfs, APFS, and WAFL before them) take another approach: never overwrite a live block. An update writes new copies of the changed data, of the pointer blocks above it, and so on up to the root of the tree, and then switches a single root pointer, which atomically moves the whole file system from the old state to the new. Snapshots come for free: keep an old root. Checksums in every pointer let such systems detect silent corruption as well. Applications that need durability must still call <code>fsync</code> at the right moments, and getting this right is notoriously subtle, as databases and editors that write a temporary file and <code>rename</code> it over the original know.</p>
+  </section>
+
+  <section id="raid-and-distributed-storage">
+    <h2>RAID and distributed storage</h2>
+    <p>A <b>redundant array of independent disks</b> (RAID; Patterson, Gibson and Katz, 1988, when the I stood for "inexpensive") makes several disks look like one, faster or more reliable or both. <b>RAID 0</b> stripes consecutive chunks across $N$ disks: $N$ times the bandwidth and capacity, and any disk failure loses data. <b>RAID 1</b> mirrors each block on two disks: survives one failure per pair, at half the capacity; reads can go to either copy. <b>RAID 5</b> stripes across $N$ disks and stores, in each stripe, one <b>parity</b> block, the bitwise XOR of the stripe's $N - 1$ data blocks, rotating which disk holds parity so no disk becomes a bottleneck. It survives any single failure at the cost of one disk of capacity. A small write must update parity too: read the old data and old parity, compute $p' = p \oplus d \oplus d'$, write the new data and new parity, four I/Os for one write (the <b>small-write penalty</b>). <b>RAID 6</b> adds a second, independent parity (a Reed–Solomon code) and survives any two failures.</p>
+    <p>At the scale of data centres the same ideas move up a level. Distributed file systems such as Google's GFS and its successor Colossus, and HDFS, split files into large chunks stored on many machines, keep each chunk replicated three times on different machines and racks, and re-replicate when a machine dies. Object stores like Amazon S3 and Ceph use <b>erasure codes</b>: split an object into $k$ data fragments, compute $m$ parity fragments, store all $k + m$ on different machines, and reconstruct from any $k$ of them. A $(10, 4)$ Reed–Solomon code survives 4 failures with 40% overhead, where triple replication survives 2 with 200%. The <a href="/computing/distributed/replication-and-consistency/">replication</a> chapter covers keeping copies consistent while they change.</p>
+  </section>
+
+  <section id="raid-reliability">
+    <h2>Rigour: parity and the mean time to data loss</h2>
+    <p class="muted"><b>Depth D2.</b> Why one XOR block recovers any one loss, and how long until two losses overlap.</p>
+    <div class="result">
+      <div class="label">Proposition (single-erasure recovery)</div>
+      <p>Let $d_1, \dots, d_{n}$ be bit strings of equal length and $p = d_1 \oplus \dots \oplus d_n$. For every $i$, $d_i = p \oplus \bigoplus_{j \ne i} d_j$. No code with one redundant block can recover two erasures.</p>
+    </div>
+    <p><i>Proof.</i> XOR is associative and commutative, every $x$ satisfies $x \oplus x = 0$ and $x \oplus 0 = x$. So $p \oplus \bigoplus_{j\ne i} d_j = d_i \oplus \bigoplus_{j\ne i}(d_j \oplus d_j) = d_i$. For the second claim, consider one bit position: $n$ data bits and one redundant bit is a code with $2^n$ codewords among the $2^{n+1}$ strings of length $n + 1$. If two positions are erased, the $n - 1$ surviving bits take $2^{n-1}$ values, so by pigeonhole some surviving pattern is shared by at least two of the $2^n$ codewords, which then cannot be told apart. $\blacksquare$</p>
+    <p>Now reliability. Model each of the $N$ disks as failing independently at rate $\lambda = 1/\text{MTTF}$ (exponential lifetimes), and a failed disk as replaced and rebuilt at rate $\mu = 1/\text{MTTR}$. The array is a continuous-time Markov chain with states 0 (all disks working), 1 (one failed, rebuilding) and L (data lost): from 0 it moves to 1 at rate $N\lambda$; from 1 it returns to 0 at rate $\mu$ and moves to L at rate $(N - 1)\lambda$. Let $T_s$ be the expected time to reach L from state $s$. Conditioning on the first move,</p>
+    <div class="eq">$$T_0 = \frac{1}{N\lambda} + T_1, \qquad T_1 = \frac{1}{\mu + (N-1)\lambda} + \frac{\mu}{\mu + (N-1)\lambda}\,T_0 .$$</div>
+    <p>Substituting and solving,</p>
+    <div class="eq">$$\text{MTTDL} = T_0 = \frac{\mu + (2N - 1)\lambda}{N(N-1)\lambda^2} \approx \frac{\text{MTTF}^2}{N(N-1)\,\text{MTTR}} \quad (\mu \gg N\lambda).$$</div>
+    <p>For $N = 5$, MTTF $= 10^6$ hours and MTTR $= 24$ hours, this is about 238,000 years, against an MTTF of 114 years for one disk. The formula's quadratic dependence on MTTF and inverse dependence on MTTR are the point: redundancy turns failures into a race between a second failure and the repair, and fast rebuilds win it.</p>
+    <p>The model is optimistic in two ways. Failures are correlated: disks from one batch, in one enclosure, wear out together. And a rebuild must read every bit of the $N - 1$ surviving disks; at a typical specified unrecoverable read error rate of one per $10^{14}$ bits, rebuilding four surviving 4 TB disks ($1.28 \times 10^{14}$ bits) hits at least one bad sector with probability $1 - e^{-1.28} \approx 72\%$, and that stripe is lost. This, more than double disk failures, is why large arrays use RAID 6 or erasure codes with more parity.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Block counts for ext2-style inodes, a path lookup, the hard-disk access-time model, RAID 5 parity reconstruction, the mean time to data loss and the rebuild error risk, and an enumeration of every crash point of a file append under three journaling schemes.</p>
+<pre><code>import math, os
+
+# 1. An ext2-style inode: 12 direct pointers, then single, double and triple indirect blocks.
+B, PTR = 4096, 4                      # 4 KiB blocks, 4-byte block numbers
+P = B // PTR                          # 1024 pointers per indirect block
+def blocks_for(size):
+    data = math.ceil(size / B); rest = max(data - 12, 0)
+    s1 = min(rest, P); rest -= s1
+    s2 = min(rest, P * P); rest -= s2
+    s3 = rest
+    meta = (s1 &gt; 0) + (s2 &gt; 0) * (1 + math.ceil(s2 / P)) + (s3 &gt; 0) * (1 + math.ceil(s3 / P**2) + math.ceil(s3 / P))
+    return data, meta
+max_blocks = 12 + P + P**2 + P**3
+print(f"max file size {max_blocks * B / 2**40:.3f} TiB ({max_blocks:,} blocks)")
+for size in [10_000, 1 &lt;&lt; 20, 1 &lt;&lt; 30]:
+    d, m = blocks_for(size)
+    print(f"{size:&gt;12,} bytes: {d:&gt;7,} data blocks + {m:&gt;4} pointer blocks")
+
+# 2. Path lookup: each component is a directory read plus an inode read.
+fs = {"/": {"home": 2}, 2: {"ana": 3}, 3: {"notes.txt": 4}}
+def lookup(path):
+    ino, reads = "/", 0
+    for part in path.strip("/").split("/"):
+        ino = fs[ino][part]; reads += 2
+    return ino, reads
+print("lookup /home/ana/notes.txt -&gt; inode %d after %d disk reads (without caching)" % lookup("/home/ana/notes.txt"))
+
+# 3. A hard disk: seek + half a rotation + transfer.
+def disk_ms(nbytes, seek=4.0, rpm=7200, mb_s=200):
+    return seek + 0.5 * 60_000 / rpm + nbytes / (mb_s * 1e6) * 1e3
+rand4k, seq = disk_ms(4096), disk_ms(100 * 2**20)
+print(f"random 4 KiB read {rand4k:.2f} ms -&gt; {4096 / rand4k / 1e3:.2f} MB/s; "
+      f"one 100 MiB sequential read {seq:.0f} ms -&gt; {100 * 2**20 / seq / 1e3:.0f} MB/s")
+
+# 4. RAID 5: parity is the XOR of the data blocks, so any one lost block can be rebuilt.
+disks = [os.urandom(16) for _ in range(4)]
+parity = bytes(a ^ b ^ c ^ d for a, b, c, d in zip(*disks))
+lost = 2
+rebuilt = bytes(x ^ y ^ z ^ p for x, y, z, p in zip(*[disks[i] for i in range(4) if i != lost], parity))
+print("RAID 5 rebuilt disk 2 correctly:", rebuilt == disks[lost])
+print("small write cost: read old data + old parity, write new data + new parity = 4 I/Os")
+
+# Mean time to data loss of RAID 5 with N disks (exact Markov-chain answer, and its approximation).
+N, mttf, mttr = 5, 1e6, 24                     # hours
+lam, mu = 1 / mttf, 1 / mttr
+exact = (mu + (2 * N - 1) * lam) / (N * (N - 1) * lam**2)
+print(f"RAID 5 MTTDL {exact / 8766:,.0f} years (approx MTTF^2/(N(N-1)MTTR) = {mttf**2 / (N * (N - 1) * mttr) / 8766:,.0f})")
+bits = 4 * 4e12 * 8                            # rebuilding reads the 4 surviving 4 TB disks
+print(f"chance of an unreadable sector during the rebuild, at 1 per 1e14 bits: {1 - math.exp(-bits / 1e14):.0%}")
+
+# 5. Crash consistency: an append writes data (D), inode (I) and bitmap (B). Crash after any prefix.
+plans = {"no journal": ["I", "B", "D"],
+         "metadata journal (ordered)": ["D", "Tb", "Ji", "Jb", "Te", "I", "B"],
+         "full data journal": ["Tb", "Jd", "Ji", "Jb", "Te", "D", "I", "B"]}
+def after_reboot(plan, n):
+    w = set(plan[:n]); D, I, Bm = "D" in w, "I" in w, "B" in w
+    if "Te" in w: I = Bm = True; D = D or "Jd" in w        # recovery replays a committed transaction
+    return (I == Bm) and (D or not I)                       # consistent and no garbage
+for name, plan in plans.items():
+    ok = [after_reboot(plan, n) for n in range(len(plan) + 1)]
+    print(f"{name:27}: safe at {sum(ok)} of {len(ok)} crash points")
+
+# max file size 4.004 TiB (1,074,791,436 blocks)
+#       10,000 bytes:       3 data blocks +    0 pointer blocks
+#    1,048,576 bytes:     256 data blocks +    1 pointer blocks
+# 1,073,741,824 bytes: 262,144 data blocks +  257 pointer blocks
+# lookup /home/ana/notes.txt -&gt; inode 4 after 6 disk reads (without caching)
+# random 4 KiB read 8.19 ms -&gt; 0.50 MB/s; one 100 MiB sequential read 532 ms -&gt; 197 MB/s
+# RAID 5 rebuilt disk 2 correctly: True
+# small write cost: read old data + old parity, write new data + new parity = 4 I/Os
+# RAID 5 MTTDL 237,712 years (approx MTTF^2/(N(N-1)MTTR) = 237,661)
+# chance of an unreadable sector during the rebuild, at 1 per 1e14 bits: 72%
+# no journal                 : safe at 2 of 4 crash points
+# metadata journal (ordered) : safe at 8 of 8 crash points
+# full data journal          : safe at 9 of 9 crash points</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> With 1 KiB blocks and 4-byte block numbers, what is the maximum file size of an ext2-style inode with 12 direct, one single, one double and one triple indirect pointer?</li>
+      <li><span class="tag warm-up">warm-up</span> List the disk reads needed to read the first byte of <code>/usr/lib/libc.so</code> with nothing cached.</li>
+      <li><span class="tag core">core</span> A 10,000 rpm disk with a 3 ms average seek transfers 150 MB/s. What request size makes the transfer time equal to the positioning time? What throughput do 64 KiB random reads achieve?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Without a journal, can any order of the three writes D, I, B of an append be made safe at every crash point? Which order is the least harmful, and what can fsck then repair?</li>
+      <li><span class="tag core">core</span> Explain why <code>rm</code> of a large file that another process has open does not free its space, and when the space is freed.</li>
+      <li><span class="tag core">core</span> A program updates a configuration file by writing <code>config.tmp</code>, calling <code>fsync</code> on it, and then <code>rename("config.tmp", "config")</code>. Why is this safer than overwriting <code>config</code> in place, and why does a careful program also <code>fsync</code> the directory?</li>
+      <li><span class="tag core">core</span> Show that the new RAID 5 parity after a small write is $p' = p \oplus d \oplus d'$, and count I/Os for a write that covers a whole stripe.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Solve the Markov chain for the MTTDL, and derive the analogous approximation for RAID 6 with three states before loss: $\text{MTTF}^3/(N(N-1)(N-2)\,\text{MTTR}^2)$.</li>
+      <li><span class="tag hard">hard</span> An SSD keeps a fraction $s$ of its capacity spare and the workload overwrites random pages uniformly. Argue that greedy garbage collection, which erases the block with the fewest valid pages, gives write amplification decreasing in $s$, and estimate it for $s = 0.1$ by simulation.</li>
+      <li><span class="tag code">code</span> Extend the crash enumerator to a rename that moves an entry between two directories (two directory blocks and an inode's link count), and find the write orders, with and without a journal, that never lose the file.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $P = 256$ pointers per block: $(12 + 256 + 256^2 + 256^3) \times 1\ \text{KiB} = 16{,}843{,}020$ KiB, about 16 GiB.</p>
+        <p><b>2.</b> Root inode, root directory data (find <code>usr</code>), <code>usr</code>'s inode, its data (find <code>lib</code>), <code>lib</code>'s inode, its data (find <code>libc.so</code>), its inode, its first data block: 8 reads (more if a directory spans several blocks).</p>
+        <p><b>3.</b> Positioning: $3 + 3 = 6$ ms (half a rotation at 10,000 rpm is 3 ms). Equal transfer: $150\ \text{MB/s} \times 6\ \text{ms} = 900$ KB. 64 KiB: $6 + 0.44 = 6.44$ ms per request, so about 10.2 MB/s.</p>
+        <p><b>4.</b> No. Whatever the order, some crash point leaves exactly two of the three writes done. D with I but not B allocates a block twice; D with B but not I leaks it; I with B but not D points to garbage. Writing D first, then B, then I limits the damage to a leak: the inode never points to garbage or to a block marked free, and fsck can find the leaked block by checking which used blocks are reachable.</p>
+        <p><b>5.</b> <code>rm</code> removes the directory entry and decrements the link count. The inode stays while any process holds an open descriptor to it; when the last one is closed and the count is 0, the inode and blocks are freed.</p>
+        <p><b>6.</b> Rename within a file system is atomic: after a crash either the old or the new file is under the name, never a half-written one. The <code>fsync</code> on the temporary file ensures its data is on disk before the rename can be; the <code>fsync</code> on the directory makes the rename itself durable.</p>
+        <p><b>7.</b> $p = d \oplus r$ where $r$ is the XOR of the other data blocks, so $r = p \oplus d$ and $p' = d' \oplus r = p \oplus d \oplus d'$. A full-stripe write computes parity from the new data alone: $N$ writes and no reads.</p>
+        <p><b>8.</b> The solution is as in the text. For RAID 6, states 0, 1, 2 then L, with rates $N\lambda$, $(N-1)\lambda$, $(N-2)\lambda$ forward and $\mu$ back from 1 and 2. When $\mu \gg N\lambda$, the chain must go up twice without a repair in between; the probability of reaching state 2 from state 1 before a repair is about $(N-1)\lambda/\mu$, and from 2 to L about $(N-2)\lambda/\mu$. So an excursion from 0 is lost with probability about $(N-1)(N-2)\lambda^2/\mu^2$, and excursions start at rate $N\lambda$: MTTDL $\approx \mu^2/(N(N-1)(N-2)\lambda^3)$.</p>
+        <p><b>9.</b> With more spare space, the block with the fewest valid pages has fewer of them on average, so each erase reclaims more free pages per page copied. For uniform random writes, greedy GC with 10% spare gives write amplification of roughly 5, falling quickly as $s$ grows; simulate to see.</p>
+        <p><b>10.</b> Without a journal, add the new entry before removing the old one (the file may briefly have two names, and fsck fixes the link count); with a journal, any order inside one transaction is safe.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Arpaci-Dusseau &amp; Arpaci-Dusseau, <i>Operating Systems: Three Easy Pieces</i></b>, ch. 36–45. The whole persistence part, from disks to flash and data integrity.</li>
+      <li><b>McKusick, Joy, Leffler &amp; Fabry, "A fast file system for UNIX"</b> (1984). Locality on disk, the idea that shaped every file system since.</li>
+      <li><b>Rosenblum &amp; Ousterhout, "The design and implementation of a log-structured file system"</b> (1992). Writes as one sequential log.</li>
+      <li><b>Patterson, Gibson &amp; Katz, "A case for redundant arrays of inexpensive disks (RAID)"</b> (1988). The RAID levels and their reliability.</li>
+    </ul>
+  </section>
+</article>

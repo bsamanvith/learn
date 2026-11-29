@@ -1,0 +1,193 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer systems · Networks</div>
+  <h1>The layered internet</h1>
+  <p class="lede">The internet joins hundreds of thousands of independently run networks, built from every kind of link, into one system that any application can use. It manages this with a strict layering, a minimal network layer that promises only best-effort delivery, and the decision to put intelligence at the edges. This chapter covers the layer model and encapsulation, IP packets and addressing, the four components of delay and the bandwidth–delay product, and DNS. The rigour section proves what the internet checksum can and cannot detect.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/os/processes-and-threads">processes and system calls</Ref></span><span><b>Used in:</b> <a href="/computing/networks/routing/">routing</a>, <a href="/computing/networks/tcp-and-congestion-control/">TCP</a>, <a href="/computing/networks/web-and-http/">the web</a>, <a href="/computing/distributed/distributed-systems-basics/">distributed systems</a></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-layer-model">
+    <h2>The layer model</h2>
+    <p>Network software is organised as a stack of <b>layers</b>. Each layer provides a service to the layer above, using only the service of the layer below, and each speaks a <b>protocol</b> (an agreed format and set of rules) with its <b>peer</b>, the same layer on another machine. The internet's stack has four layers that matter in practice:</p>
+    <ul>
+      <li><b>Link</b>: moves a <b>frame</b> between two machines on the same physical network (Ethernet, Wi-Fi, a cellular link), addressed by hardware (MAC) addresses.</li>
+      <li><b>Network</b>: moves a <b>packet</b> from any host to any other across many networks, by forwarding it hop by hop through <b>routers</b>. On the internet this is IP, and only IP.</li>
+      <li><b>Transport</b>: delivers data between two <i>programs</i>, identified by <b>port numbers</b>, either as unreliable datagrams (UDP) or as a reliable, ordered byte stream (TCP, or QUIC over UDP).</li>
+      <li><b>Application</b>: whatever the programs say to each other: HTTP, DNS, SMTP, SSH.</li>
+    </ul>
+    <p>(The OSI model has seven layers; the internet merges OSI's top three into one, and splits the bottom one into link and physical only when talking about hardware.) A program reaches the transport layer through a <b>socket</b>, a kernel object it reads and writes with <Ref to="computing/os/processes-and-threads#system-calls-and-the-kernel">system calls</Ref>; transport and network layers live in the kernel, and the link layer is split between the kernel's driver and the network card.</p>
+    <p>Sending is <b>encapsulation</b>: each layer prepends its header (and the link layer usually appends a trailer) to whatever the layer above handed it, treating that as opaque payload. A 37-byte HTTP request becomes a 57-byte TCP segment (20-byte header), a 77-byte IP packet (20 bytes) and a 95-byte Ethernet frame (14-byte header, 4-byte trailer). Each header says which protocol the payload belongs to (an Ethernet type, an IP protocol number, a TCP port), so the receiver can <b>demultiplex</b> it upwards.</p>
+    <p>Two design principles explain why the internet looks like this. The <b>narrow waist</b>: every link technology carries IP, and every transport runs over IP, so $L$ link types and $A$ applications need $L + A$ adaptations rather than $L \times A$, and new links and new applications can appear independently. The <b>end-to-end argument</b> (Saltzer, Reed and Clark, 1984): a function such as reliable delivery can be implemented correctly only with the knowledge of the endpoints, since the data can be corrupted anywhere along the way, including inside a router or on the end host's own bus. Implementing it in the network as well is at most a performance optimisation. So IP is kept simple and the endpoints check everything.</p>
+  </section>
+
+  <section id="packets-and-ip-addresses">
+    <h2>Packets and IP addresses</h2>
+    <p>IP offers <b>best-effort datagram</b> service: each packet is routed independently, and may be dropped (when a queue is full), delayed, reordered (when two packets take different paths) or, rarely, duplicated. There is no connection and no state about the flow in any router. This makes routers simple and lets the network survive failures, since a packet can take any path that exists.</p>
+    <p>The IPv4 header is 20 bytes without options. Its main fields are the source and destination addresses (32 bits each); a <b>time to live</b> (TTL), decremented at each router, with the packet dropped at zero so routing loops cannot circulate it forever; a protocol number (6 for TCP, 17 for UDP); the total length; fields for fragmentation; and a header checksum, which each router checks and, since the TTL changed, recomputes. IPv6 has a fixed 40-byte header with 128-bit addresses, a hop limit instead of a TTL, and no checksum (the link and transport layers already have one).</p>
+    <p>An IPv4 address is written as four decimal bytes, <code>192.168.1.20</code>. Addresses are allocated in blocks given by a <b>prefix</b>: <code>10.20.0.0/14</code> means all addresses whose first 14 bits equal those of <code>10.20.0.0</code>, $2^{32 - 14} = 262{,}144$ addresses with netmask <code>255.252.0.0</code>. This is <b>CIDR</b> (classless inter-domain routing). A host compares a destination with its own prefix: inside it, the packet is delivered directly on the local link (after finding the target's hardware address with ARP); outside it, the packet goes to the default router. Routers forward by the <a href="/computing/networks/routing/">longest matching prefix</a> in their table.</p>
+    <p>The $2^{32}$ IPv4 addresses ran out in 2011, and the internet has stretched them with <b>network address translation</b> (NAT): a home router gives local machines private addresses (<code>10/8</code>, <code>172.16/12</code>, <code>192.168/16</code>) and rewrites the source address and port of outgoing packets to its own single public address, keeping a table to reverse the mapping for replies. NAT breaks the end-to-end model, since an outside host cannot start a connection to a machine behind it, which is one reason for IPv6, now carrying a large and growing share of traffic.</p>
+  </section>
+
+  <section id="latency-and-bandwidth">
+    <h2>Latency and bandwidth</h2>
+    <p>A packet of $L$ bits crossing one link of rate $R$ bits per second and length $d$ metres, with signal speed $s$, suffers four delays:</p>
+    <div class="eq">$$d_{\text{node}} = d_{\text{proc}} + d_{\text{queue}} + \frac{L}{R} + \frac{d}{s}.$$</div>
+    <p><b>Processing</b> (checking the header, looking up the route) takes microseconds. <b>Transmission</b>, $L/R$, is the time to push the bits onto the wire: 1.2 ms for a 1,500-byte packet at 10 Mb/s, 1.2 µs at 10 Gb/s. <b>Propagation</b>, $d/s$, is set by physics: light in fibre travels at about $2 \times 10^8$ m/s, two thirds of its speed in vacuum, so 17,000 km from London to Sydney takes at least 85 ms one way. <b>Queueing</b> is the variable part: it depends on how many packets are ahead in the router's buffer, and grows sharply as a link's utilisation approaches 1, as <Ref to="computing/os/scheduling#queueing-view">queueing theory</Ref> predicts. Routers <b>store and forward</b>: they receive a whole packet before sending it on, so over $N$ links the transmission delay is paid $N$ times.</p>
+    <p>Two numbers summarise a path. Its <b>round-trip time</b> (RTT) is the time for a small packet to go and an answer to return. Its <b>bandwidth</b> (or throughput) is the rate at which it delivers data, set by its slowest link, the <b>bottleneck</b>. Fetching an object of $S$ bytes over a fresh TCP connection takes about</p>
+    <div class="eq">$$T \approx 2\,\text{RTT} + \frac{8S}{R},$$</div>
+    <p>one round trip for the TCP handshake and one for the request and the first response bytes, then the transmission (ignoring TLS and TCP's slow start, covered in the next chapters). At 80 ms RTT and 100 Mb/s, 10 kB takes 160.8 ms and 100 MB takes 8.16 s. The crossover, where both terms are equal, is at $S = 2\,\text{RTT} \cdot R/8 = 2$ MB. Below it, transfers are <b>latency-bound</b> and doubling the bandwidth helps little; most web objects are far below it, which is why the web cares so much about round trips.</p>
+    <p>The <b>bandwidth–delay product</b> $R \times \text{RTT}$ is the amount of data "in the pipe" when it is full: 1 MB for 100 Mb/s and 80 ms. A sender that waits for acknowledgements must be allowed to have at least that much unacknowledged data outstanding, or the link sits idle. This is why TCP's window had to grow beyond its original 64 KiB limit, which caps throughput on that path at $65{,}535 \times 8 / 0.08 \approx 6.6$ Mb/s.</p>
+  </section>
+
+  <section id="dns">
+    <h2>DNS</h2>
+    <p>The <b>Domain Name System</b> maps names such as <code>www.example.com</code> to addresses (and to other data: mail servers, aliases, keys). The name space is a tree, read right to left: the root, then top-level domains (<code>com</code>, <code>uk</code>), then domains beneath them. The tree is cut into <b>zones</b>, each served by its own <b>authoritative</b> name servers, and each zone <b>delegates</b> subtrees to others with NS records.</p>
+    <p>A program asks a <b>recursive resolver</b> (run by the ISP, the company or a public service), which does the work <b>iteratively</b>: it asks a root server, which refers it to the <code>com</code> servers; asks one of those, which refers it to the <code>example.com</code> servers; and asks one of those, which answers with the address. Each answer has a <b>time to live</b>, and the resolver caches every record, referrals included, for that long. A name looked up by many clients is then answered from the cache in a millisecond, and the root's referral for <code>com</code>, cached for two days, is almost never requested again. Caching makes DNS scale; it also means a changed record takes up to its TTL to be seen everywhere.</p>
+    <p>DNS mostly runs over UDP: a query and its answer fit in one packet each, and there is no connection to set up. That made it easy to spoof answers, so the resolver chooses random query ids and source ports, DNSSEC signs records, and DNS over HTTPS or TLS hides queries from eavesdroppers.</p>
+  </section>
+
+  <section id="internet-checksum">
+    <h2>Rigour: the internet checksum</h2>
+    <p class="muted"><b>Depth D2.</b> What a 16-bit ones' complement checksum detects, proved by reducing it to arithmetic modulo $2^{16} - 1$.</p>
+    <p>IP, TCP and UDP protect their data with the same checksum. View the data as 16-bit words $w_1, \dots, w_k$. Their <b>ones' complement sum</b> $w_1 \oplus \dots \oplus w_k$ adds them as integers and folds every carry out of bit 15 back into bit 0 (end-around carry). The sender sets the checksum field to the bitwise complement of the sum of all the other words; the receiver sums everything, checksum included, and accepts if the result is <code>0xFFFF</code>.</p>
+    <div class="result">
+      <div class="label">Lemma</div>
+      <p>Let $M = 2^{16} - 1$. For words $w_i \in \{0, \dots, M\}$, the ones' complement sum $\sigma$ satisfies $\sigma \equiv \sum_i w_i \pmod M$. Moreover, reading the data as one big base-$2^{16}$ integer $N = \sum_i w_i\, 2^{16(k - i)}$, also $\sigma \equiv N \pmod M$.</p>
+    </div>
+    <p><i>Proof.</i> Folding a carry replaces $x = 2^{16} a + b$ by $a + b$, and $2^{16} \equiv 1 \pmod M$, so each fold preserves the residue mod $M$, and the result fits in 16 bits. For the second claim, $2^{16(k-i)} \equiv 1^{k-i} = 1$. $\blacksquare$</p>
+    <p>So the checksum is the base-$2^{16}$ version of casting out nines. (The words <code>0x0000</code> and <code>0xFFFF</code> both represent the residue 0, "positive and negative zero".)</p>
+    <div class="result">
+      <div class="label">Theorem</div>
+      <ol>
+        <li>A header whose checksum field is $c = M - \sigma$, where $\sigma$ is the sum of the other words, sums to <code>0xFFFF</code>.</li>
+        <li>Every error that changes the data within a window of at most 15 consecutive bits is detected. In particular every single-bit error is.</li>
+        <li>Some 16-bit bursts, and any reordering of 16-bit words, are not detected.</li>
+        <li>If one word changes from $m$ to $m'$, the new checksum is $c' = \lnot(\lnot c \oplus \lnot m \oplus m')$.</li>
+      </ol>
+    </div>
+    <p><i>Proof.</i> (1) $\sigma + (M - \sigma) = M$ with no carry, and $M$ is <code>0xFFFF</code>.</p>
+    <p>(2) An error confined to bit positions $s, \dots, s + 14$ of the integer $N$ changes it to $N + e\,2^s$ for some integer $e$ with $0 &lt; |e| &lt; 2^{15}$ (the difference of two 15-bit patterns). By the lemma, the received sum changes residue by $e\,2^s \bmod M$. Since $M$ is odd, $2^s$ is invertible mod $M$, so $e\,2^s \equiv 0$ only if $e \equiv 0 \pmod M$, impossible for $0 &lt; |e| &lt; M$. A changed residue means the received sum is no longer congruent to $0$, so it is not <code>0xFFFF</code>, and the error is caught.</p>
+    <p>(3) Changing a word from <code>0x0000</code> to <code>0xFFFF</code> changes the sum by exactly $M \equiv 0$: undetected. Integer addition is commutative, so swapping two words leaves the sum unchanged: undetected. (Stronger codes such as Ethernet's CRC-32, or Fletcher's checksum, whose second sum weights each word by its position, catch reorderings.)</p>
+    <p>(4) The new sum of the other words is $\sigma' \equiv \sigma - m + m'$. In ones' complement arithmetic negation is complement, $-m \equiv M - m = \lnot m$, and $\sigma = \lnot c$, so $\sigma' \equiv \lnot c \oplus \lnot m \oplus m'$ and $c' = \lnot \sigma'$. $\blacksquare$</p>
+    <p>Part 4 lets a router decrement the TTL and patch the checksum with three additions instead of re-summing the header; the code below checks it against a full recomputation. An earlier version of the formula, $c' = c \oplus m \oplus \lnot m'$, is equivalent modulo $M$ but can produce <code>0xFFFF</code> where a full recomputation would give <code>0x0000</code>, which RFC 1624 corrected. The checksum is weak by modern standards (it is meant to catch common errors cheaply, not deliberate tampering), which is the end-to-end argument again: links have CRCs, and applications that care add cryptographic hashes.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Build a real TCP/IP/Ethernet frame byte by byte with its checksum; check a prefix; the fetch-time model and the bandwidth–delay product; iterative DNS resolution over a toy zone tree; and the checksum theorem: incremental update after a TTL decrement, and detection of all 160 single-bit errors in the header.</p>
+<pre><code>import struct, ipaddress
+
+# 1. Encapsulation: each layer wraps the one above with its own header.
+payload = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"
+tcp = struct.pack("!HHIIBBHHH", 51000, 80, 1000, 0, 5 &lt;&lt; 4, 0x18, 65535, 0, 0) + payload   # 20-byte header
+def checksum(data):
+    if len(data) % 2: data += b"\0"
+    s = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while s &gt;&gt; 16: s = (s &amp; 0xFFFF) + (s &gt;&gt; 16)              # ones'-complement sum
+    return ~s &amp; 0xFFFF
+src, dst = ipaddress.ip_address("192.168.1.20").packed, ipaddress.ip_address("93.184.215.14").packed
+ip_hdr = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(tcp), 1, 0, 64, 6, 0, src, dst)
+ip_hdr = ip_hdr[:10] + struct.pack("!H", checksum(ip_hdr)) + ip_hdr[12:]
+frame = b"\xaa" * 14 + ip_hdr + tcp + b"\0" * 4                 # Ethernet: 14-byte header, 4-byte trailer
+print(f"application {len(payload)} B -&gt; TCP segment {len(tcp)} B -&gt; IP packet {len(ip_hdr) + len(tcp)} B -&gt; Ethernet frame {len(frame)} B")
+print(f"IP header checksum {struct.unpack('!H', ip_hdr[10:12])[0]:#06x}; "
+      f"re-checking the whole header gives {checksum(ip_hdr):#06x} (0 means intact)")
+
+# 2. Addresses and prefixes.
+net = ipaddress.ip_network("10.20.0.0/14")
+print(f"{net}: {net.num_addresses:,} addresses, netmask {net.netmask}, contains 10.23.7.9: {ipaddress.ip_address('10.23.7.9') in net}")
+
+# 3. Latency and bandwidth: time to fetch an object = handshake + propagation + transmission.
+def fetch_ms(size_bytes, rtt_ms, mbps, rtts=2):              # 1 RTT for TCP setup, 1 for request/response
+    return rtts * rtt_ms + size_bytes * 8 / (mbps * 1e6) * 1e3
+for size in [10e3, 1e6, 100e6]:
+    print(f"{size / 1e3:&gt;8,.0f} kB over 100 Mb/s, RTT 80 ms: {fetch_ms(size, 80, 100):8.1f} ms")
+bdp = 80e-3 * 100e6 / 8
+print(f"bandwidth-delay product, 100 Mb/s x 80 ms = {bdp / 1e3:,.0f} kB in flight to fill the pipe")
+print(f"light in fibre, London-Sydney 17,000 km: one-way at least {17_000 / 200_000 * 1e3:.0f} ms")
+
+# 4. DNS: iterative resolution from the root, following referrals.
+zones = {".": {"com.": "a.gtld-servers.net"}, "com.": {"example.com.": "a.iana-servers.net"},
+         "example.com.": {"www.example.com.": "93.184.215.14"}}
+def resolve(name):
+    zone, path = ".", []
+    while True:
+        for suffix, answer in zones[zone].items():
+            if name.endswith(suffix):
+                path.append(f"{zone} -&gt; {answer}")
+                if suffix == name: return answer, path
+                zone = suffix; break
+ip, path = resolve("www.example.com.")
+print("resolve www.example.com:", " | ".join(path))
+
+# 5. The checksum, done properly: a router decrements the TTL and patches the checksum
+#    incrementally (RFC 1624), and every single-bit error in the header is caught.
+old_word = struct.unpack("!H", ip_hdr[8:10])[0]                  # TTL and protocol share one 16-bit word
+new_hdr = ip_hdr[:8] + bytes([ip_hdr[8] - 1]) + ip_hdr[9:]
+new_word = struct.unpack("!H", new_hdr[8:10])[0]
+hc = struct.unpack("!H", ip_hdr[10:12])[0]
+s = (~hc &amp; 0xFFFF) + (~old_word &amp; 0xFFFF) + new_word              # HC' = ~(~HC + ~m + m')
+while s &gt;&gt; 16: s = (s &amp; 0xFFFF) + (s &gt;&gt; 16)
+new_hdr = new_hdr[:10] + struct.pack("!H", ~s &amp; 0xFFFF) + new_hdr[12:]
+print(f"TTL 64 -&gt; 63: incremental checksum {~s &amp; 0xFFFF:#06x}, header re-checks to {checksum(new_hdr):#06x}")
+caught = sum(checksum(bytes(b ^ (1 &lt;&lt; j) if i == k else b for i, b in enumerate(ip_hdr))) != 0
+             for k in range(20) for j in range(8))
+print(f"single-bit errors detected: {caught} of {20 * 8}")
+
+# application 37 B -&gt; TCP segment 57 B -&gt; IP packet 77 B -&gt; Ethernet frame 95 B
+# IP header checksum 0x8427; re-checking the whole header gives 0x0000 (0 means intact)
+# 10.20.0.0/14: 262,144 addresses, netmask 255.252.0.0, contains 10.23.7.9: True
+#       10 kB over 100 Mb/s, RTT 80 ms:    160.8 ms
+#    1,000 kB over 100 Mb/s, RTT 80 ms:    240.0 ms
+#  100,000 kB over 100 Mb/s, RTT 80 ms:   8160.0 ms
+# bandwidth-delay product, 100 Mb/s x 80 ms = 1,000 kB in flight to fill the pipe
+# light in fibre, London-Sydney 17,000 km: one-way at least 85 ms
+# resolve www.example.com: . -&gt; a.gtld-servers.net | com. -&gt; a.iana-servers.net | example.com. -&gt; 93.184.215.14
+# TTL 64 -&gt; 63: incremental checksum 0x8527, header re-checks to 0x0000
+# single-bit errors detected: 160 of 160</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A full Ethernet frame carries a 1,500-byte IP packet with 20-byte IP and TCP headers. Counting the 14-byte Ethernet header and 4-byte trailer, what fraction of the bits on the wire is application data?</li>
+      <li><span class="tag warm-up">warm-up</span> How many addresses are in <code>10.20.0.0/22</code>, what is its netmask, and does it contain <code>10.20.3.255</code>? <code>10.20.4.1</code>?</li>
+      <li><span class="tag core">core</span> A 1,500-byte packet crosses three store-and-forward links, each 10 Mb/s and 1,000 km long, with no queueing. Compute the end-to-end delay, and say which component dominates. What if the links were 10 Gb/s?</li>
+      <li><span class="tag core">core</span> A transatlantic path has a 70 ms RTT and a 10 Gb/s bottleneck. Find its bandwidth–delay product, and the best throughput a TCP sender limited to a 65,535-byte window can reach on it.</li>
+      <li><span class="tag core">core</span> Using $T \approx 2\,\text{RTT} + 8S/R$, find the object size at which the latency and transmission terms are equal, as a formula and for RTT 80 ms and 100 Mb/s. Is a typical 50 kB web image latency-bound or bandwidth-bound on that path?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Every link on a path checks a strong CRC and retransmits corrupted frames. Give two ways a file can still arrive corrupted, and explain why the end-to-end argument says the file transfer program must check the file itself. When is per-link reliability still worth having?</li>
+      <li><span class="tag core">core</span> A resolver serves 1,000 clients that each look up a name once a minute, and the record has a TTL of 300 s. How many queries per hour reach the authoritative server, and what fraction of client lookups are answered from cache? What changes if the TTL is lowered to 30 s before a planned address change, and why do operators do that?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Prove that the internet checksum detects every error that flips an odd number of bits within one 16-bit word. (Hint: find every change confined to one word that leaves the residue mod $M$ unchanged.)</li>
+      <li><span class="tag hard">hard</span> With old checksum <code>0xDD2F</code>, a word changing from <code>0x5555</code> to <code>0x3285</code>: compute the new checksum with $\lnot(\lnot c \oplus \lnot m \oplus m')$ and with $c \oplus m \oplus \lnot m'$, and say which one a full recomputation gives. Why do both still pass at the receiver?</li>
+      <li><span class="tag code">code</span> Extend the toy resolver with a cache that stores every record and referral with an expiry time, and count how many queries reach the root, the <code>com</code> server and the authoritative server when 1,000 lookups of five names in <code>example.com</code> arrive over an hour with a referral TTL of 2 days and an answer TTL of 300 s.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div class="answers">
+        <p><b>1.</b> $1460/1518 \approx 96.2\%$. (Counting the 8-byte preamble and 12-byte gap that also occupy the wire, $1460/1538 \approx 94.9\%$.)</p>
+        <p><b>2.</b> $2^{10} = 1024$ addresses, netmask <code>255.255.252.0</code>, covering <code>10.20.0.0</code> to <code>10.20.3.255</code>: yes, and no.</p>
+        <p><b>3.</b> Transmission $12000/10^7 = 1.2$ ms per link, three times: 3.6 ms. Propagation $10^6/(2 \times 10^8) = 5$ ms per link: 15 ms. Total 18.6 ms, dominated by propagation. At 10 Gb/s transmission falls to 3.6 µs in total, and the delay is essentially the 15 ms of propagation.</p>
+        <p><b>4.</b> $10^{10} \times 0.07 / 8 = 87.5$ MB. With a 65,535-byte window, at most one window per RTT: $65535 \times 8 / 0.07 \approx 7.5$ Mb/s, under 0.1% of the link. Hence TCP's window-scale option.</p>
+        <p><b>5.</b> $S^* = 2\,\text{RTT} \cdot R / 8 = 0.16 \times 10^8 / 8 = 2$ MB. A 50 kB image has transmission time 4 ms against 160 ms of round trips: firmly latency-bound.</p>
+        <p><b>6.</b> Corruption inside a router's or host's memory or bus, after one link's CRC was checked and before the next one's was computed; a software bug in a router, the file system or the transfer program; a crash mid-transfer. Only the endpoints can verify that the file written equals the file read, so the program must check (a hash) and retry end to end. Per-link reliability is still worth it as an optimisation on lossy links such as Wi-Fi, where retransmitting one frame locally is much cheaper than an end-to-end retry.</p>
+        <p><b>7.</b> At most one query per TTL: 12 per hour, against 60,000 client lookups, so 99.98% come from cache. With TTL 30 s, 120 per hour. Operators lower the TTL a few TTLs ahead of a change, so that when the address changes caches drop the old record within 30 s, then raise it again.</p>
+        <p><b>8.</b> True, and more: <i>any</i> change confined to one word is detected unless it turns <code>0x0000</code> into <code>0xFFFF</code> or back. Such a change alters the word's value by $e$ with $0 &lt; |e| \le M$, and so the residue by $e \bmod M$, which is zero only for $|e| = M$. That change flips all 16 bits, an even number, so every odd-weight error within one word is detected.</p>
+        <p><b>9.</b> The first formula gives <code>0x0000</code>, the second <code>0xFFFF</code>. Here the new sum of the other words is $\lnot\,\text{0xDD2F} - \text{0x5555} + \text{0x3285} = \text{0x22D0} - \text{0x22D0} \equiv 0$; a recomputation over nonzero words gives the sum <code>0xFFFF</code> and checksum <code>0x0000</code>, matching the first. Both pass because <code>0x0000</code> and <code>0xFFFF</code> are the same residue, so the receiver's total is <code>0xFFFF</code> either way; the difference matters for protocols that give <code>0x0000</code> a special meaning, such as UDP's "no checksum".</p>
+        <p><b>10.</b> Open-ended. Expect 1 query to the root, 1 to <code>com</code> (the referral lasts 2 days) and about 5 × 12 = 60 to the authoritative server, one per name per 5-minute TTL in which it is requested.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Kurose and Ross, <i>Computer Networking: A Top-Down Approach</i></b>, ch. 1, 2.4 and 4.3. Layering, delay, DNS and IP addressing.</li>
+      <li><b>Peterson and Davie, <i>Computer Networks: A Systems Approach</i></b>, free online. The same ground from the systems side.</li>
+      <li><b>Saltzer, Reed and Clark, "End-to-end arguments in system design"</b> (1984). Eight pages that shaped the internet.</li>
+      <li><b>Clark, "The design philosophy of the DARPA internet protocols"</b> (1988). The goals, in priority order, and what followed from them.</li>
+      <li><b>Cerf and Kahn, "A protocol for packet network intercommunication"</b> (1974).</li>
+      <li><b>Mockapetris and Dunlap, "Development of the Domain Name System"</b> (1988).</li>
+      <li><b>RFC 1071 and RFC 1624</b>. Computing the internet checksum, and updating it incrementally.</li>
+    </ul>
+  </section>
+</article>

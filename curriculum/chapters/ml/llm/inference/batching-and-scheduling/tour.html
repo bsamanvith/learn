@@ -1,0 +1,87 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Serving many users at once</h1>
+  <p class="lede">One GPU can generate tokens for a hundred conversations almost as fast as for one. Getting there takes a scheduler: something that decides, at every step, which requests run, which wait and which prompt gets processed. This tour shows why batching is nearly free, why grouping requests the obvious way wastes most of the GPU, how long prompts are kept from freezing everyone else, and why latency explodes just before a server runs out of capacity.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/inference-pipeline">the inference pipeline</Ref>, <Ref to="ml/llm/inference/kv-cache">the KV cache</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Same model, same GPUs, 37 times the throughput</h2>
+    <p class="say">In 2022 the Orca serving system ran GPT-3 (175B) on the same hardware as NVIDIA's FasterTransformer, with the same kernels doing the arithmetic.</p>
+    <p class="q" data-step>At equal latency it served 36.9 times as many requests. If the arithmetic was the same, where could that come from?</p>
+    <div class="result" data-step>
+      <div class="label">From scheduling alone</div>
+      <p>FasterTransformer ran a batch until its longest request finished. Orca re-formed the batch at every step, so a finished request's slot went straight to a waiting one. The GPU stopped idling. Nothing about the model changed.</p>
+    </div>
+  </section>
+
+  <section id="tour-why" class="slide">
+    <h2>Why batching is nearly free</h2>
+    <p class="say">A decode step for an 8B model has to read all 15 GB of weights, which takes 4.5 ms on an H100. The arithmetic for one token takes 0.015 ms. The GPU waits on memory 99.7% of the time.</p>
+    <p class="q" data-step>Run 64 users' tokens in the same step. Roughly how much longer does the step take?</p>
+    <p class="say" data-step>Almost no longer for the weights: they're read once and used 64 times. What grows is each user's own KV cache, which has to be read too. At a 2,048-token context the step goes from 4.6 ms to 9.6 ms, while output goes from 1 to 64 tokens: about 30 times the throughput. Batching stops being free when arithmetic catches up with reading, around 295 tokens per step.</p>
+  </section>
+
+  <section id="tour-static" class="slide">
+    <h2>Static or continuous</h2>
+    <p class="say">Eight slots, requests with random output lengths. <b>Static</b> batching starts eight requests together and waits for the longest. <b>Continuous</b> batching refills each slot as soon as its request ends.</p>
+    <figure class="plate" data-scene="batch-lanes">
+      <div class="stage">
+        <canvas aria-label="Eight horizontal lanes over 240 decode steps. Each request is a coloured bar; grey gaps are idle slots. Static batching leaves long gaps after short requests; continuous batching packs the lanes."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="mode" role="group" aria-label="Scheduling"><button type="button" data-v="static">static</button><button type="button" data-v="continuous">continuous</button></div>
+            <label for="bl-m">mean length <input id="bl-m" type="range" data-k="mean" min="5" max="80" step="1"><output data-out="mean"></output></label>
+            <button type="button" data-act="regen">New requests</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-harmonic" class="slide">
+    <h2>How much static batching wastes</h2>
+    <p class="say">If output lengths are exponential, a static batch of $B$ runs for as long as its longest member, and the expected maximum of $B$ exponentials is $H_B = 1 + \tfrac12 + \dots + \tfrac1B$ times the mean.</p>
+    <p class="q" data-step>So what fraction of the slots is busy, for $B = 32$?</p>
+    <div class="result" data-step>
+      <div class="label">$1/H_{32} \approx 25\%$</div>
+      <p>Three quarters of the GPU's batch slots sit idle, and it gets worse (slowly, like $1/\ln B$) for bigger batches. Continuous batching, also called iteration-level scheduling, gets close to 100%.</p>
+    </div>
+  </section>
+
+  <section id="tour-chunk" class="slide">
+    <h2>One long prompt freezes everyone</h2>
+    <p class="say">Continuous batching lets a new request's prompt join a step. But a 2,000-token prefill is compute bound: the step that contains it takes 31 ms instead of 9.6.</p>
+    <p class="q" data-step>Sixty-four users are mid-answer. What do they see when that step runs, and how could you avoid it?</p>
+    <p class="say" data-step>A 31 ms hiccup in every stream. <b>Chunked prefill</b> splits the prompt into pieces of about 256 tokens and runs one piece per step alongside the decodes. Each step stays near the ridge, at 9.6 ms; the prompt finishes in eight steps. The budget is about $\pi W/(2N\beta)$ tokens per step: 295 at 16-bit weights.</p>
+  </section>
+
+  <section id="tour-disagg" class="slide">
+    <h2>Or give prefill its own GPUs</h2>
+    <p class="say">Prefill is compute bound and decode is bandwidth bound, yet they share a GPU and interfere. <b>Disaggregation</b> (DistServe, Splitwise, Mooncake) runs them on separate GPUs and ships the KV cache from one to the other.</p>
+    <p class="q" data-step>A 1,000-token prompt makes 131 MB of cache. Over a 400 Gb/s network, is the transfer worth worrying about?</p>
+    <p class="say" data-step>It takes 2.6 ms, which is 17% of the 15 ms prefill, whatever the prompt length (both scale with $P$). Sent layer by layer while prefill continues, it mostly hides. Over NVLink inside a node it's 2%.</p>
+  </section>
+
+  <section id="tour-knee" class="slide">
+    <h2>The knee</h2>
+    <p class="say">Simulate a server with 1,000-token prompts and 200-token answers. Up to 24 requests a second, the first token arrives in about 20–26 ms.</p>
+    <p class="q" data-step>The server's capacity is about 30 requests a second. What happens to time-to-first-token at 28, 30 and 32?</p>
+    <div class="result" data-step>
+      <div class="label">129 ms, 846 ms, 7 seconds</div>
+      <p>Queueing theory predicts the shape: in the simplest model the mean wait is $1/(\mu - \lambda)$, so it is five service times at 80% load and a hundred at 99%. That's why production servers set latency targets and stop admitting work well before 100% load.</p>
+    </div>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why does a decode step's time barely grow with batch size at first?</summary><p>The step is bandwidth bound: the weights are read once per step whatever the batch, and each extra token adds only its arithmetic and its own KV cache reads.</p></details>
+    <details><summary>What limits the batch size, apart from compute?</summary><p>Memory for the KV caches, and the latency target: every cache in the batch is read each step, so the time per output token grows linearly with total cached tokens.</p></details>
+    <details><summary>What does chunked prefill trade?</summary><p>A slightly later first token for the new request against no stall for everyone already decoding.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/paged-attention/">paged attention</a>, which makes room for bigger batches by allocating the KV cache like virtual memory.</p>
+  </section>
+
+</article>

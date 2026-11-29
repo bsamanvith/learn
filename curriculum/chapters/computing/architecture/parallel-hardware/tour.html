@@ -1,0 +1,81 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Computer systems</div>
+  <h1>Where the speed went: parallelism</h1>
+  <p class="lede">Single cores stopped getting much faster around 2005. Every speed-up since has come from doing many things at once: wide vector instructions, many cores, GPUs with tens of thousands of threads, and matrix engines built for deep learning. This tour shows each kind, watches a systolic array multiply two matrices, and ends with the strange things that happen when two cores share memory.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 6 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/architecture/caches-and-memory-hierarchy">caches</Ref> · <b>Next:</b> <Ref to="computing/systems/gpus-and-memory">GPUs for ML</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-wall" class="slide">
+    <h2>The power wall</h2>
+    <p class="say">A chip's dynamic power is about $C V^2 f$: capacitance, voltage squared, frequency. For decades shrinking transistors let voltage fall as frequency rose (Dennard scaling). Around 2005 voltage stopped falling, and higher clocks meant chips too hot to cool.</p>
+    <p class="say" data-step>Transistors kept getting cheaper, though. The only way left to use them was <b>parallelism</b>: more work per instruction, more cores, more specialised units. The <a href="/computing/architecture/pipelines/">dataflow limit</a> says one thread can't use much more, so the parallelism has to be written into the program.</p>
+  </section>
+
+  <section id="tour-simd" class="slide">
+    <h2>SIMD: one instruction, eight numbers</h2>
+    <p class="say">A vector register holds several numbers: AVX2 holds 8 floats, AVX-512 16. One instruction adds or multiplies all lanes at once:</p>
+    <div class="eq" data-step>$$\begin{bmatrix}x_0\\ \vdots\\ x_7\end{bmatrix} \odot \begin{bmatrix}y_0\\ \vdots\\ y_7\end{bmatrix} \;\text{ in one instruction}, \qquad \text{then } \textstyle\sum \text{ the 8 lanes at the end.}$$</div>
+    <p class="say" data-step>A dot product becomes 8 running sums advanced together. That changes the order of the additions, so the float32 answer differs in the last digits from a one-at-a-time loop. SIMD needs contiguous data and the same operation on every lane: a branch per element breaks it.</p>
+  </section>
+
+  <section id="tour-amdahl" class="slide">
+    <h2>Many cores, and Amdahl's law</h2>
+    <p class="say">A desktop chip has 8 to 24 cores, a server 64 to 192, all sharing memory through coherent caches. If a fraction $f$ of the work can't be parallelised,</p>
+    <div class="result" data-step><span class="label">Amdahl's law</span><p>$\text{speed-up on } p \text{ cores} = \dfrac{1}{f + (1-f)/p} \;\le\; \dfrac1f .$</p></div>
+    <p class="say" data-step>With 5% serial work, 64 cores give 15.4×, and 1,024 cores 19.6×, never more than 20. The escape (Gustafson's observation) is that bigger machines are used for bigger problems, whose parallel part grows while the serial part doesn't.</p>
+  </section>
+
+  <section id="tour-gpu" class="slide">
+    <h2>GPUs: latency hidden by crowds</h2>
+    <p class="say">A CPU core spends its transistors making one thread fast: caches, prediction, out-of-order logic. A GPU spends them on arithmetic: a big GPU has over 100 <b>streaming multiprocessors</b>, each running dozens of groups of 32 threads called <b>warps</b>.</p>
+    <p class="say" data-step>The 32 threads of a warp execute the same instruction together (<b>SIMT</b>). When a warp waits hundreds of cycles for memory, the SM simply runs another warp. Enough warps in flight and the memory latency disappears behind work.</p>
+    <p class="q" data-step>If half the threads of a warp take an <code>if</code> and half don't, what happens?</p>
+    <p class="say" data-step>The warp runs both sides, masking off the threads that aren't on each one: <b>divergence</b>. Two equal branches take twice as long, 50% efficiency.</p>
+  </section>
+
+  <section id="tour-systolic-idea" class="slide">
+    <h2>A machine that is a matrix multiply</h2>
+    <p class="say">Deep learning is mostly matrix multiplication. A <b>systolic array</b> is a grid of multiply-add cells. Each cell keeps one entry of $C$; values of $A$ flow in from the left and values of $B$ from the top, and every step each cell multiplies what arrives, adds it to its total, and passes both values on.</p>
+    <p class="say" data-step>Every input is read from memory once and then reused by a whole row or column of cells, so an $n\times n$ array does $n^2$ multiply-adds per step on a trickle of memory traffic. That is the <a href="/computing/architecture/caches-and-memory-hierarchy/">blocking</a> idea, cast in silicon.</p>
+  </section>
+
+  <section id="tour-systolic" class="slide">
+    <h2>Watch it multiply</h2>
+    <p class="say">Rows of $A$ enter skewed by one step each, columns of $B$ likewise, so the right pairs meet in the right cell. Press <b>Step</b>.</p>
+    <figure class="plate" data-scene="systolic-array">
+      <div class="stage">
+        <canvas aria-label="An n by n grid of cells, each showing its running sum. Values of A move in from the left and values of B from the top, skewed so that matching pairs meet. Active cells are highlighted and show the two values they are multiplying."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <div class="seg" data-opt="n" role="group" aria-label="Size"><button type="button" data-v="3">3 × 3</button><button type="button" data-v="4">4 × 4</button></div>
+            <button type="button" data-act="step">Step</button>
+            <button type="button" data-act="run">Run</button>
+            <button type="button" data-act="reset">Reset</button>
+            <button type="button" data-act="shuffle">New matrices</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>Cell $(i, j)$ handles $A_{ik}B_{kj}$ at step $i + j + k + 1$, so all products are done after $3n - 2$ steps. TPUs use $128\times128$ or $256\times256$ arrays; a GPU tensor core is a small matrix engine of the same kind.</p>
+  </section>
+
+  <section id="tour-memory-model" class="slide">
+    <h2>A puzzle about shared memory</h2>
+    <p class="say">$x = y = 0$. Thread 0 runs <code>x = 1; r1 = y</code>. Thread 1 runs <code>y = 1; r2 = x</code>.</p>
+    <p class="q" data-step>Can both threads read 0?</p>
+    <p class="say" data-step>If the machine ran some interleaving of the two programs (<b>sequential consistency</b>), no: whichever store comes first is seen by the other thread's load. But on every x86 and Arm chip, <b>yes</b>, regularly. Each core puts its store in a private <b>store buffer</b> and races ahead to the load before the store reaches memory.</p>
+    <p class="say" data-step>The <b>memory model</b> is the contract saying which such outcomes are allowed. Fences, atomics and locks are how programs forbid the surprising ones. The playground lets you find every outcome under three models.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>A program is 10% serial. What is the most any number of cores can speed it up?</summary><p>$1/0.1 = 10\times$.</p></details>
+    <details><summary>Why does a GPU need so many threads?</summary><p>To hide memory latency: while some warps wait for memory, others compute. With too few warps the arithmetic units sit idle.</p></details>
+    <details><summary>How many steps does an $n\times n$ output-stationary systolic array take for one $n\times n$ product?</summary><p>$3n - 2$: the last product, $A_{n-1,n-1}B_{n-1,n-1}$ at cell $(n-1, n-1)$, happens at step $3(n-1) + 1$.</p></details>
+    <p class="say">Next: <Ref to="computing/systems/gpus-and-memory">GPUs and their memory hierarchy</Ref>, the machine most of deep learning runs on.</p>
+  </section>
+
+</article>

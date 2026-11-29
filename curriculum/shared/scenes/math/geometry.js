@@ -494,4 +494,371 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- conic sections · slicing a double cone ----------
+  // The cone x² + y² = z² (half-angle 45°) cut by the plane z = 1 + x tan φ. In the plane's own coordinates
+  // (u along the slope, v = y) the section is u² cos 2φ − 2u sin φ + v² = 1, with eccentricity √2 sin φ.
+  const conicPts = (A, s, cphi, branchSpan = 2.2) => {
+    // the section u² A − 2u s + v² = 1 drawn as lists of (u, v) points; A = cos 2φ, s = sin φ
+    if (Math.abs(A) < 1e-6) { const p = []; for (let i = 0; i <= 200; i++) { const v = -6 + 12 * i / 200; p.push([(v * v - 1) / (2 * s), v]); } return [p]; }
+    const u0 = s / A, a = cphi / Math.abs(A), b = cphi / Math.sqrt(Math.abs(A));
+    if (A > 0) { const p = []; for (let i = 0; i <= 240; i++) { const t = TAU * i / 240; p.push([u0 + a * Math.cos(t), b * Math.sin(t)]); } return [p]; }
+    return [1, -1].map(sg => { const p = []; for (let i = 0; i <= 200; i++) { const t = -branchSpan + 2 * branchSpan * i / 200; p.push([u0 + sg * a * Math.cosh(t), b * Math.sinh(t)]); } return p; });
+  };
+  const conicFoci = (A, s, cphi) => {
+    if (Math.abs(A) < 1e-6) return [[-1 / (2 * s) + s / 2, 0]]; // vertex −1/(2s) plus the focal length 2s/4
+    const u0 = s / A, a = cphi / Math.abs(A), e = Math.sqrt(2) * s;
+    return [[u0 - e * a, 0], [u0 + e * a, 0]];
+  };
+  L.register("geo-coneslice", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { phi: 25 };
+    const show = knobs(root, S, 0);
+    function draw() {
+      show();
+      const { k, a, b, narrow } = panes(cv, { frac: 0.55, wide: 0.5, narrow: 1.4 });
+      const phi = S.phi / DEG, tp = Math.tan(phi), cp = Math.cos(phi), sp = Math.sin(phi), H = 3.2;
+      const yaw = -0.55, el = 0.32, cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const B = sq(a, 0, 0, 3.9, 10);
+      const pr = (x, y, z) => { const xp = x * cy - y * sy, yp = x * sy + y * cy; return [B.X(xp), B.Y(z * Math.cos(el) + yp * Math.sin(el))]; };
+      const strokePts = (pts, color, lw, dash) => { k.strokeStyle = color; k.lineWidth = lw; if (dash) k.setLineDash(dash); k.beginPath(); let on = false; pts.forEach(q => { if (!q) { on = false; return; } on ? k.lineTo(...q) : k.moveTo(...q); on = true; }); k.stroke(); if (dash) k.setLineDash([]); };
+      // the cone: two rims and some generators
+      for (const z of [H, -H]) { const r = []; for (let i = 0; i <= 96; i++) { const t = TAU * i / 96; r.push(pr(H * Math.cos(t), H * Math.sin(t), z)); } strokePts(r, alpha(C.ink, 0.55), 1.2); }
+      for (let i = 0; i < 12; i++) { const t = TAU * i / 12; strokePts([pr(H * Math.cos(t), H * Math.sin(t), H), pr(-H * Math.cos(t), -H * Math.sin(t), -H)], alpha(C.muted, 0.45), 1); }
+      // the plane, cut off where it leaves the picture
+      const xa = Math.max(-3.6, tp > 1e-6 ? (-H - 0.6 - 1) / tp : -3.6), xb = Math.min(3.6, tp > 1e-6 ? (H + 0.6 - 1) / tp : 3.6), Y = 3.6;
+      const corners = [[xa, -Y], [xb, -Y], [xb, Y], [xa, Y]].map(([x, y]) => pr(x, y, 1 + x * tp));
+      k.beginPath(); corners.forEach((q, i) => i ? k.lineTo(...q) : k.moveTo(...q)); k.closePath(); k.fillStyle = alpha(C.accent, 0.1); k.fill(); k.strokeStyle = alpha(C.accent, 0.6); k.lineWidth = 1.2; k.stroke();
+      // the section: on the upper nappe r = 1/(1 − tan φ cos t), on the lower r = −1/(1 + tan φ cos t)
+      const sec = [];
+      for (const nap of [1, -1]) {
+        let run = [];
+        for (let i = 0; i <= 720; i++) {
+          const t = TAU * i / 720, den = nap === 1 ? 1 - tp * Math.cos(t) : 1 + tp * Math.cos(t), r = nap * 1 / den;
+          if (r > 0 && r <= H) run.push(pr(r * Math.cos(t), r * Math.sin(t), nap * r)); else if (run.length) { sec.push(run); run = []; }
+        }
+        if (run.length) sec.push(run);
+      }
+      sec.forEach(run => strokePts(run, C.data, 3));
+      dot(k, ...pr(0, 0, 0), 3.5, C.ink); label(k, "apex", pr(0, 0, 0)[0] + 8, pr(0, 0, 0)[1] + 4, { size: 11, color: C.muted });
+      // the true shape, seen square-on in the cutting plane
+      const A = Math.cos(2 * phi), e = Math.sqrt(2) * sp, kind = e < 1e-9 ? "circle" : Math.abs(A) < 1e-6 ? "parabola" : A > 0 ? "ellipse" : "hyperbola";
+      const Bb = sq(b, 1.5, 0, 4.2, 14);
+      seg(k, Bb, [Bb.x0, 0], [Bb.x1, 0], alpha(C.ink, 0.3), 1); seg(k, Bb, [0, Bb.y0], [0, Bb.y1], alpha(C.ink, 0.3), 1);
+      k.save(); k.beginPath(); k.rect(Bb.left, Bb.top, Bb.width, Bb.height); k.clip();
+      conicPts(A, sp, cp).forEach(p => poly2(k, Bb, p, C.data, 2.6));
+      const F = kind === "circle" ? [[0, 0]] : conicFoci(A, sp, cp);
+      F.forEach(f => dot(k, ...Bb.P(f), 4.5, C.accent));
+      k.restore();
+      label(k, "the cut, seen face-on", Bb.left + 4, Bb.top + 12, { size: 11, color: C.muted });
+      F.forEach((f, i) => { const [x, y] = Bb.P(f); if (x > Bb.left && x < Bb.left + Bb.width - 20) label(k, F.length > 1 ? `F${i + 1}` : "F", x - 6, y - 9, { size: 11, color: C.accent }); });
+      const what = kind === "circle" ? "a horizontal cut: a <b>circle</b> (e = 0)" : kind === "ellipse" ? `tilted less than the cone's sides (45°): an <b>ellipse</b>, a closed curve on one nappe` : kind === "parabola" ? `tilted exactly as steeply as the sides: a <b>parabola</b>, which never closes` : `tilted more steeply than the sides: a <b>hyperbola</b>, one branch on each nappe`;
+      out.innerHTML = `plane tilt φ = <b>${S.phi}°</b>: ${what}. Eccentricity e = √2 sin φ = <b>${f2(e)}</b>.` +
+        `<br>in the plane's own coordinates the cut is u²·cos 2φ − 2u·sin φ + v² = 1, here <b>${f2(A)}u² − ${f2(2 * sp)}u + v² = 1</b>: the sign of cos 2φ decides the type.`;
+    }
+    const poly2 = (k, B, pts, color, lw) => { k.strokeStyle = color; k.lineWidth = lw; k.beginPath(); pts.forEach((p, i) => i ? k.lineTo(...B.P(p)) : k.moveTo(...B.P(p))); k.stroke(); };
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- conic sections · two foci: the ellipse and the hyperbola ----------
+  L.register("geo-twofoci", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { c: +(root.dataset.c || 2.4), t: +(root.dataset.t || 1.1), show: "def" };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    function draw() {
+      show();
+      const { k, p } = full(cv), B = sq(p, 0, 0, 5.4, 12), a = 3, c = S.c, e = c / a;
+      grid(k, B, 1, false);
+      const F1 = [-c, 0], F2 = [c, 0];
+      let P, Tdir, kind, txt;
+      if (Math.abs(c - a) < 0.05) {
+        kind = "degenerate";
+        seg(k, B, F1, F2, C.data, 3); seg(k, B, F2, [B.x1, 0], alpha(C.good, 0.9), 3, [6, 4]); seg(k, B, F1, [B.x0, 0], alpha(C.good, 0.9), 3, [6, 4]);
+        txt = `c = a = 3: the foci are 6 apart, the string's full length. The "ellipse" PF₁ + PF₂ = 6 collapses to the segment F₁F₂ (blue), and the "hyperbola" |PF₁ − PF₂| = 6 to the two rays beyond the foci (green). Move c either way.`;
+      } else if (c < a) {
+        kind = "ellipse"; const bb = Math.sqrt(a * a - c * c);
+        const pts = []; for (let i = 0; i <= 200; i++) { const t = TAU * i / 200; pts.push([a * Math.cos(t), bb * Math.sin(t)]); }
+        poly(k, B, pts, alpha(C.data, 0.07), C.data, 2.6);
+        seg(k, B, [-a, 0], [a, 0], alpha(C.ink, 0.45), 1.2, [3, 3]); seg(k, B, [0, -bb], [0, bb], alpha(C.ink, 0.45), 1.2, [3, 3]);
+        tag(k, "a", B.X(a / 2), B.Y(0) - 6, C.ink, 11, "center"); tag(k, "b", B.X(0) + 5, B.Y(bb / 2), C.ink, 11);
+        if (e > 0.05) [a / e, -a / e].forEach(x => { if (x > B.x0 && x < B.x1) { seg(k, B, [x, B.y0], [x, B.y1], alpha(C.muted, 0.7), 1.2, [6, 5]); tag(k, "directrix", B.X(x) + (x > 0 ? -64 : 4), B.top + 14, C.muted, 10); } });
+        P = [a * Math.cos(S.t), bb * Math.sin(S.t)]; Tdir = [-a * Math.sin(S.t), bb * Math.cos(S.t)];
+        const d1 = dist(P, F1), d2 = dist(P, F2);
+        txt = `<b>ellipse</b>: c = ${f2(c)} < a = 3, b = √(a² − c²) = <b>${f2(bb)}</b>, eccentricity e = c/a = <b>${f2(e)}</b> · PF₁ + PF₂ = ${f2(d1)} + ${f2(d2)} = <b>${f2(d1 + d2)}</b> = 2a, wherever P is.`;
+      } else {
+        kind = "hyperbola"; const bb = Math.sqrt(c * c - a * a), right = S.t < Math.PI, s = ((right ? S.t : S.t - Math.PI) - Math.PI / 2) * 1.3;
+        [1, -1].forEach(sg => { const pts = []; for (let i = 0; i <= 120; i++) { const u = -2.6 + 5.2 * i / 120; pts.push([sg * a * Math.cosh(u), bb * Math.sinh(u)]); } path(k, B, pts, C.data, 2.6); });
+        [1, -1].forEach(sg => line(k, B, [0, 0], [a, sg * bb], alpha(C.muted, 0.8), 1.2, [6, 5]));
+        poly(k, B, [[-a, -bb], [a, -bb], [a, bb], [-a, bb]], null, alpha(C.muted, 0.5), 1);
+        tag(k, "asymptote y = (b/a)x", Math.min(B.left + B.width - 150, B.X(4.2)), B.Y(4.2 * bb / a) - 6, C.muted, 10);
+        P = [(right ? 1 : -1) * a * Math.cosh(s), bb * Math.sinh(s)]; Tdir = [(right ? 1 : -1) * a * Math.sinh(s), bb * Math.cosh(s)];
+        const d1 = dist(P, F1), d2 = dist(P, F2);
+        txt = `<b>hyperbola</b>: c = ${f2(c)} > a = 3, b = √(c² − a²) = <b>${f2(bb)}</b>, e = c/a = <b>${f2(e)}</b> · |PF₁ − PF₂| = |${f2(d1)} − ${f2(d2)}| = <b>${f2(Math.abs(d1 - d2))}</b> = 2a. Asymptotes y = ±${f2(bb / a)}x.`;
+      }
+      if (P) {
+        const T = unit(Tdir);
+        if (S.show === "def") { seg(k, B, F1, P, C.accent, 2.2); seg(k, B, F2, P, C.good, 2.2); tag(k, f2(dist(P, F1)), ...B.P(mid(F1, P)), C.accent, 11); tag(k, f2(dist(P, F2)), ...B.P(mid(F2, P)), C.good, 11); }
+        else {
+          line(k, B, P, add(P, T), alpha(C.ink, 0.7), 1.4);
+          const arr = (from, to, col) => { const [x0, y0] = B.P(from), [x1, y1] = B.P(to); L.arrow(k, x0, y0, x1, y1, col, 2.2, 9); };
+          const d2 = unit(sub(P, F2));
+          if (kind === "ellipse") { arr(F1, P, C.accent); arr(P, F2, C.good); }
+          else { arr(F1, P, C.accent); arr(P, add(P, mul(d2, 2.5)), C.good); seg(k, B, F2, P, alpha(C.good, 0.6), 1.2, [3, 3]); }
+          const u1 = unit(sub(F1, P)), a1 = Math.acos(Math.abs(dotp(u1, T))), a2 = Math.acos(Math.abs(dotp(unit(sub(F2, P)), T)));
+          txt += `<br>the tangent at P makes equal angles with the two focal lines (${dg(a1)} and ${dg(a2)}), so ${kind === "ellipse" ? "a ray from F₁ bounces off the curve straight to F₂: the whispering gallery" : "a ray aimed at F₂ from outside bounces off towards F₁, and a ray from F₁ leaves as if it came from F₂"}.`;
+        }
+        handle(k, B, P); ptLabel(k, B, P, "P", C.ink, 9, -9);
+      }
+      [F1, F2].forEach((f, i) => { dot(k, ...B.P(f), 5, C.ink); tag(k, i ? "F₂" : "F₁", B.X(f[0]) - 6, B.Y(0) + 18, C.ink, 11); });
+      out.innerHTML = txt;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- conic sections · the parabola: focus, directrix, and the dish ----------
+  L.register("geo-parabola", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: 1, x: 2.2, show: "def" };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    function draw() {
+      show();
+      const { k, p } = full(cv), B = sq(p, 0, 2.3, 3.6, 12), f = S.f, y = x => x * x / (4 * f), F = [0, f];
+      grid(k, B, 1, false);
+      seg(k, B, [B.x0, -f], [B.x1, -f], alpha(C.muted, 0.9), 1.4, [6, 5]); tag(k, `directrix y = −${f2(f)}`, B.left + 6, B.Y(-f) - 6, C.muted, 10);
+      curve(k, B, y, B.x0, B.x1, C.data, 2.6);
+      const P = [S.x, y(S.x)], D = [S.x, -f], slope = S.x / (2 * f);
+      if (S.show === "def") {
+        seg(k, B, F, P, C.accent, 2.2); seg(k, B, P, D, C.good, 2.2); dot(k, ...B.P(D), 4, C.good);
+        tag(k, f2(dist(F, P)), ...B.P(mid(F, P)), C.accent, 11); tag(k, f2(P[1] + f), B.X(S.x) + 5, B.Y((P[1] - f) / 2), C.good, 11);
+        out.innerHTML = `y = x²/(4f) with focal length f = <b>${f2(f)}</b> · P = (${f2(P[0])}, ${f2(P[1])}) · distance to the focus PF = <b>${f2(dist(F, P))}</b> = distance to the directrix y + f = <b>${f2(P[1] + f)}</b>. Every point of the curve is equally far from both: that is the definition (e = 1).`;
+      } else {
+        for (let i = -4; i <= 4; i++) {
+          if (!i) continue; const x0 = i * 0.75, Q = [x0, y(x0)];
+          if (Q[1] > B.y1) continue;
+          seg(k, B, [x0, B.y1], Q, alpha(C.accent, 0.85), 1.6); seg(k, B, Q, F, alpha(C.good, 0.85), 1.6);
+        }
+        line(k, B, P, [P[0] + 1, P[1] + slope], alpha(C.ink, 0.6), 1.2, [4, 4]);
+        const n = unit([-slope, 1]), inc = [0, -1], refl = sub(inc, mul(n, 2 * dotp(inc, n)));
+        const hit = refl[0] === 0 ? 0 : -P[0] / refl[0];
+        out.innerHTML = `rays coming in parallel to the axis (orange) all reflect through the focus (green). At P = (${f2(P[0])}, ${f2(P[1])}) the tangent has slope x/(2f) = ${f2(slope)}, and the reflected ray crosses the axis at y = <b>${f2(P[1] + refl[1] * hit)}</b> = f. This is why dishes, headlamps and telescope mirrors are paraboloids.`;
+      }
+      handle(k, B, P); ptLabel(k, B, P, "P", C.ink, 9, -9);
+      dot(k, ...B.P(F), 5.5, C.accent); tag(k, "F", B.X(0) + 8, B.Y(f) + 4, C.accent, 12);
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- conic sections · Ax² + Bxy + Cy² = 1 and its principal axes ----------
+  L.register("geo-quadratic", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { A: 1, B: 1, C: 1 };
+    const show = knobs(root, S, 1);
+    function draw() {
+      show();
+      const { k, p } = full(cv), Bx = sq(p, 0, 0, 2.6, 12), { A, B, C: Cc } = S;
+      grid(k, Bx, 0.5, false);
+      const th = 0.5 * Math.atan2(B, A - Cc), R = Math.hypot((A - Cc) / 2, B / 2), l1 = (A + Cc) / 2 + R, l2 = (A + Cc) / 2 - R;
+      const e1 = [Math.cos(th), Math.sin(th)], e2 = [-Math.sin(th), Math.cos(th)];
+      line(k, Bx, [0, 0], e1, alpha(C.accent, 0.7), 1.3, [6, 5]); line(k, Bx, [0, 0], e2, alpha(C.good, 0.7), 1.3, [6, 5]);
+      const at = (X, Yv) => add(mul(e1, X), mul(e2, Yv)), eps = 1e-9, disc = B * B - 4 * A * Cc;
+      let kind;
+      k.save(); k.beginPath(); k.rect(Bx.left, Bx.top, Bx.width, Bx.height); k.clip();
+      const draw1 = pts => path(k, Bx, pts, C.data, 2.8);
+      if (l1 > eps && l2 > eps) { kind = "an <b>ellipse</b>"; const pts = []; for (let i = 0; i <= 240; i++) { const t = TAU * i / 240; pts.push(at(Math.cos(t) / Math.sqrt(l1), Math.sin(t) / Math.sqrt(l2))); } draw1(pts); }
+      else if (l1 > eps && l2 < -eps) { kind = "a <b>hyperbola</b>"; [1, -1].forEach(sg => { const pts = []; for (let i = 0; i <= 200; i++) { const u = -3.5 + 7 * i / 200; pts.push(at(sg * Math.cosh(u) / Math.sqrt(l1), Math.sinh(u) / Math.sqrt(-l2))); } draw1(pts); }); }
+      else if (l1 > eps) { kind = "<b>two parallel lines</b> (a degenerate case)"; [1, -1].forEach(sg => draw1([at(sg / Math.sqrt(l1), -9), at(sg / Math.sqrt(l1), 9)])); }
+      else kind = "<b>empty</b>: no real points, since the left side is never positive";
+      k.restore();
+      tag(k, `λ₁ = ${f2(l1)}`, ...Bx.P(mul(e1, 2.1)), C.accent, 11); tag(k, `λ₂ = ${f2(l2)}`, ...Bx.P(mul(e2, 2.1)), C.good, 11);
+      const sd = disc < -1e-9 ? "< 0" : disc > 1e-9 ? "> 0" : "= 0";
+      out.innerHTML = `${f1(A)}x² ${B < 0 ? "−" : "+"} ${f1(Math.abs(B))}xy ${Cc < 0 ? "−" : "+"} ${f1(Math.abs(Cc))}y² = 1 is ${kind}. Discriminant B² − 4AC = <b>${f2(disc)}</b> ${sd}.` +
+        `<br>turning the axes by θ = ½·atan2(B, A − C) = <b>${dg(th)}</b> removes the xy term: λ₁X² + λ₂Y² = 1 with λ₁ = ${f2(l1)}, λ₂ = ${f2(l2)}, the eigenvalues of [[A, B/2], [B/2, C]], and λ₁λ₂ = AC − B²/4 = ${f2(-disc / 4)}.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- conic sections · focus and directrix, polar form, Kepler ----------
+  L.register("geo-focusdir", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { e: 0.6, th: 2, run: "still" };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    const ell = 2;
+    function draw(dt) {
+      const r = th => ell / (1 + S.e * Math.cos(th));
+      if (S.run === "orbit" && S.e < 1 && !L.reduced?.()) { const rr = r(S.th); S.th = (S.th + 0.0016 * dt * 4 / (rr * rr)) % TAU; }
+      show();
+      const { k, p } = full(cv), B = sq(p, -1.2, 0, 4.4, 12), e = S.e, d = e > 1e-3 ? ell / e : Infinity;
+      grid(k, B, 1, false);
+      if (d < B.x1 + 1) { seg(k, B, [d, B.y0], [d, B.y1], alpha(C.muted, 0.9), 1.4, [6, 5]); tag(k, `directrix x = ℓ/e = ${f2(d)}`, B.X(d) - 150, B.top + 14, C.muted, 10); }
+      const pts = []; let runs = [];
+      for (let i = 0; i <= 720; i++) { const t = TAU * i / 720, den = 1 + e * Math.cos(t); if (den > 0.02) { const rr = ell / den; pts.push([rr * Math.cos(t), rr * Math.sin(t)]); } else if (pts.length) { runs.push(pts.splice(0)); } }
+      if (pts.length) runs.push(pts);
+      if (runs.length > 1 && e < 1) runs = [runs.flat()];
+      runs.forEach(rn => path(k, B, rn, C.data, 2.6));
+      const den = 1 + e * Math.cos(S.th), O = [0, 0];
+      let txt;
+      if (den > 0.02) {
+        const rr = ell / den, P = [rr * Math.cos(S.th), rr * Math.sin(S.th)];
+        seg(k, B, O, P, C.accent, 2.2); tag(k, `r = ${f2(rr)}`, ...B.P(mul(P, 0.5)), C.accent, 11);
+        if (isFinite(d)) { seg(k, B, P, [d, P[1]], C.good, 2.2, [5, 3]); tag(k, f2(d - P[0]), B.X((P[0] + d) / 2), B.Y(P[1]) - 6, C.good, 11); }
+        handle(k, B, P); ptLabel(k, B, P, "P", C.ink, 9, -9);
+        txt = `r = ℓ/(1 + e cos θ) with ℓ = 2, e = <b>${f2(e)}</b>, θ = ${dg(S.th)}: r = <b>${f2(rr)}</b>` + (isFinite(d) ? `, distance to the directrix <b>${f2(d - P[0])}</b>, ratio r ÷ distance = <b>${f2(rr / (d - P[0]))}</b> = e.` : `: e = 0 is a circle, the directrix has gone off to infinity.`);
+      } else txt = `θ = ${dg(S.th)}: here 1 + e cos θ ≤ 0, so no point of this branch lies in that direction. For e ≥ 1 the curve only covers the angles where cos θ > −1/e.`;
+      dot(k, ...B.P(O), 6, C.ink); tag(k, "focus", B.X(0) + 8, B.Y(0) + 16, C.ink, 11);
+      const kind = e < 1e-3 ? "circle" : e < 1 ? "ellipse" : Math.abs(e - 1) < 1e-3 ? "parabola" : "hyperbola (this branch)";
+      out.innerHTML = `${txt}<br>e < 1 closes up into an ellipse, e = 1 is a parabola, e > 1 a hyperbola. Now: <b>${kind}</b>.` + (S.run === "orbit" ? (e < 1 ? " Orbit mode moves P with Kepler's second law: the angle grows like 1/r², fast near the focus, slow far away." : " Orbit mode needs e < 1: an unbound body passes once and leaves.") : "");
+    }
+    return { el: root, tick(dt = 0) { draw(dt); } };
+  });
+  // ---------- solid geometry · a small 3D kit ----------
+  // view3(B, yaw, pitch) maps (x, y, z), z up, to [screen x, screen y, depth] (larger depth = farther away).
+  const view3 = (B, yaw, pitch) => {
+    const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    return (x, y, z) => { const xp = x * cy - y * sy, yp = x * sy + y * cy; return [B.X(xp), B.Y(z * cp + yp * sp), yp * cp - z * sp]; };
+  };
+  const PHI = (1 + Math.sqrt(5)) / 2;
+  const cyc = pts => pts.flatMap(([a, b, c]) => [[a, b, c], [b, c, a], [c, a, b]]);
+  const signs = (pts) => pts.flatMap(p => { let out = [[]]; p.forEach(v => { out = out.flatMap(q => v === 0 ? [[...q, 0]] : [[...q, v], [...q, -v]]); }); return out; });
+  const SOLIDS = {
+    tetrahedron: { p: 3, q: 3, v: [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]] },
+    cube: { p: 4, q: 3, v: signs([[1, 1, 1]]) },
+    octahedron: { p: 3, q: 4, v: cyc(signs([[1, 0, 0]])) },
+    dodecahedron: { p: 5, q: 3, v: [...signs([[1, 1, 1]]), ...cyc(signs([[0, 1 / PHI, PHI]]))] },
+    icosahedron: { p: 3, q: 5, v: cyc(signs([[0, 1, PHI]])) },
+  };
+  for (const s of Object.values(SOLIDS)) {
+    const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    let m = Infinity; s.v.forEach((a, i) => s.v.forEach((b, j) => { if (i < j) m = Math.min(m, d(a, b)); }));
+    s.e = []; s.v.forEach((a, i) => s.v.forEach((b, j) => { if (i < j && d(a, b) < m * 1.001) s.e.push([i, j]); }));
+    const r = Math.hypot(...s.v[0]); s.v = s.v.map(p => p.map(x => x / r));
+    // faces: planes through three vertices with every vertex on one side
+    const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cr3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], seen = new Set(); s.f = [];
+    const n = s.v.length;
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) for (let l = j + 1; l < n; l++) {
+      const nr = cr3(sub3(s.v[j], s.v[i]), sub3(s.v[l], s.v[i])); if (Math.hypot(...nr) < 1e-9) continue;
+      const sd = s.v.map(q => dot3(sub3(q, s.v[i]), nr)); if (!(sd.every(x => x < 1e-9) || sd.every(x => x > -1e-9))) continue;
+      const on = sd.map((x, t) => (Math.abs(x) < 1e-9 ? t : -1)).filter(t => t >= 0), key = on.join(","); if (seen.has(key)) continue;
+      seen.add(key); s.f.push({ on, c: [0, 1, 2].map(t => on.reduce((m, q) => m + s.v[q][t], 0) / on.length) });
+    }
+  }
+
+  // ---------- solid geometry · the Platonic solids and Euler's formula ----------
+  L.register("geo-platonic", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { solid: "cube", yaw: 0.5 };
+    wire(root, S, {}, () => {});
+    function draw(dt) {
+      if (!L.reduced?.()) S.yaw += dt * 0.00035;
+      const { k, p } = full(cv), B = sq(p, 0, 0, 1.35, 12), P = view3(B, S.yaw, 0.45), s = SOLIDS[S.solid];
+      const pts = s.v.map(v => P(...v));
+      const vis = s.f.map(f => P(...f.c)[2] < 0);
+      const edges = s.e.map(([i, j]) => ({ i, j, front: s.f.some((f, t) => vis[t] && f.on.includes(i) && f.on.includes(j)) })).sort((a, b) => a.front - b.front);
+      const vfront = pts.map((_, i) => s.f.some((f, t) => vis[t] && f.on.includes(i)));
+      edges.forEach(({ i, j, front }) => { k.strokeStyle = front ? C.data : alpha(C.muted, 0.55); k.lineWidth = front ? 2.6 : 1.3; if (!front) k.setLineDash([4, 4]); k.beginPath(); k.moveTo(pts[i][0], pts[i][1]); k.lineTo(pts[j][0], pts[j][1]); k.stroke(); k.setLineDash([]); });
+      pts.forEach((q, i) => dot(k, q[0], q[1], vfront[i] ? 4 : 2.5, vfront[i] ? C.accent : alpha(C.muted, 0.8)));
+      const V = s.v.length, E = s.e.length, F = 2 * E / s.p, ang = 180 * (1 - 2 / s.p), defect = 360 - s.q * ang;
+      out.innerHTML = `<b>${S.solid}</b>: faces are regular ${s.p}-gons, ${s.q} at each corner · V = <b>${V}</b>, E = <b>${E}</b>, F = 2E/${s.p} = <b>${F}</b>, and V − E + F = <b>${V - E + F}</b>.` +
+        `<br>at each corner ${s.q} × ${fmt(ang, 0)}° = ${fmt(s.q * ang, 0)}° < 360°, a defect of ${fmt(defect, 0)}°; over all ${V} corners that's ${fmt(V * defect, 0)}° = 720°, every time (Descartes).`;
+    }
+    return { el: root, tick(dt = 0) { draw(dt); } };
+  });
+
+  // ---------- solid geometry · three pyramids make a cube ----------
+  L.register("geo-pyramids", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { x: 0.5 };
+    const show = knobs(root, S, 2);
+    function draw() {
+      show();
+      const { k, p } = full(cv), B = sq(p, 0.15, 0.2, 1.5, 12), P = view3(B, -0.6, 0.42);
+      const apex = [1, 1, 1], cols = [C.accent, C.data, C.good];
+      // the bases are the cube's faces x = 0, y = 0, z = 0; each piece moves out along its base's outward normal
+      const bases = [
+        [[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1]],
+        [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+        [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+      ], normals = [[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
+      const faces = [];
+      bases.forEach((base, i) => {
+        const off = normals[i].map(v => v * S.x * 0.9), sh = q => q.map((v, j) => v + off[j]);
+        const quad = base.map(sh), A = sh(apex);
+        faces.push({ pts: quad, c: cols[i] });
+        quad.forEach((q, j) => faces.push({ pts: [q, quad[(j + 1) % 4], A], c: cols[i] }));
+      });
+      faces.forEach(f => { const pr = f.pts.map(q => P(...q)); f.pr = pr; f.d = pr.reduce((s, q) => s + q[2], 0) / pr.length; });
+      faces.sort((a, b) => b.d - a.d).forEach(f => { k.beginPath(); f.pr.forEach((q, i) => i ? k.lineTo(q[0], q[1]) : k.moveTo(q[0], q[1])); k.closePath(); k.fillStyle = alpha(f.c, 0.88); k.fill(); k.strokeStyle = alpha(C.ink, 0.75); k.lineWidth = 1.2; k.stroke(); });
+      out.innerHTML = `three pyramids, each with a square face of the unit cube as base and the far corner (1, 1, 1) as apex. They are congruent and fill the cube without overlapping, so each has volume <b>1/3</b> = ⅓ × base × height. Slide them together to check.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- solid geometry · Cavalieri: sheared stacks, and Archimedes' sphere ----------
+  L.register("geo-cavalieri", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: root.dataset.mode || "shear", s: 0.8, h: 0.5 };
+    const show = knobs(root, S, 2);
+    wire(root, S, {}, () => {});
+    function draw() {
+      show();
+      const { k, a, b } = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.15 });
+      if (S.mode === "shear") {
+        const N = 14, R = 1, H = 3;
+        [[a, 0, "a straight stack"], [b, S.s, "the same coins, slid sideways"]].forEach(([pp, sh, title]) => {
+          const B = sq(pp, 0.6, H / 2, 2.1, 12);
+          for (let i = 0; i < N; i++) {
+            const y0 = i * H / N, off = sh * (S.mode === "shear" ? Math.sin(1.3 * i / N * Math.PI) * 1.2 : 0);
+            poly(k, B, [[-R + off, y0], [R + off, y0], [R + off, y0 + H / N], [-R + off, y0 + H / N]], alpha(i % 2 ? C.data : C.accent, 0.35), alpha(C.ink, 0.6), 1);
+          }
+          label(k, title, pp.x + 8, pp.y + 16, { size: 11, color: C.muted });
+        });
+        out.innerHTML = `${N} coins of radius 1 and thickness ${f2(3 / N)}, stacked straight or pushed sideways. At every height both stacks have the same cross-section, a disc of area π, so they have the same volume <b>π × 1² × 3 = ${f2(3 * Math.PI)}</b>. Thinner coins make both into smooth solids: that is Cavalieri's principle, and why an oblique cylinder has volume (base) × (height).`;
+      } else {
+        const R = 1.5, h = S.h * R, ra = Math.sqrt(R * R - h * h);
+        const BA = sq(a, 0, R * 0.45, R * 1.25, 12), BB = sq(b, 0, R * 0.45, R * 1.25, 12);
+        // hemisphere (side view) and its slice
+        const hemi = []; for (let i = 0; i <= 90; i++) { const t = Math.PI * i / 90; hemi.push([R * Math.cos(t), R * Math.sin(t)]); }
+        poly(k, BA, hemi, alpha(C.data, 0.15), C.data, 2.2);
+        seg(k, BA, [-ra, h], [ra, h], C.accent, 3.5);
+        // cylinder minus cone: apex at the bottom centre, opening up to radius R at height R
+        poly(k, BB, [[-R, 0], [R, 0], [R, R], [-R, R]], alpha(C.data, 0.15), C.data, 2.2);
+        poly(k, BB, [[0, 0], [R, R], [-R, R]], alpha(C.panel, 1), alpha(C.ink, 0.7), 1.4);
+        seg(k, BB, [-R, h], [-h, h], C.accent, 3.5); seg(k, BB, [h, h], [R, h], C.accent, 3.5);
+        // top views of the two slices, drawn small below
+        const yb = -0.75, sc = 0.32;
+        circ(k, BA, [0, yb], ra * sc, C.accent, 1.6, null, alpha(C.accent, 0.35));
+        circ(k, BB, [0, yb], R * sc, C.accent, 1.6, null, alpha(C.accent, 0.35)); circ(k, BB, [0, yb], h * sc, C.accent, 1.6, null, C.panel);
+        label(k, "hemisphere, radius R", a.x + 8, a.y + 16, { size: 11, color: C.muted });
+        label(k, "cylinder minus cone", b.x + 8, b.y + 16, { size: 11, color: C.muted });
+        const A1 = Math.PI * (R * R - h * h);
+        out.innerHTML = `at height h = ${f2(S.h)}R the hemisphere's slice is a disc of radius √(R² − h²), area <b>π(R² − h²)</b>; the other slice is a ring between radii h and R, area <b>πR² − πh²</b>. Equal at every height (here both ${f2(A1)} for R = 1.5), so equal volumes:` +
+          `<br>hemisphere = cylinder − cone = πR³ − ⅓πR³ = <b>⅔πR³</b>, and the whole sphere is <b>⁴⁄₃πR³</b>. Archimedes' argument, made exact by Cavalieri.`;
+      }
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- solid geometry · coordinates in space: the box diagonal ----------
+  L.register("geo-box3d", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: 3, b: 2, c: 1.5 };
+    const show = knobs(root, S, 1);
+    function draw() {
+      show();
+      const { k, p } = full(cv), { a, b, c } = S, half = Math.max(a, b, c) * 0.85 + 0.4, B = sq(p, a * 0.35, c * 0.35, half, 12), P = view3(B, -0.5, 0.38);
+      const V = (x, y, z) => P(x, y, z), ln = (p1, p2, col, lw, dash) => { const [x0, y0] = V(...p1), [x1, y1] = V(...p2); k.strokeStyle = col; k.lineWidth = lw; if (dash) k.setLineDash(dash); k.beginPath(); k.moveTo(x0, y0); k.lineTo(x1, y1); k.stroke(); if (dash) k.setLineDash([]); };
+      const corners = []; for (const x of [0, a]) for (const y of [0, b]) for (const z of [0, c]) corners.push([x, y, z]);
+      const far = corners.reduce((m, q) => (V(...q)[2] > V(...m)[2] ? q : m), corners[0]), same = (u, v) => u.every((x, t) => x === v[t]);
+      corners.forEach((u, i) => corners.forEach((v, j) => { if (i < j && [0, 1, 2].filter(t => u[t] !== v[t]).length === 1) { const hidden = same(u, far) || same(v, far); ln(u, v, hidden ? alpha(C.muted, 0.6) : C.ink, hidden ? 1.1 : 1.6, hidden ? [4, 4] : null); } }));
+      ln([0, 0, 0], [a, b, 0], C.good, 2.4, [6, 4]); ln([a, b, 0], [a, b, c], C.accent, 2.4); ln([0, 0, 0], [a, b, c], C.data, 3);
+      const O = V(0, 0, 0), T = V(a, b, c); dot(k, O[0], O[1], 5, C.ink); dot(k, T[0], T[1], 5, C.data);
+      label(k, "(0, 0, 0)", O[0] - 60, O[1] + 16, { size: 11 }); label(k, `(${f1(a)}, ${f1(b)}, ${f1(c)})`, T[0] + 8, T[1] - 6, { size: 11, color: C.data });
+      const d1 = Math.hypot(a, b), d = Math.hypot(a, b, c);
+      out.innerHTML = `floor diagonal (green) √(a² + b²) = <b>${f2(d1)}</b>; it and the vertical edge c (orange) make a right angle, so the space diagonal (blue) is √(${f2(d1)}² + ${f1(c)}²) = <b>√(a² + b² + c²) = ${f2(d)}</b>.` +
+        `<br>that is the distance formula in 3D: |PQ| = √(Δx² + Δy² + Δz²). The diagonal climbs at ${dg(Math.atan2(c, d1))} above the floor.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

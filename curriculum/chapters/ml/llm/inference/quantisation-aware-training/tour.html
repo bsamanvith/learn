@@ -1,0 +1,81 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Training on the grid</h1>
+  <p class="lede">Post-training methods round a finished model as cleverly as they can, but the model never learns that it will be rounded. Quantisation-aware training lets it learn: the forward pass uses quantised weights, and training adjusts the full-precision weights underneath so that the rounded model performs well. The same idea, pushed further, trains frontier models in FP8 and trains networks whose weights are only −1, 0 and 1.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/inference/number-formats">number formats</Ref>, <Ref to="ml/nn/backpropagation">backpropagation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Rounding as part of training</h2>
+    <p class="say">In 2025 Google released 4-bit versions of Gemma 3 that had been fine-tuned while quantised, and reported that they lost far less quality than the same models rounded after training. Meta did the same for its small Llama 3.2 models.</p>
+    <p class="q" data-step>Rounding has zero gradient almost everywhere. How can gradient descent train through it?</p>
+    <p class="say" data-step>By pretending, in the backward pass only, that rounding is the identity. This trick, the straight-through estimator, is biased, but it works remarkably well, and nearly every quantised training method uses it.</p>
+  </section>
+
+  <section id="tour-fake" class="slide">
+    <h2>Fake quantisation</h2>
+    <p class="say">Keep a full-precision "latent" copy of each weight. In the forward pass, quantise and immediately dequantise it, $\hat w = s\cdot\mathrm{round}(w/s)$, so the loss sees exactly the rounding error the deployed model will have. Nothing is stored in low precision during training; that happens once, at the end.</p>
+    <p class="q" data-step>The loss depends on $w$ only through $\hat w$. What is $\partial\hat w/\partial w$?</p>
+    <p class="say" data-step>Zero, except at the rounding boundaries, where it does not exist. The true gradient gives no signal at all. The straight-through estimator replaces it by 1 inside the clipping range (and 0 outside), so the latent weight is updated with $\partial L/\partial\hat w$.</p>
+  </section>
+
+  <section id="tour-ste" class="slide">
+    <h2>One weight, trained through rounding</h2>
+    <p class="say">The loss is $(\hat w - t)^2$ on a grid of step 0.25, updated with the straight-through gradient $2(\hat w - t)$. Watch the latent weight walk to the target and then bounce across a rounding boundary.</p>
+    <figure class="plate" data-scene="ste-oscillation">
+      <div class="stage">
+        <canvas aria-label="Left: the staircase function Q(w) against the identity, with a target level. Right: the latent weight and its quantised value over 120 training steps, oscillating around a rounding boundary."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="so-t">target t <input id="so-t" type="range" data-k="t" min="-0.6" max="0.7" step="0.01"><output data-out="t"></output></label>
+            <label for="so-l">learning rate <input id="so-l" type="range" data-k="lr" min="0.01" max="0.3" step="0.01"><output data-out="lr"></output></label>
+            <button type="button" data-act="restart">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-recover" class="slide">
+    <h2>What training on the grid buys</h2>
+    <p class="say">The code trains a small network to imitate a teacher, rounds it, and then fine-tunes it through fake quantisation for 2,000 steps.</p>
+    <p class="q" data-step>At 2 bits, rounding after training leaves the network worse than predicting zero (error 1.28, relative to the target's variance). After quantisation-aware fine-tuning?</p>
+    <div class="result" data-step>
+      <div class="label">0.17</div>
+      <p>Eight times lower. At 4 bits the gain is twofold (0.040 to 0.020), and ternary weights go from 0.63 to 0.12. The network moves its latent weights so that the rounded ones work together, which is what GPTQ approximates layer by layer, but done end to end on the real loss.</p>
+    </div>
+  </section>
+
+  <section id="tour-lsq" class="slide">
+    <h2>Learn the step size too</h2>
+    <p class="say">The scale $s$ can be trained as well. LSQ (learned step size quantisation) differentiates $\hat w = s\cdot\mathrm{clip}(\mathrm{round}(w/s))$ with respect to $s$, again treating rounding as straight-through.</p>
+    <p class="q" data-step>Run LSQ on Gaussian weights at 4 bits, minimising only the rounding MSE. Where does the clip end up?</p>
+    <p class="say" data-step>At 2.49 standard deviations, starting from the absmax 4.6. The number-formats chapter found the MSE-optimal clip at 2.45 by search: gradient descent through the straight-through estimator finds the same trade-off. In real QAT the step sizes follow the task loss instead.</p>
+  </section>
+
+  <section id="tour-fp8" class="slide">
+    <h2>Training in FP8</h2>
+    <p class="say">DeepSeek-V3 (2024) ran the matrix multiplies of its 671B-parameter pretraining in FP8, on tensor cores twice as fast as BF16 ones. Two details made it work: one scale per $1\times128$ tile of activations and per $128\times128$ block of weights, so outliers stay local; and accumulating products in FP32.</p>
+    <p class="q" data-step>The GPU's FP8 units accumulated with only about 14 significant bits. Why does that matter for a sum of 4,096 products?</p>
+    <p class="say" data-step>Each addition rounds the running total, and the errors pile up with its length. DeepSeek measured errors near 2%. Copying partial sums to FP32 every 128 products fixes it: in the code, from 0.09% to 0.002% with rounding, and from 8.6% to 0.29% with truncation.</p>
+  </section>
+
+  <section id="tour-ternary" class="slide">
+    <h2>Weights of −1, 0 and 1</h2>
+    <p class="say">BitNet b1.58 goes to the extreme: every weight is ternary, scaled by the mean absolute weight of its matrix, and the model is trained this way from scratch. Matrix products need only additions and subtractions.</p>
+    <p class="q" data-step>How many bits is a ternary weight, and how many weights become zero?</p>
+    <p class="say" data-step>$\log_2 3 = 1.58$ bits (five ternary digits pack into a byte, 1.6 bits). For Gaussian weights, absmean rounding sets 31% of them to zero. Trained from scratch on 4 trillion tokens, Microsoft's 2B-parameter BitNet model matched full-precision models of its size on many benchmarks.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>What is fake quantisation?</summary><p>Quantising and dequantising in the forward pass, so the loss sees the rounding error, while full-precision latent weights are kept and updated.</p></details>
+    <details><summary>What does the straight-through estimator do?</summary><p>It treats rounding as the identity in the backward pass (inside the clip range), passing $\partial L/\partial\hat w$ to the latent weight.</p></details>
+    <details><summary>Why did DeepSeek promote FP8 partial sums to FP32?</summary><p>The tensor cores' accumulator kept too few bits, so rounding errors grew with the length of each dot product.</p></details>
+    <p class="say"><b>Next:</b> <a href="/ml/llm/inference/pruning-and-sparsity/">pruning and sparsity</a>: instead of fewer bits per weight, fewer weights.</p>
+  </section>
+
+</article>

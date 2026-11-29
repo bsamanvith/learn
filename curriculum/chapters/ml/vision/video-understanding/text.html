@@ -1,0 +1,260 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · Computer vision</div>
+  <h1>Video understanding</h1>
+  <p class="lede">A video is a stack of images with a time axis, and almost everything interesting about it lives on that axis: a hand moving towards a cup or away from it, a pedestrian about to step off the kerb, the same car in frame 1 and frame 300. This chapter measures motion with optical flow, builds networks that recognise actions from appearance and motion, extends vision transformers to space–time, and follows objects from frame to frame with a Kalman filter and an optimal assignment. The rigour section shows that the aperture problem, the oldest difficulty in motion estimation, is exactly a rank-deficient least-squares problem.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/vision/image-classification">image classification</Ref>, <Ref to="ml/arch/transformer">transformers</Ref>; for tracking, <Ref to="ml/vision/object-detection">object detection</Ref>, <Ref to="math/statistics/kalman-filter">the Kalman filter</Ref> and <Ref to="math/discrete/matchings-and-flows">matchings</Ref>; for the rigour section, <Ref to="math/linalg/least-squares-projection">least squares</Ref></span><span><b>Math pulled in:</b> Taylor linearisation, least squares and normal equations, eigenvalues of 2×2 symmetric matrices, 3D convolution, attention cost, linear-Gaussian filtering, bipartite matching</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hook">
+    <h2>Hook: one frame is not enough</h2>
+    <p>Show a classifier a single frame of someone with a hand near a door handle, and it can't tell "opening a door" from "closing a door". Show it a frame of a ball in mid-air, and it can't tell where the ball is going. Many actions are defined by motion, not by appearance, and many applications need more than labels: a self-driving car needs to know that the pedestrian it saw a second ago is the same pedestrian it sees now, and where they will be in another second.</p>
+    <p>Video understanding has three classic problems. <b>Motion estimation</b>: for each pixel, where did it come from in the previous frame? <b>Action recognition</b>: what is happening in this clip? <b>Tracking</b>: which detection in this frame is the same object as which detection in the last? A video of $T$ frames of $H\times W$ pixels is a tensor $\mathbf X\in\mathbb R^{T\times 3\times H\times W}$, usually with strong redundancy along $T$: consecutive frames at 30 frames per second are nearly identical. That redundancy is both a gift (motion is small, so it can be linearised) and a burden (a ten-second clip has 300 nearly identical images to process).</p>
+  </section>
+
+  <section id="optical-flow">
+    <h2>Optical flow</h2>
+    <p><b>Brightness constancy.</b> Write the video as a function $I(x, y, t)$. <b>Optical flow</b> is a vector field $(u, v)$ giving, for each pixel, its displacement from frame $t$ to frame $t + 1$. The founding assumption is that a point keeps its brightness as it moves:</p>
+    <div class="eq">$$I(x + u,\; y + v,\; t + 1) = I(x, y, t) .$$</div>
+    <p>For small displacements, a first-order Taylor expansion of the left side gives the <b>optical flow constraint</b></p>
+    <div class="eq">$$I_x u + I_y v + I_t = 0, \qquad\text{that is,}\qquad \nabla I\cdot(u, v) = -I_t ,$$</div>
+    <p>with an error of order $|(u, v)|^2$ times the second derivatives of $I$. This is one equation in two unknowns at every pixel. It fixes only the component of the flow along the image gradient, the <b>normal flow</b> $-I_t/|\nabla I|$; the component along the edge is invisible. Look at a long moving edge through a small hole and you can't tell whether it is sliding along itself: that is the <b>aperture problem</b>, and the tour lets you see it.</p>
+    <p><b>Two ways to add the missing equation.</b> Horn and Schunck (1981) solve for the whole field at once, minimising the constraint violation plus a smoothness penalty,</p>
+    <div class="eq">$$E(u, v) = \iint (I_xu + I_yv + I_t)^2 + \alpha^2\left(|\nabla u|^2 + |\nabla v|^2\right)dx\,dy ,$$</div>
+    <p>whose Euler–Lagrange equations are a sparse linear system. Smoothness fills in the flow where the data say nothing, by borrowing from neighbours. Lucas and Kanade (1981) instead assume the flow is constant over a small window $\Omega$ and solve the resulting overdetermined system by <Ref to="math/linalg/least-squares-projection">least squares</Ref>:</p>
+    <div class="eq">$$\min_{\mathbf u}\sum_{\mathbf p\in\Omega}\big(\nabla I(\mathbf p)\cdot\mathbf u + I_t(\mathbf p)\big)^2 \quad\Longrightarrow\quad \underbrace{\sum_\Omega\nabla I\,\nabla I^\top}_{\mathbf T}\;\mathbf u = -\sum_\Omega I_t\,\nabla I .$$</div>
+    <p>The $2\times2$ matrix $\mathbf T$ is the <b>structure tensor</b> of the window. If both its eigenvalues are large (a corner or texture), the flow is well determined; if one is near zero (an edge), only the normal flow is; if both are (a flat region), nothing is. The rigour section makes this exact. The same eigenvalues are the Harris and Shi–Tomasi corner detectors' scores: the "good features to track" are the windows whose smaller eigenvalue is large.</p>
+    <p><b>Large motions.</b> The linearisation fails once the displacement is more than a pixel or two, because the Taylor expansion is only good near the point. The standard remedy is <b>coarse to fine</b>: build an image pyramid, estimate flow at the coarsest level (where a 16-pixel motion is a 2-pixel one), warp the next finer level by that estimate, estimate the residual, and repeat.</p>
+    <p><b>Learned flow.</b> FlowNet (Dosovitskiy et al., 2015) showed a CNN could regress flow directly from two stacked frames, trained on synthetic data (flying chairs pasted on backgrounds) where the true flow is known. RAFT (Teed &amp; Deng, 2020) is the design most current methods build on: it computes features for both frames, takes the dot product of every pixel's feature in frame 1 with every pixel's feature in frame 2 (a 4D <b>all-pairs correlation volume</b>, pooled at several scales), and then refines a flow estimate with a recurrent update that looks up the correlations around where the current estimate points. It is iterative optimisation, learned: each step is a GRU instead of a Gauss–Newton update.</p>
+  </section>
+
+  <section id="3d-convolutions-and-two-stream">
+    <h2>3D convolutions and two-stream networks</h2>
+    <p><b>Action recognition</b> is classification of a clip into one of $K$ actions ("playing violin", "opening a door"). The benchmarks grew from UCF-101 (13,000 clips) to <b>Kinetics</b> (Kay et al., 2017): 400 classes and about 300,000 ten-second YouTube clips, later 600 and 700 classes. Kinetics did for video roughly what ImageNet did for images.</p>
+    <p><b>Single frames are surprisingly strong.</b> Running an <Ref to="ml/vision/image-classification">image classifier</Ref> on a few frames and averaging the predictions already recognises most actions, because most actions come with distinctive scenes and objects: a pool means swimming, a violin means playing violin. The hard part is what appearance can't tell apart.</p>
+    <p><b>Two-stream networks.</b> Simonyan and Zisserman (2014) gave motion its own network. The <i>spatial stream</i> is an image CNN on one RGB frame. The <i>temporal stream</i> is a CNN of the same shape whose input is a stack of precomputed optical flow, $2L$ channels for the $x$ and $y$ flow of $L = 10$ consecutive frame pairs. The two streams' class scores are averaged. The temporal stream alone beat the spatial one, and together they reached 88% on UCF-101, matching hand-engineered trajectory features. The lesson: a network trained on raw frames did not learn motion features as good as optical flow, so they had to be handed over.</p>
+    <p><b>3D convolutions.</b> The direct alternative convolves over time too. A 3D kernel of size $k_t\times k\times k$ slides along $t$, $y$ and $x$:</p>
+    <div class="eq">$$Y_{f, t, i, j} = b_f + \sum_{c}\sum_{s=0}^{k_t-1}\sum_{a, b=0}^{k-1}W_{f, c, s, a, b}\,X_{c,\, t+s,\, i+a,\, j+b} .$$</div>
+    <p>C3D (Tran et al., 2015) found $3\times3\times3$ kernels best throughout and trained an 8-layer 3D network from scratch on a million sports videos. But 3D networks have $k_t$ times the parameters of their 2D counterparts and, trained from scratch on small video datasets, overfit and underperformed two-stream networks.</p>
+    <p><b>Inflation.</b> Carreira and Zisserman's I3D (2017) solved the initialisation problem by borrowing ImageNet weights. Take a trained 2D network and <b>inflate</b> every $k\times k$ filter into a $k_t\times k\times k$ filter by repeating it $k_t$ times along time and dividing by $k_t$.</p>
+    <div class="result">
+      <div class="label">Proposition (inflation preserves the image network on a boring video)</div>
+      <p>Let $\mathbf W^{3D}_{f, c, s} = \mathbf W^{2D}_{f, c}/k_t$ for $s = 0, \dots, k_t - 1$. On a "boring" video whose frames are all equal to one image $\mathbf x$, every temporal slice of the 3D convolution's output equals the 2D convolution of $\mathbf x$.</p>
+    </div>
+    <p><b>Proof.</b> With $X_{c, t+s} = x_c$ for all $t, s$, the sum over $s$ in the formula above has $k_t$ identical terms, each $\tfrac1{k_t}\sum_{c, a, b}W^{2D}_{f, c, a, b}\,x_{c, i+a, j+b}$, so it equals the 2D output. Pointwise nonlinearities, batch normalisation with the same statistics, and pooling (inflated the same way) preserve "every frame identical", so by induction the whole inflated network outputs the 2D network's activations at every time step. $\square$</p>
+    <p>So the inflated network starts as exactly the ImageNet classifier applied frame by frame, and fine-tuning on Kinetics only has to learn how to use time. I3D was much better than C3D, and adding a second inflated network on optical flow (a "two-stream I3D") was better still: even a 3D network gained from being handed flow.</p>
+    <p><b>Factorising space and time.</b> R(2+1)D (Tran et al., 2018) splits each $3\times3\times3$ convolution into a $1\times3\times3$ spatial convolution followed by a $3\times1\times1$ temporal one, with a nonlinearity between them, choosing the number of intermediate channels so that the parameter count matches. The factorised network has twice as many nonlinearities and is easier to optimise, and it beat full 3D convolutions. <b>SlowFast</b> (Feichtenhofer et al., 2019) observes that appearance changes slowly and motion quickly, so it uses two pathways: a <i>slow</i> pathway at a low frame rate (say 4 frames per clip) with many channels, and a <i>fast</i> pathway at $\alpha = 8$ times the frame rate with $\beta = \tfrac18$ of the channels, linked by lateral connections. The fast pathway costs about 20% of the computation and supplies the motion.</p>
+  </section>
+
+  <section id="video-transformers">
+    <h2>Video transformers</h2>
+    <p>A vision transformer cuts an image into $N$ patches and lets every patch attend to every other. A video of $T$ frames gives $TN$ patches. ViViT (Arnab et al., 2021) also embeds <b>tubelets</b>, $t\times p\times p$ blocks spanning several frames, which cuts the token count by $t$.</p>
+    <p><b>The cost of attention.</b> Joint space–time attention over $TN$ tokens compares $(TN)^2$ pairs per layer and head. TimeSformer (Bertasius et al., 2021) uses <b>divided attention</b>: in each block, every patch first attends to the patches at the same spatial position in the other $T$ frames (time attention), then to the $N$ patches of its own frame (space attention). That is</p>
+    <div class="eq">$$TN\,(T + N)\ \text{pairs instead of}\ (TN)^2,\qquad\text{a saving of a factor}\ \frac{TN}{T + N} .$$</div>
+    <p>For 8 frames of $14\times14 = 196$ patches the saving is $1568/204\approx7.7$; for 16 frames it is about 15. Two hops of divided attention still connect any patch to any other, through the patch at its position in the other frame. Divided attention was also more accurate than joint attention on Kinetics, and both beat attention over space alone. ViViT compares the same family of factorisations, including a "factorised encoder" that runs a spatial transformer on each frame and then a temporal transformer over the frames' summary tokens.</p>
+    <p><b>Self-supervised pretraining.</b> Labelled video is scarce and video transformers are hungry. VideoMAE (Tong et al., 2022) applies the masked autoencoder recipe to video, with two changes forced by temporal redundancy. If patches are masked independently, a missing patch can be copied from the same position in the next frame, so it masks <b>tubes</b>: the same spatial positions in every frame. And because video is so redundant, it masks 90% to 95% of the tubes, against 75% for images. Pretrained this way on the target dataset alone, with no extra data, video transformers trained well even on a few thousand clips.</p>
+  </section>
+
+  <section id="tracking">
+    <h2>Tracking</h2>
+    <p><b>Tracking by detection.</b> Run an <Ref to="ml/vision/object-detection">object detector</Ref> on every frame, and link the detections into <b>tracks</b>, one per object, each with a persistent id. Each frame then poses an <b>association</b> problem: which detection belongs to which track? The naive answer, give each track the detection nearest its last position, fails exactly when it matters: when two objects pass close to each other, a track can jump onto the wrong one, an <b>identity switch</b>. Two ingredients fix most of this.</p>
+    <p><b>Predict, then match.</b> Model each track's state as position and velocity, $\mathbf s = (x, y, \dot x, \dot y)$, evolving by a constant-velocity model with process noise, $\mathbf s_{t+1} = \mathbf F\mathbf s_t + \mathbf w_t$, observed through the detector, $\mathbf z_t = \mathbf H\mathbf s_t + \mathbf v_t$. The <Ref to="math/statistics/kalman-filter">Kalman filter</Ref> keeps a Gaussian belief $\mathcal N(\hat{\mathbf s}, \mathbf P)$ and alternates</p>
+    <div class="eq">$$\begin{aligned}&amp;\text{predict:}&amp;&amp;\hat{\mathbf s}\leftarrow\mathbf F\hat{\mathbf s}, &amp;&amp;\mathbf P\leftarrow\mathbf F\mathbf P\mathbf F^\top + \mathbf Q,\\ &amp;\text{update:}&amp;&amp;\mathbf K = \mathbf P\mathbf H^\top(\mathbf H\mathbf P\mathbf H^\top + \mathbf R)^{-1}, &amp;&amp;\hat{\mathbf s}\leftarrow\hat{\mathbf s} + \mathbf K(\mathbf z - \mathbf H\hat{\mathbf s}),\quad \mathbf P\leftarrow(\mathbf I - \mathbf K\mathbf H)\mathbf P .\end{aligned}$$</div>
+    <p>Matching detections to the <i>predicted</i> positions, rather than the last ones, is what keeps two crossing objects apart: each track expects its object to keep going. The filter also averages out detector noise and coasts through frames where the detection is missing.</p>
+    <p><b>Optimal assignment.</b> With $m$ tracks, $n$ detections and a cost $c_{ij}$ for each pair (distance to the prediction, or $1 - \operatorname{IoU}$ of the boxes), choose a one-to-one matching of minimum total cost. This is a minimum-cost <Ref to="math/discrete/matchings-and-flows">bipartite matching</Ref>, solved exactly in $O(n^3)$ by the <b>Hungarian algorithm</b> (Kuhn, 1955). Greedily taking the cheapest pair first can be badly wrong (exercise 8). Pairs whose cost is above a gate are forbidden; unmatched detections start new tracks, and tracks unmatched for too long are ended.</p>
+    <p><b>SORT</b> (Bewley et al., 2016) is exactly this: a good detector, a Kalman filter on box centre, area and aspect ratio, and the Hungarian algorithm on IoU. It ran at hundreds of frames per second and was competitive with far more complex trackers, showing that detection quality matters most. <b>DeepSORT</b> (Wojke et al., 2017) adds an appearance embedding from a re-identification network to the cost, so an object can be re-found after an occlusion even if the motion model has drifted.</p>
+    <p><b>Scoring trackers.</b> The CLEAR MOT metrics (Bernardin &amp; Stiefelhagen, 2008) count, over all frames, misses (FN), false positives (FP) and identity switches (IDSW) relative to the number of ground-truth objects (GT):</p>
+    <div class="eq">$$\mathrm{MOTA} = 1 - \frac{\sum_t(\mathrm{FN}_t + \mathrm{FP}_t + \mathrm{IDSW}_t)}{\sum_t\mathrm{GT}_t} .$$</div>
+    <p>MOTA can be negative, and it is dominated by detection errors, which outnumber identity switches; the later IDF1 and HOTA metrics weight association more evenly.</p>
+    <p><b>Beyond boxes.</b> <b>Point tracking</b> follows any pixel through a whole video, through occlusions: CoTracker (Karaev et al., 2024) tracks many points jointly with a transformer, because neighbouring points move together. And SAM 2 extends promptable segmentation to video: click an object in one frame and a memory of past frames' features carries the mask through the clip.</p>
+  </section>
+
+  <section id="aperture-problem">
+    <h2>Rigour: the aperture problem is a rank deficiency</h2>
+    <p>Fix a window $\Omega$ of $n$ pixels with spatial gradients $\mathbf g_1, \dots, \mathbf g_n\in\mathbb R^2$ and temporal derivatives $e_1, \dots, e_n$. Stack them as $\mathbf G\in\mathbb R^{n\times2}$ (rows $\mathbf g_k^\top$) and $\mathbf e\in\mathbb R^n$. Lucas–Kanade minimises $\lVert\mathbf G\mathbf u + \mathbf e\rVert^2$, whose normal equations are</p>
+    <div class="eq">$$\mathbf T\mathbf u = \mathbf b, \qquad \mathbf T = \mathbf G^\top\mathbf G = \sum_k\mathbf g_k\mathbf g_k^\top, \qquad \mathbf b = -\mathbf G^\top\mathbf e .$$</div>
+    <div class="result">
+      <div class="label">Theorem (when Lucas–Kanade determines the flow)</div>
+      <p>(a) $\mathbf T$ is positive semidefinite, and it is invertible if and only if the gradients $\mathbf g_k$ span $\mathbb R^2$; then the flow is unique.</p>
+      <p>(b) If every gradient is parallel to a unit vector $\mathbf n$ (an edge), then $\mathbf T = \tau\,\mathbf n\mathbf n^\top$ with $\tau = \sum_k(\mathbf g_k\cdot\mathbf n)^2$, the least-squares solutions form the line $\{\mathbf u: \mathbf n\cdot\mathbf u = \mathbf n\cdot\mathbf b/\tau\}$, and the minimum-norm solution is the normal flow $(\mathbf n\cdot\mathbf b/\tau)\,\mathbf n$. If the data are exact for a true flow $\mathbf u^*$, it equals $(\mathbf n\cdot\mathbf u^*)\mathbf n$.</p>
+      <p>(c) If the temporal derivatives carry independent noise of variance $\sigma^2$ and $\mathbf T$ is invertible, the estimate is unbiased with covariance $\sigma^2\mathbf T^{-1}$: its variance along the eigenvector of eigenvalue $\lambda$ is $\sigma^2/\lambda$.</p>
+    </div>
+    <p><b>Proof.</b> (a) $\mathbf u^\top\mathbf T\mathbf u = \sum_k(\mathbf g_k\cdot\mathbf u)^2\ge0$, with equality exactly when $\mathbf u$ is orthogonal to every $\mathbf g_k$. A nonzero such $\mathbf u$ exists if and only if the $\mathbf g_k$ fail to span $\mathbb R^2$. So $\mathbf T$ is positive definite, hence invertible, exactly when they span, and the normal equations then have the unique solution $\mathbf T^{-1}\mathbf b$.</p>
+    <p>(b) Write $\mathbf g_k = \gamma_k\mathbf n$. Then $\mathbf T = \sum_k\gamma_k^2\,\mathbf n\mathbf n^\top = \tau\mathbf n\mathbf n^\top$ and $\mathbf b = -\sum_k e_k\gamma_k\,\mathbf n$ is parallel to $\mathbf n$. The normal equations become $\tau(\mathbf n\cdot\mathbf u)\mathbf n = \mathbf b$, i.e. $\mathbf n\cdot\mathbf u = \mathbf n\cdot\mathbf b/\tau$: a line of solutions, any component along the edge allowed. The point of a line $\{\mathbf n\cdot\mathbf u = c\}$ nearest the origin is $c\mathbf n$. With exact data, $e_k = -\mathbf g_k\cdot\mathbf u^* = -\gamma_k\,\mathbf n\cdot\mathbf u^*$, so $\mathbf n\cdot\mathbf b = \sum_k\gamma_k^2\,\mathbf n\cdot\mathbf u^* = \tau\,\mathbf n\cdot\mathbf u^*$ and $c = \mathbf n\cdot\mathbf u^*$.</p>
+    <p>(c) If $\mathbf e = -\mathbf G\mathbf u^* + \boldsymbol\varepsilon$ with $\mathbb E\boldsymbol\varepsilon = 0$ and $\operatorname{Cov}\boldsymbol\varepsilon = \sigma^2\mathbf I$, then $\hat{\mathbf u} = -\mathbf T^{-1}\mathbf G^\top\mathbf e = \mathbf u^* - \mathbf T^{-1}\mathbf G^\top\boldsymbol\varepsilon$, so $\mathbb E\hat{\mathbf u} = \mathbf u^*$ and $\operatorname{Cov}\hat{\mathbf u} = \mathbf T^{-1}\mathbf G^\top(\sigma^2\mathbf I)\mathbf G\mathbf T^{-1} = \sigma^2\mathbf T^{-1}$. In the eigenbasis of $\mathbf T$ this is diagonal with entries $\sigma^2/\lambda$. $\square$</p>
+    <p>Part (c) explains why the aperture problem is not just an edge case. A real edge is never perfectly straight and noise-free, so $\mathbf T$ is technically invertible, with a tiny eigenvalue $\lambda_{\min}$; then the solution along the edge is pure amplified noise, with variance $\sigma^2/\lambda_{\min}$. The practical rule is to invert only the eigen-directions whose eigenvalue is above a threshold (a truncated, minimum-norm solve), and to trust the full flow only where $\lambda_{\min}$ is large. That is also why corner detectors rank windows by $\lambda_{\min}$.</p>
+    <figure class="plate wide" data-scene="lk-flow">
+      <div class="stage">
+        <canvas aria-label="A synthetic frame with a textured blob and a straight edge, with the Lucas–Kanade flow vector of a grid of windows drawn as arrows, coloured by whether the structure tensor has one or two large eigenvalues."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="lk-u">true u <input id="lk-u" type="range" data-k="u" min="-1" max="1" step="0.05"><output data-out="u"></output></label>
+            <label for="lk-v">true v <input id="lk-v" type="range" data-k="v" min="-1" max="1" step="0.05"><output data-out="v"></output></label>
+            <label for="lk-n">noise <input id="lk-n" type="range" data-k="noise" min="0" max="0.02" step="0.001"><output data-out="noise"></output></label>
+            <div class="seg" data-opt="solve" role="group" aria-label="Solve"><button type="button" data-v="minnorm">minimum-norm solve</button><button type="button" data-v="full">invert everything</button></div>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> Frame 2 is frame 1 shifted by the true flow $(u, v)$. On the blob both eigenvalues are large and the arrows recover the true flow. On the edge, whatever direction you set, the arrows point straight across it: only the normal flow is visible. Add a little noise and switch to "invert everything": the tiny eigenvalue turns the noise into long arrows along the edge, as part (c) predicts.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 runs Lucas–Kanade on two synthetic frames, a textured blob and a straight edge shifted by the flow $(0.6, -0.4)$, and prints each window's structure-tensor eigenvalues. Part 2 checks I3D's inflation proposition. Part 3 simulates two objects that cross, with noisy, unlabelled and sometimes missing detections, and counts the identity switches of a nearest-detection tracker and of a Kalman tracker with optimal assignment.</p>
+<pre><code>import numpy as np
+from itertools import permutations
+
+rng = np.random.default_rng(0)
+
+# 1. Lucas-Kanade on two synthetic frames. Frame 2 is frame 1 shifted by the true flow (u, v) = (0.6, -0.4).
+#    Each pixel's brightness-constancy equation  Ix u + Iy v + It = 0  is one equation in two unknowns; a window
+#    of pixels gives a least-squares problem whose normal matrix is the structure tensor.
+H = W = 64; yy, xx = np.mgrid[:H, :W].astype(float)
+def scene(dx, dy):
+    x, y = xx - dx, yy - dy
+    blob = np.exp(-((x - 20) ** 2 + (y - 20) ** 2) / 30)                     # a textured blob: gradients in all directions
+    edge = 1 / (1 + np.exp(-(x + 0.5 * y - 70) / 1.5))                        # a straight edge: gradients in one direction
+    return blob + edge
+u_true, v_true = 0.6, -0.4
+I1, I2 = scene(0, 0), scene(u_true, v_true)
+Iy, Ix = np.gradient((I1 + I2) / 2); It = I2 - I1
+def lucas_kanade(cx, cy, r=4):
+    sl = (slice(cy - r, cy + r + 1), slice(cx - r, cx + r + 1))
+    gx, gy, gt = Ix[sl].ravel(), Iy[sl].ravel(), It[sl].ravel()
+    T = np.array([[gx @ gx, gx @ gy], [gx @ gy, gy @ gy]])                  # the structure tensor
+    b = -np.array([gx @ gt, gy @ gt])
+    lam, V = np.linalg.eigh(T)
+    keep = lam &gt; 1e-3                                                         # invert only well-determined directions
+    flow = V[:, keep] @ ((V[:, keep].T @ b) / lam[keep])                      # minimum-norm least-squares solution
+    return lam, flow, T, b
+for name, (cx, cy) in [("blob (texture)", (20, 20)), ("straight edge", (50, 40)), ("flat region", (5, 58))]:
+    lam, flow, T, b = lucas_kanade(cx, cy)
+    lam = np.where(lam &lt; 1e-12, 0, lam)                                       # round-off below 1e-12 shown as 0
+    print(f"{name:15s} eigenvalues of the structure tensor {lam[0]:9.2e} {lam[1]:9.2e}   LK flow ({flow[0]:+.3f}, {flow[1]:+.3f})")
+# At the edge only the component along the gradient (the normal flow) is determined:
+lam, flow, T, b = lucas_kanade(50, 40)
+n = np.array([1, 0.5]) / np.hypot(1, 0.5)                                    # the edge's normal direction
+print(f"edge: true flow along the normal {np.dot([u_true, v_true], n):+.3f}, recovered {np.dot(flow, n):+.3f};"
+      f" along the edge true {np.dot([u_true, v_true], [-n[1], n[0]]):+.3f}, recovered {np.dot(flow, [-n[1], n[0]]):+.3f}")
+
+# 2. I3D's inflation: repeat a 2-D filter T times along time and divide by T. On a "boring" video (one frame
+#    repeated), the 3-D convolution gives exactly the 2-D convolution's output at every time step.
+def conv2(X, w):
+    k = w.shape[0]; out = np.zeros((X.shape[0] - k + 1, X.shape[1] - k + 1))
+    for a in range(k):
+        for b in range(k):
+            out += w[a, b] * X[a:a + out.shape[0], b:b + out.shape[1]]
+    return out
+w = rng.standard_normal((3, 3)); frame = rng.standard_normal((10, 10)); Tk = 3
+w3 = np.repeat(w[None] / Tk, Tk, axis=0)                                      # inflated filter, shape (3, 3, 3)
+video = np.repeat(frame[None], 8, axis=0)                                     # 8 identical frames
+out3 = np.array([sum(conv2(video[t + s], w3[s]) for s in range(Tk)) for t in range(8 - Tk + 1)])
+print(f"inflated 3-D conv on a boring video vs 2-D conv on one frame: max difference {np.abs(out3 - conv2(frame, w)).max():.1e}")
+
+# 3. Tracking two objects that cross. Detections are noisy points, unlabelled, sometimes missing.
+#    Tracker A matches each track to the nearest detection to its last position. Tracker B predicts each track
+#    forward with a constant-velocity Kalman filter and matches to the prediction (best assignment by brute force).
+def simulate(seed, steps=40, noise=0.15, miss=0.15):
+    r = np.random.default_rng(seed)
+    pos = np.array([[0.0, 0.0], [10.0, 0.4]]); vel = np.array([[0.25, 0.0], [-0.25, 0.0]])
+    truth, dets = [], []
+    for _ in range(steps):
+        pos = pos + vel; truth.append(pos.copy())
+        d = [p + noise * r.standard_normal(2) for p in pos if r.random() &gt; miss]
+        r.shuffle(d); dets.append(d)
+    return truth, dets
+def track(dets, use_kalman):
+    F = np.array([[1, 0, 1, 0], [0, 1, 0, 1], [0, 0, 1, 0], [0, 0, 0, 1.]]); Hm = np.eye(2, 4)
+    Q, Rn = 0.001 * np.eye(4), 0.06 * np.eye(2)
+    xs = [np.array([0, 0, 0.25, 0.]), np.array([10, 0.4, -0.25, 0.])]; Ps = [np.eye(4) * 0.1 for _ in xs]
+    out = []
+    for d in dets:
+        if use_kalman:
+            xs = [F @ x for x in xs]; Ps = [F @ P @ F.T + Q for P in Ps]
+        pred = [x[:2] for x in xs]
+        best, assign = np.inf, {}
+        for perm in permutations(range(len(d)), min(len(d), 2)):              # tracks -&gt; detections
+            cost = sum(np.linalg.norm(pred[i] - d[j]) for i, j in enumerate(perm))
+            if len(d) == 1:                                                     # one detection: give it to the closer track
+                i = int(np.argmin([np.linalg.norm(p - d[0]) for p in pred])); assign = {i: 0}; break
+            if cost &lt; best: best, assign = cost, dict(enumerate(perm))
+        for i, j in assign.items():
+            z = d[j]
+            if use_kalman:
+                S = Hm @ Ps[i] @ Hm.T + Rn; Kg = Ps[i] @ Hm.T @ np.linalg.inv(S)
+                xs[i] = xs[i] + Kg @ (z - Hm @ xs[i]); Ps[i] = (np.eye(4) - Kg @ Hm) @ Ps[i]
+            else:
+                xs[i] = np.r_[z, 0, 0]
+        out.append([x[:2].copy() for x in xs])
+    return out
+def id_switches(truth, est):
+    owner = [int(np.argmin([np.linalg.norm(e - t) for t in truth[k]])) for k, e in enumerate(x[0] for x in est)]
+    return sum(owner[k] != owner[k - 1] for k in range(1, len(owner)))
+sw = {False: 0, True: 0}
+for seed in range(50):
+    truth, dets = simulate(seed)
+    for kal in (False, True):
+        sw[kal] += id_switches(truth, track(dets, kal))
+print(f"identity switches of track 1 over 50 crossings: nearest detection {sw[False]}, Kalman prediction {sw[True]}")
+
+# blob (texture)  eigenvalues of the structure tensor  7.39e-01  7.46e-01   LK flow (+0.620, -0.413)
+# straight edge   eigenvalues of the structure tensor  4.45e-05  1.17e+00   LK flow (+0.324, +0.164)
+# flat region     eigenvalues of the structure tensor  0.00e+00  0.00e+00   LK flow (+0.000, +0.000)
+# edge: true flow along the normal +0.358, recovered +0.363; along the edge true -0.626, recovered +0.002
+# inflated 3-D conv on a boring video vs 2-D conv on one frame: max difference 8.9e-16
+# identity switches of track 1 over 50 crossings: nearest detection 25, Kalman prediction 6</code></pre>
+    <p class="muted">On the blob the flow is recovered to within the linearisation error, about 3%. On the edge the smaller eigenvalue is $4\times10^{-5}$, so the truncated solve keeps only the normal component, which matches the truth (0.363 against 0.358), and returns almost nothing along the edge, where the true component is $-0.626$. The flat window gives no information at all. Over 50 crossings, matching to the last position swaps identities 25 times; predicting with a Kalman filter cuts that to 6.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> At one pixel $I_x = 2$, $I_y = 0$ and $I_t = -1$. What does the optical flow constraint say about $(u, v)$? What is the normal flow?</li>
+      <li><span class="tag core">core</span> A window contains $a$ pixels with gradient $(1, 0)$ and $b$ pixels with gradient $(0, 1)$, and nothing else. Find its structure tensor and eigenvalues. When does Lucas–Kanade determine the flow, and how does the variance of each flow component depend on $a$ and $b$?</li>
+      <li><span class="tag core">core</span> A $3\times3\times3$ convolution maps 64 channels to 64. How many weights does it have (ignore biases)? R(2+1)D replaces it with a $1\times3\times3$ convolution to $M$ channels and a $3\times1\times1$ convolution back to 64. Find the $M$ that matches the parameter count.</li>
+      <li><span class="tag core">core</span> Compare the number of attention pairs per layer for joint and divided space–time attention with $T = 16$ frames of $14\times14$ patches. Show that the saving factor $TN/(T + N)$ is at least $\tfrac12\min(T, N)$.</li>
+      <li><span class="tag core">core</span> In the inflation proposition, what would the 3D network output on a boring video if the inflated filters were not divided by $k_t$? Does the proposition still hold for a video whose frames differ, and what does fine-tuning have to learn?</li>
+      <li><span class="tag core">core</span> A tracker is evaluated on a sequence with 1,000 ground-truth object instances in total. It has 120 misses, 80 false positives and 15 identity switches. What is its MOTA? Construct a tracker output with negative MOTA.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> <b>The aperture problem in numbers.</b> Prove part (c) of the theorem. Then take a window whose gradients are all $(1, \epsilon_k)$ with small $\epsilon_k$ (a nearly straight vertical edge). Estimate the eigenvalues of $\mathbf T$ and the standard deviation of the flow along the edge, and explain why "invert everything" in the figure gives long arrows.</li>
+      <li><span class="tag hard">hard</span> Two tracks and two detections have costs $c = \begin{pmatrix}1 &amp; 2\\ 2 &amp; 100\end{pmatrix}$. What does greedy matching (cheapest pair first) choose, and what is optimal? Show that greedy can be arbitrarily worse than optimal, in ratio.</li>
+      <li><span class="tag code">code</span> Rerun part 3 of the code with detection noise 0.1 and 0.2. How do the two trackers' identity switches change? Then give the nearest-detection tracker a velocity estimate (the difference of its last two positions) without a Kalman filter. Does that close the gap?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $2u = 1$, so $u = \tfrac12$ and $v$ is unconstrained: every flow on the vertical line $u = \tfrac12$ is consistent. The normal flow is $-I_t\nabla I/|\nabla I|^2 = (\tfrac12, 0)$.</p>
+        <p><b>2.</b> $\mathbf T = \operatorname{diag}(a, b)$, with eigenvalues $a$ and $b$. The flow is determined when $a, b &gt; 0$ (two gradient directions, a corner). By part (c) the variances are $\sigma^2/a$ for $u$ and $\sigma^2/b$ for $v$: each component is measured only by the pixels whose gradient points along it.</p>
+        <p><b>3.</b> $27\times64\times64 = 110{,}592$. The factorised pair has $9\cdot64\cdot M + 3\cdot M\cdot64 = 768M$ weights, so $M = 144$. This is the paper's rule $M = \lfloor t d^2N_{i-1}N_i/(d^2N_{i-1} + tN_i)\rfloor$ with $t = 3$, $d = 3$.</p>
+        <p><b>4.</b> $TN = 3136$: joint attention has $3136^2 \approx 9.83$ million pairs, divided $3136\times212 \approx 665{,}000$, a factor of $14.8$. Since $T + N\le2\max(T, N)$, $TN/(T + N)\ge TN/(2\max(T, N)) = \tfrac12\min(T, N)$.</p>
+        <p><b>5.</b> Each layer's output would be $k_t$ times the 2D output, compounding through the layers (until normalisation resets the scale), so the pretrained activations and the classifier's calibration would be wrong. For a video whose frames differ, the output at time $t$ is the 2D output of the average of $k_t$ neighbouring frames, a temporal blur; fine-tuning has to learn non-uniform temporal weights that respond to change.</p>
+        <p><b>6.</b> $1 - (120 + 80 + 15)/1000 = 0.785$. Any output with more errors than ground-truth objects goes negative: for example, predict two boxes far from every object in every frame, which gives $\mathrm{FN} = 1000$ and $\mathrm{FP}$ twice the number of frames, so MOTA $&lt; 0$.</p>
+        <p><b>7.</b> The proof is in the rigour section. With $\mathbf g_k = (1, \epsilon_k)$, $\mathbf T = \begin{pmatrix}n &amp; \sum\epsilon_k\\ \sum\epsilon_k &amp; \sum\epsilon_k^2\end{pmatrix}$. Its trace is about $n$ and its determinant is $n\sum\epsilon_k^2 - (\sum\epsilon_k)^2 = n^2\operatorname{Var}(\epsilon)$, so $\lambda_{\max}\approx n$ and $\lambda_{\min}\approx n\operatorname{Var}(\epsilon)$. The standard deviation along the edge is $\sigma/\sqrt{\lambda_{\min}} = \sigma/(\sqrt n\,\operatorname{sd}(\epsilon))$: as the edge gets straighter, $\operatorname{sd}(\epsilon)\to0$ and the error grows without bound. In the figure the edge windows have $\lambda_{\min}$ around $10^{-5}$ to $10^{-4}$, so even noise of 0.005 produces arrows many pixels long.</p>
+        <p><b>8.</b> Greedy takes the pair of cost 1, then is forced into the pair of cost 100: total 101. Optimal is $2 + 2 = 4$. Replacing 100 by any $M$ makes the ratio $(1 + M)/4$, unbounded.</p>
+        <p><b>9.</b> In one run, with noise 0.1 the switches were 13 for nearest detection and 0 for Kalman; with noise 0.2 they were 37 and 12. Both get worse with noise, but the Kalman tracker stays far ahead. The finite-difference velocity makes the naive tracker <i>worse</i>, not better: in one run at noise 0.15 its switches rose from 25 to 43. The difference of two noisy positions has standard deviation $0.15\sqrt2\approx0.21$ per axis, almost as large as the true speed of 0.25, so the prediction is thrown around at random. A velocity is only useful once it is averaged over many frames, each weighted by its uncertainty, which is exactly what the Kalman filter does.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/vision/image-classification">Image classification</Ref> supplies the networks that I3D inflates; <Ref to="ml/arch/transformer">transformers</Ref> become video transformers once the tokens are space–time patches; <Ref to="ml/vision/object-detection">object detection</Ref> supplies the boxes that trackers link.</li>
+      <li>← <Ref to="math/linalg/least-squares-projection">Least squares</Ref> is Lucas–Kanade; <Ref to="math/statistics/kalman-filter">the Kalman filter</Ref> and <Ref to="math/discrete/matchings-and-flows">bipartite matching</Ref> are the two halves of SORT.</li>
+      <li>↔ <a href="/ml/vision/segmentation/">Image segmentation</a>: SAM 2 carries promptable masks through a video; <a href="/ml/vision/self-supervised-vision/">self-supervised vision</a>: VideoMAE is MAE with tube masking at 90%.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Szeliski, <i>Computer Vision: Algorithms and Applications</i></b> (2nd ed., free online), chapter 9 on motion estimation.</li>
+      <li><b>Lucas &amp; Kanade, "An iterative image registration technique"</b> (IJCAI 1981), and <b>Horn &amp; Schunck, "Determining optical flow"</b> (1981). Then <b>Teed &amp; Deng, "RAFT"</b> (ECCV 2020).</li>
+      <li><b>Simonyan &amp; Zisserman, "Two-stream convolutional networks"</b> (NeurIPS 2014), and <b>Carreira &amp; Zisserman, "Quo vadis, action recognition?"</b> (CVPR 2017), which introduces I3D and Kinetics.</li>
+      <li><b>Tran et al., "A closer look at spatiotemporal convolutions"</b> (CVPR 2018), and <b>Feichtenhofer et al., "SlowFast networks"</b> (ICCV 2019).</li>
+      <li><b>Bertasius, Wang &amp; Torresani, "Is space-time attention all you need?"</b> (ICML 2021), <b>Arnab et al., "ViViT"</b> (ICCV 2021), and <b>Tong et al., "VideoMAE"</b> (NeurIPS 2022).</li>
+      <li><b>Bewley et al., "Simple online and realtime tracking"</b> (2016), and <b>Wojke, Bewley &amp; Paulus, "DeepSORT"</b> (2017). Short papers, and worth implementing.</li>
+    </ul>
+  </section>
+</article>

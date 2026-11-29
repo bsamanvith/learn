@@ -330,4 +330,60 @@
     }
     return { el: root, tick(dt) { if (dt > 0 && t < M) { acc += dt; while (acc > 40 && t < M) { acc -= 40; t = Math.min(M, t + Math.max(1, Math.floor(t * 0.04))); } } stepTween(S, dt, show); draw(); } };
   });
+  // ---------- Soft actor–critic · the Boltzmann policy and soft value iteration ----------
+  // Left: one state with a continuous action a in [-2, 2] and a two-peaked Q(a); the maximum-entropy
+  // optimal policy is π(a) ∝ exp(Q(a)/α), and the soft value is V = α log ∫ exp(Q/α) da.
+  // Right: the chapter's 5 × 5 gridworld (goal +1 at the top right, −0.04 per step, γ = 0.95), solved
+  // by soft value iteration at the same α; arrows have length π(a|s).
+  L.register("soft-boltzmann", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { alpha: 0.03, tween: null };
+    const show = knobs(root, S, 3);
+    const Qa = a => Math.exp(-((a - 1) ** 2) / 0.08) + 0.8 * Math.exp(-((a + 0.8) ** 2) / 0.3);
+    const n = 5, MV = [[-1, 0], [0, 1], [1, 0], [0, -1]], GOAL = 4;   // goal cell index (row 0, col 4)
+    let key = "", grid;
+    function solve(al) {
+      const V = new Array(n * n).fill(0), Q = [];
+      const step = (i, m) => { const r = Math.floor(i / n), c = i % n, r2 = r + MV[m][0], c2 = c + MV[m][1]; return (r2 < 0 || r2 >= n || c2 < 0 || c2 >= n) ? i : r2 * n + c2; };
+      for (let it = 0; it < 1500; it++) {
+        for (let i = 0; i < n * n; i++) {
+          if (i === GOAL) { V[i] = 0; continue; }
+          const q = MV.map((_, m) => { const j = step(i, m); return (j === GOAL ? 1 : -0.04) + (j === GOAL ? 0 : 0.95 * V[j]); });
+          const mx = Math.max(...q); V[i] = mx + al * Math.log(sum(q.map(v => Math.exp((v - mx) / al)))); Q[i] = q;
+        }
+      }
+      return { V, pi: Q.map(q => { if (!q) return null; const mx = Math.max(...q), e = q.map(v => Math.exp((v - mx) / al)), z = sum(e); return e.map(v => v / z); }) };
+    }
+    function draw() {
+      if (`${S.alpha}` !== key) { key = `${S.alpha}`; grid = solve(S.alpha); }
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.35 }), k = P.k, al = S.alpha;
+      const B = boxIn(P.a, -2, 2, 0, 1.25, 34, 26, 12, 34);
+      axes(k, B, { xs: [-2, -1, 0, 1, 2], ys: [0, 0.5, 1], fy: v => fmt(v, 1), xl: "action a →" });
+      label(k, "one state: Q(a) and the policy π ∝ exp(Q/α)", B.left, P.a.y + 8, { size: 12, color: C.ink, base: "middle" });
+      const M = 400, xs = Array.from({ length: M + 1 }, (_, i) => -2 + 4 * i / M), qm = Math.max(...xs.map(Qa));
+      const w = xs.map(a => Math.exp((Qa(a) - qm) / al)), Z = sum(w) * 4 / M, dens = w.map(v => v / Z);
+      const dmax = Math.max(...dens), sc = 1.15 / Math.max(dmax, 1.15);
+      k.fillStyle = alpha(C.accent, 0.25); k.beginPath(); k.moveTo(B.X(-2), B.Y(0)); xs.forEach((a, i) => k.lineTo(B.X(a), B.Y(dens[i] * sc))); k.lineTo(B.X(2), B.Y(0)); k.fill();
+      path(k, B, xs.map((a, i) => [a, dens[i] * sc]), C.accent, 2);
+      L.curve(k, B, Qa, -2, 2, C.ink, 2);
+      label(k, "Q(a)", B.X(1) + 8, B.Y(1) - 4, { size: 11, color: C.ink });
+      label(k, "π(a)" + (sc < 1 ? " (scaled)" : ""), B.X(-0.8), B.Y(Math.min(1.15, dens[Math.round((1.2) / 4 * M)] * sc)) - 8, { align: "center", size: 11, color: C.accent });
+      const Vs = qm + al * Math.log(Z), H = -sum(dens.map(d => d > 0 ? d * Math.log(d) : 0)) * 4 / M, EQ = sum(dens.map((d, i) => d * Qa(xs[i]))) * 4 / M;
+      const pLeft = sum(dens.filter((_, i) => xs[i] < 0.1)) * 4 / M;
+      // right: grid
+      const b = P.b, cs = Math.min((b.w - 20) / n, (b.h - 46) / n), gx = b.x + (b.w - cs * n) / 2, gy = b.y + 28;
+      label(k, "5 × 5 grid, soft value iteration at the same α", b.x + 4, b.y + 8, { size: 12, color: C.ink, base: "middle" });
+      for (let i = 0; i < n * n; i++) {
+        const r = Math.floor(i / n), c = i % n, x = gx + c * cs, y = gy + r * cs;
+        k.strokeStyle = C.line || C.muted; k.lineWidth = 1; k.strokeRect(x, y, cs, cs);
+        if (i === GOAL) { k.fillStyle = alpha(C.good || C.accent, 0.35); k.fillRect(x + 1, y + 1, cs - 2, cs - 2); label(k, "+1", x + cs / 2, y + cs / 2, { align: "center", base: "middle", size: 12, color: C.ink }); continue; }
+        if (i === 20) { k.fillStyle = alpha(C.data, 0.15); k.fillRect(x + 1, y + 1, cs - 2, cs - 2); }
+        const cx = x + cs / 2, cy = y + cs / 2;
+        grid.pi[i].forEach((p, m) => { const L2 = p * cs * 0.42; if (L2 < 1.5) return; const ex = cx + MV[m][1] * L2, ey = cy + MV[m][0] * L2; k.strokeStyle = C.data; k.lineWidth = 2; k.beginPath(); k.moveTo(cx, cy); k.lineTo(ex, ey); k.stroke(); arrowHead(k, ex, ey, Math.atan2(MV[m][0], MV[m][1]), 6, C.data); });
+      }
+      label(k, "start", gx + 4, gy + n * cs + 14, { size: 11 });
+      out.innerHTML = `α = ${fmt(al, 3)} · one state: soft value V = <b>${fmt(Vs, 3)}</b> against max Q = ${fmt(qm, 3)}, policy entropy ${fmt(H, 2)} nats, E[Q] = ${fmt(EQ, 3)}, mass on the lower peak ${fmt(pLeft, 2)} · grid: the per-step entropy bonus is worth up to α log 4 = ${fmt(al * Math.log(4), 3)}${al * Math.log(4) > 0.04 ? ", more than the 0.04 step cost, so the policy stops hurrying to the goal" : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

@@ -102,3 +102,9 @@ Placeholder text starting with `TODO` is listed as a warning.
 Write cross-references as `<Ref to="physics/stochastic/langevin#einstein">Einstein's relation</Ref>`.
 The page turns it into a link with a margin card (title, one-idea sentence, your status), and the
 validator checks it against the edges.
+This works in `text.md` as well as in HTML. Links are written from the site root (`/math/linalg/svd/`),
+and the site adds its base path.
+
+The full anatomy of a chapter (what each of the seven parts holds, and how to write it) is in
+[principles/page-anatomy.md](../principles/page-anatomy.md). Three reference chapters show it complete:
+`math/linalg/least-squares-projection`, `math/calculus/gradients` and `math/probability/axioms`.

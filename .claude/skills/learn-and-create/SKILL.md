@@ -16,7 +16,8 @@ editor reviewing finished text. They are the first student. Every part goes roun
 
 ## 1. Write (Claude)
 
-- Follow `principles/`: page anatomy, exercise tiers, style guide, visuals. Plan from
+- Follow `principles/`: page anatomy, exercise tiers, style guide, visuals. Match the three
+  reference chapters named in `principles/page-anatomy.md`; they show all seven parts done properly. Plan from
   `curriculum/plans/`, and read `curriculum/README.md` (the field guide to chapters and edges).
 - Write for someone meeting the idea for the first time: hook first, intuition before
   formalism, worked → faded examples, no "clearly". Depth comes after, not instead.

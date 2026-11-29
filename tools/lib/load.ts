@@ -10,7 +10,8 @@ import {
   type Curriculum, type ChapterSource, type Issue,
 } from "@learn/graph";
 
-export const ROOT = path.resolve(import.meta.dirname, "..", "..");
+// LEARN_ROOT lets a bundler (the Astro build) say where the repo is when this file no longer sits in tools/lib.
+export const ROOT = process.env.LEARN_ROOT ? path.resolve(process.env.LEARN_ROOT) : path.resolve(import.meta.dirname, "..", "..");
 // LEARN_CURRICULUM points the tools at another folder (the tests use a temporary one).
 export const CURRICULUM = process.env.LEARN_CURRICULUM ? path.resolve(process.env.LEARN_CURRICULUM) : path.join(ROOT, "curriculum");
 export const rel = (p: string) => path.relative(ROOT, p).split(path.sep).join("/");

@@ -1,0 +1,186 @@
+---
+// The planner: pick goals (chapters, topics, areas or courses), and it lists every chapter to read first,
+// in order, skipping what you've read. It runs in the browser on /graph/index.json with the same planner
+// code the MCP server uses (packages/graph), so a plan here and a plan from Claude agree.
+import Base from "../layouts/Base.astro";
+import { index, areas, subjects, u } from "../lib/learn";
+
+const options = [
+  ...index.courses.map((c) => ({ id: c.id, label: `Course: ${c.title}` })),
+  ...index.chapters.map((c) => ({ id: c.id, label: c.title })),
+  ...index.chapters.flatMap((c) => c.topics.map((t) => ({ id: `${c.id}#${t.anchor}`, label: `${c.title}: ${t.title}` }))),
+  ...[...areas.values()].map((a) => ({ id: a.id, label: `Shelf: ${a.subject.title} › ${a.title}` })),
+  ...subjects.map((s) => ({ id: s.id, label: `Shelf: ${s.title}` })),
+];
+---
+<Base title="Plan a path · learn" description="Pick a goal; get every chapter to read first, in order." trail={[{ label: "Plan" }]}>
+  <main class="shelf planner">
+    <header class="shelf-head" style="--subject:var(--accent)">
+      <p class="kicker">Planner</p>
+      <h1>Plan a path</h1>
+      <p class="lede">Name what you want to understand. The planner walks the map back to what you already know and lists the chapters in between, in an order that works.</p>
+    </header>
+
+    <form class="plan-form" data-form>
+      <label for="goal">Goal</label>
+      <div class="goal-row">
+        <input id="goal" list="goals" placeholder="A chapter, a topic, a shelf or a course…" autocomplete="off" />
+        <button type="submit">Add</button>
+      </div>
+      <datalist id="goals">{options.map((o) => <option value={o.label} data-id={o.id} />)}</datalist>
+      <ul class="goal-chips" data-goals></ul>
+      <div class="plan-opts">
+        <fieldset>
+          <legend>Order</legend>
+          <label><input type="radio" name="strategy" value="just-in-time" checked /> Just in time <small>each prerequisite right before it's needed</small></label>
+          <label><input type="radio" name="strategy" value="foundations-first" /> Foundations first <small>all the groundwork, then the goal</small></label>
+        </fieldset>
+        <fieldset>
+          <legend>Depth</legend>
+          <select name="depth" aria-label="Depth">
+            <option value="">As deep as the chapters ask</option>
+            <option value="D1">Intuition only (D1)</option>
+            <option value="D2">Working math (D2)</option>
+            <option value="D3">Rigour (D3)</option>
+          </select>
+        </fieldset>
+        <fieldset>
+          <legend>Skip</legend>
+          <label><input type="checkbox" name="skipRead" checked /> Chapters I've read</label>
+          <label><input type="checkbox" name="written" /> Chapters not written yet</label>
+        </fieldset>
+      </div>
+    </form>
+
+    <section class="plan-out" data-out hidden>
+      <div class="plan-head">
+        <h2 data-out-title>Your path</h2>
+        <p class="mono muted" data-out-meta></p>
+        <p><button type="button" class="btn primary" data-save>Save this plan</button> <a class="btn" data-out-atlas>See it in the Atlas</a></p>
+      </div>
+      <ol class="metro" data-items></ol>
+      <ul class="muted" data-warnings></ul>
+    </section>
+
+    <section class="saved-plans" data-saved hidden>
+      <h2>Saved plans</h2>
+      <ul data-saved-list></ul>
+      <p class="muted" data-saved-note>Saved in this browser.</p>
+    </section>
+  </main>
+  <script type="application/json" id="plan-options" set:html={JSON.stringify(options)} />
+</Base>
+
+<script>
+  import { planPath, type GraphIndex, type Plan } from "@learn/graph";
+  import { load } from "../scripts/progress.ts";
+  import { api, signedIn } from "../scripts/account.ts";
+  import renderMathInElement from "katex/contrib/auto-render";
+
+  const base = document.querySelector<HTMLAnchorElement>(".brand")!.getAttribute("href")!.replace(/\/$/, "");
+  const options: { id: string; label: string }[] = JSON.parse(document.getElementById("plan-options")!.textContent!);
+  const labelOf = new Map(options.map((o) => [o.id, o.label]));
+  const form = document.querySelector<HTMLFormElement>("[data-form]")!;
+  const input = form.querySelector<HTMLInputElement>("#goal")!;
+  const chips = document.querySelector<HTMLUListElement>("[data-goals]")!;
+  const out = document.querySelector<HTMLElement>("[data-out]")!;
+  const PLANS = "learn-plans";
+  type Saved = { id: string; title: string; targets: string[]; strategy: string; depth?: string; created: string };
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+  let index: GraphIndex | undefined;
+  let goals: string[] = [];
+  let plan: Plan | undefined;
+
+  const opts = () => ({
+    strategy: (form.querySelector<HTMLInputElement>("[name=strategy]:checked")!.value) as Plan["strategy"],
+    depth: (form.querySelector<HTMLSelectElement>("[name=depth]")!.value || undefined) as "D1" | "D2" | "D3" | undefined,
+    skipRead: form.querySelector<HTMLInputElement>("[name=skipRead]")!.checked,
+    written: form.querySelector<HTMLInputElement>("[name=written]")!.checked,
+  });
+
+  function paintGoals() {
+    chips.innerHTML = goals.map((g) => `<li>${esc(labelOf.get(g) ?? g)} <button type="button" data-remove="${esc(g)}" aria-label="Remove">×</button></li>`).join("");
+    const q = new URLSearchParams(); goals.forEach((g) => q.append("goal", g));
+    history.replaceState(null, "", goals.length ? `?${q}` : location.pathname);
+  }
+
+  function run() {
+    paintGoals();
+    if (!index || !goals.length) { out.hidden = true; return; }
+    const o = opts();
+    const progress = load().read;
+    const done = o.skipRead ? Object.keys(progress).filter((k) => progress[k] === "read") : [];
+    plan = planPath(index, { targets: goals, done, strategy: o.strategy, depth: o.depth, minStatus: o.written ? "written" : undefined });
+    out.hidden = false;
+    const hours = Math.round(plan.totalMinutes / 6) / 10;
+    document.querySelector("[data-out-meta]")!.textContent = plan.items.length ? `${plan.items.length} chapters · about ${hours} h${done.length ? ` · skipping ${done.length} you've read` : ""}` : "Nothing to read: you've covered it.";
+    const subj = new Map(index.subjects.map((s) => [s.id, s.colour]));
+    document.querySelector("[data-items]")!.innerHTML = plan.items.map((i) => `
+      <li class="stop${i.target ? " milestone" : ""}" style="--c:${subj.get(i.id.split("/")[0])}" data-state="${progress[i.id] ?? "new"}">
+        <span class="dot" aria-hidden="true"></span>
+        <div><span class="where mono">${esc(i.area.split("/").join(" › "))} · ${i.minutes} min${i.depth ? ` · ${i.depth}` : ""}</span>
+        <a href="${base}/${i.id}/"><b>${esc(i.title)}</b></a>${i.target ? `<span class="chip status">goal</span>` : ""}
+        <span class="why">${esc(i.reason)}</span></div>
+      </li>`).join("");
+    document.querySelector("[data-warnings]")!.innerHTML = plan.warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+    document.querySelector<HTMLAnchorElement>("[data-out-atlas]")!.href = `${base}/atlas/?focus=${encodeURIComponent(goals[0].split("#")[0])}`;
+    renderMathInElement(out, { delimiters: [{ left: "$", right: "$", display: false }], throwOnError: false, strict: "ignore" });
+  }
+
+  function add(value: string) {
+    const o = options.find((x) => x.label === value || x.id === value);
+    if (!o || goals.includes(o.id)) return;
+    goals.push(o.id);
+    input.value = "";
+    run();
+  }
+  form.addEventListener("submit", (e) => { e.preventDefault(); add(input.value.trim()); });
+  input.addEventListener("change", () => add(input.value.trim()));
+  form.addEventListener("change", (e) => { if ((e.target as HTMLElement) !== input) run(); });
+  chips.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-remove]");
+    if (b) { goals = goals.filter((g) => g !== b.dataset.remove); run(); }
+  });
+
+  // ----- saved plans: this browser, plus your account's when signed in -----
+  const saved = (): Saved[] => { try { return JSON.parse(localStorage.getItem(PLANS) || "[]"); } catch { return []; } };
+  async function paintSaved() {
+    const local = saved();
+    let remote: { id: string; title: string; url?: string; site_url?: string }[] = [];
+    if (signedIn()) remote = (await api<{ plans: typeof remote }>("/plans").catch(() => undefined))?.plans ?? [];
+    const box = document.querySelector<HTMLElement>("[data-saved]")!;
+    box.hidden = !local.length && !remote.length;
+    document.querySelector("[data-saved-list]")!.innerHTML = [
+      ...local.map((p) => `<li><a href="?${p.targets.map((t) => `goal=${encodeURIComponent(t)}`).join("&")}&strategy=${p.strategy}${p.depth ? `&depth=${p.depth}` : ""}">${esc(p.title)}</a> <span class="muted">${p.created.slice(0, 10)}</span> <button type="button" class="linklike" data-del="${p.id}">delete</button></li>`),
+      ...remote.map((p) => `<li>${esc(p.title)} <span class="muted">in your account${p.site_url || p.url ? ` · <a href="${p.site_url ?? p.url}">open</a>` : ""}</span></li>`),
+    ].join("");
+    document.querySelector("[data-saved-note]")!.textContent = signedIn() ? "Plans saved here stay in this browser; plans you save with Claude are in your account." : "Saved in this browser.";
+  }
+  document.querySelector("[data-save]")!.addEventListener("click", () => {
+    if (!goals.length) return;
+    const title = prompt("Name this plan:", goals.map((g) => labelOf.get(g) ?? g).join(" + ").replace(/^Course: /, ""));
+    if (!title) return;
+    const o = opts();
+    const list = saved();
+    list.unshift({ id: String(Date.now()), title, targets: goals, strategy: o.strategy, depth: o.depth, created: new Date().toISOString() });
+    try { localStorage.setItem(PLANS, JSON.stringify(list)); } catch {}
+    paintSaved();
+  });
+  document.querySelector("[data-saved-list]")!.addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-del]");
+    if (!b) return;
+    try { localStorage.setItem(PLANS, JSON.stringify(saved().filter((p) => p.id !== b.dataset.del))); } catch {}
+    paintSaved();
+  });
+
+  // ----- start: goals from the address (?goal=…, ?course=…) -----
+  const q = new URLSearchParams(location.search);
+  goals = [...q.getAll("goal"), ...q.getAll("course")].filter((g) => labelOf.has(g));
+  if (q.get("strategy")) form.querySelector<HTMLInputElement>(`[name=strategy][value="${q.get("strategy")}"]`)?.click();
+  if (q.get("depth")) form.querySelector<HTMLSelectElement>("[name=depth]")!.value = q.get("depth")!;
+  paintGoals();
+  paintSaved();
+  fetch(`${base}/graph/index.json`).then((r) => r.json()).then((i: GraphIndex) => { index = i; run(); })
+    .catch(() => { out.hidden = false; out.innerHTML = "<p>Couldn't load the map (/graph/index.json). Run <code>pnpm graph</code> if you're working locally.</p>"; });
+</script>

@@ -1,0 +1,57 @@
+---
+// Every course as a metro line. Stations line up across lines by the library's reading order, so a chapter
+// two courses share sits at the same place on both, and you can see where lines meet and part.
+import Base from "../../layouts/Base.astro";
+import { courses, coursePlan, rank, L, subjectOfId, u } from "../../lib/learn";
+
+const plans = courses.map((c) => ({ c, plan: coursePlan(c.id) }));
+const cols = [...new Set(plans.flatMap((p) => p.plan.items.map((i) => i.id)))].sort((a, b) => rank.get(a)! - rank.get(b)!);
+const col = new Map(cols.map((id, i) => [id, i]));
+const GAP = 26, ROW = 92, LEFT = 20, TOP = 40;
+const W = LEFT * 2 + (cols.length - 1) * GAP, H = TOP + plans.length * ROW;
+const hours = (m: number) => `${Math.round(m / 60)} h`;
+---
+<Base title="Courses · learn" description="Named paths through the library, from a first chapter to a goal." trail={[{ label: "Courses" }]}>
+  <main class="shelf courses-page">
+    <header class="shelf-head" style="--subject:var(--accent)">
+      <p class="kicker">Paths</p>
+      <h1>Courses</h1>
+      <p class="lede">A course is a goal and a few milestones. Every chapter in between comes from the map, so a course stays right when the library grows. Where two lines share a station, the chapter is the same.</p>
+    </header>
+
+    <div class="metro-all" role="img" aria-label="All courses as lines">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H}>
+        {plans.map(({ c, plan }, r) => {
+          const y = TOP + r * ROW;
+          const xs = plan.items.map((i) => LEFT + col.get(i.id)! * GAP);
+          return (
+            <g class="line">
+              <a href={u(`/courses/${c.id}/`)}><text x={xs[0]} y={y - 18} class="line-name">{c.title}</text></a>
+              <path d={`M${xs[0]} ${y} H${xs.at(-1)}`} class="track" />
+              {plan.items.map((i, k) => (
+                <a href={u(`/${i.id}/`)} data-progress={i.id}>
+                  <title>{i.title}</title>
+                  <circle cx={xs[k]} cy={y} r={i.target ? 8 : 5} class:list={["station", { milestone: i.target }]} style={`--c:${subjectOfId(i.id).colour}`} />
+                </a>
+              ))}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+
+    <div class="course-cards">
+      {plans.map(({ c, plan }) => (
+        <a class="play-card" href={u(`/courses/${c.id}/`)}>
+          <span class="subj">{plan.items.length} chapters · {hours(plan.totalMinutes)} · {[...new Set(plan.items.map((i) => subjectOfId(i.id).title))].join(", ")}</span>
+          <b>{c.title}</b>
+          <span>{c.goal}</span>
+        </a>
+      ))}
+    </div>
+  </main>
+</Base>
+<script>
+  import { statusOf } from "../../scripts/progress.ts";
+  for (const el of document.querySelectorAll<SVGElement>("[data-progress]")) el.dataset.state = statusOf(el.dataset.progress!) ?? "new";
+</script>

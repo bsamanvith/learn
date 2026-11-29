@@ -2,31 +2,22 @@ import { defineCollection } from "astro:content";
 import { glob } from "astro/loaders";
 import { z } from "astro/zod";
 
-// Every subject's chapters are read straight from subjects/<slug>/; the site never copies
-// or rewrites them. Ids look like "probability/1.3-counting".
-const id = ({ entry }: { entry: string }) => entry.replace(/\/(text|exercises)\//, "/").replace(/\.md$/, "");
-
+// Markdown read straight from curriculum/; the site never copies or rewrites it.
+// text: a chapter's full text (chapters/<id>/text.md), id = chapter id.
+// exercises: a chapter's exercises (chapters/<id>/problems/exercises.md), id = chapter id.
+// entries: written problem-book entries (problems/<book>/entries/<id>.md), id = "<book>/<id>".
 const text = defineCollection({
-  loader: glob({ pattern: "*/text/*.md", base: "../subjects", generateId: id }),
-  schema: z.object({
-    title: z.string(),
-    part: z.number(),
-    chapter: z.string(),
-    prerequisites: z.array(z.string()).default([]),
-    leads_to: z.array(z.string()).default([]),
-    status: z.string().default("draft"),
-  }),
+  loader: glob({ pattern: "**/text.md", base: "../curriculum/chapters", generateId: ({ entry }) => entry.replace(/\/text\.md$/, "") }),
+  schema: z.object({}).passthrough(),
 });
 
 const exercises = defineCollection({
-  loader: glob({ pattern: "*/exercises/*.md", base: "../subjects", generateId: id }),
-  schema: z.object({ title: z.string(), chapter: z.string() }),
+  loader: glob({ pattern: "**/problems/exercises.md", base: "../curriculum/chapters", generateId: ({ entry }) => entry.replace(/\/problems\/exercises\.md$/, "") }),
+  schema: z.object({}).passthrough(),
 });
 
-// Written problem-book entries (hard problems and assignments): subjects/<slug>/problems/<id>.md.
-// The full list, including planned ones, is subjects/<slug>/problems/index.json.
-const problems = defineCollection({
-  loader: glob({ pattern: "*/problems/*.md", base: "../subjects", generateId: ({ entry }) => entry.replace("/problems/", "/").replace(/\.md$/, "") }),
+const entries = defineCollection({
+  loader: glob({ pattern: "*/entries/*.md", base: "../curriculum/problems", generateId: ({ entry }) => entry.replace("/entries/", "/").replace(/\.md$/, "") }),
   schema: z.object({
     title: z.string(),
     kind: z.enum(["hard", "assignment"]),
@@ -38,4 +29,4 @@ const problems = defineCollection({
   }),
 });
 
-export const collections = { text, exercises, problems };
+export const collections = { text, exercises, entries };

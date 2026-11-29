@@ -15,6 +15,7 @@ import {
 } from "@learn/graph";
 import { ROOT, isMain, loadCurriculum } from "./lib/load.ts";
 import { htmlSections, htmlToText, mdSections, mdToText } from "./lib/text.ts";
+import { loadBooks, problemsFor as bookProblems } from "./lib/books.ts";
 
 export const SITE_URL = (process.env.SITE_URL ?? "https://bsamanvith.github.io/learn").replace(/\/$/, "");
 const REPO_URL = "https://github.com/bsamanvith/learn";
@@ -97,6 +98,6 @@ export function writeGraph(out: string, problemsFor?: ProblemSource) {
 if (isMain(import.meta.url)) {
   const i = process.argv.indexOf("--out");
   const out = path.resolve(i > 0 ? process.argv[i + 1] : path.join(ROOT, "site", "public", "graph"));
-  const { index, chapters } = writeGraph(out);
+  const { index, chapters } = writeGraph(out, bookProblems(loadBooks(), SITE_URL));
   console.log(`Wrote ${path.relative(process.cwd(), out)}/: ${chapters} chapters, ${index.edges.length} edges, ${index.courses.length} courses (version ${index.version.slice(0, 7)}).`);
 }

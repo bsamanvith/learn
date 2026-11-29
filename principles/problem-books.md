@@ -152,13 +152,13 @@ We point to these books and never reproduce their problems.
 
 ## Registry
 
-`subjects/<subject>/problems/index.json` is the source of truth. Every entry has a
+`curriculum/problems/<book>/book.yaml` is the source of truth. Every entry has a
 `status` (`planned` → `written` → `keep` / `revise` / `drop` after the owner curates it)
-and a `notes` field for the owner's verdict, as in `widgets/index.json`.
+and a `notes` field for the owner's verdict, as in a chapter's `scenes/index.yaml`.
 
 An entry may instead point at a problem that is already written somewhere else with
-`where`: `"H2#7"` is problem 7 of chapter H2 (a problem-set chapter), and `"A4"` is a whole
-chapter, such as an autograded assignment. The card then links there, so a classic is
+`where`: `"h2-hard-problems-ml#7"` is problem 7 of set H2, and `"a4-autograd-mlp"` is a whole
+set page, such as an autograded assignment. The card then links there, so a classic is
 written once and listed in both places.
 
 ## Problem sets and the problem book

@@ -1,0 +1,109 @@
+---
+// A subject (math) or an area inside it (math/linalg): its shelves and chapters in reading order.
+// Reading order comes from the requires edges; ties keep the old lesson order.
+import Base from "../layouts/Base.astro";
+import { areas, subjects, chaptersUnder, trail, L, chapterUrl, u, courses, coursePlan, book, books } from "../lib/learn";
+
+interface Props { id: string }
+const { id } = Astro.props;
+const subject = subjects.find((s) => s.id === id);
+const area = areas.get(id);
+const title = subject?.title ?? area!.title;
+const blurb = subject?.tagline ?? area?.blurb;
+const colour = (subject ?? area!.subject).colour;
+const children = (subject ? subject.areas.map((a) => a.id) : area!.children).map((a) => areas.get(a)!);
+const own = area?.own ?? [];
+const guests = area?.guests ?? [];
+const all = chaptersUnder(id);
+const minutes = all.reduce((n, c) => n + L.chapters.get(c)!.minutes, 0);
+const crumbs = trail(id).map((t) => ({ label: t.title, href: `/${t.id}/` }));
+const touching = courses.filter((k) => coursePlan(k.id).items.some((i) => i.id === id || i.id.startsWith(id + "/")));
+const shelfBooks = books.filter((b) => b.sets.some((s) => s.covers.some((c) => c.startsWith(id + "/"))));
+const row = (c: string) => L.chapters.get(c)!;
+const hours = (m: number) => (m >= 90 ? `${Math.round(m / 60)} h` : `${m} min`);
+---
+<Base title={`${title} · learn`} description={blurb} trail={crumbs.map((t, i) => (i === crumbs.length - 1 ? { label: t.label } : t))}>
+  <main class="shelf" style={`--subject:${colour}`}>
+    <header class="shelf-head">
+      <p class="kicker">{crumbs.length > 1 ? crumbs.slice(0, -1).map((t) => t.label).join(" · ") : "Subject"}</p>
+      <h1>{title}</h1>
+      {blurb && <p class="lede">{blurb}</p>}
+      <p class="mono muted">{all.length} chapters · about {hours(minutes)} · <a href={u(`/atlas/?focus=${encodeURIComponent(id)}`)}>see it in the Atlas</a></p>
+    </header>
+
+    {own.length > 0 && (
+      <section class="shelf-list">
+        <h2 class="sr">Chapters</h2>
+        <ol class="chapter-list">
+          {own.map((c, i) => (
+            <li data-progress={c}>
+              <span class="n mono">{i + 1}</span>
+              <a href={chapterUrl(c)}><b>{row(c).title}</b></a>
+              <span class="idea" data-tex>{row(c).idea}</span>
+              <span class="meta mono">{row(c).minutes} min · {row(c).depths.join(" ")}{row(c).status !== "draft" && ` · ${row(c).status}`}<span data-state></span></span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    )}
+
+    {children.length > 0 && (
+      <section class="shelf-areas">
+        {children.map((a) => {
+          const under = chaptersUnder(a.id);
+          return under.length ? (
+            <div class="area-block">
+              <h2><a href={u(`/${a.id}/`)}>{a.title}</a> <small class="mono">{under.length}</small></h2>
+              {a.blurb && <p class="muted">{a.blurb}</p>}
+              <ol class="chapter-list compact">
+                {under.slice(0, 12).map((c) => (
+                  <li data-progress={c}>
+                    <a href={chapterUrl(c)}><b>{row(c).title}</b></a>
+                    <span class="idea" data-tex>{row(c).idea}</span>
+                    <span class="meta mono">{row(c).minutes} min<span data-state></span></span>
+                  </li>
+                ))}
+              </ol>
+              {under.length > 12 && <p><a href={u(`/${a.id}/`)}>All {under.length} chapters →</a></p>}
+            </div>
+          ) : null;
+        })}
+        {children.some((a) => chaptersUnder(a.id).length === 0) && (
+          <div class="area-block planned">
+            <h2>Planned shelves</h2>
+            <p class="muted">{children.filter((a) => chaptersUnder(a.id).length === 0).map((a) => a.title).join(" · ")}</p>
+          </div>
+        )}
+      </section>
+    )}
+
+    {guests.length > 0 && (
+      <section class="shelf-list">
+        <h2>Also on this shelf</h2>
+        <p class="muted">Chapters that live on another shelf but belong here too.</p>
+        <ol class="chapter-list compact">
+          {guests.map((c) => <li data-progress={c}><a href={chapterUrl(c)}><b>{row(c).title}</b></a><span class="idea" data-tex>{row(c).idea}</span><span class="meta mono">{trail(row(c).area).map((t) => t.title).join(" › ")}<span data-state></span></span></li>)}
+        </ol>
+      </section>
+    )}
+
+    {(touching.length + shelfBooks.length) > 0 && (
+      <section class="shelf-more">
+        {touching.length > 0 && <div><h2>Courses through here</h2><ul>{touching.map((k) => <li><a href={u(`/courses/${k.id}/`)}>{k.title}</a> <span class="muted">{k.goal}</span></li>)}</ul></div>}
+        {shelfBooks.length > 0 && <div><h2>Problem books</h2><ul>{shelfBooks.map((b) => <li><a href={u(`/problems/${b.id}/`)}>{b.title}</a> <span class="muted">{b.sets.length} sets</span></li>)}</ul></div>}
+      </section>
+    )}
+  </main>
+</Base>
+
+<script>
+  import renderMathInElement from "katex/contrib/auto-render";
+  import { statusOf } from "../scripts/progress.ts";
+  for (const el of document.querySelectorAll<HTMLElement>("[data-tex]")) renderMathInElement(el, { delimiters: [{ left: "$", right: "$", display: false }], throwOnError: false, strict: "ignore" });
+  for (const li of document.querySelectorAll<HTMLElement>("[data-progress]")) {
+    const s = statusOf(li.dataset.progress!);
+    li.dataset.state = s ?? "new";
+    const t = li.querySelector("[data-state]");
+    if (t && s) t.textContent = s === "read" ? " · ✓ read" : " · started";
+  }
+</script>

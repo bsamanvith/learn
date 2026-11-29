@@ -1,6 +1,6 @@
 """1.2 — Consequences of the axioms, checked by simulation.
 
-Run: python3 subjects/probability/sims/axioms.py
+Run: python3 curriculum/chapters/math/probability/axioms/sims/axioms.py
 """
 
 import numpy as np

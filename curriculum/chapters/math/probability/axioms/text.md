@@ -202,10 +202,10 @@ inclusion–exclusion on random circles in the unit square by throwing darts, an
 
 ## 12. Connections
 
-- **← 0.1:** the axioms are the frequency rules (and the Dutch book rules).
-- **← 1.1:** events and set operations are what $P$ acts on.
-- **→ 1.3:** in the equally likely case, probability is counting.
-- **→ 1.5:** the full inclusion–exclusion formula for $n$ events.
+- **← 0.1 <Ref to="math/probability/meanings">what probability means</Ref>:** the axioms are the frequency rules (and the Dutch book rules).
+- **← 1.1 <Ref to="math/probability/sample-spaces">sample spaces and events</Ref>:** events and set operations are what $P$ acts on.
+- **→ 1.3 <a href="/math/probability/counting/">counting</a>:** in the equally likely case, probability is counting.
+- **→ 1.5 <a href="/math/probability/inclusion-exclusion/">inclusion–exclusion</a>:** the full formula for $n$ events.
 - **→ 2.1:** conditional probability is a new probability measure that also satisfies these axioms.
 - **→ 8.1–8.2:** σ-algebras and why not every set can be an event.
 

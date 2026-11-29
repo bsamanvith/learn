@@ -1,0 +1,104 @@
+<header class="lesson-head">
+  <div class="eyebrow">Statistics · Computing with randomness</div>
+  <h1>Sampling and Monte Carlo</h1>
+  <p class="lede">When an expectation is an integral you can't do, draw samples and average. The error falls like $1/\sqrt n$ in any dimension, which is why stochastic gradients, VAEs, policy gradients and tree search all run on Monte Carlo. This tour covers the estimator, how to draw samples, importance sampling for rare events, three ways to cut the variance, and the two ways to differentiate an expectation.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom. Both figures run live.</span><span><b>Builds on:</b> <a href="/math/probability/probability-for-ml/">probability for ML</a>, <a href="/math/probability/limit-theorems/">limit theorems</a> · <b>Feeds:</b> <a href="/math/statistics/mcmc/">MCMC</a>, <a href="/ml/generative/vaes/">VAEs</a>, <a href="/rl/policy/policy-gradients/">policy gradients</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="hook-darts" class="slide">
+    <h2>Computing π with darts</h2>
+    <p class="say">Throw darts uniformly at the unit square. The fraction landing inside the quarter circle is $\pi/4$, so four times that fraction estimates $\pi$.</p>
+    <p class="q" data-step>How many darts do you need to get $\pi$ right to two decimal places, 95% of the time? Guess: a thousand, a hundred thousand, or ten million?</p>
+    <figure class="plate" data-scene="mcdarts" data-step>
+      <div class="stage">
+        <canvas aria-label="Left: darts in the unit square, inside the quarter circle in orange. Right: the running estimate of pi against the number of darts on a log scale, inside a shaded band of plus or minus 1.96 sigma over root n"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mcd-speed">speed <input id="mcd-speed" type="range" data-k="speed" min="0" max="4" step="1"><output data-out="speed"></output></label>
+            <button type="button" data-act="play">Pause / play</button> <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>One dart's estimate, $4\cdot\mathbb 1\{\text{inside}\}$, has standard deviation $\sigma = 4\sqrt{\frac\pi4(1 - \frac\pi4)} = 1.64$. To be within 0.005 with 95% probability, you need $1.96\,\sigma/\sqrt n \le 0.005$: about <b>414,000</b> darts. Each extra digit costs a hundred times more. Monte Carlo is slow, but it is slow at the same rate in a thousand dimensions, and that is its point.</p>
+  </section>
+
+  <section id="estimator" class="slide">
+    <h2>The estimator and its error bar</h2>
+    <p class="say">To compute $\mu = \mathbb E_{x\sim p}[f(x)]$, draw $x_1, \dots, x_n$ independently from $p$ and average:</p>
+    <div class="result">
+      <div class="label">Monte Carlo</div>
+      <div class="eq">$$\hat\mu_n = \frac1n\sum_{i=1}^nf(x_i),\qquad \mathbb E\hat\mu_n = \mu,\qquad \operatorname{sd}(\hat\mu_n) = \frac{\sigma_f}{\sqrt n}.$$</div>
+    </div>
+    <p class="say" data-step>Nothing here depends on the dimension of $x$. By the <a href="/math/probability/limit-theorems/">CLT</a>, $\hat\mu_n \pm 1.96\,\hat\sigma_f/\sqrt n$ is an approximate 95% interval, so every Monte Carlo answer comes with its own error bar.</p>
+    <p class="say" data-step>Compare a grid. Integrating $\prod_i\frac\pi2\sin(\pi x_i)$ over $[0, 1]^{10}$ (exact answer 1) with only 3 points per axis already takes 59,049 points and is off by 0.59. Monte Carlo with 100,000 points is off by about 0.008. In one dimension the grid wins easily. In ten, it has already lost.</p>
+  </section>
+
+  <section id="draw-samples" class="slide">
+    <h2>Drawing samples you can't buy off the shelf</h2>
+    <p class="say"><b>Inverse transform.</b> If $U$ is uniform, $F^{-1}(U)$ has cdf $F$, because $P(F^{-1}(U) \le x) = P(U \le F(x)) = F(x)$. Exponential waiting times are $-\ln(1 - U)/\lambda$.</p>
+    <p class="say" data-step><b>Rejection.</b> If $\tilde p \le Mq$, draw $x \sim q$ and keep it with probability $\tilde p(x)/(Mq(x))$. What survives has density exactly $p$, and the fraction kept is $Z/M$.</p>
+    <p class="say" data-step>That fraction is the catch. Rejecting from $N(0, 1.1^2I)$ to get $N(0, I)$ keeps $1.1^{-d}$ of the draws: 39% in 10 dimensions, but 0.007% in 100. Every exact method that relies on a global bound dies this way in high dimension, which is why Markov chains take over.</p>
+  </section>
+
+  <section id="rare-events" class="slide">
+    <h2>Importance sampling: aim where it matters</h2>
+    <p class="say">Sample from a proposal $q$ instead of $p$ and reweight: $\mathbb E_p[f] = \mathbb E_q[f\,w]$ with $w = p/q$. The estimate is still unbiased. Its variance can be far smaller, or infinite.</p>
+    <figure class="plate" data-scene="mcimportance">
+      <div class="stage">
+        <canvas aria-label="Left: the target and proposal densities with the event region shaded and the latest samples as ticks, taller for larger weights. Right: the running estimate of the tail probability on log axes, with the true value dashed"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="mci-a">threshold a <input id="mci-a" type="range" data-k="a" min="2" max="6" step="0.5"><output data-out="a"></output></label>
+            <label for="mci-s">proposal shift s <input id="mci-s" type="range" data-k="s" min="0" max="8" step="0.5"><output data-out="s"></output></label>
+            <button type="button" data-act="play">Pause / play</button> <button type="button" data-act="reset">Restart</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>$P(Z > 4) = 3.2\times10^{-5}$. With 10,000 plain samples you usually see none in the event at all. Shift the proposal to $N(4, 1)$ and the relative error drops to about 2%. Shift it to $N(6, 1)$ and it gets worse again, because the few samples near 4 carry enormous weights. The ideal proposal is $q^\ast \propto |f|p$, which needs the answer, but it tells you to put the samples where $|f|p$ is large.</p>
+  </section>
+
+  <section id="less-noise" class="slide">
+    <h2>Three ways to cut the noise</h2>
+    <p class="say">Take $\mathbb E[e^U] = e - 1$ with $U$ uniform and 1,000 evaluations. Plain Monte Carlo has standard deviation $0.015$.</p>
+    <div class="tablewrap" data-step>
+      <table>
+        <thead><tr><th>Method</th><th>Idea</th><th>Variance relative to plain</th></tr></thead>
+        <tbody>
+          <tr><td>antithetic</td><td>pair $U$ with $1 - U$, which are negatively correlated through a monotone $f$</td><td>3.5%</td></tr>
+          <tr><td>control variate</td><td>add $c(U - \tfrac12)$, which has mean 0 and tracks $e^U$; the best $c$ removes a fraction $\rho^2$</td><td>1.7%</td></tr>
+          <tr><td>stratified</td><td>one point in each of 1,000 equal slices of $[0, 1]$</td><td>0.0001%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="say" data-step>A baseline in REINFORCE is a control variate, and minibatch shuffling without replacement is a mild form of stratification. Stratification's huge win here is special to one dimension. In many dimensions, quasi-random point sets (Halton, Sobol) play its role.</p>
+  </section>
+
+  <section id="chains" class="slide">
+    <h2>When you can't sample directly: use a chain</h2>
+    <p class="say">A Bayesian posterior or an energy-based model is usually known only up to its normalising constant, $p = \tilde p/Z$, and has no good proposal. Metropolis–Hastings builds a Markov chain whose stationary distribution is $p$, using only ratios $\tilde p(y)/\tilde p(x)$, and averages along the chain.</p>
+    <p class="say" data-step>The price is correlation. With autocorrelations $\rho_k$, $n$ steps are worth $n/(1 + 2\sum_k\rho_k)$ independent samples. On a target with modes at $\pm3$, a random walk with step 0.1 accepts 97% of moves and spends 80% of its time in one mode, with an effective sample size of 30 from 100,000 steps. Step 2.5 accepts half and gets 4,786. The whole story is in <a href="/math/statistics/mcmc/">MCMC</a>.</p>
+  </section>
+
+  <section id="grad-estimators" class="slide">
+    <h2>Differentiating an expectation</h2>
+    <p class="say">Training often needs $\nabla_\theta\mathbb E_{x\sim p_\theta}[f(x)]$, where $\theta$ moves the distribution itself. There are two standard estimators:</p>
+    <div class="eq">$$\underbrace{\mathbb E_{p_\theta}\big[f(x)\nabla_\theta\log p_\theta(x)\big]}_{\text{score function (REINFORCE)}} \qquad\text{and}\qquad \underbrace{\mathbb E_\epsilon\big[\nabla_\theta f(g_\theta(\epsilon))\big]}_{\text{reparameterisation, } x = g_\theta(\epsilon)}.$$</div>
+    <p class="say" data-step>For $\frac{d}{d\mu}\mathbb E[x^2]$ with $x \sim N(1, 0.5^2)$, true value 2, the standard deviation per sample is 4.70 for the score function, 3.27 with a baseline, and 1.00 for reparameterisation. The score function works for discrete actions and black-box rewards, which is why RL uses it. Reparameterisation uses $f$'s gradient, which is why VAEs and diffusion models use it.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Plain Monte Carlo has error 0.01 with 10,000 samples. How many samples for 0.001?</summary><div><p>A million. The error scales like $1/\sqrt n$, so ten times less error needs a hundred times more samples.</p></div></details>
+    <details><summary>2. Why does rejection sampling fail in high dimensions?</summary><div><p>The bound $\tilde p \le Mq$ must hold in every direction at once, so $M$ grows exponentially with the dimension, and the acceptance rate $Z/M$ shrinks exponentially.</p></div></details>
+    <details><summary>3. What is the zero-variance importance proposal for a positive $f$?</summary><div><p>$q^\ast = fp/\mu$. Then every sample has $f\,w = \mu$ exactly. It needs $\mu$, so it is a guide, not a method.</p></div></details>
+    <details><summary>4. Why can importance sampling with a proposal narrower than the target have infinite variance?</summary><div><p>The weights $p/q$ blow up in the tails where $q$ is much smaller than $p$. For $p = N(0, 1)$ and $q = N(0, \sigma^2)$, $\mathbb E_q[w^2]$ is infinite when $\sigma^2 \le \frac12$.</p></div></details>
+    <details><summary>5. Which gradient estimator works when $x$ is a discrete action?</summary><div><p>The score function. Reparameterisation needs $x$ to be a differentiable function of $\theta$ and fixed noise.</p></div></details>
+    <p class="say">The Text tab has the details: Box–Muller, effective sample size, self-normalised importance sampling, Langevin dynamics and the code. Then go to <a href="/math/statistics/mcmc/">MCMC</a>.</p>
+  </section>
+</article>

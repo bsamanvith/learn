@@ -1,0 +1,197 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>GPUs and the memory hierarchy</h1>
+  <p class="lede">A modern GPU can do almost a thousand trillion multiply-adds a second. It cannot fetch numbers nearly that fast. For most operations in a neural network the arithmetic is cheap and the time goes on moving bytes between the large, slow memory and the small, fast memory next to the arithmetic units. This chapter describes the machine: streaming multiprocessors, warps and tensor cores, then the memory hierarchy from registers to HBM. With that picture, kernel fusion and tiling follow naturally. The chapter ends with the theorem behind tiling: no schedule of matrix multiplication can move fewer than about $n^3/\sqrt M$ words through a fast memory of size $M$.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/algorithms/complexity">complexity and big-O</Ref>, <Ref to="computing/architecture/caches-and-memory-hierarchy">caches and the memory hierarchy</Ref> · <b>Used in:</b> <Ref to="ml/llm/efficiency">making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="architecture">
+    <h2>GPU architecture</h2>
+    <p>A CPU core is built to make one thread fast. It has deep pipelines, branch prediction and large caches, all there to hide latency. A GPU makes the opposite bet: many simple cores, and enough independent work that while some threads wait for memory others compute. The figures below are for an NVIDIA H100 (SXM), the workhorse of 2023–2025 training. Other GPUs differ in the numbers, not the design.</p>
+    <ul>
+      <li><b>Streaming multiprocessors (SMs).</b> The chip has 132 SMs. Each SM is an independent processor with its own registers (a 256 KB register file), up to 228 KB of programmable <b>shared memory</b> (SRAM, carved from 256 KB of L1), and four sub-partitions that issue instructions.</li>
+      <li><b>Warps.</b> Threads are scheduled in groups of 32 called warps. All 32 execute the same instruction at the same time on different data (SIMT, single instruction multiple threads). An SM keeps up to 64 warps (2,048 threads) resident and switches between them every cycle at no cost. This is how it hides memory latency: when one warp waits about 500 cycles for HBM, others run. If the threads of a warp take different branches, the warp runs both paths one after the other with some threads masked off. This is <b>divergence</b>.</li>
+      <li><b>Tensor cores.</b> Besides ordinary floating-point units (67 TFLOP/s of fp32 in total), each SM has tensor cores that multiply small matrix tiles in a single instruction. They deliver 989 TFLOP/s on dense bf16 matrix products, 15 times the ordinary units. Anything that is not a matrix multiply runs on the slower units, so ML workloads are arranged to be almost entirely matmuls.</li>
+    </ul>
+    <p>Programs for the GPU are <b>kernels</b>: functions launched over a grid of thread blocks, each block placed on one SM. The <a href="/computing/systems/gpu-kernels/">GPU kernels</a> chapter writes some.</p>
+  </section>
+
+  <section id="hierarchy">
+    <h2>The memory hierarchy</h2>
+    <p>Fast memory is small and slow memory is large, at every level:</p>
+    <table>
+      <thead><tr><th>level</th><th>size (H100)</th><th>bandwidth</th><th>shared by</th></tr></thead>
+      <tbody>
+        <tr><td>registers</td><td>256 KB per SM</td><td>feeds the cores every cycle</td><td>one thread</td></tr>
+        <tr><td>shared memory / L1</td><td>up to 228 KB per SM</td><td>about 33 TB/s in total</td><td>one thread block</td></tr>
+        <tr><td>L2 cache</td><td>50 MB</td><td>roughly 10 TB/s</td><td>all SMs</td></tr>
+        <tr><td>HBM (high-bandwidth memory)</td><td>80 GB</td><td>3.35 TB/s</td><td>all SMs</td></tr>
+        <tr><td>host memory over PCIe 5</td><td>hundreds of GB</td><td>64 GB/s each way</td><td>the machine</td></tr>
+      </tbody>
+    </table>
+    <p>The ratio that matters is peak compute over HBM bandwidth: $989\times10^{12}/3.35\times10^{12} \approx 295$ flops per byte. An operation that does fewer than 295 flops per byte it reads or writes cannot keep the tensor cores busy, whatever the code does. The code makes this concrete for an $8192\times8192$ bf16 matrix. A GELU does about 8 flops per element and moves 4 bytes per element, so it needs 0.5 µs of arithmetic and 80 µs of memory traffic. A matrix multiply of that size needs 1,112 µs of arithmetic and only 120 µs of traffic. The first is <b>memory-bound</b>, the second <b>compute-bound</b>. <a href="/computing/systems/roofline/">Roofline analysis</a> turns this into a general tool.</p>
+    <p>Two more facts from the table shape everything. Reading all of HBM once takes 24 ms, so a model whose weights fill the GPU cannot produce a token faster than that at batch size 1. And shared memory is <em>software-managed</em>: unlike a CPU cache, the kernel says exactly what to load into it and when. That control is what makes the next two ideas work.</p>
+  </section>
+
+  <section id="kernels">
+    <h2>Kernels and fusion</h2>
+    <p>A framework like PyTorch runs each operation as a separate kernel by default. Each kernel reads its inputs from HBM and writes its result back to HBM, because nothing survives in registers or shared memory between kernels. For a chain of elementwise operations, say a bias add, a GELU, a dropout and a residual add, that means the tensor makes the round trip four times. The arithmetic is negligible, so the time is four times the traffic of a single pass. <b>Fusing</b> the chain into one kernel reads the input once, applies all four operations in registers and writes once. In the code, with a 4096×4096 bf16 tensor, 4 unfused operations take 80 µs of memory traffic and the fused kernel 20 µs. With 8 operations it is 160 µs against 20.</p>
+    <p>Fusion is the main job of ML compilers (<code>torch.compile</code>, XLA): they find chains of memory-bound operations and generate one kernel for each chain. It is also why softmax, layer norm and attention are worth hand-written kernels. <a href="/ml/llm/inference/flashattention/">FlashAttention</a> fuses an entire attention computation, including the softmax, so that the $n\times n$ score matrix never touches HBM.</p>
+  </section>
+
+  <section id="tiling">
+    <h2>Tiling</h2>
+    <p>A matrix multiply $C = AB$ of $n\times n$ matrices does $n^3$ multiply-adds on $3n^2$ numbers, so each number is used about $n$ times. The question is whether those uses happen while the number is in fast memory. The naive triple loop over $i$, $j$, $k$ does not manage it: it walks down a column of $B$ for each output entry, and by the time it comes back to that column the column has been evicted. In the code, with $n = 64$ and a fast memory of $M = 1024$ words managed least-recently-used, the naive loop moves 270,336 words, more than one per multiply-add.</p>
+    <p><b>Tiling</b> splits $C$ into $t\times t$ tiles. For each output tile it loops over $k$-tiles: it loads a $t\times t$ tile of $A$ and one of $B$ into fast memory, multiplies them into an accumulator, and moves on. Each loaded number is then used $t$ times. The traffic is $2n^3/t + 2n^2$ words: $(n/t)^3$ tile products each loading $2t^2$ words, plus reading and writing $C$ once. The fast memory needs room for 3 tiles, $3t^2 \le M$. With explicit loads the code moves exactly 139,264, 73,728 and 40,960 words for $t = 4, 8, 16$. An LRU cache running the same tiled loop does better for small tiles, because it keeps leftovers, and worse at $t = 16$ (46,944 words), where it evicts the accumulator just before it is needed. This is one reason GPUs give programmers shared memory instead of only a cache.</p>
+    <p>On a GPU the tile of $C$ belongs to a thread block. The block's threads cooperatively load the $A$ and $B$ tiles from HBM into shared memory, and each thread then computes a few entries from shared memory and registers. Real kernels use output tiles of 128×128 or larger. A 128×128 tile with a $k$-step of 64 needs 32 KB of shared memory in bf16 and uses each loaded number 128 times.</p>
+
+    <p>The playground steps through the tiled algorithm tile by tile and counts the words it moves.</p>
+  </section>
+
+  <section id="io-lower-bound">
+    <h2>Rigour: the communication lower bound for matrix multiplication</h2>
+    <p class="muted"><b>Depth D3.</b> Tiling cuts traffic from about $n^3$ to about $n^3/\sqrt M$. This section proves that no ordering of the $n^3$ multiply-adds can do better than that, up to a constant. This is the Hong–Kung theorem (1981), in the form given by Irony, Toledo and Tiskin (2004).</p>
+    <p><b>Model.</b> There is a fast memory holding $M$ words and an unbounded slow memory. Arithmetic is allowed only on words in fast memory. A <em>load</em> or <em>store</em> moves one word between the two. The algorithm computes $C = AB$ with $n\times n$ matrices by performing every product $a_{ik}b_{kj}$ and adding it into $c_{ij}$: the classical algorithm in any order, but not Strassen.</p>
+    <p><b>Theorem.</b> Any such schedule performs at least $\dfrac{n^3}{2\sqrt2\,\sqrt M} - M$ loads and stores.</p>
+    <p><b>Lemma (Loomis–Whitney, discrete form).</b> Let $V$ be a finite set of integer points $(i, j, k)$, and let $V_A$, $V_B$, $V_C$ be its projections onto the $(i,k)$, $(k,j)$ and $(i,j)$ planes. Then $|V| \le \sqrt{|V_A|\,|V_B|\,|V_C|}$.</p>
+    <p><em>Proof of the lemma.</em> Write $V_{k}$ for the slice of $V$ at height $k$, a set of pairs $(i,j)$. Let $a_k$ be the number of distinct $i$ in the slice and $b_k$ the number of distinct $j$. Then $|V_k| \le a_kb_k$ and $|V_k| \le |V_C|$, so $|V_k| \le \min(a_kb_k, |V_C|) \le \sqrt{a_kb_k|V_C|}$. Summing and using Cauchy–Schwarz,</p>
+    $$|V| \le \sqrt{|V_C|}\sum_k\sqrt{a_k}\sqrt{b_k} \le \sqrt{|V_C|}\sqrt{\textstyle\sum_ka_k}\sqrt{\textstyle\sum_kb_k}.$$
+    <p> Each $(i,k)$ with $i$ in slice $k$ is a point of $V_A$, so $\sum_ka_k \le |V_A|$, and likewise $\sum_kb_k \le |V_B|$. $\square$</p>
+    <p><em>Proof of the theorem.</em> Cut the schedule into consecutive segments, each containing exactly $M$ loads and stores (the last may contain fewer). Look at one segment. Any entry of $A$ it uses was either in fast memory when the segment began (at most $M$ words in total) or was loaded during it (at most $M$). So at most $2M$ entries of $A$ are available, and likewise for $B$. An entry $c_{ij}$ that receives an addition during the segment holds a partial sum, which cannot be thrown away. So at the end of the segment it is either still in fast memory (at most $M$ such entries) or was stored during the segment (at most $M$ stores), and at most $2M$ entries of $C$ are touched. Let $V$ be the set of triples $(i,j,k)$ whose multiply-add happens in this segment. Its projections are sets of entries of $A$, $B$ and $C$ that the segment used, so by the lemma $|V| \le \sqrt{(2M)^3} = 2\sqrt2\,M^{3/2}$.</p>
+    <p>All $n^3$ multiply-adds must happen, so the number of segments $s$ satisfies $s\cdot2\sqrt2M^{3/2} \ge n^3$. Every segment except possibly the last has $M$ transfers, so the total is at least $M(s - 1) \ge \dfrac{n^3}{2\sqrt2\sqrt M} - M$. $\square$</p>
+    <p><b>Matching upper bound.</b> Tiling with $t = \lfloor\sqrt{M/3}\rfloor$ moves $2n^3/t + 2n^2 \approx 2\sqrt3\,n^3/\sqrt M$ words, within a factor $4\sqrt6 \approx 9.8$ of the bound. In the code the bound for $n = 64$, $M = 1024$ is only 1,872, far below the 40,960 that tiling achieves. The constants are loose, and the $-M$ term is large when $n$ is small. The shape is what matters: traffic falls like $1/\sqrt M$. A fast memory 4 times larger can cut traffic by at most a factor of 2, and tiling achieves that factor. The same argument applies at every level of the hierarchy: registers against shared memory, shared memory against L2, L2 against HBM. That is why fast kernels tile at several levels at once.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Five experiments:</p>
+    <ul>
+      <li>The H100's ratio of compute to bandwidth.</li>
+      <li>A memory-bound and a compute-bound operation.</li>
+      <li>Fusion.</li>
+      <li>An exact count of words moved by naive, tiled and explicitly managed matrix multiplication, with the lower bound.</li>
+      <li>The shared memory that GPU tiles need.</li>
+    </ul>
+    <pre><code>import numpy as np
+from collections import OrderedDict
+
+# 1. One GPU as numbers (NVIDIA H100 SXM, dense bf16)
+PEAK, HBM, CAP = 989e12, 3.35e12, 80e9          # flop/s, bytes/s, bytes
+print(f"peak {PEAK/1e12:.0f} TFLOP/s, HBM {HBM/1e12:.2f} TB/s -&gt; {PEAK/HBM:.0f} flops per byte to stay busy")
+print(f"reading all {CAP/1e9:.0f} GB of HBM once takes {CAP/HBM*1e3:.1f} ms")
+
+# 2. Two operations on a 8192 x 8192 bf16 matrix (2 bytes per number)
+n, b = 8192, 2
+t = lambda flops, bytes_: (flops / PEAK, bytes_ / HBM)
+for name, flops, bytes_ in [("GELU (elementwise)", 8 * n * n, 2 * b * n * n),
+                            ("matmul n x n x n", 2 * n**3, 3 * b * n * n)]:
+    tc, tm = t(flops, bytes_)
+    print(f"{name:20s} compute {tc*1e6:8.1f} us   memory {tm*1e6:7.1f} us   -&gt; {'memory' if tm &gt; tc else 'compute'}-bound")
+
+# 3. Fusion: a chain of k elementwise ops, each a separate kernel vs one fused kernel
+N = 4096 * 4096
+for k in [1, 4, 8]:
+    unfused, fused = 2 * k * b * N, 2 * b * N
+    print(f"{k} elementwise ops: unfused {unfused/HBM*1e6:6.1f} us, fused {fused/HBM*1e6:5.1f} us")
+
+# 4. Tiling, measured: an exact LRU fast memory of M words, count words loaded from slow memory
+def misses(order, M):
+    cache, miss = OrderedDict(), 0
+    for key in order:
+        if key in cache: cache.move_to_end(key)
+        else:
+            miss += 1; cache[key] = 1
+            if len(cache) &gt; M: cache.popitem(last=False)
+    return miss
+
+def naive(n):
+    for i in range(n):
+        for j in range(n):
+            for k in range(n):
+                yield ('A', i, k); yield ('B', k, j); yield ('C', i, j)
+
+def tiled(n, t):
+    for i0 in range(0, n, t):
+        for j0 in range(0, n, t):
+            for k0 in range(0, n, t):
+                for i in range(i0, i0 + t):
+                    for j in range(j0, j0 + t):
+                        for k in range(k0, k0 + t):
+                            yield ('A', i, k); yield ('B', k, j); yield ('C', i, j)
+
+def explicit(n, t):          # software-managed fast memory, as GPU shared memory is: load exactly what each tile needs
+    words = 0
+    for i0 in range(0, n, t):
+        for j0 in range(0, n, t):
+            words += t * t                      # load the C tile once
+            for k0 in range(0, n, t):
+                words += 2 * t * t              # load an A tile and a B tile
+            words += t * t                      # write the C tile back once
+    return words
+
+n, M = 64, 1024
+print(f"n = {n}, fast memory M = {M} words, n^3 = {n**3} multiply-adds")
+print(f"  naive i-j-k loop, LRU cache: {misses(naive(n), M):6d} words moved")
+for tt in [4, 8, 16]:
+    print(f"  tiles of {tt:2d}: LRU cache {misses(tiled(n, tt), M):6d}, explicit {explicit(n, tt):6d}  (2n^3/t + 2n^2 = {2*n**3//tt + 2*n*n})")
+print(f"  lower bound for any order, n^3/(2*sqrt(2M)) - M = {n**3/(2*np.sqrt(2*M)) - M:.0f}")
+
+# 5. Why tiles must fit: shared memory per SM and the reuse it buys
+smem = 228 * 1024
+for tt in [32, 64, 128]:
+    need = 2 * tt * 64 * b          # an A tile (t x 64) and a B tile (64 x t) in bf16
+    print(f"output tile {tt:3d} x {tt:3d}: {need/1024:4.0f} KB of shared memory per k-step, each loaded number used {tt} times")
+
+# peak 989 TFLOP/s, HBM 3.35 TB/s -&gt; 295 flops per byte to stay busy
+# reading all 80 GB of HBM once takes 23.9 ms
+# GELU (elementwise)   compute      0.5 us   memory    80.1 us   -&gt; memory-bound
+# matmul n x n x n     compute   1111.7 us   memory   120.2 us   -&gt; compute-bound
+# 1 elementwise ops: unfused   20.0 us, fused  20.0 us
+# 4 elementwise ops: unfused   80.1 us, fused  20.0 us
+# 8 elementwise ops: unfused  160.3 us, fused  20.0 us
+# n = 64, fast memory M = 1024 words, n^3 = 262144 multiply-adds
+#   naive i-j-k loop, LRU cache: 270336 words moved
+#   tiles of  4: LRU cache  73728, explicit 139264  (2n^3/t + 2n^2 = 139264)
+#   tiles of  8: LRU cache  69632, explicit  73728  (2n^3/t + 2n^2 = 73728)
+#   tiles of 16: LRU cache  46944, explicit  40960  (2n^3/t + 2n^2 = 40960)
+#   lower bound for any order, n^3/(2*sqrt(2M)) - M = 1872
+# output tile  32 x  32:    8 KB of shared memory per k-step, each loaded number used 32 times
+# output tile  64 x  64:   16 KB of shared memory per k-step, each loaded number used 64 times
+# output tile 128 x 128:   32 KB of shared memory per k-step, each loaded number used 128 times</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> A layer norm over a 4096×4096 bf16 tensor reads the tensor once and writes it once, and does about 8 flops per element. How long does it take on an H100, and is it memory- or compute-bound?</li>
+      <li><span class="tag core">core</span> A model has 70 billion parameters in bf16. How many H100s are needed just to hold the weights? At batch size 1, what is the fastest possible rate in tokens per second if the weights are split evenly across those GPUs and each GPU reads its share every token?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that the tiled algorithm with $t\times t$ tiles moves $2n^3/t + 2n^2$ words, and find the tile size that minimises traffic for a fast memory of $M$ words. What happens to the traffic if $M$ is multiplied by 4?</li>
+      <li><span class="tag core">core</span> A warp has 32 threads, and on one branch 8 of them take path X (cost 100 cycles) while the rest take path Y (cost 40 cycles). How long does the warp take, and how long would it take if the 8 threads were in their own warp?</li>
+      <li><span class="tag core">core</span> Explain why fusing a matrix multiply with the bias add and activation that follow it saves almost nothing in flops but a lot in time, for a $4096\times4096$ output.</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Adapt the lower-bound proof to matrix–vector multiplication $y = Ax$ with an $n\times n$ matrix. Show that the traffic is at least about $n^2$ whatever $M$ is, so a matrix–vector product can never be compute-bound. What does this imply for decoding with a language model at batch size 1?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> Traffic is $2\times4096^2\times2$ bytes $= 67$ MB, which takes 20 µs at 3.35 TB/s. Arithmetic is $8\times4096^2 = 1.3\times10^8$ flops, which takes 0.14 µs even on the 67 TFLOP/s non-tensor units. It is memory-bound by a factor of about 150.</p>
+        <p><b>2.</b> The weights are 140 GB, so two 80 GB GPUs is the minimum, and in practice more are needed to leave room for activations and the KV cache. With 2 GPUs each reads 70 GB per token, taking 21 ms, so at most about 48 tokens per second. Adding GPUs raises the bound proportionally if the work splits well.</p>
+        <p><b>3.</b> There are $(n/t)^2$ output tiles. Each loads $n/t$ pairs of $t\times t$ tiles, so $2t^2\cdot n/t = 2nt$ words, and reads and writes its $t^2$ outputs. Summing gives $(n/t)^2(2nt + 2t^2) = 2n^3/t + 2n^2$. The traffic decreases in $t$, so take the largest $t$ with $3t^2 \le M$, which is $t = \sqrt{M/3}$. Multiplying $M$ by 4 doubles $t$ and halves the $n^3$ term.</p>
+        <p><b>4.</b> The warp executes both paths in turn: $100 + 40 = 140$ cycles. Separated, one warp takes 100 cycles and the other 40, and they can run concurrently. Divergence costs up to the sum of the branch lengths.</p>
+        <p><b>5.</b> The bias add and activation do $O(n^2)$ flops against the matmul's $2n^3$, which is negligible. Unfused, each is a separate kernel that reads and writes the $4096^2$ output, about 67 MB of traffic and 20 µs each. That is a sizeable fraction of the matmul's own time, roughly 140 µs at peak. Fused into the matmul's epilogue, they act on the accumulator while it is still in registers, for no extra traffic.</p>
+        <p><b>6.</b> Each entry $a_{ij}$ is used exactly once, in the product $a_{ij}x_j$. So every entry of $A$ must be loaded at least once, and the traffic is at least $n^2$ whatever $M$ is. There are $2n^2$ flops, so the intensity is at most about 2 flops per word, or 1 flop per byte in bf16, far below the ridge of 295. At batch size 1, every layer of decoding is a matrix–vector product with a weight matrix, so decoding is memory-bound and its speed is set by how fast the weights can be read. Batching $B$ sequences turns it into a matrix–matrix product, with intensity about $B$.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Austin et al., <i>How to Scale Your Model</i></b> (2025), ch. 1–2 and the GPU chapter. A free book on TPUs and GPUs for ML, from the JAX team.</li>
+      <li><b>Stanford CS336, <i>Language Modeling from Scratch</i></b>. Lectures on GPUs, kernels and Triton.</li>
+      <li><b>Kirk, Hwu &amp; El Hajj, <i>Programming Massively Parallel Processors</i></b> (4th ed., 2022). The standard GPU programming textbook.</li>
+      <li><b>NVIDIA, <i>CUDA C++ Programming Guide</i></b>. The execution and memory model, from the source.</li>
+      <li><b>Hong &amp; Kung, "I/O complexity: the red-blue pebble game"</b> (1981), and <b>Irony, Toledo &amp; Tiskin, "Communication lower bounds for distributed-memory matrix multiplication"</b> (2004). The lower bound proved here.</li>
+    </ul>
+  </section>
+</article>

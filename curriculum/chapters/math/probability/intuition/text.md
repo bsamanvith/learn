@@ -162,9 +162,10 @@ prints each estimate with its ±error next to the exact answer, and runs both Mo
 
 ## 12. Connections
 
-- **← 0.1:** the $1/\sqrt N$ accuracy rule for simulations.
-- **← 0.2:** d'Alembert and Leibniz, the equal-likelihood trap.
-- **→** each puzzle's home chapter (table above). Come back and re-guess after Part 2.
+- **Before:** the $\pm 1/\sqrt N$ accuracy of a simulation is the square-root rule of <Ref to="math/probability/meanings">the meanings of probability</Ref>.
+- **The equal-likelihood trap:** d'Alembert and Leibniz in [a short history of chance](/math/probability/history/), fixed by writing down [sample spaces](/math/probability/sample-spaces/).
+- **Each puzzle's home:** birthdays in [counting](/math/probability/counting/), hats in [inclusion–exclusion](/math/probability/inclusion-exclusion/), the medical test and Monty Hall in [conditional probability](/math/probability/conditional-probability/), fixed points in [random variables](/math/probability/random-variables/). Come back and re-guess after reading them.
+- **Simulation as a method:** [Monte Carlo](/math/statistics/monte-carlo/).
 
 ## Further reading
 

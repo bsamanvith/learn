@@ -1,0 +1,72 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Trustworthy ML</div>
+  <h1>Knowing what you don't know</h1>
+  <p class="lede">A weather forecaster who says "70% chance of rain" is useful only if it rains on about 70% of such days. This tour asks the same of models: separate the noise in the world from the gaps in the model's knowledge, check whether stated probabilities can be taken at face value and fix them when they can't, and build prediction intervals that cover the truth with a guarantee that needs no assumptions about the model at all.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 4 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/evaluating-classifiers#calibration">calibration of classifiers</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-two-kinds" class="slide">
+    <h2>Two reasons to be unsure</h2>
+    <p class="say">Predict the outcome of a fair coin: you're unsure, and no amount of data will help. Predict a patient's blood pressure from a model trained only on adults when the patient is a child: you're unsure because the model has never seen such a case.</p>
+    <div class="result" data-step><span class="label">Aleatoric and epistemic</span><p><b>Aleatoric</b> uncertainty is noise in $y$ given $\mathbf x$. <b>Epistemic</b> uncertainty is ignorance about the model, and it shrinks with data near $\mathbf x$. For any model with uncertain parameters $\theta$:
+    $$\operatorname{Var}(y \mid \mathbf x) = \underbrace{\mathbb E_\theta\bigl[\operatorname{Var}(y \mid \mathbf x, \theta)\bigr]}_{\text{aleatoric}} + \underbrace{\operatorname{Var}_\theta\bigl(\mathbb E[y \mid \mathbf x, \theta]\bigr)}_{\text{epistemic}}.$$</p></div>
+  </section>
+
+  <section id="tour-ensembles" class="slide">
+    <h2>Ask several models</h2>
+    <p class="say">We can't compute the distribution over $\theta$ exactly for a network, but we can sample from something like it: train several networks from different random starts (a <b>deep ensemble</b>), or keep dropout on at test time. Where the data are dense they agree; away from the data they disagree.</p>
+    <p class="say" data-step>In the chapter's example, ten bootstrapped regressors trained on $x \in [-2, -0.5] \cup [0.5, 2]$ have spread 0.0015 at $x = -1.25$, 0.25 in the gap at $x = 0$, and 0.76 at $x = 2.8$, outside the data. At $x = 2.8$ their average is also badly wrong, 0.26 against a true value of 1.70: the spread is a warning, not a correction.</p>
+  </section>
+
+  <section id="tour-calibration" class="slide">
+    <h2>Can you take the probability at face value?</h2>
+    <p class="say">A classifier is <b>calibrated</b> if $P(\text{correct} \mid \text{confidence} = p) = p$. Group predictions by confidence and plot accuracy against confidence: a calibrated model lies on the diagonal. The <b>expected calibration error</b> (ECE) is the average gap, weighted by how many predictions fall in each bin.</p>
+    <p class="say" data-step>Modern deep networks are usually <em>overconfident</em>: their points sit below the diagonal. As <Ref to="ml/classical/evaluating-classifiers#calibration">calibration of classifiers</Ref> showed, the log loss rewards calibration, but a network trained long enough to drive training log loss to zero overshoots on test data.</p>
+  </section>
+
+  <section id="tour-temperature" class="slide">
+    <h2>One number fixes a lot</h2>
+    <p class="say"><b>Temperature scaling</b> divides every logit by $T$ before the softmax, choosing $T$ to minimise log loss on held-out data. It can't change which class wins, so accuracy is untouched. Slide $T$ and watch the reliability diagram.</p>
+    <figure class="plate" data-scene="reliability">
+      <div class="stage">
+        <canvas aria-label="A reliability diagram: bars of accuracy for each confidence bin against the diagonal, with gaps shaded, and a histogram of confidences below. A readout gives accuracy, mean confidence, ECE and log loss."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rl-t">T <input id="rl-t" type="range" data-k="T" min="0.5" max="6" step="0.05"><output data-out="T"></output></label>
+            <button type="button" data-act="fit">Fit T on held-out data</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>At $T = 1$ the model's mean confidence is 0.77 and its accuracy 0.44: ECE 0.33. The fitted $T \approx 3$ brings ECE down to about 0.01, at the same accuracy.</p>
+  </section>
+
+  <section id="tour-conformal" class="slide">
+    <h2>An interval with a guarantee</h2>
+    <p class="say">Calibration is an average statement. Sometimes we want a set that contains the truth with a stated probability. <b>Split conformal prediction</b> needs only a held-out calibration set:</p>
+    <ol class="say" data-step>
+      <li>Score each calibration point by how wrong the model is: $s_i = |y_i - \hat\mu(\mathbf x_i)|$.</li>
+      <li>Let $\hat q$ be the $\lceil(n + 1)(1 - \alpha)\rceil$-th smallest score.</li>
+      <li>Predict $[\hat\mu(\mathbf x) - \hat q,\ \hat\mu(\mathbf x) + \hat q]$.</li>
+    </ol>
+    <div class="result" data-step><span class="label">Guarantee</span><p>If the calibration and test points are exchangeable, $P(y \in \text{interval}) \ge 1 - \alpha$, for <em>any</em> model $\hat\mu$, however bad.</p></div>
+  </section>
+
+  <section id="tour-why-conformal" class="slide">
+    <h2>Why it works, in one line</h2>
+    <p class="say">Exchangeability means the test score is equally likely to land in any of the $n + 1$ positions when all scores are sorted. It is at most the $k$-th smallest with probability at least $k/(n + 1)$. Choose $k = \lceil(n + 1)(1 - \alpha)\rceil$ and you get $1 - \alpha$.</p>
+    <p class="say" data-step>The guarantee is <b>marginal</b>: averaged over all $\mathbf x$. With noise that is 0.1 on the left and 0.4 on the right, plain conformal covers 100% of points on the left and 80% on the right, 90% overall. Dividing the score by an estimate of the noise level fixes both halves at 90%, with narrower intervals on average.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Which kind of uncertainty shrinks if you collect more data near $\mathbf x$?</summary><p>Epistemic. Aleatoric uncertainty is the noise in $y$ given $\mathbf x$ and stays.</p></details>
+    <details><summary>Why can temperature scaling not change accuracy?</summary><p>Dividing all logits by the same $T &gt; 0$ preserves their order, so the argmax is unchanged.</p></details>
+    <details><summary>With $n = 99$ calibration points and $\alpha = 0.1$, which score is the threshold?</summary><p>The $\lceil 100 \times 0.9\rceil = 90$th smallest.</p></details>
+    <p class="say">Next: <a href="/ml/trust/differential-privacy/">differential privacy</a>, where randomness is added on purpose.</p>
+  </section>
+
+</article>

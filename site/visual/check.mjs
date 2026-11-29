@@ -145,7 +145,16 @@ for (const pg of PAGES) {
     await page.goto(origin + BASE + pg.path, { waitUntil: "networkidle" });
     if (pg.wait) await page.waitForTimeout(pg.wait);
     await page.evaluate(() => document.fonts.ready);
-    const problems = (await page.evaluate(inspect)).filter((p) => !(pg.allow ?? []).includes(p.kind));
+    // Pages can script a few interactions: { "click": selector } then { "visible": selector } asserts the
+    // click didn't hide what it shouldn't (e.g. a deck's Next button closing the tour).
+    const acted = [];
+    for (const st of pg.steps ?? []) {
+      try {
+        if (st.click) { await page.click(st.click, { timeout: 3000 }); await page.waitForTimeout(st.wait ?? 300); }
+        if (st.visible && !(await page.locator(st.visible).first().isVisible())) acted.push({ kind: "interaction", detail: `${st.visible} is not visible after ${JSON.stringify(pg.steps.filter((x) => x.click).map((x) => x.click))}` });
+      } catch (e) { acted.push({ kind: "interaction", detail: String(e.message).split("\n")[0].slice(0, 160) }); }
+    }
+    const problems = [...acted, ...(await page.evaluate(inspect))].filter((p) => !(pg.allow ?? []).includes(p.kind));
     for (const e of errors) problems.push({ kind: "js-error", detail: e });
     const label = `${pg.path} [${vpName}, ${theme}]`;
     if (SHOTS) {

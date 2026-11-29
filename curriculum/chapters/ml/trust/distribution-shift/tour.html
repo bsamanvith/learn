@@ -1,0 +1,80 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Trustworthy ML</div>
+  <h1>When tomorrow's data aren't like yesterday's</h1>
+  <p class="lede">Every guarantee in learning theory assumes the test data come from the training distribution. Deployment breaks that assumption: new hospitals, new cameras, new seasons, new users. This tour names the ways a distribution can shift, shows which can be corrected with unlabelled data and how, and how to notice an input the model has never seen anything like.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="ml/classical/generalisation">generalisation</Ref>, <Ref to="math/statistics/monte-carlo">importance sampling</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Same task, new data</h2>
+    <p class="say">Researchers rebuilt ImageNet's test set by following the original recipe: same sources, same labelling instructions. Every model lost 11 to 14 points of accuracy.</p>
+    <p class="q" data-step>If even a careful copy of the data-collection process shifts the distribution, what hope is there for a model moved to a different hospital?</p>
+    <p class="say" data-step>Some hope, if we know <em>what</em> changed. Write the joint law of inputs and labels two ways, $p(\mathbf x, y) = p(\mathbf x)\,p(y \mid \mathbf x) = p(y)\,p(\mathbf x \mid y)$, and ask which factor moved.</p>
+  </section>
+
+  <section id="tour-kinds" class="slide">
+    <h2>Three kinds of shift</h2>
+    <ul class="say">
+      <li><b>Covariate shift:</b> $q(\mathbf x) \ne p(\mathbf x)$ but $q(y \mid \mathbf x) = p(y \mid \mathbf x)$. New patients, same disease mechanism.</li>
+      <li data-step><b>Label shift:</b> $q(y) \ne p(y)$ but $q(\mathbf x \mid y) = p(\mathbf x \mid y)$. Flu season: more flu, but flu looks the same.</li>
+      <li data-step><b>Concept shift:</b> $q(y \mid \mathbf x) \ne p(y \mid \mathbf x)$. The definition of spam changed. Unlabelled target data cannot reveal it, because $q(\mathbf x)$ can stay the same.</li>
+    </ul>
+    <p class="say" data-step>Each assumption buys a correction. None of them can be checked from unlabelled data alone, so the choice is a modelling judgement.</p>
+  </section>
+
+  <section id="tour-weights" class="slide">
+    <h2>Reweight the past to look like the future</h2>
+    <p class="say">Under covariate shift, a training point at $\mathbf x$ is worth $w(\mathbf x) = q(\mathbf x)/p(\mathbf x)$ test points. Move the test distribution and compare a straight-line fit with and without the weights.</p>
+    <figure class="plate" data-scene="cov-shift">
+      <div class="stage">
+        <canvas aria-label="Top: training points from a wide distribution and the true curve; the unweighted and importance-weighted straight-line fits; the test density shaded. Bottom: the training and test densities and the weights."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="cs-m">test mean <input id="cs-m" type="range" data-k="m" min="-1.5" max="2.5" step="0.05"><output data-out="m"></output></label>
+            <label for="cs-s">test spread <input id="cs-s" type="range" data-k="s" min="0.3" max="1.2" step="0.05"><output data-out="s"></output></label>
+            <button type="button" data-act="resample">New sample</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The weighted fit tracks the test region; the unweighted one fits where the training data were. Push the test mean far out: the weights explode, a few points carry everything, and the <b>effective sample size</b> $(\sum w_i)^2/\sum w_i^2$ collapses.</p>
+  </section>
+
+  <section id="tour-why" class="slide">
+    <h2>Why the weights work</h2>
+    <div class="eq">$$\mathbb E_{\mathbf x\sim p}\bigl[w(\mathbf x)\,\ell(\mathbf x)\bigr] = \int p(\mathbf x)\frac{q(\mathbf x)}{p(\mathbf x)}\ell(\mathbf x)\,d\mathbf x = \mathbb E_{\mathbf x\sim q}\bigl[\ell(\mathbf x)\bigr].$$</div>
+    <p class="say" data-step>This is <Ref to="math/statistics/monte-carlo">importance sampling</Ref>, with the training data as the proposal. It needs $p(\mathbf x) &gt; 0$ wherever $q(\mathbf x) &gt; 0$: no reweighting can teach a model about inputs it has never seen. And if the model is well specified, it doesn't matter: the best model for $p$ is already the best for $q$.</p>
+  </section>
+
+  <section id="tour-labels" class="slide">
+    <h2>Label shift: count the predictions</h2>
+    <p class="say">Under label shift the classifier's errors look the same in every world; only the mix of classes changes. So the target's prediction frequencies are a known mixture:</p>
+    <div class="eq" data-step>$$q(\hat y = i) = \sum_j P_p(\hat y = i \mid y = j)\,q(y = j) = \sum_j C_{ij}\,w_j, \qquad C_{ij} = p(\hat y = i, y = j),\ w_j = \tfrac{q(y = j)}{p(y = j)}.$$</div>
+    <p class="say" data-step>Estimate $C$ on labelled source data, count predictions on unlabelled target data, and solve. In the chapter's example the true target priors are $(0.7, 0.2, 0.1)$, the estimate is $(0.692, 0.193, 0.108)$, and reweighting the posteriors lifts accuracy from 0.741 to 0.819, matching an oracle that knew the priors.</p>
+  </section>
+
+  <section id="tour-ood" class="slide">
+    <h2>Knowing what you don't know</h2>
+    <p class="say">Sometimes the input is from nowhere near the training data: a cat shown to a chest X-ray model. An <b>OOD detector</b> scores each input and flags high scores, judged by AUROC.</p>
+    <p class="say" data-step>The obvious score is low confidence: flag inputs whose maximum softmax probability is small. But a softmax grows <em>more</em> confident the further you go along the direction that separates the classes. For OOD points far along that axis, confidence is 1.000 and the detector's AUROC is 0. A distance to the training data, such as the Mahalanobis distance to the nearest class mean, gets 1.000.</p>
+  </section>
+
+  <section id="tour-spurious" class="slide">
+    <h2>Shortcuts</h2>
+    <p class="say">A feature that predicts the label in training (the hospital's watermark, a grassy background behind cows) may stop doing so at deployment. Training data with a spurious feature that agrees with the label 95% of the time:</p>
+    <div class="result" data-step><span class="label">Worst groups</span><p>Plain training puts more weight on the spurious feature than on the real one: 99.1% accuracy where they agree, 31.9% where they disagree. Reweighting so the four (label, spurious) groups count equally gives 84.6% and 84.1%, as good as a model told to ignore the shortcut.</p></div>
+    <p class="say" data-step>Benchmarks such as WILDS collect real shifts (new hospitals, new camera traps, new countries) and report both in- and out-of-distribution accuracy, because average accuracy hides the groups that fail.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Which kind of shift can unlabelled target data never reveal?</summary><p>Concept shift: $q(y \mid \mathbf x)$ can change while $q(\mathbf x) = p(\mathbf x)$, and then the unlabelled data look identical.</p></details>
+    <details><summary>Weights $w_i$ over 4 points are $(4, 0, 0, 0)$. What is the effective sample size?</summary><p>$(\sum w)^2/\sum w^2 = 16/16 = 1$. All the information comes from one point.</p></details>
+    <details><summary>Why does low softmax confidence miss some OOD inputs?</summary><p>A softmax over logits that grow linearly along the class direction approaches 1 far from the data in that direction, so far-away inputs look maximally confident.</p></details>
+    <p class="say">Next: <a href="/ml/trust/uncertainty-quantification/">uncertainty and calibration</a>, which asks whether a model's confidence can be trusted at all.</p>
+  </section>
+
+</article>

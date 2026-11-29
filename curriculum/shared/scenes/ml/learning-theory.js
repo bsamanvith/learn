@@ -352,4 +352,84 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- muP tour: final loss against learning rate at three widths, standard parameterisation vs muP ----------
+  // From curriculum/chapters/ml/theory/infinite-width-and-mup/code/infinite-width-and-mup.py (null = diverged).
+  const LRT = {
+    lrs: [-4, -3, -2, -1, 0, 1, 2, 3],
+    SP: { 64: [0.0113, 0.0089, 0.0066, 0.0046, 0.0071, null, null, null], 256: [0.0066, 0.0042, 0.0030, null, null, null, null, null], 1024: [0.0020, null, null, null, null, null, null, null] },
+    muP: { 64: [0.0096, 0.0085, 0.0071, 0.0055, 0.0036, null, null, null], 256: [0.0070, 0.0061, 0.0046, 0.0027, 0.0040, null, null, null], 1024: [0.0062, 0.0054, 0.0039, 0.0019, 0.0013, null, null, null] },
+  };
+  L.register("lr-transfer", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "SP" }; wire(root, S);
+    const cols = { 64: C.good, 256: C.data, 1024: C.accent };
+    function draw() {
+      const nr = narrowOf(cv), { k: g, W, H } = fit(cv, nr ? 0.95 : 0.42), D = LRT[S.mode];
+      const B = pbox(-4.4, 3.4, Math.log10(0.001), Math.log10(0.015), 58, 26, W - 78, H - 72);
+      axes(g, B, { xs: [-4, -2, 0, 2], ys: [-3, Math.log10(0.003), -2], fx: v => v === 0 ? "1" : `2^${v}`, fy: v => fmt(Math.pow(10, v), 3), grid: true });
+      label(g, "final training loss (log)", B.left, B.top - 10, { size: 11, color: C.ink });
+      label(g, "learning rate", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      const parts = [];
+      for (const w of [64, 256, 1024]) {
+        const pts = LRT.lrs.map((x, i) => [x, D[w][i]]).filter(p => p[1] !== null).map(([x, v]) => [x, Math.log10(v)]);
+        path(g, B, pts, cols[w], 2.4); pts.forEach(([x, v]) => dot(g, B.X(x), B.Y(v), 3.5, cols[w], C.panel, 1.2));
+        const dead = LRT.lrs.find((x, i) => D[w][i] === null); if (dead !== undefined) label(g, "✕", B.X(dead), B.Y(Math.log10(0.0125)) + (w === 64 ? 0 : w === 256 ? 14 : 28), { align: "center", size: 12, color: cols[w] });
+        const bi = D[w].reduce((b, v, i) => v !== null && (b < 0 || v < D[w][b]) ? i : b, -1);
+        g.strokeStyle = cols[w]; g.lineWidth = 2; g.beginPath(); g.arc(B.X(LRT.lrs[bi]), B.Y(Math.log10(D[w][bi])), 8, 0, 2 * Math.PI); g.stroke();
+        parts.push(`width ${w}: best 2^${LRT.lrs[bi]}`);
+      }
+      [64, 256, 1024].forEach((w, i) => { const lx = B.left + B.width - 112, ly = B.top + B.height - 70 + i * 18; g.fillStyle = cols[w]; g.fillRect(lx, ly - 4, 16, 3); label(g, `width ${w}`, lx + 22, ly, { size: 11, color: C.ink }); });
+      label(g, "✕ diverged", B.left + B.width - 112, B.top + B.height - 16, { size: 11, color: C.muted });
+      out.innerHTML = `${S.mode === "SP" ? "standard parameterisation" : "μP"} · circles mark each width's best learning rate: ${parts.join(", ")}` + (S.mode === "SP" ? " · the optimum moves left as the network widens, and the old one diverges" : " · the optimum stays put, and wider is better at every learning rate that trains");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- Infinite-width playground: neurons as particles, lazy (NTK) versus rich (mean-field) scaling ----------
+  L.register("particles", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lw: 8, mode: "mf", eta: 0.5 }; knobs(root, S, 2);
+    const nd = 96, R = rng(3), xs = [], ys = [];
+    for (let i = 0; i < nd; i++) { const x = [gauss(R), gauss(R)]; xs.push(x); ys.push(Math.tanh(2 * x[0]) * 0.6 - 0.4 * Math.tanh(1.5 * x[1])); }
+    let st, key = "";
+    function reset() {
+      const n = Math.round(Math.pow(2, S.lw)), r = rng(7), a = S.mode === "ntk" ? 0.5 : 1;
+      const w = Array.from({ length: n }, () => [gauss(r) / Math.SQRT2, gauss(r) / Math.SQRT2]), c = Array.from({ length: n }, () => gauss(r));
+      st = { n, a, w, w0: w.map(v => v.slice()), c, t: 0, hist: [], lr: S.eta * Math.pow(n, 2 * a - 1) };
+    }
+    wire(root, S, { restart: () => { key = ""; } }, () => { key = ""; });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", () => { key = ""; }));
+    function step() {
+      const { n, a, w, c } = st, sc = Math.pow(n, -a), gw = w.map(() => [0, 0]), gc = new Float64Array(n); let L2 = 0;
+      for (let k = 0; k < nd; k++) {
+        const x = xs[k]; let f = 0; const hs = new Float64Array(n);
+        for (let i = 0; i < n; i++) { hs[i] = Math.tanh(w[i][0] * x[0] + w[i][1] * x[1]); f += c[i] * hs[i]; }
+        f *= sc; const e = (f - ys[k]) / nd; L2 += 0.5 * (f - ys[k]) ** 2 / nd;
+        for (let i = 0; i < n; i++) { gc[i] += sc * e * hs[i]; const q = sc * e * c[i] * (1 - hs[i] * hs[i]); gw[i][0] += q * x[0]; gw[i][1] += q * x[1]; }
+      }
+      for (let i = 0; i < n; i++) { c[i] -= st.lr * gc[i]; w[i][0] -= st.lr * gw[i][0]; w[i][1] -= st.lr * gw[i][1]; }
+      st.t++; st.hist.push([st.t, Math.log10(Math.max(L2, 1e-4))]);
+    }
+    function draw() {
+      const kk = `${Math.round(S.lw)}:${S.mode}:${S.eta}`; if (kk !== key) { key = kk; reset(); }
+      const ol = root.querySelector('[data-out=lw]'); if (ol) ol.textContent = Math.round(S.lw);
+      const per = Math.max(1, Math.round(4096 / st.n)); for (let s = 0; s < per && st.t < 400; s++) step();
+      const nr = narrowOf(cv), P = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.7 }), k = P.k;
+      const A = squareBox({ x: P.a.x, y: P.a.y + 18, w: P.a.w, h: P.a.h - 18 }, -3, 3, -3, 3, 8); frame(k, A);
+      label(k, nr ? "each dot is one neuron's weights w_i" : "each dot is one hidden neuron's input weights w_i (grey: at initialisation)", A.left, A.top - 6, { size: 11, color: C.ink });
+      clip(k, A, () => {
+        const show = Math.min(st.n, 400);
+        for (let i = 0; i < show; i++) { const p = st.w0[i]; k.fillStyle = alpha(C.muted, 0.35); k.fillRect(A.X(p[0]) - 1.5, A.Y(p[1]) - 1.5, 3, 3); }
+        for (let i = 0; i < show; i++) { const p = st.w0[i], q = st.w[i]; k.strokeStyle = alpha(C.accent, 0.35); k.lineWidth = 1; k.beginPath(); k.moveTo(A.X(p[0]), A.Y(p[1])); k.lineTo(A.X(q[0]), A.Y(q[1])); k.stroke(); dot(k, A.X(q[0]), A.Y(q[1]), 2.4, C.accent, C.accent, 0); }
+      });
+      const B = pbox(0, 400, -4, 0, P.b.x + 46, P.b.y + 24, P.b.w - 60, P.b.h - 62);
+      axes(k, B, { xs: [0, 100, 200, 300, 400], ys: [-4, -3, -2, -1, 0], fy: v => `1e${v}`, grid: true });
+      label(k, "training loss (log)", B.left, B.top - 10, { size: 11, color: C.ink }); label(k, "step", B.left + B.width, B.top + B.height + 30, { align: "right", size: 11 });
+      path(k, B, st.hist, C.data, 2.2);
+      let mv = 0, nw = 0; for (let i = 0; i < st.n; i++) { mv += (st.w[i][0] - st.w0[i][0]) ** 2 + (st.w[i][1] - st.w0[i][1]) ** 2; nw += st.w0[i][0] ** 2 + st.w0[i][1] ** 2; }
+      out.innerHTML = `${S.mode === "ntk" ? "NTK scaling f = n^(−1/2) Σ cᵢ tanh(wᵢ·x)" : "mean-field scaling f = n^(−1) Σ cᵢ tanh(wᵢ·x)"}, width n = ${st.n}, step ${st.t} · learning rate ${fmt(S.eta, 2)} × n^${S.mode === "ntk" ? "0" : "1"} · relative weight movement ‖W − W₀‖/‖W₀‖ = <b>${fmt(Math.sqrt(mv / nw), 3)}</b>` + (st.n > 400 ? " · showing 400 of the neurons" : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

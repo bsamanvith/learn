@@ -1,0 +1,168 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Serving mixture-of-experts models</h1>
+  <p class="lede">A mixture-of-experts model has the arithmetic of a small model and the memory of a large one. This chapter works out which of the two a server pays for. The answer depends on the batch: the expected number of experts a batch touches sets the bytes read per step, and a simple roofline sets the batch at which experts start to use their arithmetic. From there follow expert parallelism and its all-to-all traffic, a bound on the busiest expert, why hot experts are replicated, and how a cache of experts lets a large MoE run on a small GPU.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/arch/mixture-of-experts">mixture of experts</Ref> (routing and balancing), <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref>, <Ref to="computing/systems/parallelism">parallelism</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Mixtral 8x7B was advertised as running at the speed of a 13B model while matching or beating a dense 70B model. On one GPU serving one user, that is exactly right. Serving 64 users on the same GPU, it runs at the speed of a dense 47B model, and the advantage over a dense model of its total size has gone. Nothing about the model changed. What changed is that 64 tokens, each choosing 2 of 8 experts, between them choose all 8.</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a kitchen with specialist cooks</h2>
+    <p>A kitchen has eight specialist cooks, and each order needs two of them. Each cook must lay out all their tools before cooking anything, which takes much longer than cooking one dish. With one order, two cooks set up. With a rush of orders, every cook sets up, and the kitchen's set-up time is that of a kitchen where every order used every cook; only the cooking itself is shared out. Setting up is reading an expert's weights, cooking is the arithmetic. Spread the cooks over several kitchens and you must carry dishes between them, and the slowest kitchen sets the pace.</p>
+  </section>
+
+  <section id="moe-cost-model">
+    <h2>The MoE cost model</h2>
+    <p>Take an MoE transformer with $L$ MoE layers, each with $E$ experts of $P_e$ parameters, routing each token to $k$ of them, and $P_s$ parameters that every token uses (attention, embeddings, routers, shared experts). Its total size is $P_s + LEP_e$ and its active size $P_s + LkP_e$. A decoding step for a batch of $B$ sequences does about $2(P_s + LkP_e)B$ operations, and reads $P_s$ plus every expert at least one token selects.</p>
+    <div class="result"><span class="label">Proposition 1 (experts touched by a batch)</span>
+      <p>Suppose each of $B$ tokens independently selects a uniformly random set of $k$ of the $E$ experts. The expected number of distinct experts selected is</p>
+      <div class="eq">$$D(B) = E\Big(1 - \big(1 - \tfrac kE\big)^{B}\Big).$$</div>
+      <p>It equals $k$ at $B = 1$, increases to $E$, and $D(B)/E$ depends only on $k/E$ and $B$.</p>
+    </div>
+    <p><b>Proof.</b> A uniformly random $k$-subset contains a given expert with probability $k/E$, so one token misses it with probability $1 - k/E$, and all $B$ independent tokens miss it with probability $(1 - k/E)^B$. The number of distinct experts is the sum over experts of the indicator of being selected; by linearity of expectation, $D(B) = E(1 - (1-k/E)^B)$. $\blacksquare$</p>
+    <p>Real routing is neither uniform nor independent, but the shape holds: by a batch of a few times $E/k$, every expert is read. Splitting experts into finer ones while keeping $k/E$ fixed, as fine-grained MoEs do, changes nothing here (exercise MI.3).</p>
+    <p>On a GPU that reads $\beta$ bytes per second and does $F$ operations per second, a step takes at least the larger of its bytes over $\beta$ and its operations over $F$. When does an expert become compute-bound?</p>
+    <div class="result"><span class="label">Proposition 2 (tokens per expert to use the arithmetic)</span>
+      <p>An expert stored at $b$ bytes per weight that serves $n$ tokens in a step does $2n$ operations per weight and reads $b$ bytes per weight. It is compute-bound iff $n \ge bF/(2\beta)$. With balanced routing, $n = Bk/E$, so the whole MoE is compute-bound only for</p>
+      <div class="eq">$$B \ge \frac{bF}{2\beta}\cdot\frac{E}{k}.$$</div>
+    </div>
+    <p><b>Proof.</b> The expert takes $bP_e/\beta$ to read and $2nP_e/F$ to compute; the second is at least the first iff $n \ge bF/(2\beta)$. A batch of $B$ tokens makes $Bk$ assignments, $Bk/E$ per expert when they are spread evenly. $\blacksquare$</p>
+    <p>For an H100 ($\beta = 3.35$ TB/s, $F = 1{,}979$ TFLOP/s in FP8, $b = 1$), the threshold is 295 tokens per expert. (In BF16, $b = 2$ and $F$ halves, so it is the same.) A dense model reaches it at a batch of 295; Mixtral needs 1,181 and a model with 256 experts and top 8 needs 9,452. The factor $E/k$ is the price of sparsity at serving time.</p>
+  </section>
+
+  <section id="worked-example">
+    <h2>Worked example: Mixtral on one H100</h2>
+    <p>Mixtral has 32 layers of 8 experts, each expert three $4096 \times 14{,}336$ matrices, 176M parameters; with $P_s \approx 1.6$B the total is 46.7B and the active size 12.9B. Store the weights in FP8 and give each sequence 2,048 tokens of 16-bit KV cache (128 KiB per token). The code computes:</p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>batch</th><th>experts read per layer</th><th>Mixtral, tokens/s</th><th>dense 13B</th><th>dense 47B</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>2.00</td><td>255</td><td>255</td><td>71</td></tr>
+        <tr><td>4</td><td>5.47</td><td>400</td><td>961</td><td>281</td></tr>
+        <tr><td>16</td><td>7.92</td><td>1,061</td><td>3,122</td><td>1,051</td></tr>
+        <tr><td>64</td><td>8.00</td><td>3,356</td><td>7,134</td><td>3,356</td></tr>
+      </tbody>
+    </table></div>
+    <p>At batch 1 Mixtral matches the 13B model; by batch 16 it matches the 47B one. It cannot go far beyond: 46.7 GB of weights leave room in 80 GB for the caches of only 124 sequences, against 250 for the dense 13B model. A single-GPU MoE server is memory-bound at every batch it can hold. Its real advantage is in quality per unit of training and prefill compute, and in serving at very large scale, where the batch can be large enough to make the experts compute-bound.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/moe-inference/scenes/expert-cache-lab.html">Expert cache lab: run Mixtral with only some of its experts on the GPU</a></p></blockquote>
+  </section>
+
+  <section id="expert-parallelism">
+    <h2>Expert parallelism and all-to-all</h2>
+    <p>DeepSeek-V3 has 671B parameters, 37B active, with 58 MoE layers of 256 routed experts (top 8) and one shared expert. Its routed experts alone take 654 GB in FP8, more than eight H100s hold, and Proposition 2 asks for batches near 10,000 tokens. Both point the same way: spread the experts over many GPUs, so that each holds few experts and the combined batch is large. This is <b>expert parallelism</b> (see <Ref to="computing/systems/parallelism">parallelism</Ref>). The attention layers are usually replicated or split by other means, since they are small.</p>
+    <p>Each MoE layer then needs two exchanges: <b>dispatch</b> sends each token's hidden state to the GPUs holding its experts, and <b>combine</b> brings the $k$ outputs back to be summed. Each is an all-to-all, in which every GPU sends to every other.</p>
+    <div class="result"><span class="label">Proposition 3 (all-to-all volume)</span>
+      <p>With hidden size $d$, top-$k$ routing, $b_d$ and $b_c$ bytes per number for dispatch and combine, and experts spread evenly over $G$ GPUs with uniform routing, each token sends and receives on average</p>
+      <div class="eq">$$kd\,(b_d + b_c)\,\frac{G-1}{G}$$</div>
+      <p>bytes per MoE layer. With $T$ tokens per GPU and per-GPU link bandwidth $\beta_{\text{net}}$, one layer's exchanges take at least $Tkd(b_d + b_c)(G-1)/(G\beta_{\text{net}})$.</p>
+    </div>
+    <p><b>Proof.</b> Each of the $k$ chosen experts receives the token's $d$ numbers and returns $d$ numbers, $kd(b_d + b_c)$ bytes in all. Under uniform routing an expert is on the token's own GPU with probability $1/G$, and only the rest crosses the network. A GPU sending $T$ times this amount over a link of bandwidth $\beta_{\text{net}}$ needs at least that time. $\blacksquare$</p>
+    <p>For DeepSeek-V3 ($d = 7168$, $k = 8$, FP8 dispatch and BF16 combine) the volume is 168 KiB per token per layer; Mixtral's is 32 KiB in BF16. With 4,096 tokens per GPU, a forward pass's exchanges take about 91 ms over NVLink at 450 GB/s, and 817 ms over InfiniBand at 50 GB/s, against 153 ms of arithmetic at peak FP8. Across nodes, communication dominates unless it is reduced and hidden. DeepSeek-V3 does both:</p>
+    <ul>
+      <li><b>Node-limited routing.</b> Each token may use experts on at most 4 nodes. It crosses InfiniBand once per node, and is forwarded to the right GPUs within a node over NVLink, which is several times faster.</li>
+      <li><b>Low-precision dispatch.</b> Dispatch is sent in FP8, halving its bytes.</li>
+      <li><b>Overlap.</b> Two micro-batches alternate, so one's all-to-all runs while the other computes. The open-source DeepEP library implements these kernels.</li>
+      <li><b>Separate prefill and decode.</b> The V3 report serves prefill on units of 32 GPUs and decoding on units of 320, with one routed expert per GPU in decoding. Decoding has small per-sequence work and needs the widest spread to collect enough tokens per expert.</li>
+    </ul>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Twenty tokens each choose 2 of 8 experts. Expected experts read per layer?</summary><p>$8(1 - 0.75^{20}) = 7.97$: almost all of them.</p></details>
+    <details><summary>Why does fine-grained routing (more experts, larger $k$) increase communication?</summary><p>All-to-all volume is $kd(b_d + b_c)$ per token per layer: it grows with $k$, whatever the expert size.</p></details>
+    <details><summary>Once a batch touches every expert, what bounds a single-GPU MoE's steps per second?</summary><p>Bandwidth divided by the bytes of all its weights plus the caches: the same bound as a dense model of the total size.</p></details>
+  </section>
+
+  <section id="load-imbalance">
+    <h2>Load imbalance at inference</h2>
+    <p>An MoE layer under expert parallelism finishes when its most loaded GPU finishes. Training adds balancing losses or biases (see <Ref to="ml/arch/mixture-of-experts">mixture of experts</Ref>) so that routing is balanced on average over many batches. Within one batch it still fluctuates.</p>
+    <div class="result"><span class="label">Proposition 4 (the busiest expert under balanced routing)</span>
+      <p>Let each of $B$ tokens choose $k$ of $E$ experts uniformly at random, independently across tokens, and let $n = Bk/E$ be the mean load. For any $\delta \in (0, 1)$, with probability at least $1 - \delta$ every expert's load is at most</p>
+      <div class="eq">$$n + \sqrt{2n\ln(E/\delta)} + \tfrac23\ln(E/\delta).$$</div>
+    </div>
+    <p><b>Proof.</b> Expert $j$'s load is $X_j = \sum_{t=1}^{B}Z_t$, where $Z_t$ indicates that token $t$ chose $j$; the $Z_t$ are independent Bernoulli$(k/E)$, so $\mathbb E X_j = n$ and $\operatorname{Var}X_j \le n$. Bernstein's inequality for sums of independent variables bounded by 1 gives</p>
+    <div class="eq">$$\Pr(X_j \ge n + s) \le \exp\!\Big(-\frac{s^2}{2(n + s/3)}\Big).$$</div>
+    <p>Set $\lambda = \ln(E/\delta)$. The exponent equals $-\lambda$ when $s^2 = 2\lambda(n + s/3)$, at the positive root $s^*$ $= \lambda/3 + \sqrt{\lambda^2/9 + 2n\lambda}$, which is at most $\sqrt{2n\lambda} + 2\lambda/3$. So each $\Pr(X_j \ge n + s^*) \le \delta/E$, and a union bound over the $E$ experts gives probability at most $\delta$ that any exceeds it. $\blacksquare$</p>
+    <p>The relative excess falls like $\sqrt{2\ln E/n}$: more tokens per expert, better balance. With 256 experts and top 8, the code finds the busiest expert at 3.4, 1.8, 1.25 and 1.09 times the mean for 2, 16, 128 and 1,024 tokens per expert, and the bound with $\delta = 1/2$ gives 4.7, 2.0, 1.33 and 1.11.</p>
+    <p>Fluctuation is not the main problem in practice. Trained routers prefer some experts for some kinds of text, and the traffic a server sees (code, one language, one long document) is not the training mix. If the busiest expert is chosen by a fraction $q$ of tokens, its load is about $qB$ while the mean is $Bk/E$, a ratio $qE/k$ that no batch size reduces. In the code's skewed example it is 17.9 at every batch size. Three remedies:</p>
+    <ul>
+      <li><b>Capacity limits</b> drop or reroute tokens beyond a fixed load per expert. This bounds the step time, but changes the model's output, which serving usually avoids.</li>
+      <li><b>Redundant experts.</b> Copy the hottest experts onto extra GPUs and split their tokens between copies. Replicating the 32 hottest of 256 experts (288 copies) cuts the ratio in the code from 17.9 to 7.9; more copies of the very hottest would cut it further. DeepSeek's EPLB chooses the copies and their placement from observed loads, and the V3 report rearranges them periodically.</li>
+      <li><b>Placement.</b> Experts that tend to be chosen together can be put on different GPUs, and the shared expert, used by every token, is replicated on every GPU and never sent over the network.</li>
+    </ul>
+  </section>
+
+  <section id="expert-offloading">
+    <h2>Expert offloading and caching</h2>
+    <p>The opposite situation: one user and a GPU too small for the model. Mixtral at about 4.25 bits per weight is 24.8 GB, but at batch 1 each layer needs only 2 of its 8 experts, 93.6 MB each. Keep the shared weights and $C$ experts per layer on the GPU, and fetch any other expert the router chooses over PCIe (about 25 GB/s in practice, 3.7 ms per expert). This extends the offloading of <Ref to="ml/llm/inference/low-memory-inference">low-memory inference</Ref> with a cache whose hit rate decides the speed.</p>
+    <div class="result"><span class="label">Proposition 5 (caching without locality)</span>
+      <p>Suppose each token's experts in a layer are chosen independently of all earlier tokens, with expert $j$ included with probability $q_j$ (so $\sum_j q_j = k$). Then any cache of $C$ experts that is chosen before the token's routing is known has expected hit rate at most $\frac1k\max_{|S| = C}\sum_{j \in S}q_j$, which is $C/E$ for uniform routing.</p>
+    </div>
+    <p><b>Proof.</b> Condition on the cache contents $S$, which are independent of the current token's choice. The expected number of the token's $k$ experts in $S$ is $\sum_{j \in S}q_j$, by linearity of expectation over the indicators. Dividing by $k$ gives the hit rate, which is at most the maximum over sets of size $C$. For $q_j = k/E$ the sum is $Ck/E$. $\blacksquare$</p>
+    <p>So caching half the experts gives at most a 50% hit rate under uniform routing, plus whatever the popularity of some experts adds. Real offloading does better because routing is not independent across tokens. The Mixtral paper found that consecutive tokens are assigned the same expert more often than chance, especially in later layers. In the code, with a 30% chance that a token reuses the previous token's experts, an LRU cache of 4 of 8 experts hits 70% of requests; with 60%, 83%. At a 70% hit rate a token needs 19.2 fetches across 32 layers, 72 ms, so at most 14 tokens per second.</p>
+    <p>Three further ideas make offloading practical:</p>
+    <ul>
+      <li><b>Speculative prefetch.</b> Hidden states change slowly from layer to layer, because each layer adds to the residual stream. Applying the next layer's router to the current hidden state predicts its experts well enough to start fetching them a layer early (Eliseev and Mazur, 2023), hiding much of the transfer.</li>
+      <li><b>Compute where the weights are.</b> At batch 1 a token's hidden state is 8 KiB while an expert is 94 MB. Reading the expert in the CPU's own memory (at 89.6 GB/s, 1.0 ms) and computing there beats copying it to the GPU (3.7 ms). Fiddler (2024) runs cold experts on the CPU for this reason; it stops paying once the batch makes CPU arithmetic the bottleneck (exercise MI.10).</li>
+      <li><b>Mixed precision.</b> Experts tolerate lower precision than attention, so offloading systems keep attention at higher precision and quantise experts harder, shrinking every fetch.</li>
+    </ul>
+    <p>The same arithmetic lets a workstation with a single GPU and several hundred GB of CPU memory run DeepSeek-V3: each token reads only its 37B active parameters, so attention and shared experts go on the GPU and routed experts stay in CPU memory.</p>
+  </section>
+
+  <section id="fine-grained-and-shared-experts">
+    <h2>Fine-grained and shared experts</h2>
+    <p>DeepSeekMoE (Dai et al., 2024) splits each expert into several smaller ones and raises $k$ to match, keeping the parameters and arithmetic fixed while making many more combinations of experts possible, and adds shared experts that every token uses. DeepSeek-V3's 256 routed experts of 44M parameters, top 8, plus one shared expert, are an extreme version. For serving, the trade-offs are:</p>
+    <ul>
+      <li><b>Weight reads at a given batch are unchanged</b> if $k/E$ is unchanged (Proposition 1), and the compute threshold of Proposition 2 depends only on $E/k$.</li>
+      <li><b>Communication grows with $k$.</b> Proposition 3's volume is proportional to $k$, not to expert size: top 8 sends four times what top 2 does.</li>
+      <li><b>Smaller units balance better.</b> More, smaller experts can be spread and replicated more evenly, and hot experts are cheaper to copy.</li>
+      <li><b>Shared experts are cheap to serve.</b> They behave like a dense layer: replicated everywhere, never communicated, and always resident when offloading.</li>
+      <li><b>Offloading is harder.</b> With top 8 of 256, a token needs 8 experts per layer, and caches must cover a much larger set; the arithmetic of Proposition 5 now spreads $k = 8$ requests over 256 slots.</li>
+    </ul>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Quoting active parameters as cost.</b> Active parameters set the arithmetic; the bytes read per step are set by the batch and can be the total.</li>
+      <li><b>Forgetting the KV cache.</b> An MoE's weights are those of a large model, so it leaves less memory for caches than a dense model of the same per-token arithmetic, and holds fewer sequences.</li>
+      <li><b>Averages hide the tail.</b> The step waits for the busiest GPU; report the maximum load, not the mean.</li>
+      <li><b>Capacity factors change outputs.</b> A token dropped at serving time gets a different answer from the same model.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/moe-inference.py</code> computes the decode cost of Mixtral against dense models of its active and total sizes, the bytes per token of a DeepSeek-V3-shaped model by batch, the busiest expert under balanced and skewed routing (checked against Proposition 4), replicated hot experts, all-to-all volumes and times, and the hit rates of an LRU expert cache under routing with locality.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/moe-inference/scenes/expert-cache-lab.html">Expert cache lab: hit rates, locality and the cost of a miss</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/arch/mixture-of-experts">Mixture of experts</Ref>: routing, balancing losses and the architecture being served.</li>
+      <li>← <Ref to="ml/llm/inference/batching-and-scheduling">Batching and scheduling</Ref>: the batch decides how many experts each step reads.</li>
+      <li>← <Ref to="computing/systems/parallelism">Parallelism</Ref>: expert parallelism alongside data, tensor and pipeline parallelism.</li>
+      <li>→ <Ref to="ml/llm/inference/low-memory-inference">Low-memory inference</Ref>: offloading experts is offloading with a cache.</li>
+      <li>→ <Ref to="frontier/threads/mixture-of-experts">Mixture of experts (frontier)</Ref>: open problems in routing and serving.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Rajbhandari et al., <i>DeepSpeed-MoE: Advancing Mixture-of-Experts Inference and Training to Power Next-Generation AI Scale</i> (2022).</li>
+      <li>Jiang et al., <i>Mixtral of Experts</i> (2024), including its analysis of routing.</li>
+      <li>DeepSeek-AI, <i>DeepSeek-V3 Technical Report</i> (2024), sections on deployment, and the DeepEP and EPLB repositories (2025).</li>
+      <li>Eliseev and Mazur, <i>Fast Inference of Mixture-of-Experts Language Models with Offloading</i> (2023).</li>
+      <li>Kamahori et al., <i>Fiddler: CPU-GPU Orchestration for Fast Inference of Mixture-of-Experts Models</i> (2024).</li>
+      <li>Gale et al., <i>MegaBlocks: Efficient Sparse Training with Mixture-of-Experts</i> (2023), on block-sparse kernels that avoid dropping tokens.</li>
+    </ul>
+  </section>
+
+</article>

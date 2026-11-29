@@ -1,36 +1,51 @@
 # Chapter stub written by the curriculum map (phase 2), 2026-11-29. Field guide: curriculum/README.md.
 id: computing/systems/mixed-precision
-title: "Mixed precision and quantisation"
-idea: "Doing most arithmetic in 16 or 8 bits while keeping a 32-bit master copy and accumulators halves memory and doubles speed, and loss scaling keeps small gradients from underflowing."
+title: "Mixed-precision training"
+idea: "Doing most arithmetic in 16 bits while keeping a 32-bit master copy of the weights and 32-bit accumulators halves activation memory and multiplies throughput, and loss scaling keeps small fp16 gradients from underflowing."
 level: deeper
-depths: [D1, D2]
+depths: [D1, D2, D3]
 minutes: 90
-status: stub
+status: written
 topics:
   - anchor: formats
-    title: "fp16, bf16 and fp8"
-    statement: "bf16 has float32's exponent range with fewer mantissa bits, so it rarely overflows; fp8 formats trade more precision for speed."
+    title: "fp32, fp16 and bf16"
+    statement: "The exponent bits set the range and the fraction bits the precision; bf16 keeps fp32's range with 7 fraction bits, fp16 keeps 10 fraction bits with a range that ends at 65,504."
   - anchor: recipe
     title: "The mixed-precision recipe"
-    statement: "Keep float32 master weights, compute forward and backward in 16-bit, and accumulate matmuls in float32."
+    statement: "Keep fp32 master weights, compute forward and backward in 16 bits, accumulate matmuls in fp32 and do reductions and the update in fp32."
   - anchor: loss-scaling
     title: "Loss scaling"
-    statement: "Multiplying the loss by a large factor keeps fp16 gradients above underflow, then dividing restores them."
+    statement: "Multiplying the loss by a power of 2 lifts fp16 gradients above underflow; dynamic scaling halves the scale on overflow and grows it after a run of good steps."
+  - anchor: master-weights
+    title: "Why master weights must be fp32"
+    statement: "An update smaller than half the gap between neighbouring numbers is rounded away; fp32 master weights, stochastic rounding or Kahan summation fix it."
   - anchor: quantisation
-    title: "Quantising for inference"
-    statement: "Weights in int8 or int4 with per-channel or per-group scales cut memory traffic for decoding."
+    title: "Below 16 bits"
+    statement: "FP8 training and integer inference extend the same idea with per-tensor or per-group scales."
+  - anchor: rounding-analysis
+    title: "Rigour: swamping, stochastic rounding and accumulation error"
+    statement: "Updates below u|w|/4 are lost; stochastic rounding is unbiased with variance at most s²/4 per step; a sum of n terms has error at most (n − 1)u Σ|xᵢ| to first order."
 requires:
   - to: computing/numerical/floating-point
     why: "The formats are floating-point formats."
     depth: D1
+  - to: computing/systems/roofline
+    why: "16-bit tensors halve the bytes of memory-bound operations."
+    depth: D1
 applies_in:
   - to: ml/llm/efficiency
-    why: "Quantisation is a main lever for cheap inference."
+    why: "Low precision is a main lever for cheap training and inference."
 references:
-  - cite: micikevicius2018-mixed-precision
-    where: "§3"
-    why: "The mixed-precision training recipe."
-  - cite: dettmers2022-llm-int8
-    where: "§3"
-    why: "8-bit inference for large transformers."
+  - {cite: micikevicius2018-mixed-precision, where: "§3", why: "The mixed-precision training recipe.", depth: D1}
+  - {cite: kalamkar2019-bf16, why: "bf16 trains without loss scaling.", depth: D2}
+  - {cite: gupta2015-limited-precision, why: "Stochastic rounding in low-precision training.", depth: D2}
+  - {cite: higham-accuracy-stability, where: "ch. 2–4", why: "Rounding error analysis of summation, used in the rigour section.", depth: D3}
+  - {cite: kahan1965-summation, why: "Compensated summation.", depth: D3}
+videos:
+  - {url: "https://www.youtube.com/watch?v=87GhCIQudEA", title: "Mixed Precision Training - Explained (DataMListic)", topic: recipe}
+fun_facts:
+  - text: "bfloat16 stands for 'brain floating point': it was designed at Google Brain for TPUs by cutting fp32 to its top 16 bits, so converting between the two is just truncation."
+    source: "https://cloud.google.com/blog/products/ai-machine-learning/bfloat16-the-secret-to-high-performance-on-cloud-tpus"
+  - text: "Half precision entered the IEEE 754 standard only in its 2008 revision, as a storage format called binary16."
+    source: "https://doi.org/10.1109/IEEESTD.2008.4610935"
 courses: [computing-for-ml, road-to-llms]

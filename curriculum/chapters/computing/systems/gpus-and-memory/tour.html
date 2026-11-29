@@ -1,0 +1,64 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>Bytes, not flops</h1>
+  <p class="lede">A GPU does almost a quadrillion multiply-adds a second, but it can only read a few trillion bytes a second from its main memory. For most operations in a neural network, that gap decides the speed. This tour builds the picture of the machine, then shows the two ideas that recover the lost speed: fusing operations and tiling.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 3 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/algorithms/complexity">complexity</Ref>, <Ref to="computing/architecture/caches-and-memory-hierarchy">caches</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-machine" class="slide">
+    <h2>The machine</h2>
+    <p class="say">An H100 has 132 streaming multiprocessors. Each runs warps of 32 threads in lockstep and keeps up to 64 warps resident, switching between them every cycle to hide memory latency.</p>
+    <p class="say" data-step>Its tensor cores multiply small matrix tiles in one instruction: 989 TFLOP/s in bf16, 15 times its ordinary arithmetic units. ML workloads are arranged to be almost entirely matrix multiplies for this reason.</p>
+  </section>
+
+  <section id="tour-ladder" class="slide">
+    <h2>The memory ladder</h2>
+    <p class="say">Registers and shared memory: hundreds of KB per SM, very fast. L2: 50 MB. HBM: 80 GB at 3.35 TB/s. Host memory: across PCIe at 64 GB/s.</p>
+    <div class="eq" data-step>$$\frac{989\times10^{12}\ \text{flop/s}}{3.35\times10^{12}\ \text{B/s}} \approx 295\ \text{flops per byte}.$$</div>
+    <p class="say" data-step>An operation doing fewer than 295 flops per byte it moves cannot keep the GPU busy. A GELU does 2. A big matrix multiply does over 1,000.</p>
+  </section>
+
+  <section id="tour-fusion" class="slide">
+    <h2>Fusion</h2>
+    <p class="say">Each kernel reads its input from HBM and writes its output back. Run four elementwise operations as four kernels and the tensor makes four round trips. Fuse them into one kernel and it makes one.</p>
+    <figure class="plate" data-scene="fusion-traffic">
+      <div class="stage">
+        <canvas aria-label="A timeline with three lanes, read HBM, compute and write HBM. Unfused, each operation is a long read, a tiny compute and a long write, repeated; fused, there is one read, a run of tiny computes and one write."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="gt-k">ops <input id="gt-k" type="range" data-k="k" min="1" max="8" step="1"><output data-out="k"></output></label>
+          </div>
+          <div class="seg" data-opt="mode"><button type="button" data-v="unfused">unfused</button><button type="button" data-v="fused">fused</button></div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>The arithmetic is almost free. The time is the traffic: 80 µs for four unfused operations on a 4096×4096 tensor, 20 µs fused. ML compilers like <code>torch.compile</code> exist largely to do this.</p>
+  </section>
+
+  <section id="tour-tiling" class="slide">
+    <h2>Tiling</h2>
+    <p class="say">A matrix multiply uses each number about $n$ times, but only if the uses happen while the number is in fast memory. Load a $t\times t$ tile of $A$ and of $B$ into shared memory, and use each loaded number $t$ times:</p>
+    <div class="eq" data-step>$$\text{words moved} = \frac{2n^3}{t} + 2n^2, \qquad 3t^2 \le M .$$</div>
+    <p class="say" data-step>For $n = 64$ and a fast memory of 1,024 words, the naive loop moves 270,336 words, and $16\times16$ tiles move 40,960. The playground animates it.</p>
+  </section>
+
+  <section id="tour-bound" class="slide">
+    <h2>And no better</h2>
+    <p class="say">Hong and Kung proved in 1981 that no order of the $n^3$ multiply-adds can move fewer than about $n^3/\sqrt M$ words through a fast memory of size $M$.</p>
+    <p class="say" data-step>Tiling achieves that, up to a constant. Fast kernels tile at every level at once: registers against shared memory, shared memory against L2, L2 against HBM. The text proves the bound.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Compute is cheap and moving bytes is expensive: 295 flops per byte on an H100.</li>
+      <li data-step>Elementwise operations are memory-bound, so fuse them.</li>
+      <li data-step>Matrix multiplies can be compute-bound, but only if they are tiled so each loaded number is reused.</li>
+      <li data-step>Traffic can fall only like $1/\sqrt{\text{fast memory}}$, and tiling reaches that.</li>
+    </ul>
+  </section>
+
+</article>

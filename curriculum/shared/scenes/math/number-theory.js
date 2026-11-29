@@ -576,4 +576,90 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- analytic number theory · Riemann's explicit formula: ψ(x) rebuilt from the zeros of ζ ----------
+  const ZZ = [14.134725, 21.022040, 25.010858, 30.424876, 32.935062, 37.586178, 40.918719, 43.327073, 48.005151, 49.773832,
+    52.970321, 56.446248, 59.347044, 60.831779, 65.112544, 67.079811, 69.546402, 72.067158, 75.704691, 77.144840,
+    79.337375, 82.910381, 84.735493, 87.425275, 88.809111, 92.491899, 94.651344, 95.870634, 98.831194, 101.317851];
+  // ψ(x) = Σ_{p^k ≤ x} log p, as a step function on integers
+  let PSI = null;
+  const psiTab = N => { if (PSI && PSI.length > N) return PSI; const T = sieve(N), ps = new Float64Array(N + 1);
+    for (let n = 2; n <= N; n++) { let m = n, p = T.spf[n]; while (m % p === 0) m /= p; ps[n] = ps[n - 1] + (m === 1 ? Math.log(p) : 0); } return (PSI = ps); };
+  const psiExplicit = (x, nz) => { const lx = Math.log(x), r = Math.sqrt(x); let s = x - Math.log(2 * Math.PI) - 0.5 * Math.log(1 - 1 / (x * x));
+    for (let j = 0; j < nz; j++) { const g = ZZ[j]; s -= 2 * r * (0.5 * Math.cos(g * lx) + g * Math.sin(g * lx)) / (0.25 + g * g); } return s; };
+  L.register("pm-explicit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { nz: 10, X: 50 };
+    knobs(root, S, 0);
+    wire(root, S, {}, () => {});
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 0.9), nz = Math.round(S.nz), X = Math.round(S.X), ps = psiTab(1000);
+      const top = Math.ceil(X * 1.15 / 10) * 10, B = boxIn({ x: 0, y: 0, w: W, h: H }, 0, X, 0, top, 46, 22, 20, 40);
+      const step = X <= 30 ? 5 : X <= 60 ? 10 : 20, xs = [], ys = [];
+      for (let v = 0; v <= X; v += step) xs.push(v); for (let v = 0; v <= top; v += top <= 60 ? 10 : 20) ys.push(v);
+      axes(k, B, { xs, ys, grid: true, xl: "x" });
+      path(k, B, [[0, 0], [X, X]], alpha(C.muted, 0.8), 1.2, [4, 4]);
+      const st = []; for (let n = 1; n <= X; n++) { st.push([n, ps[n - 1] || 0]); st.push([n, ps[n]]); } st.push([X, ps[X]]);
+      path(k, B, st, C.ink, 2);
+      const ap = []; for (let i = 0; i <= 900; i++) { const x = 1.02 + (X - 1.02) * i / 900; ap.push([x, psiExplicit(x, nz)]); }
+      path(k, B, ap, C.accent, 1.8);
+      const lx = B.left + 10; let ly = B.top + 12;
+      [[W < 600 ? "ψ(x)" : "ψ(x) = Σ log p over prime powers pᵏ ≤ x", C.ink, null], [W < 600 ? `explicit formula, ${nz} zero pairs` : `x − Σ over ${nz} pairs of zeros − log 2π − ½ log(1 − x⁻²)`, C.accent, null], ["y = x", alpha(C.muted, 0.8), [4, 4]]].forEach(([t, c, d]) => {
+        k.strokeStyle = c; k.lineWidth = 2; k.setLineDash(d || []); k.beginPath(); k.moveTo(lx, ly - 4); k.lineTo(lx + 20, ly - 4); k.stroke(); k.setLineDash([]);
+        label(k, t, lx + 26, ly, { size: W < 600 ? 10 : 12, color: C.ink }); ly += 17; });
+      const x0 = X + 0.5, err = Math.abs(psiExplicit(x0, nz) - ps[X]);
+      out.innerHTML = `Riemann's explicit formula: ψ(x) = x − Σ<sub>ρ</sub> x<sup>ρ</sup>/ρ − log 2π − ½ log(1 − x<sup>−2</sup>), one term per zero ρ = ½ + iγ of ζ. ` +
+        `Each pair ρ, ρ̄ adds a wave 2√x (½ cos(γ ln x) + γ sin(γ ln x))/(¼ + γ²). With <b>${nz}</b> pair${nz === 1 ? "" : "s"} (γ up to ${nz ? ZZ[nz - 1].toFixed(1) : "–"}), the smooth curve ` +
+        (nz ? `already climbs the staircase: at x = ${x0}, ψ = ${ps[X].toFixed(2)} and the sum gives ${psiExplicit(x0, nz).toFixed(2)} (off by ${err.toFixed(2)}).` : `is just x: the primes are invisible without the zeros.`) +
+        ` More zeros sharpen the jumps at prime powers. The waves have amplitude about √x because every zero found so far has real part ½.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- analytic number theory · prime races: primes in the residue classes mod q ----------
+  const totient = q => { let r = 0; for (let a = 1; a <= q; a++) if (gcd(a, q) === 1) r++; return r; };
+  L.register("pm-prime-race", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { q: "4", lg: 4 };
+    const show = knobs(root, S, 1);
+    wire(root, S, {}, () => show());
+    const xo = root.querySelector("[data-out=lg]"), cache = {};
+    function draw() {
+      const q = +S.q, N = Math.round(10 ** S.lg), T = sieve(1000000), K = kinds(), ph = totient(q);
+      if (xo) xo.textContent = N.toLocaleString("en");
+      const cls = []; for (let a = 1; a < q; a++) if (gcd(a, q) === 1) cls.push(a);
+      const key = `${q}:${N}`;
+      if (cache.key !== key) {
+        const cnt = new Map(cls.map(a => [a, 0])), M = 300, race = cls.map(() => []);
+        let tot = 0, inCls = 0, nextS = 0;
+        for (let n = 2; n <= N; n++) {
+          if (T.spf[n] === n) { tot++; if (cnt.has(n % q)) { cnt.set(n % q, cnt.get(n % q) + 1); inCls++; } }
+          if (n >= nextS) { cls.forEach((a, i) => race[i].push([n, cnt.get(a) - inCls / ph])); nextS += Math.max(1, N / M); }
+        }
+        Object.assign(cache, { key, cnt, race, tot, inCls });
+      }
+      const { cnt, race, tot, inCls } = cache;
+      const { k, a, b, narrow } = panes(cv, { frac: 0.4, wide: 0.42, narrow: 1.4 });
+      // bars
+      const mx = Math.max(...cnt.values()) * 1.15, Bb = boxIn(a, 0, cls.length, 0, mx, 52, 26, 10, 34), bw = Bb.width / cls.length;
+      axes(k, Bb, { ys: [0, mx / 2, mx].map(v => Math.round(v)), fy: v => v.toLocaleString("en") });
+      cls.forEach((r, i) => { const v = cnt.get(r), x = Bb.left + i * bw + bw * 0.15; k.fillStyle = alpha(K[i % K.length], 0.8); k.fillRect(x, Bb.Y(v), bw * 0.7, Bb.Y(0) - Bb.Y(v));
+        label(k, `${r}`, x + bw * 0.35, Bb.top + Bb.height + 15, { align: "center", size: 12, color: C.ink }); });
+      k.setLineDash([5, 4]); k.strokeStyle = C.ink; k.lineWidth = 1.2; k.beginPath(); k.moveTo(Bb.left, Bb.Y(inCls / ph)); k.lineTo(Bb.left + Bb.width, Bb.Y(inCls / ph)); k.stroke(); k.setLineDash([]);
+      label(k, `primes p ≤ x with p ≡ a (mod ${q})`, a.x + 6, a.y + 14, { size: 11 });
+      // race: count minus fair share
+      let lo = 0, hi = 0; race.forEach(r => r.forEach(([, v]) => { lo = Math.min(lo, v); hi = Math.max(hi, v); }));
+      const pad = Math.max(1, (hi - lo) * 0.1), Br = boxIn(b, 0, N, lo - pad, hi + pad, 46, 26, 12, 34);
+      const tick = v => Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v));
+      axes(k, Br, { xs: [0, N / 2, N], fx: v => v >= 1000 ? `${Math.round(v / 1000)}k` : String(Math.round(v)), ys: [Math.round(lo), 0, Math.round(hi)].filter((v, i, A) => A.indexOf(v) === i), fy: tick });
+      path(k, Br, [[0, 0], [N, 0]], alpha(C.muted, 0.8), 1, [3, 3]);
+      race.forEach((r, i) => path(k, Br, r, K[i % K.length], 1.8));
+      label(k, `π(x; ${q}, a) − π(x)/φ(${q}), as x grows`, b.x + 6, b.y + 14, { size: 11 });
+      const qr = cls.filter(r => cls.some(t => (t * t) % q === r)), nqr = cls.filter(r => !qr.includes(r));
+      out.innerHTML = `Up to x = ${N.toLocaleString("en")} there are ${tot.toLocaleString("en")} primes; φ(${q}) = ${ph}, so each class's fair share is ${(inCls / ph).toFixed(1)}. Counts: ` +
+        cls.map(r => `${r}: <b>${cnt.get(r)}</b>`).join(", ") + `. ` +
+        `Dirichlet's theorem says each class gets infinitely many primes, and the prime number theorem for progressions says each gets a share → 1/φ(q). ` +
+        (nqr.length && qr.length > 0 ? `But the races are biased: the non-squares mod ${q} (${nqr.join(", ")}) usually lead the squares (${qr.join(", ")}). That is <b>Chebyshev's bias</b>: counting primes rather than prime powers leaves out the squares of primes, which all land in the square classes, and that correction, of size about √x/ln x, tips the race. The lead still changes hands infinitely often.` : "");
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

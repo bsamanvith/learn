@@ -1,0 +1,234 @@
+<header class="lesson-head">
+  <div class="eyebrow">Reinforcement learning · Frontiers</div>
+  <h1>Exploration and intrinsic motivation</h1>
+  <p class="lede">An agent can only learn about what it tries. In the bandit chapter, exploring meant trying each arm a little more than its estimate deserved. In a long task the problem is much harder: the first reward may lie at the end of a precise sequence of actions, and an agent that explores by occasionally acting at random will essentially never stumble on it. This chapter is about exploring on purpose. Count-based bonuses make the unknown look good, and optimism carries that bonus through many steps. Posterior sampling, made practical by ensembles with random priors, commits to a plausible hypothesis for a whole episode. Curiosity and random network distillation turn novelty into reward when states are images that never repeat. Go-Explore remembers where it has been and returns there before exploring. The code puts four agents in front of a combination lock and measures how long each takes to open it, then trains a random network distillation bonus and shows that it lights up exactly where the agent has never been.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/rl/foundations/bandits/">Multi-armed bandits</a>, <a href="/rl/value/dqn/">Function approximation and DQN</a></span><span><b>Math pulled in:</b> optimism and confidence bounds, pseudo-counts from density models, Thompson sampling and posterior sampling, bootstrap ensembles, prediction error as novelty</span></div>
+</header>
+
+<article class="lesson">
+  <section id="hard-exploration">
+    <h2>Hard-exploration problems</h2>
+    <p>In Montezuma's Revenge, the Atari game that became the benchmark for this problem, the first point comes after the player climbs down a ladder, jumps onto a rope, drops onto a ledge, avoids a skull and collects a key, a hundred or so precise joystick inputs. The original <a href="/rl/value/dqn/">DQN</a> agent scored 0 on it. Its exploration was <b>ε-greedy</b>: act greedily, except with probability ε pick an action uniformly at random. That works when rewards are dense, because a few random actions here and there are enough to find a slightly better path. It fails when a reward needs a long, specific sequence, because random actions are independent from step to step. They make the agent <b>dither</b> near where it already is instead of travelling somewhere new.</p>
+    <p>A <b>combination lock</b>, sometimes called a deep sea or chain, makes this exact. There are $N$ states in a row and two actions in each. In state $s$ one action, chosen at random when the lock is built and then fixed, moves to $s + 1$ at a small cost of $0.01/N$. The other ends the episode with reward 0. Moving on from the last state opens the lock and pays 1. The best policy is worth almost 1, every policy that has not found it is worth at most 0, and the small cost means the information the agent sees until it opens the lock says that moving on is slightly worse than giving up.</p>
+    <p>Consider ε-greedy Q-learning with $Q$ initialised to 0. Until the agent has tried an action, ties are broken at random, so a fresh agent opens the lock in its first episode with probability $2^{-N}$. After that, the actions that moved on have slightly negative values and the actions that ended the episode have value 0, so the greedy policy gives up at the first state, and only a random action can take it further: the chance of a full run is about $(\epsilon/2)^N$. With $\epsilon = 0.1$ and $N = 10$ that is about $10^{-13}$ per episode. In the code, ε-greedy opened 5 of 20 locks of length 5 within 3,000 episodes, and 1 of 20 locks of length 10. Nothing larger was ever opened. This is the general picture: the time dithering needs grows exponentially with how far away the reward is.</p>
+    <p>Exploring well needs two things that dithering lacks. It needs a <b>reason to go somewhere</b>: an estimate of which states or actions are uncertain, and a preference for them. And it needs <b>deep exploration</b> (Osband et al., 2016): a commitment that lasts for many steps, so that an agent that decides to find out what is at the end of the chain actually walks all the way there instead of reconsidering at every step.</p>
+  </section>
+
+  <section id="counts">
+    <h2>Count-based bonuses</h2>
+    <p>The bandit answer is <a href="/rl/foundations/bandits/">UCB</a>: act on an upper confidence bound, the estimate plus a bonus that shrinks as $1/\sqrt{n}$ with the number of times the arm was pulled. Its RL version adds a bonus to the reward,</p>
+    <div class="eq">$$\tilde r(s, a) = r(s, a) + \frac{\beta}{\sqrt{n(s, a)}},$$</div>
+    <p>and lets Q-learning or value iteration carry it backwards. MBIE-EB (Strehl and Littman, 2008) proves that this, with a suitable $\beta$, explores tabular MDPs with polynomially many mistakes; R-max (Brafman and Tennenholtz, 2002) gets the same kind of guarantee by treating every action tried fewer than $m$ times as if it led to a state paying the maximum reward forever. Both are <b>optimism in the face of uncertainty</b>: what is unknown is assumed to be good until proven otherwise. Because the optimism enters through the value function, it is deep. A state ten steps away with untried actions raises the value of every state on the path to it, so the agent walks there on purpose.</p>
+    <p>The way the optimism is set up matters, and the lock shows how. The code's <b>bonus</b> agent adds $0.1/\sqrt{n(s, a)}$ to the reward but starts $Q$ at 0. Then an action that has been tried has a positive value, the bonus it received, while an untried action still has value 0. The bonus makes the <i>familiar</i> look good: the agent keeps ending the episode at state 0, which pays a bonus each time, and it opened only 2 of 20 locks of length 5 and none longer. The <b>optimism</b> agent uses the same bonus but starts $Q$ at 1, the largest reward. Now untried actions look best, and the results change completely:</p>
+    <table>
+      <thead><tr><th>lock length $N$</th><th>5</th><th>10</th><th>20</th><th>30</th><th>50</th></tr></thead>
+      <tbody>
+        <tr><td>ε-greedy (ε = 0.1)</td><td>&gt;3,000 (5/20)</td><td>&gt;3,000 (1/20)</td><td>never</td><td>never</td><td>never</td></tr>
+        <tr><td>bonus, $Q$ starts at 0</td><td>&gt;3,000 (2/20)</td><td>never</td><td>never</td><td>never</td><td>never</td></tr>
+        <tr><td>optimism: bonus, $Q$ starts at 1</td><td>3</td><td>6</td><td>10</td><td>18</td><td>26</td></tr>
+        <tr><td>ensemble with random priors</td><td>22</td><td>62</td><td>160</td><td>284</td><td>479 (19/20)</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Median number of episodes until the lock first opens, over 20 random locks, with the number of locks opened within 3,000 episodes when that is not all of them.</p>
+    <p>The optimistic agent is close to the best any agent can do. At each state it reaches for the first time it must guess, and a wrong guess ends the episode; with two actions it is wrong half the time, so any agent needs about $N/2$ failed episodes on average. The optimistic agent walks straight back along the path it knows, because the bonus keeps the known moves' values above 1, and spends each episode on one new guess at the frontier. Exercise 6 shows what goes wrong without the bonus.</p>
+    <figure class="plate wide" data-scene="deep-lock" data-agent="optimism">
+      <div class="stage">
+        <canvas aria-label="A combination lock drawn as a row of states shaded by how often an agent visited them, and the deepest state each of three exploring agents has reached against the number of episodes"></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="agent"><button type="button" data-v="eps">ε-greedy</button><button type="button" data-v="optimism">Optimism</button><button type="button" data-v="ensemble">Ensemble</button></div>
+          <div class="sliders">
+            <label for="dl-n">lock length N <input id="dl-n" type="range" data-k="N" min="4" max="30" step="1"><output data-out="N"></output></label>
+            <button type="button" data-act="reset">New lock</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> All three agents face the same lock, and the right-hand plot shows how deep each has got. The optimistic agent's curve climbs about one state every two episodes, and the lock on the left fills from the start with an even trail. The ensemble climbs in irregular bursts: each episode it follows one table, and a table whose random prior happens to favour the right moves carries it deeper. ε-greedy's states stay unshaded past the first two or three: at $N = 6$ it sometimes gets lucky early, and from about $N = 10$ it never does. Press <b>New lock</b> to see the spread from lock to lock.</p>
+    <p><b>Pseudo-counts.</b> Counting works when states repeat. In an Atari game every frame is slightly different, so $n(s) = 0$ almost everywhere. Bellemare et al. (2016) derived a count from a density model $\rho$ trained on the states seen so far. Let $\rho_n(x)$ be the model's probability of $x$ after $n$ states, and $\rho'_n(x)$ its probability of $x$ after one more training step on $x$ itself, the <b>recoding probability</b>. If the model were an empirical count, these would be $\hat N(x)/\hat n$ and $(\hat N(x) + 1)/(\hat n + 1)$ for some pseudo-count $\hat N(x)$ and pseudo-total $\hat n$. Solving the two equations,</p>
+    <div class="eq">$$\rho_n\hat n = \hat N, \quad \rho'_n(\hat n + 1) = \hat N + 1 \quad\Longrightarrow\quad \hat n = \frac{1 - \rho'_n}{\rho'_n - \rho_n}, \qquad \hat N(x) = \frac{\rho_n(x)\big(1 - \rho'_n(x)\big)}{\rho'_n(x) - \rho_n(x)}.$$</div>
+    <p>A state the model has learned well hardly changes its probability when trained on once more, so $\rho' - \rho$ is small and the pseudo-count is large; a novel state's probability jumps, and its pseudo-count is small. With a bonus $\beta/\sqrt{\hat N(x) + 0.01}$ from a simple pixel density model, DQN went from a score of 0 on Montezuma's Revenge to scores in the thousands. Tang et al. (2017) got much of the same effect by hashing states into buckets (SimHash on downsampled frames) and counting the buckets.</p>
+  </section>
+
+  <section id="curiosity">
+    <h2>Curiosity and RND</h2>
+    <p>A count measures how familiar a state is. Another measure is how badly the agent predicts it: a model trained on the agent's experience predicts familiar situations well and new ones badly, so its <b>prediction error</b> is a novelty signal. Using it as reward is called <b>curiosity</b> or <b>intrinsic motivation</b> (Schmidhuber's papers on artificial curiosity go back to 1991; Stadie, Levine and Abbeel, 2015, brought it to deep RL).</p>
+    <p><b>The intrinsic curiosity module</b> (Pathak et al., 2017) trains a forward model to predict the next state's features from the current features and the action, and rewards its error,</p>
+    <div class="eq">$$r^\text{int}_t = \tfrac{\eta}{2}\big\|\hat f\big(\phi(s_t), a_t\big) - \phi(s_{t+1})\big\|^2 .$$</div>
+    <p>Predicting raw pixels would reward the agent for watching leaves move in the wind, which it cannot control. So the features $\phi$ are learned by an <b>inverse model</b> that predicts $a_t$ from $\phi(s_t)$ and $\phi(s_{t+1})$, which keeps in $\phi$ only what the agent's actions affect. In a large follow-up study, Burda et al. (2019) trained agents on curiosity alone, with no game reward at all, on 54 environments, and many of them made real progress in the games: in Atari, staying alive and reaching new screens are much the same thing.</p>
+    <p>The same study found the weakness. Prediction error has two sources: what the model has not yet learned (epistemic, which shrinks with data and is what exploration needs) and what cannot be predicted at all (aleatoric). A source of irreducible randomness, their example being a TV showing random channels in a maze, gives a large error forever, and a curious agent sits and watches it: the <b>noisy-TV problem</b>.</p>
+    <p><b>Random network distillation</b> (Burda et al., 2019) removes the aleatoric part by predicting something deterministic. A <b>target network</b> $f$ is initialised at random and frozen. A <b>predictor</b> $g$ of similar shape is trained by regression to output $f(s)$ on the states the agent visits, and the bonus is its error,</p>
+    <div class="eq">$$r^\text{int}(s) = \big\|g(s) - f(s)\big\|^2 .$$</div>
+    <p>The target is a fixed function of the state, so a perfect predictor exists and the error depends only on how much training data was near $s$. On frequently visited states the error is small; on new states it is large. It behaves like a count with built-in generalisation between similar states. Part 2 of the code checks this on the unit square: states are drawn 90% from the bottom-left quarter and 10% from the top-left and bottom-right, and the top-right quarter is never visited. After 3,000 training steps the mean bonus is 0.0073 on the familiar quarter, 0.049 on the rarely visited quarters, and 1.67 on the unvisited one, more than 200 times the familiar value. RND needs some engineering around it: intrinsic rewards are normalised by a running estimate of their standard deviation, the intrinsic return is treated as non-episodic (dying does not reset curiosity) while the game reward is episodic, and the two have separate value heads. With these, PPO plus RND was the first method to beat average human performance on Montezuma's Revenge without demonstrations or access to the game's internal state.</p>
+    <p>There is a Bayesian reading of RND that connects it to the next section. Fitting $g$ to a random function $f$ is like fitting a model whose prior is random, and the residual error is largest where the data says least, which is the shape of a posterior variance. Exercise 8 makes this exact for a linear model: the expected squared error of a predictor fitted to a random linear target is the posterior variance of that target given the data.</p>
+  </section>
+
+  <section id="posterior">
+    <h2>Deep exploration by posterior sampling</h2>
+    <p><a href="/rl/foundations/bandits/">Thompson sampling</a> explores a bandit by drawing one plausible set of arm values from the posterior and pulling the arm that is best under the draw. Its RL version is <b>posterior sampling for RL</b> (PSRL; Osband, Russo and Van Roy, 2013): at the start of each episode, sample an MDP from the posterior over MDPs, compute its optimal policy, and follow that policy for the whole episode. If the sampled MDP happens to say that the far end of the chain is valuable, the agent walks all the way there and finds out. The commitment for an episode is what makes the exploration deep, and PSRL's expected regret over $T$ steps is $\tilde O(HS\sqrt{AT})$ for episodes of length $H$ with $S$ states and $A$ actions, comparable to the best optimistic algorithms.</p>
+    <p>Exact posteriors over deep Q-networks are out of reach, so the practical versions approximate them with an ensemble. <b>Bootstrapped DQN</b> (Osband et al., 2016) trains $K$ Q-heads on a shared torso; each transition is given to each head with probability $\frac12$ (a cheap bootstrap), so the heads disagree where data is scarce. At the start of each episode one head is chosen at random and followed greedily: Thompson sampling with the ensemble as the posterior.</p>
+    <p>Bootstrapping alone has a gap. Where there is no data at all, every head keeps its initial values, and if those are similar the heads agree, so the ensemble claims certainty about exactly the places it knows least. <b>Randomised prior functions</b> (Osband, Aslanides and Cassirer, 2018) fix this by giving each head a fixed random function $p_k$ and training only the sum,</p>
+    <div class="eq">$$Q_k(s, a) = f_k(s, a) + p_k(s, a), \qquad f_k \leftarrow \arg\min_f \sum_{(s, a, y)\in\mathcal D_k}\big(f(s, a) + p_k(s, a) - y\big)^2 .$$</div>
+    <p>Where there is data, $f_k$ learns to cancel the prior and the heads agree with the data; where there is none, each head keeps its own random opinion. For a Bayesian linear model with Gaussian noise, this procedure, with Gaussian noise also added to each head's targets, gives exact posterior samples. In the lock the code uses 10 tabular heads with priors drawn from $N(0, 1)$, and it opens every lock of length up to 30 and 19 of 20 of length 50 within 3,000 episodes, with a median that grows a little faster than $N$, from about 4 episodes per state at $N = 5$ to about 10 at $N = 50$. That is slower than the optimistic agent, which is close to optimal here, but it needed no bonus scale or optimistic initial value tuned to the reward range, and the same recipe works unchanged with neural networks. Without the priors the ensemble opened 4 of 20 locks of length 5 and none longer (exercise 7).</p>
+  </section>
+
+  <section id="go-explore">
+    <h2>Return, then explore</h2>
+    <p>Ecoffet et al. (2019; Nature, 2021) argued that intrinsic-reward methods have two further failure modes. <b>Detachment</b>: the agent follows a trail of bonus into one area, uses it up, and has no memory of the promising frontier it left behind elsewhere. <b>Derailment</b>: when it does head back to a frontier, the exploratory noise it uses along the way knocks it off the path before it arrives.</p>
+    <p><b>Go-Explore</b> separates returning from exploring. It keeps an <b>archive</b> of <i>cells</i>, coarse descriptions of states (in Atari, the frame shrunk to a tiny greyscale image with only a few intensity levels), each with the best trajectory found to reach it. Each iteration picks a cell, favouring ones visited or chosen less often, <b>returns</b> to it by restoring the emulator's saved state or replaying the stored trajectory, and only then <b>explores</b> with random actions, adding every new cell, or a better route to an old one, to the archive. A second phase makes the result robust to randomness by training a policy to imitate the best trajectory, starting from near its end and moving the start back. On Montezuma's Revenge it scored a mean of over 43,000 points, almost four times the previous best, and over 650,000 with a little domain knowledge in the cell description. The objection that restoring saved states is a simulator-only trick is answered in the Nature paper by a goal-conditioned policy that learns to return to a cell instead.</p>
+    <p>Other agents combined the ideas above. <b>Agent57</b> (Badia et al., 2020) adds two novelty bonuses, an episodic one from nearest neighbours in a learned embedding and a lifelong one from RND, trains a family of policies from very exploratory to purely greedy with different discount factors, and uses a bandit to choose among them during training. It was the first deep RL agent to beat the standard human benchmark on all 57 Atari games.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 builds 20 random locks of each length and runs the four tabular agents on each, counting episodes until the lock opens. Part 2 trains a random network distillation predictor on states from the unit square drawn from a lopsided distribution, with Adam written out by hand, and reports the bonus in each region.</p>
+<pre><code># Exploration and intrinsic motivation, from scratch: dithering against deep exploration, and RND.
+import numpy as np
+
+# ---- Part 1: a combination lock (a "deep sea"). States 0..N-1, start at 0. In each state one of two
+# actions (chosen at random per state, fixed) moves on; the other ends the episode with reward 0. Moving
+# on costs 0.01/N, and moving on from state N-1 opens the lock: reward 1. Episodes until the lock first
+# opens (at most 3,000), for tabular Q-learning (gamma = 0.99, step size 0.5) with:
+#   eps     : eps-greedy, eps = 0.1, Q starts at 0
+#   bonus   : greedy, reward plus a count bonus 0.1 / sqrt(n(s, a)), Q starts at 0
+#   optimism: the same bonus, but Q starts at 1 (the largest reward), so untried actions look good
+#   ensemble: 10 Q-tables with random N(0, 1) priors, each trained on a random half of the transitions;
+#             one table is sampled per episode and followed greedily (bootstrapped DQN with priors)
+def run(N, agent, seed, max_ep=3000, gamma=0.99, lr=0.5, beta=0.1):
+    rng = np.random.default_rng(seed)
+    good = rng.integers(0, 2, N)
+    H = 10 if agent == "ensemble" else 1
+    Q = np.zeros((H, N + 1, 2)) + (1.0 if agent == "optimism" else 0.0); Q[:, N] = 0   # N = terminal
+    prior = rng.normal(0, 1.0, (H, N + 1, 2)) if agent == "ensemble" else np.zeros((1, N + 1, 2))
+    prior[:, N] = 0
+    n = np.zeros((N, 2))
+    for ep in range(max_ep):
+        h = rng.integers(H); s = 0
+        while True:
+            q = Q[h, s] + prior[h, s]
+            if agent == "eps" and rng.random() &lt; 0.1: a = int(rng.integers(2))
+            else: a = int(rng.choice(np.flatnonzero(q == q.max())))
+            n[s, a] += 1
+            if a == good[s]:
+                s2 = s + 1
+                if s2 == N: return ep + 1                              # the lock opens
+                r, done = -0.01 / N, False
+            else:
+                s2, r, done = N, 0.0, True
+            rb = r + (beta / np.sqrt(n[s, a]) if agent in ("bonus", "optimism") else 0.0)
+            for k in range(H):
+                if H &gt; 1 and rng.random() &lt; 0.5: continue              # bootstrap mask
+                nxt = 0.0 if done else (Q[k, s2] + prior[k, s2]).max()
+                Q[k, s, a] += lr * (rb + gamma * nxt - prior[k, s, a] - Q[k, s, a])
+            if done: break
+            s = s2
+    return None
+
+agents = ["eps", "bonus", "optimism", "ensemble"]
+print("Episodes until the lock first opens: median over 20 seeds (seeds solved within 3,000 episodes)")
+print("   N " + "".join(f"{a:&gt;18s}" for a in agents))
+for N in [5, 10, 20, 30, 50]:
+    row = []
+    for agent in agents:
+        e = [run(N, agent, seed) for seed in range(20)]
+        med = np.median([x if x is not None else np.inf for x in e])
+        row.append(f"{('&gt;3000' if med == np.inf else f'{med:.0f}'):&gt;9s} ({sum(x is not None for x in e):2d}/20)")
+    print(f"{N:4d} " + "".join(f"{c:&gt;18s}" for c in row))
+
+# ---- Part 2: random network distillation. States are points in the unit square. A fixed, randomly
+# initialised network f maps a state to 16 numbers; a predictor g of the same shape is trained by
+# regression to match f on the states the agent has visited, which are drawn from a density that
+# puts 90% of its mass in the bottom-left quarter and 10% in the rest, except the top-right quarter,
+# which is never visited. The bonus is the predictor's squared error ||g(x) - f(x)||^2.
+rng = np.random.default_rng(1)
+def mlp(sizes):
+    return [(rng.normal(0, 1, (a, b)) * np.sqrt(2 / a), np.zeros(b)) for a, b in zip(sizes[:-1], sizes[1:])]
+def forward(P, x, keep=False):
+    hs = [x]
+    for i, (W, b) in enumerate(P):
+        x = x @ W + b
+        if i &lt; len(P) - 1: x = np.maximum(x, 0)
+        hs.append(x)
+    return (x, hs) if keep else x
+def feat(x):                                                  # random Fourier features of the position
+    return np.hstack([np.sin(x @ B), np.cos(x @ B)])
+B = rng.normal(0, 3, (2, 32))
+f = mlp([64, 64, 16]); g = mlp([64, 64, 16])
+def sample(m):
+    x = np.empty((m, 2)); u = rng.random(m)
+    corner = u &lt; 0.9
+    x[corner] = rng.random((corner.sum(), 2)) * 0.5
+    rest = ~corner; k = rest.sum(); y = rng.random((k, 2))
+    top_right = (y[:, 0] &gt; 0.5) &amp; (y[:, 1] &gt; 0.5)
+    while top_right.any():                                    # resample anything in the unvisited quarter
+        y[top_right] = rng.random((top_right.sum(), 2)); top_right = (y[:, 0] &gt; 0.5) &amp; (y[:, 1] &gt; 0.5)
+    x[rest] = y
+    return x
+lr, m_, v_ = 1e-3, [np.zeros_like(p) for W, b in g for p in (W, b)], [np.zeros_like(p) for W, b in g for p in (W, b)]
+for step in range(1, 3001):
+    x = feat(sample(256)); y = forward(f, x)
+    out, hs = forward(g, x, keep=True); d = 2 * (out - y) / len(x)
+    grads = []
+    for i in range(len(g) - 1, -1, -1):
+        W, b = g[i]; grads = [hs[i].T @ d, d.sum(0)] + grads
+        d = d @ W.T
+        if i: d = d * (hs[i] &gt; 0)
+    flat = [p for W, b in g for p in (W, b)]
+    for j, (p, gr) in enumerate(zip(flat, grads)):
+        m_[j] = 0.9 * m_[j] + 0.1 * gr; v_[j] = 0.999 * v_[j] + 0.001 * gr ** 2
+        p -= lr * (m_[j] / (1 - 0.9 ** step)) / (np.sqrt(v_[j] / (1 - 0.999 ** step)) + 1e-8)
+def bonus(x):
+    xf = feat(x); return ((forward(g, xf) - forward(f, xf)) ** 2).sum(1)
+grid = np.stack(np.meshgrid(np.linspace(0.025, 0.975, 20), np.linspace(0.025, 0.975, 20)), -1).reshape(-1, 2)
+b = bonus(grid)
+regions = {"bottom-left (90% of visits)": (grid[:, 0] &lt; 0.5) &amp; (grid[:, 1] &lt; 0.5),
+           "top-left and bottom-right (10%)": ((grid[:, 0] &lt; 0.5) ^ (grid[:, 1] &lt; 0.5)),
+           "top-right (never visited)": (grid[:, 0] &gt; 0.5) &amp; (grid[:, 1] &gt; 0.5)}
+print("RND bonus after 3,000 training steps, mean over a 20 x 20 grid of states in each region:")
+for name, mask in regions.items():
+    print(f"  {name:32s} {b[mask].mean():8.4f}")
+
+# Episodes until the lock first opens: median over 20 seeds (seeds solved within 3,000 episodes)
+#    N                eps             bonus          optimism          ensemble
+#    5      &gt;3000 ( 5/20)     &gt;3000 ( 2/20)         3 (20/20)        22 (20/20)
+#   10      &gt;3000 ( 1/20)     &gt;3000 ( 0/20)         6 (20/20)        62 (20/20)
+#   20      &gt;3000 ( 0/20)     &gt;3000 ( 0/20)        10 (20/20)       160 (20/20)
+#   30      &gt;3000 ( 0/20)     &gt;3000 ( 0/20)        18 (20/20)       284 (20/20)
+#   50      &gt;3000 ( 0/20)     &gt;3000 ( 0/20)        26 (20/20)       479 (19/20)
+# RND bonus after 3,000 training steps, mean over a 20 x 20 grid of states in each region:
+#   bottom-left (90% of visits)        0.0073
+#   top-left and bottom-right (10%)    0.0493
+#   top-right (never visited)          1.6690
+</code></pre>
+    <p><b>Reading the output.</b> Medians are over 20 locks, so a single slow lock does not move them; the counts in brackets say how many locks were opened at all. The RND numbers are means over the grid points in each region, and the gap between the visited and unvisited regions, two orders of magnitude, is what matters, not the exact values.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> An ε-greedy agent with ε = 0.1 has learned to give up at the first state of a lock of length $N$. What is the probability that one episode opens the lock, and how many episodes does that take on average for $N = 10$?</p>
+        <details><summary>Solution</summary><div><p>At each state the greedy action is the wrong one, so the agent moves on only when it acts at random (probability 0.1) and the random action is the right one (probability $\frac12$): $0.05$ per state, $0.05^N$ for the whole lock. For $N = 10$ that is about $9.8\times10^{-14}$, so about $10^{13}$ episodes on average, which at a million episodes a second is about four months.</p></div></details></li>
+      <li><p><span class="tag key">key</span> Why does the count bonus fail when $Q$ starts at 0, but work when $Q$ starts at 1? Answer in terms of what the bonus does to the value of tried and untried actions.</p>
+        <details><summary>Solution</summary><div><p>The bonus is only received for actions that have been taken. With $Q$ starting at 0, a tried action has value equal to its reward plus a positive bonus, while an untried action keeps value 0, so the greedy agent prefers what it has already done: here, giving up at state 0, which pays $0.1/\sqrt n$ each time. Optimism needs the unknown to look at least as good as anything known. Starting $Q$ at the largest possible value does that: untried actions have value 1, which beats every tried action whose value has fallen towards its true value, so the agent tries them. R-max and MBIE-EB are both built so that unknown actions look maximally good.</p></div></details></li>
+      <li><p><span class="tag key">key</span> Explain why picking one ensemble member per episode explores deeply, while picking one member per step would not. What would per-step sampling do in the lock?</p>
+        <details><summary>Solution</summary><div><p>Each member is a consistent hypothesis about the whole MDP. If one says the right actions along the chain are valuable, following it for a whole episode walks the chain to the end and tests that hypothesis. Resampling at every step mixes hypotheses: at each state a fresh member decides, and if half the members favour each action at a state, the chance of moving on is about $\frac12$ per state, $2^{-N}$ for the whole chain, the same exponential cost as dithering. Thompson sampling explores well because the randomness is in which hypothesis is acted on, not in individual actions.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Derive the pseudo-count formula. Then compute $\hat N$ for a density model that assigns probability $\rho = 0.01$ to a state before training on it and $\rho' = 0.0125$ after.</p>
+        <details><summary>Solution</summary><div><p>Ask for $\hat N, \hat n$ such that $\rho = \hat N/\hat n$ and $\rho' = (\hat N + 1)/(\hat n + 1)$. Substituting $\hat N = \rho\hat n$ into the second, $\rho'\hat n + \rho' = \rho\hat n + 1$, so $\hat n = (1 - \rho')/(\rho' - \rho)$ and $\hat N = \rho(1 - \rho')/(\rho' - \rho)$. With the numbers: $\hat n = 0.9875/0.0025 = 395$ and $\hat N = 0.01\times395 = 3.95$, so the model treats the state as seen about four times. If training on it had moved $\rho$ only to $0.0101$, $\hat N$ would be about $99$: a model that barely changes has seen the state many times.</p></div></details></li>
+      <li><p><span class="tag core">core</span> A maze contains a TV whose screen shows a uniformly random image each step, and the agent can stand in front of it. Compare the long-run bonus there under (a) a forward-model prediction-error bonus on raw pixels, (b) ICM, (c) RND, (d) a count on the agent's position.</p>
+        <details><summary>Solution</summary><div><p>(a) The next frame is unpredictable, so the error never falls below the variance of the noise, and the agent is rewarded for watching forever. (b) ICM's features are trained by the inverse model to keep what the agent's actions influence; a TV the agent cannot control is irrelevant to predicting its action, so ideally it is dropped from $\phi$ and the bonus fades. Burda et al. found this works only partly, and if the agent can change the channel (an action that affects the screen) the screen becomes relevant and the problem returns. (c) RND predicts a fixed function of the current observation; every random image is new, so the bonus stays high as long as the images are novel to the predictor. RND removes noise in the transition, not novelty in the observation, so a truly random screen still attracts it. (d) The position count rises with time in front of the TV, so the bonus decays like $1/\sqrt n$: counts on a well-chosen state description are immune.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Run the optimistic agent without the bonus: $Q$ starts at 1 and the reward is unchanged. The code's runs need medians of 5, 10 and 21 episodes for $N = 5, 10, 20$, against 3, 6 and 10 with the bonus. Find the reason by counting, in each failed episode, whether the wrong action taken was being tried for the first time.</p>
+        <details><summary>Solution</summary><div><p>No wrong action is ever taken twice in either version, but for $N = 10$ the version without the bonus tries 8.4 wrong actions per lock on average and the version with it 5.0. After one visit, a right action's value is $\frac12\cdot1 + \frac12(-0.001 + 0.99\cdot1)\approx0.995$, below the untried wrong action's 1, so on its next visit to a known state the agent tries the alternative it has not tested, wasting an episode at every state of the path. With the bonus, the right action's value after one visit is $\frac12 + \frac12(-0.001 + 0.1 + 0.99)\approx1.04$, above 1, so the agent walks the known path and spends each episode at the frontier, about $N/2$ wrong guesses in all. A bonus that slightly over-rewards fresh knowledge makes the agent exploit what it knows on the way to what it does not.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Set the prior scale of the ensemble to 0, and separately turn off the bootstrap mask (every head trains on every transition). Predict, then check: which matters more here?</p>
+        <details><summary>Solution</summary><div><p>Without priors every head starts at 0 and the heads differ only through the masks, which barely matters on a deterministic chain where all heads see similar data: in our runs the ensemble opened 4 of 20 locks of length 5 and none of length 10 or 20, as badly as dithering. Without the masks but with priors, the ensemble did <i>better</i> than the standard version: medians of 12, 28.5 and 75.5 episodes for $N = 5, 10, 20$, against 22, 62 and 160. Here the transitions are deterministic, so the data has no noise for bootstrapping to represent, and the masks only slow the heads down. The priors carry the uncertainty about unvisited places, which is what deep exploration needs; the bootstrap represents noise in the data, which matters for stochastic rewards.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that if a predictor $g$ is fitted by least squares to a random linear target $f(x) = \theta^\top x$ with $\theta\sim N(0, I)$ using inputs $x_1, \dots, x_n$, the expected squared error at a new input $x$, over the draw of $\theta$, is $x^\top(I - P)x$, where $P$ projects onto the span of the training inputs. Why is that a sensible novelty bonus?</p>
+        <details><summary>Solution</summary><div><p>With no noise the least-squares fit recovers $\theta$ exactly on the span of the data: $g(x) = (P\theta)^\top x$, using the minimum-norm solution, which is zero off the span. The error is $((I - P)\theta)^\top x = \theta^\top(I - P)x$, whose variance over $\theta\sim N(0, I)$ is $\|(I - P)x\|^2 = x^\top(I - P)x$. It is zero for inputs in the span of what was seen, and grows with the part of $x$ the data never constrained. That is the posterior variance of $\theta^\top x$ under a Gaussian prior when the observations are noiseless: RND's error measures how far a state lies outside the information the data provides, which is the uncertainty an explorer should seek.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> PSRL samples a whole MDP per episode. Argue that in the lock of length $N$, with a prior putting probability $\frac12$ on each action being right at each state, PSRL opens the lock after about $N/2$ failed episodes on average, matching the optimistic agent.</p>
+        <details><summary>Solution</summary><div><p>Keep track of the states whose right action is known. At such a state, every sampled MDP agrees with the data, so the sampled optimal policy takes the right action. At the first state whose right action is unknown, the sample says one of the two actions moves on, each with probability $\frac12$ (after a wrong guess the posterior knows the other is right). Since a sampled MDP in which the lock can be opened values opening it at about 1, and giving up at 0, the sampled policy walks to the frontier and takes the action the sample says moves on. That guess is wrong with probability $\frac12$, independently at each new state, so the number of failed episodes is a sum of $N$ independent Bernoulli($\frac12$) variables, with mean $N/2$. Posterior sampling and optimism both reach the frontier deliberately; they differ in how they choose there, and here both are optimal.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Go-Explore restores emulator states to return to a cell. Explain detachment and derailment, and why restoring states avoids both. What has to replace restoring in a stochastic or real-world environment?</p>
+        <details><summary>Solution</summary><div><p>Detachment: an intrinsic-reward agent consumes the bonus around one frontier, and since its policy has no memory of the others, it may never go back to them, especially after the bonus along the way to them has been used up too. Derailment: to reach a remembered frontier the agent must act well for many steps, but the same exploratory randomness it relies on makes it fall off the path first. The archive fixes detachment, because every frontier cell stays on record and is chosen again with a weight that favours rarely chosen cells, and restoring the state fixes derailment, because no actions are needed to get back. Where states cannot be restored, the agent needs a <b>goal-conditioned policy</b> trained to reach a given cell, used without exploration noise for the return and with it only afterwards: the policy-based Go-Explore of the Nature paper.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

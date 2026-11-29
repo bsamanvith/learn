@@ -1,0 +1,66 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · Systems for ML</div>
+  <h1>How a fast kernel moves data</h1>
+  <p class="lede">A GPU kernel is one function run by a million threads. Making it correct is easy; making it fast is about how those threads touch memory. This tour covers the four rules behind every fast kernel and the tool most researchers now use to write them.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Slide 2 has a live figure.</span><span><b>Builds on:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-grid" class="slide">
+    <h2>Grids, blocks, threads</h2>
+    <p class="say">A kernel launches a grid of blocks. Each block runs on one SM and shares its shared memory. Each thread finds its element from its indices:</p>
+    <div class="eq" data-step>$$\text{row} = \texttt{blockIdx.y}\cdot T + \texttt{threadIdx.y}, \qquad \text{col} = \texttt{blockIdx.x}\cdot T + \texttt{threadIdx.x}.$$</div>
+  </section>
+
+  <section id="tour-coalesce" class="slide">
+    <h2>Rule 1: coalesce</h2>
+    <p class="say">Memory moves in 32-byte sectors. When neighbouring threads read neighbouring floats, a warp's 32 loads need 4 sectors. Spread them out and they need up to 32.</p>
+    <figure class="plate" data-scene="coalesce">
+      <div class="stage">
+        <canvas aria-label="The 32 threads of a warp at the top, with lines down to the 32-byte memory sectors their addresses fall in; touched sectors are highlighted. At stride 1 they are four adjacent sectors, at larger strides many scattered ones."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="kt-s">stride <input id="kt-s" type="range" data-k="stride" min="1" max="32" step="1"><output data-out="stride"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>In a row-major matrix, make a warp walk along a row, never down a column.</p>
+  </section>
+
+  <section id="tour-shared" class="slide">
+    <h2>Rule 2: reuse through shared memory</h2>
+    <p class="say">A block loads a tile of $A$ and a tile of $B$ into shared memory, synchronises, and lets every thread read them many times. A $32\times32$ tile cuts global loads 32-fold.</p>
+    <p class="say" data-step>Shared memory has 32 banks. A warp reading a column of a $32\times32$ float tile hits one bank 32 times; padding rows to 33 floats fixes it.</p>
+  </section>
+
+  <section id="tour-occupancy" class="slide">
+    <h2>Rule 3: enough warps, enough work per thread</h2>
+    <p class="say">Registers and shared memory per block limit how many blocks fit on an SM. Fewer resident warps means less latency hiding.</p>
+    <p class="say" data-step>But the fastest matmuls run at low occupancy: each thread holds an $8\times8$ tile of outputs in registers and does 64 multiply-adds for every 16 numbers it reads.</p>
+  </section>
+
+  <section id="tour-order" class="slide">
+    <h2>Rule 4: launch in groups</h2>
+    <p class="say">Blocks running together share the L2 cache. Launching them as an $8\times8$ square of output tiles instead of 2 rows of 32 halves the tile loads from HBM.</p>
+    <p class="say" data-step>On an H100 this is not optional: no single block's tile is big enough to be compute-bound against HBM alone. The text proves it.</p>
+  </section>
+
+  <section id="tour-triton" class="slide">
+    <h2>Triton</h2>
+    <p class="say">Triton lets you write what one block does to whole tiles, in Python: <code>tl.load</code> a tile, compute, <code>tl.store</code>. The compiler handles threads, coalescing and shared memory.</p>
+    <p class="say" data-step>A fused softmax is ten lines and reads each row from HBM once. Most custom ML kernels are now written this way.</p>
+  </section>
+
+  <section id="tour-summary" class="slide">
+    <h2>What to remember</h2>
+    <ul class="say">
+      <li>Coalesce: neighbouring threads, neighbouring addresses.</li>
+      <li data-step>Tile in shared memory, and again in registers; avoid bank conflicts.</li>
+      <li data-step>Balance occupancy against work per thread, and launch blocks so L2 is reused.</li>
+    </ul>
+  </section>
+
+</article>

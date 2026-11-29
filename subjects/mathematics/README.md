@@ -8,7 +8,9 @@ Slide decks in `lessons/C*.html`, each an `<article class="lesson deck">` holdin
 which is how "Predict first" questions (`<p class="q">`) hold back their answers. Colour a term in
 TeX with `\htmlClass{k-acc}{...}` (also `k-data`, `k-good`, `k-alt`, `k-bad`) to match its picture.
 Scenes live in `assets/scenes/course-*.js`; `00-kit.js` adds dragging and arrows to `window.Learn`.
-The course map is `pages/course.html`; it lists the planned decks C07–C16.
+The course map is `pages/course.html`; it lists the planned decks C11–C16. Unit 4 (C07–C10, chance)
+uses the scenes in `assets/scenes/course-chance.js`, whose names start with `ch-`: scene names are
+shared by every page of the subject, so give each new scene file its own prefix.
 
 ## The problem book (units "Ladder" and "Topics")
 

@@ -5,27 +5,27 @@ idea: "Treat a language model as a policy over tokens: RLHF optimises a learned 
 level: frontier
 depths: [D2, D3]
 minutes: 180
-status: stub
+status: written
 also_in: [ml/llm]
 topics:
   - anchor: setup
     title: "The LLM as a policy"
-    statement: "A prompt is a state, each token an action, and a completion an episode with a reward at the end."
+    statement: "A prompt is a state, each token an action and a completion an episode with one reward at the end; post-training maximises $\\mathbb E[r] - \\beta\\operatorname{KL}(\\pi_\\theta\\|\\pi_\\text{ref})$."
   - anchor: rlhf-ppo
     title: "RLHF with PPO"
-    statement: "Fit a Bradley–Terry reward model on preferences, then maximise reward − β KL(π ‖ π_ref) with PPO and a value head."
+    statement: "InstructGPT spreads the KL over tokens as a per-token reward $-\\beta\\log(\\pi_\\theta/\\pi_\\text{ref})$, adds the reward model's score at the end, and runs PPO with a policy-sized value network for GAE advantages."
   - anchor: dpo
     title: "DPO and friends"
-    statement: "The KL-regularised optimum is π ∝ π_ref exp(r/β), so preferences can be fitted directly, without sampling."
+    statement: "The KL-regularised optimum is $\\pi^*\\propto\\pi_\\text{ref}e^{r/\\beta}$, so preferences can be fitted directly into the policy; online RL keeps the advantage of scoring fresh samples."
   - anchor: grpo
     title: "GRPO"
-    statement: "Group relative policy optimisation samples several completions per prompt and uses their normalised rewards as advantages, removing the critic."
+    statement: "GRPO samples a group of $G$ answers per prompt and uses $(r_i - \\text{mean})/\\text{std}$ as every token's advantage, removing the critic; groups with equal rewards give no signal, with probability $p^G + (1 - p)^G$, and the std and length normalisations add biases."
   - anchor: verifiable-rewards
     title: "Verifiable rewards"
-    statement: "Correctness checks (exact maths answers, unit tests) give rewards that cannot be flattered, and long reasoning emerges from optimising them."
+    statement: "Rule-based rewards (exact answers, unit tests) cannot be flattered, so RL runs far longer; it raises pass@1 and grows long reasoning, but largely by sharpening paths the base model already samples, which can lower pass@k for large k."
   - anchor: pitfalls
     title: "Reward hacking and overoptimisation"
-    statement: "Optimising a proxy reward too hard lowers true quality, the RL form of Goodhart's law."
+    statement: "Learned rewards over-optimise, verifiable ones get gamed, and the policy's entropy collapses; the KL penalty, clipping, temperature and prompt difficulty are the controls, trading pass@1 against coverage."
 requires:
   - to: rl/policy/trust-regions-and-ppo
     why: "RLHF uses PPO."
@@ -37,19 +37,27 @@ requires:
     why: "The policy is a language model."
     depth: D1
 references:
-  - cite: ouyang2022-instructgpt
-    where: "all"
-    why: "InstructGPT."
-  - cite: rafailov2023-dpo
-    where: "all"
-    why: "Direct preference optimisation."
-  - cite: shao2024-deepseekmath
-    where: "§4"
-    why: "GRPO."
-  - cite: deepseek2025-r1
-    where: "§2"
-    why: "RL with verifiable rewards at scale."
-  - cite: lambert-rlhf-book
-    where: "all"
-    why: "A book on RLHF, free online."
+  - {cite: ouyang2022-instructgpt, where: "§3.5", why: "InstructGPT: PPO with a per-token KL penalty, the pipeline of the rlhf-ppo section.", depth: D1}
+  - {cite: shao2024-deepseekmath, where: "§4", why: "GRPO, its objective and the k3 KL estimator.", depth: D2}
+  - {cite: deepseek2025-r1, where: "§2", why: "R1-Zero: GRPO with rule-based rewards on a base model, and the growth of reasoning length.", depth: D2}
+  - {cite: rafailov2023-dpo, where: "§4", why: "DPO, from the closed-form optimum.", depth: D2}
+  - {cite: ahmadian2024-rloo, why: "REINFORCE with a leave-one-out baseline matches PPO for RLHF at a fraction of the cost.", depth: D2}
+  - {cite: liu2025-dr-grpo, where: "§3", why: "Dr. GRPO: the length and std normalisations of GRPO are biases, and how to remove them.", depth: D3}
+  - {cite: yu2025-dapo, why: "DAPO: dynamic sampling, clip-higher and token-level loss, a working large-scale recipe.", depth: D3}
+  - {cite: lambert2024-tulu3, why: "Names RLVR and gives an open, fully documented post-training pipeline.", depth: D2}
+  - {cite: yue2025-rlvr-limits, why: "pass@k curves of base against RL models: RL sharpens rather than extends.", depth: D2}
+  - {cite: shao2025-spurious-rewards, why: "Random and wrong rewards still help some base models, a warning about evaluation.", depth: D3}
+  - {cite: cui2025-entropy, why: "Entropy collapse in RL for reasoning, and the covariance that drives it.", depth: D3}
+  - {cite: kimi2025-k15, why: "Another long-reasoning RL recipe, with length penalties and long-context rollouts.", depth: D3}
+  - {cite: schulman2020-kl-approx, why: "The k1, k2 and k3 KL estimators, in a short blog post.", depth: D2}
+  - {cite: gao2023-rm-overoptimization, why: "Over-optimisation of learned rewards, measured.", depth: D2}
+  - {cite: schulman2017-ppo, why: "PPO itself.", depth: D2}
+  - {cite: lambert-rlhf-book, why: "A free, current book on the whole of RLHF and RLVR.", depth: D1}
+videos:
+  - {url: "https://www.youtube.com/watch?v=7xTGNNLPyMI", title: "Deep Dive into LLMs like ChatGPT (Andrej Karpathy, 2025)", topic: verifiable-rewards}
+fun_facts:
+  - text: "DeepSeek-R1-Zero's paper prints an 'aha moment' from midway through training: solving an equation, the model stops and writes 'Wait, wait. Wait. That's an aha moment I can flag here.', then re-evaluates its steps. No one had shown it how to do that; only the final answer was rewarded."
+    source: https://arxiv.org/abs/2501.12948
+  - text: "On Qwen2.5-Math-7B, RLVR with rewards assigned at random still raised MATH-500 accuracy by about 21 points, against about 29 with correct rewards. The same random rewards did little or nothing for other model families, which is why results on a single base model can mislead."
+    source: https://arxiv.org/abs/2506.10947
 courses: [rl-to-alphazero, road-to-llms]

@@ -1,0 +1,243 @@
+<header class="lesson-head">
+  <div class="eyebrow">Language models · Frontier</div>
+  <h1>Reasoning models and test-time compute</h1>
+  <p class="lede">For most of the history of language models, the only way to get a better answer was a bigger model. Reasoning models add a second dial: let the model think for longer. A model trained with reinforcement learning on checkable problems writes long chains of thought, backtracks and re-checks, and its accuracy keeps rising with the number of tokens it is allowed to spend. This chapter asks why writing steps helps at all, how to spend compute at test time (more samples, a verifier, longer chains), how the models are trained, how to reward steps rather than only answers, and why a small model can borrow a large one's reasoning. The code works with a population of problems small enough to compute every curve exactly. It shows coverage rising as a power law, majority voting stalling, a verifier peaking and then collapsing, and the trade-offs in labelling steps automatically.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/llm/in-context-learning-and-reasoning/">in-context learning and reasoning</a>, <a href="/ml/llm/alignment/">fine-tuning and alignment</a>, <a href="/rl/frontier/rl-for-llms/">RL for language models</a></span><span><b>Math pulled in:</b> marginalising over latent reasoning, the Beta function and power-law tails, order statistics of a noisy verifier, Monte Carlo value estimates, forward KL</span></div>
+</header>
+
+<article class="lesson">
+  <section id="cot">
+    <h2>Chain of thought</h2>
+    <p>Asking a model to "think step by step" before answering raises accuracy on multi-step problems, sometimes dramatically (Wei et al., 2022; Kojima et al., 2022; see <a href="/ml/llm/in-context-learning-and-reasoning/">in-context learning and reasoning</a>). There are two complementary explanations of why.</p>
+    <p><b>More serial computation.</b> A transformer with $L$ layers does a fixed amount of sequential work per token: every token's representation passes through $L$ layers, and no more. Some problems need more sequential steps than that. Composing $n$ permutations of five objects, evaluating an arithmetic expression with $n$ nested brackets, or simulating an automaton for $n$ steps all need depth that grows with $n$, under standard assumptions from circuit complexity. A transformer of fixed depth that must answer in one token can't solve them for large $n$. But each token the model writes is read back by all later ones, so a chain of $T$ tokens gives roughly $L\cdot T$ serial steps. Feng et al. (2023) proved this gap for arithmetic and linear equations. Merrill and Sabharwal (2024) showed that with a number of chain-of-thought steps linear in the input length, transformers recognise every regular language, and with polynomially many, exactly the problems solvable in polynomial time. The chain is a scratchpad, and its length is the compute budget.</p>
+    <p><b>Marginalising over reasoning paths.</b> Write the reasoning as a latent variable $z$. The model's answer distribution is</p>
+    <div class="eq">$$p(a\mid x) = \sum_z p(z\mid x)\,p(a\mid x, z).$$</div>
+    <p>Sampling one chain and reading off its answer draws from $p(a\mid x)$. The most probable answer is the mode of this marginal, which no single sample reveals. Sampling many chains and taking the majority answer (self-consistency; Wang et al., 2023) estimates that mode. It helps exactly when the right answer is the single most likely one, even if any one chain is more likely wrong than right.</p>
+    <p><b>Is the chain what the model actually used?</b> Not necessarily. Turpin et al. (2023) biased few-shot prompts (for example, always putting the right answer at option A) and found that models followed the bias while their written explanations never mentioned it. Chen et al. (2025) gave reasoning models hints and checked whether chains that used a hint admitted it: often fewer than 20% did. A chain of thought is evidence about the computation, not a transcript of it, a point the <a href="/ml/interp/probing/">interpretability</a> chapters take up from the inside.</p>
+  </section>
+
+  <section id="test-time-scaling">
+    <h2>Test-time compute</h2>
+    <p>Fix a model. There are two ways to spend more compute on a question: in <b>parallel</b>, by sampling $N$ answers and choosing among them, and <b>sequentially</b>, by letting one chain run longer, revising its own work. Each has a simple model that explains its curve.</p>
+    <p><b>Coverage.</b> If a problem is solved by one sample with probability $p$, at least one of $N$ independent samples solves it with probability $1 - (1 - p)^N$, which is pass@$N$. Over a population of problems with success rates drawn from a density $f(p)$, coverage is $1 - \mathbb{E}[(1 - p)^N]$. What matters for large $N$ is how much of the population sits near $p = 0$. If $f(p)\approx c\,p^{\alpha - 1}$ there, as for a Beta$(\alpha, \beta)$ distribution,</p>
+    <div class="eq">$$1 - \text{pass@}N = \mathbb{E}\big[(1 - p)^N\big] = \frac{B(\alpha, \beta + N)}{B(\alpha, \beta)}\ \sim\ \frac{\Gamma(\alpha + \beta)}{\Gamma(\beta)}\,N^{-\alpha}\qquad(N\to\infty),$$</div>
+    <p>so the fraction of unsolved problems falls as a power of the number of samples (exercise 1). Brown et al. (2024) measured exactly this shape across tasks and models: coverage follows an exponentiated power law in $N$, and on SWE-bench Lite, one model went from 15.9% of issues solved with one sample to 56% with 250. Coverage alone is only useful when answers can be checked, by unit tests or a proof checker. Otherwise something has to pick one of the $N$ answers.</p>
+    <p><b>Majority voting</b> picks the most frequent final answer. As $N\to\infty$ it is right exactly when the correct answer is the most likely one, $p > \max_\text{wrong}P(\text{wrong answer})$. Problems with a tempting wrong answer more likely than the right one are lost for good, however many samples are drawn. So the curve rises quickly and then flattens (exercise 2).</p>
+    <p><b>Best-of-$N$ with a verifier</b> picks the sample a scoring model rates highest. The verifier is itself a model, and it has blind spots. Say each sample is right with probability $p$, and with probability $d$ it is a wrong answer the verifier rates above every right one (a confident, plausible-looking error). The top-rated sample is right if and only if no sample is of the deceptive kind and at least one is right:</p>
+    <div class="eq">$$P(\text{best-of-}N\text{ right}) = (1 - d)^N - (1 - d - p)^N .$$</div>
+    <p>This rises, peaks at $N^*\approx\ln(p/d)/p$ for $d\ll p$, and then falls to zero, because with enough samples a deceptive one is certain to turn up (exercise 3). It is the over-optimisation of <a href="/ml/llm/alignment/">reward models</a> again, with $N$ as the optimisation pressure: best-of-$N$ is the simplest optimiser of a proxy reward.</p>
+    <figure class="plate wide" data-scene="tts-curves">
+      <div class="stage">
+        <canvas aria-label="Coverage, best-of-N with an imperfect verifier, and the limit of majority voting, against the number of samples N on a log scale"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>hard-problem tail α <input type="range" data-k="al" min="0.2" max="2" step="0.05"><output data-out="al"></output></label>
+            <label>verifier fooled per sample (×10⁻³) <input type="range" data-k="d" min="0" max="10" step="0.1"><output data-out="d"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> Problem difficulties are drawn from Beta$(\alpha, 1.4)$: a small $\alpha$ puts many problems near $p = 0$, and coverage then climbs slowly. The verifier curve tracks coverage until deceptive samples start to appear, then turns down; set the fooled rate to 0 and it tracks coverage all the way. The dashed line is where majority voting ends up with unlimited samples.</p>
+    <p><b>Sequential compute.</b> A model can also spend tokens revising: re-checking a step, noticing a contradiction, trying another approach. Snell et al. (2024) compared parallel sampling with sequential revisions and with verifier-guided search at matched compute. The best strategy depended on difficulty: on easier questions sequential revision did better, on harder ones parallel sampling and search did, and choosing adaptively per question was about four times more efficient than best-of-$N$. On questions where the small model had some success, test-time compute could match a model 14 times larger. Muennighoff et al. (2025) showed how direct the dial can be. Their s1 model, fine-tuned on only 1,000 reasoning traces, has its thinking length controlled by "budget forcing": to stop it, the end-of-thinking marker is forced; to extend it, the end marker is suppressed and the word "Wait" is appended, and the model goes on to re-check its answer. Accuracy rose with the enforced budget.</p>
+  </section>
+
+  <section id="rl-training">
+    <h2>Learning to reason with RL</h2>
+    <p>Prompting elicits short chains. Reasoning models are trained to produce long ones, by reinforcement learning on problems whose answers can be checked. The algorithms are those of <a href="/rl/frontier/rl-for-llms/">RL for language models</a>: sample several solutions per problem, reward a correct final answer, and push up the tokens of solutions that beat their group.</p>
+    <p>OpenAI's o1 (2024) was the first such model described publicly, with two plots and no method: accuracy on competition maths rose smoothly with the log of RL training compute, and also with the log of thinking time at test time. DeepSeek-R1 (DeepSeek-AI, 2025) published a method. <b>R1-Zero</b> applied GRPO directly to a base model with two rule-based rewards, one for a correct answer and one for writing the reasoning inside thinking tags. Its pass@1 on AIME 2024 rose from 15.6% to 71.0% (86.7% with majority voting over 64 samples), and its responses grew from hundreds to thousands of tokens on their own. But its chains mixed languages and were hard to read, so <b>R1</b> used four stages:</p>
+    <ol>
+      <li><b>Cold start</b>: supervised fine-tuning on a few thousand long, readable chains of thought.</li>
+      <li><b>Reasoning RL</b>: GRPO on maths, code and logic with rule-based rewards, plus a reward for answering in one language.</li>
+      <li><b>Rejection sampling</b>: generate many solutions with the RL model, keep the correct, readable ones (about 600,000), add 200,000 general examples, and fine-tune the base model again on all of them.</li>
+      <li><b>RL for everything</b>: a final round with rule-based rewards for reasoning and reward models for helpfulness and harmlessness.</li>
+    </ol>
+    <p>Two lessons recur across reports (Kimi k1.5, Qwen, and others). Length is a resource the model learns to spend, and spending it is where accuracy comes from, but it overshoots: trained models write hundreds of tokens for "what is 2 + 3?" (Chen et al., 2024), and length penalties or budgets are added to rein them in. And the base model matters. RL mostly concentrates probability on reasoning the base model can already produce (Yue et al., 2025, discussed in <a href="/rl/frontier/rl-for-llms/#verifiable-rewards">RL for language models</a>), which is why it works best on strong base models and on problems they sometimes solve.</p>
+  </section>
+
+  <section id="process-outcome">
+    <h2>Process and outcome rewards</h2>
+    <p>An <b>outcome reward</b> scores only the final answer. It is cheap, exact when answers can be checked, and hard to fool. But it assigns credit badly. With a group baseline, every token of a failed solution gets the same negative advantage, whether it was the one wrong step or one of the seven right ones around it. In the code's model of 8-step solutions, a failed solution has 1.4 wrong steps on average, so only 18% of the blame lands on them. Outcome rewards also pass solutions that reach the right answer by wrong reasoning.</p>
+    <p>A <b>process reward model</b> (PRM) scores each step instead. Lightman et al. (2023) had people label 800,000 individual steps of maths solutions as correct or not (PRM800K) and trained a PRM on them. Used to choose among 1,860 samples per problem, it solved 78% of a representative subset of the MATH test set, against 72% for an outcome-trained verifier and 70% for majority voting. Uesato et al. (2022) had found that the two kinds of supervision gave similar final-answer accuracy, but only process supervision cut the rate of right answers reached by wrong reasoning.</p>
+    <p><b>Steps labelled by rollouts.</b> Human step labels are expensive. The quantity a PRM should predict has a precise meaning, though: the probability that the current policy, continuing from the prefix ending at step $i$, reaches a correct answer,</p>
+    <div class="eq">$$V(s_i) = P\big(\text{correct}\mid s_i\big),\qquad\text{a step's advantage} = V(s_i) - V(s_{i-1}).$$</div>
+    <p>This is the value function of the outcome reward, and it can be estimated without people by running $n$ completions from each prefix and counting successes. Math-Shepherd (Wang et al., 2024) does this. Its "hard" label marks a step good if any rollout from it succeeds; the "soft" label is the fraction that do. A first wrong step shows up as a sharp drop in value. But with few rollouts, right steps are mislabelled bad (no rollout happened to succeed), and with many rollouts, wrong steps are mislabelled good (some rollout recovered by luck). The two error rates pull in opposite directions as $n$ grows (exercise 4).</p>
+    <figure class="plate wide" data-scene="prm-rollouts">
+      <div class="stage">
+        <canvas aria-label="Value of each prefix of an 8-step solution: the exact value and Monte Carlo estimates from n rollouts, with hard labels per step"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label>first wrong step <input type="range" data-k="first" min="1" max="9" step="1"><output data-out="first"></output></label>
+            <label>rollouts per step n <input type="range" data-k="n" min="1" max="64" step="1"><output data-out="n"></output></label>
+            <button type="button" data-act="reroll">New rollouts</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> Each step goes wrong with probability 0.1, and after a wrong step the answer is right only by luck, with probability 0.05. The line is the exact value of each prefix, the dots are estimates from $n$ rollouts, and the markers below are the hard labels. Set the first wrong step to 9 for a solution with none. With $n = 1$ the estimates are 0 or 1 and the drop is hard to see; by $n = 16$ it is clear, but the wrong steps start to get "good" hard labels.</p>
+    <p><b>In practice</b>, DeepSeek-R1's report lists PRMs among its unsuccessful attempts: a "step" is hard to define in free-form reasoning, automatic labels are noisy, and a learned PRM, used as a reward during RL, gets exploited like any learned reward. Its successes came from outcome rewards alone, with enough samples per problem that credit is assigned statistically. Process rewards remain useful for search and for choosing among samples at test time, where no optimiser is pushing against them.</p>
+  </section>
+
+  <section id="distillation">
+    <h2>Distilling reasoning</h2>
+    <p>Once one model can reason, its chains of thought are training data. <b>Distillation</b> here is plain supervised fine-tuning: generate solutions with the teacher, keep the correct ones, and train the student by maximum likelihood on them. Maximising the likelihood of teacher samples minimises the forward KL from the teacher's distribution over whole chains to the student's,</p>
+    <div class="eq">$$\max_\theta\ \mathbb{E}_{y\sim\pi_\text{teacher}}\log\pi_\theta(y\mid x)\iff\min_\theta\operatorname{KL}\big(\pi_\text{teacher}\,\|\,\pi_\theta\big),$$</div>
+    <p>which makes the student cover everything the teacher does. It is the opposite direction from RL's reverse-KL tendency to concentrate on a few modes.</p>
+    <p>It works surprisingly well. DeepSeek-R1's distilled models fine-tune Qwen and Llama models on 800,000 samples from R1, with no RL. On AIME 2024, DeepSeek-R1-Distill-Qwen-32B scored 72.6% pass@1. Running large-scale RL directly on the same 32B base model reached 47.0%. The paper's conclusion: distilling a stronger model is far cheaper and better for small models than RL on them, while pushing the frontier still needs RL on the largest models.</p>
+    <p>Even small amounts of data go far when the base model is strong. s1 fine-tuned a 32B model on 1,000 carefully chosen problems with traces, and LIMO (Ye et al., 2025) on 817. Both reached competition-maths accuracy comparable to much larger training runs. That fits the picture from RL: the ability to reason is largely present in a strong pretrained model, and post-training, whether by RL or by imitation of a few good examples, mostly teaches it when and how long to use it.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Three experiments, each small enough that the curves are exact or nearly so. First, 400 problems with success rates drawn from Beta$(0.6, 1.4)$, so most are hard. Each has a tempting wrong answer that takes 20–80% of the wrong mass, and a verifier fooled by a fraction $d = 0.002(1 - p)$ of samples. It computes pass@$N$ and best-of-$N$ exactly and simulates majority voting. Second, the value of each prefix of an 8-step solution, the error rates of hard labels from $n$ rollouts, and how often the first wrong step is located from soft estimates. Third, how much of an outcome reward's blame reaches the wrong steps.</p>
+<pre><code>import numpy as np
+
+rng = np.random.default_rng(0)
+
+# ---- 1. Parallel test-time compute on a population of problems ----
+# Each problem has a success rate p (most problems are hard), wrong answers that split between
+# one "attractor" (a tempting wrong answer, share a of the wrong mass) and many rare ones, and a
+# verifier that ranks every sample. A "deceptive" wrong answer, produced with probability d per
+# sample, fools the verifier: it scores above every correct answer.
+P = 400
+p = rng.beta(0.6, 1.4, P)
+a = rng.uniform(0.2, 0.8, P)
+d = 0.002 * (1 - p)
+Ns = [1, 4, 16, 64, 256, 1024]
+
+def coverage(N):           # pass@N: at least one of N samples is right (exact)
+    return np.mean(1 - (1 - p) ** N)
+
+def best_of_n(N):          # the verifier's top sample is right iff no deceptive sample and &gt;= 1 right
+    return np.mean((1 - d) ** N - (1 - d - p) ** N)
+
+def majority(N, trials=200):  # simulated; ties broken at random
+    acc = 0.0
+    for i in range(P):
+        probs = np.array([p[i], (1 - p[i]) * a[i]] + [(1 - p[i]) * (1 - a[i]) / 50] * 50)
+        c = rng.multinomial(N, probs, size=trials)
+        top = c.max(axis=1)
+        wins = (c[:, 0] == top) / (c == top[:, None]).sum(axis=1)
+        acc += wins.mean()
+    return acc / P
+
+print("parallel sampling, 400 problems:")
+print("    N   pass@N   majority   best-of-N (verifier)")
+for N in Ns:
+    print(f"{N:5d}   {coverage(N):.3f}    {majority(N):.3f}      {best_of_n(N):.3f}")
+Nstar = max(range(1, 4097), key=best_of_n)
+print(f"best-of-N peaks at N = {Nstar}, accuracy {best_of_n(Nstar):.3f}; at N = 4096 it is {best_of_n(4096):.3f}")
+
+# coverage is roughly linear in log N over a wide range: fit pass@N = c0 + c1 log2 N on 4..256
+x = np.log2([4, 16, 64, 256]); y = [coverage(N) for N in [4, 16, 64, 256]]
+c1, c0 = np.polyfit(x, y, 1)
+print(f"pass@N gains {c1:.3f} per doubling of N between 4 and 256")
+
+# ---- 2. Process rewards from Monte Carlo rollouts ----
+# A solution has L steps. Each step goes wrong with probability e; after the first wrong step the
+# final answer is right only by luck, with probability luck. The value of a prefix, the probability
+# that completing it gives a right answer, is what a process reward model learns.
+L, e, luck = 8, 0.1, 0.05
+
+def value(i, ok):          # after i steps; ok = no error so far
+    if not ok:
+        return luck
+    q = (1 - e) ** (L - i)
+    return q + (1 - q) * luck
+
+print("\nvalue of a prefix after step i, if all steps so far are right:",
+      " ".join(f"{value(i, True):.2f}" for i in range(L + 1)))
+print("after any wrong step:", luck)
+
+# Math-Shepherd's "hard" label: step is good if any of n rollouts from it succeeds.
+print("hard labels from n rollouts: P(right step labelled bad), P(wrong step labelled good)")
+for n in [1, 4, 16, 64]:
+    fn = (1 - value(1, True)) ** n       # a right first step
+    fp = 1 - (1 - luck) ** n             # a wrong step
+    print(f"  n = {n:2d}: {fn:.3f}  {fp:.3f}")
+
+# Locate the first wrong step from soft MC estimates: the first step whose estimate drops
+# below half the previous one.
+def locate(n, trials=4000):
+    hit = 0
+    for _ in range(trials):
+        first = rng.integers(1, L + 1)          # the first wrong step, 1..L
+        v_prev = rng.binomial(n, value(0, True)) / n
+        found = None
+        for i in range(1, L + 1):
+            v = rng.binomial(n, value(i, i &lt; first)) / n
+            if v &lt; 0.5 * v_prev:
+                found = i
+                break
+            v_prev = v
+        hit += found == first
+    return hit / trials
+
+print("first wrong step located from n rollouts per step:",
+      ", ".join(f"n = {n}: {locate(n):.2f}" for n in [1, 4, 16, 64]))
+
+# ---- 3. Outcome reward only: how much credit reaches the wrong step ----
+# With a 0/1 outcome reward and a group baseline, every step of a failed solution gets the same
+# negative advantage. Average over failed solutions: what fraction of the blame lands on steps
+# that were actually wrong?
+fails = 0; blame_wrong = 0.0
+for _ in range(20000):
+    wrong = rng.random(L) &lt; e
+    if wrong.any() and rng.random() &gt; luck:
+        fails += 1
+        blame_wrong += wrong.sum() / L
+print(f"\noutcome reward: a failed solution has {L * blame_wrong / fails:.2f} wrong steps of {L} on average;"
+      f" the share of its blame that lands on them is {blame_wrong / fails:.2f}")
+
+# Output:
+# parallel sampling, 400 problems:
+#     N   pass@N   majority   best-of-N (verifier)
+#     1   0.275    0.274      0.275
+#     4   0.554    0.330      0.552
+#    16   0.779    0.385      0.763
+#    64   0.906    0.382      0.829
+#   256   0.964    0.378      0.674
+#  1024   0.984    0.377      0.261
+# best-of-N peaks at N = 54, accuracy 0.830; at N = 4096 it is 0.030
+# pass@N gains 0.068 per doubling of N between 4 and 256
+# 
+# value of a prefix after step i, if all steps so far are right: 0.46 0.50 0.55 0.61 0.67 0.74 0.82 0.91 1.00
+# after any wrong step: 0.05
+# hard labels from n rollouts: P(right step labelled bad), P(wrong step labelled good)
+#   n =  1: 0.496  0.050
+#   n =  4: 0.060  0.185
+#   n = 16: 0.000  0.560
+#   n = 64: 0.000  0.962
+# first wrong step located from n rollouts per step: n = 1: 0.30, n = 4: 0.68, n = 16: 0.96, n = 64: 1.00
+# 
+# outcome reward: a failed solution has 1.40 wrong steps of 8 on average; the share of its blame that lands on them is 0.18</code></pre>
+    <p><b>Reading the output.</b> pass@1 is 0.275 for all three methods, as it must be. Coverage climbs to 0.984 at 1,024 samples, about 0.07 per doubling in the middle of the range, and the unsolved fraction falls from 0.036 at $N = 256$ to 0.016 at $N = 1024$, a factor of 2.2 for 4 times the samples. The power law predicts $4^{0.6} = 2.3$. Majority voting stalls near 0.38 after 16 samples: in the limit it solves exactly the problems whose right answer beats the tempting wrong one, 37.5% of them. The verifier does much better than voting, 0.83 at its peak at $N = 54$, but then falls, to 0.26 at $N = 1024$ and 0.03 at $N = 4096$, as deceptive samples become certain. Even a verifier fooled by one sample in 500 has a best number of samples.</p>
+    <p>For the step labels, the value of a right prefix rises from 0.46 to 1 as the solution nears its end, and drops to 0.05 at the first wrong step. Hard labels from a single rollout call a right first step bad half the time; from 16 rollouts they never do, but by then they call a wrong step good 56% of the time, and 96% with 64. Soft estimates don't have this problem: the first wrong step is located 30% of the time from one rollout per step, 96% from 16, and always from 64. The cost is $n$ rollouts for each of the 8 steps. Finally, outcome rewards spread blame evenly: the 1.4 wrong steps of a typical failed solution receive 18% of it.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> Let $p\sim\text{Beta}(\alpha, \beta)$. Show that $\mathbb{E}[(1 - p)^N] = B(\alpha, \beta + N)/B(\alpha, \beta)$, and use $\Gamma(z + a)/\Gamma(z + b)\sim z^{a - b}$ to show it decays as $N^{-\alpha}$. Which feature of the difficulty distribution sets the exponent?</p>
+        <details><summary>Solution</summary><div><p>$\mathbb{E}[(1 - p)^N] = \frac{1}{B(\alpha, \beta)}\int_0^1p^{\alpha - 1}(1 - p)^{\beta + N - 1}dp = \frac{B(\alpha, \beta + N)}{B(\alpha, \beta)}$. Writing $B(\alpha, \beta + N) = \Gamma(\alpha)\Gamma(\beta + N)/\Gamma(\alpha + \beta + N)$ and using the asymptotic, $\Gamma(\beta + N)/\Gamma(\alpha + \beta + N)\sim N^{-\alpha}$, so $\mathbb{E}[(1 - p)^N]\sim\frac{\Gamma(\alpha + \beta)}{\Gamma(\beta)}N^{-\alpha}$. Only the behaviour of the density near $p = 0$ matters: for large $N$, $(1 - p)^N\approx e^{-Np}$ kills everything except $p\lesssim1/N$, and the mass there is about $\int_0^{1/N}c\,p^{\alpha - 1}dp\propto N^{-\alpha}$. A population with many nearly impossible problems (small $\alpha$) gains coverage slowly. With the code's numbers, $\alpha = 0.6$, $\beta = 1.4$: $\frac{\Gamma(2)}{\Gamma(1.4)}1024^{-0.6} = 0.018$, against the exact 0.016 for that sample of problems.</p></div></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> A problem is solved with probability $p = 0.3$ per sample. The wrong answers are: one tempting answer with probability 0.25, and the remaining 0.45 spread evenly over 30 other answers. With unlimited samples, does majority voting get it right? What if the tempting answer has probability 0.35?</p>
+        <details><summary>Solution</summary><div><p>By the law of large numbers the vote converges to the most probable answer. In the first case the right answer (0.3) beats the tempting one (0.25) and each rare one (0.015), so voting is right with probability tending to 1, although a single sample is wrong 70% of the time. In the second case the remaining 0.35 is spread over 30 answers, and the tempting answer (0.35) beats the right one (0.3): voting converges to the wrong answer, and more samples make that more certain.</p></div></details></li>
+      <li><p><span class="tag key">key</span><span class="tag core">core</span> For $f(N) = (1 - d)^N - (1 - d - p)^N$, treat $N$ as continuous and find the maximiser $N^*$. Show that $N^*\approx\ln(p/d)/p$ when $d\ll p\ll1$, and evaluate it for $p = 0.1$, $d = 0.0018$.</p>
+        <details><summary>Solution</summary><div><p>Let $u = 1 - d$, $w = 1 - d - p$. $f'(N) = u^N\ln u - w^N\ln w = 0$ gives $(u/w)^N = \ln w/\ln u$, so $N^* = \ln\big(\ln w/\ln u\big)/\ln(u/w)$. For small $d$ and $p$, $\ln u\approx-d$, $\ln w\approx-(d + p)$, $\ln(u/w)\approx p$, so $N^*\approx\ln(1 + p/d)/p\approx\ln(p/d)/p$. For $p = 0.1$, $d = 0.0018$: the exact formula gives $N^*\approx38.7$; the approximation gives $\ln(55.6)/0.1 = 40$. A better verifier (smaller $d$) moves the peak out only logarithmically.</p></div></details></li>
+      <li><p><span class="tag core">core</span> A right step has value $V$, a wrong step has value $\ell$ (recovery by luck). With hard labels from $n$ rollouts, write the probability that a right step is labelled bad and that a wrong step is labelled good. For $V = 0.5$ and $\ell = 0.05$, which $n$ minimises their sum?</p>
+        <details><summary>Solution</summary><div><p>A right step is labelled bad if all $n$ rollouts fail: $(1 - V)^n$. A wrong step is labelled good if any rollout succeeds: $1 - (1 - \ell)^n$. The first falls and the second rises with $n$. For $V = 0.5$, $\ell = 0.05$ the sums for $n = 2, 3, 4, 5, 6$ are 0.348, 0.268, 0.248, 0.257, 0.281, so $n = 4$ is best, with a total error near 25%. Soft labels (the success fraction) avoid the trade-off, since their mean is the value itself and their noise falls as $1/\sqrt n$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that the step advantages $V(s_i) - V(s_{i-1})$ sum along a solution to (final reward $-$ $V(s_0)$) in expectation, and that each one is an unbiased estimate of what an outcome-reward advantage assigns to step $i$ on average. Why is the per-step version lower in variance?</p>
+        <details><summary>Solution</summary><div><p>The sum telescopes: $\sum_{i=1}^{L}[V(s_i) - V(s_{i-1})] = V(s_L) - V(s_0)$, and $V(s_L)$ is the reward of the finished solution (its expectation, if checking is noisy). The outcome advantage $r - V(s_0)$ given to every step has, conditional on the prefix up to step $i$, expectation $V(s_i) - V(s_0)$; the part due to step $i$ itself, beyond what was already determined, is $V(s_i) - V(s_{i-1})$. Using the difference of values removes the randomness of all later steps (whose effect is averaged out in $V(s_i)$) and of earlier ones (subtracted by $V(s_{i-1})$), which is the same variance reduction that advantage estimation gives in ordinary RL.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Composing $n$ permutations of five objects, $g_1\circ g_2\circ\cdots\circ g_n$, is believed to be beyond any fixed-depth transformer of the usual bounded-precision kind for large $n$: the problem is NC¹-complete, such transformers compute only functions in TC⁰, and TC⁰ ≠ NC¹ is the standard conjecture. Describe a chain of thought for which each new token needs only a constant amount of work, and say what each token must attend to.</p>
+        <details><summary>Solution</summary><div><p>Write the running product: $c_1 = g_1$, $c_k = c_{k-1}\circ g_k$, one token per step (there are only 120 permutations, so each fits in a token). Token $k$ of the chain needs two things: the previous chain token $c_{k-1}$, at a fixed relative position, and the $k$-th input permutation, found by attending to the input position whose index matches the current chain length, which positional encodings can express. Composing two permutations of five objects is a fixed finite function, done by a constant-size MLP. So each chain token is a constant-depth computation, and the chain has $n$ tokens: the serial depth the problem needs is supplied by the chain rather than by layers. This is the mechanism behind the expressivity results of Feng et al. and Merrill and Sabharwal. (Parity, the classic example, is a weaker one: it is in TC⁰, though fixed-depth transformers find it hard to learn.)</p></div></details></li>
+      <li><p><span class="tag code">code</span> Make the verifier's error rate independent of difficulty ($d = 0.001$ for every problem) and rerun. Then add weighted majority voting: group samples by answer and sum the verifier scores of each answer, where right answers score $\mathcal N(1, 1)$, ordinary wrong answers $\mathcal N(0, 1)$ and deceptive ones $\mathcal N(3, 1)$. Does weighting fix the collapse of best-of-$N$?</p>
+        <details><summary>Solution</summary><div><p>With constant $d$ the easy problems also acquire deceptive samples, and the peak moves to smaller $N$, since $N^*\approx\ln(p/d)/p$ for each problem. Weighted voting helps substantially: a deceptive answer has to win on total score, and as long as deceptive samples are rare compared with right ones, the right answer's many votes outweigh their higher individual scores. For problems where $p\gg d$ the weighted vote converges to the right answer as $N$ grows, so the curve no longer collapses. It still fails where the right answer is rarer than the deceptive one, which is why the combination of voting and a verifier is common in practice.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Model sequential revision: a chain checks its own answer, accepting a right answer with probability 0.9 and a wrong one with probability 0.2, and retries until it accepts or runs out of $B$ attempts. Compare its accuracy with parallel sampling of $B$ answers, choosing uniformly among those the checker accepts. Explain the result, and say what a real model can do that this model can't.</p>
+        <details><summary>Solution</summary><div><p>They are equal for every $B$: in both cases the outcome is decided by the first accepted sample in an i.i.d. sequence (the order is irrelevant for the parallel version, since a uniform choice among accepted samples has the same law as the first one), and if none is accepted, by an arbitrary sample. With $r$ the rejection probability, both give $pa\frac{1 - r^{B}}{1 - r}$ plus the fallback term. Sequential revision helps in practice only because later attempts are not independent of earlier ones: the model sees what it tried, why it was rejected, and can fix that step. That conditioning, not the retrying, is what training for long reasoning teaches.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

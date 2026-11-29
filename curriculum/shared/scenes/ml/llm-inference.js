@@ -748,4 +748,111 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Number formats · where a 4-bit format puts its 16 values, and what clipping costs ----------
+  // Same grids as number-formats.py: symmetric INT4 (−7…7), NF4 (normal quantiles), FP4 E2M1 (±{0, ½, 1, 1½, 2, 3, 4, 6}).
+  const NF4L = [-1, -0.6962, -0.5251, -0.3949, -0.2844, -0.1848, -0.0910, 0, 0.0796, 0.1609, 0.2461, 0.3379, 0.4407, 0.5626, 0.7230, 1];
+  const FP4L = [0, 0.5, 1, 1.5, 2, 3, 4, 6].flatMap(v => v ? [-v / 6, v / 6] : [0]).sort((a, b) => a - b);
+  const INT4L = Array.from({ length: 15 }, (_, i) => (i - 7) / 7);
+  const QLEV = { int4: INT4L, nf4: NF4L, fp4: FP4L };
+  const nearest = (lv, u) => { let b = lv[0], d = Math.abs(u - b); for (const v of lv) { const e = Math.abs(u - v); if (e < d) { d = e; b = v; } } return b; };
+  const DENS = { gauss: x => Math.exp(-x * x / 2) / Math.sqrt(2 * Math.PI), laplace: x => Math.exp(-Math.SQRT2 * Math.abs(x)) / Math.SQRT2 };
+  // Mean squared error of quantising unit-variance data with clip c, split into rounding (|x| ≤ c) and clipping parts.
+  function qmse(lv, dens, c) {
+    let r = 0, cl = 0; const n = 3000, a = 10, h = 2 * a / n;
+    for (let i = 0; i < n; i++) {
+      const x = -a + (i + 0.5) * h, f = dens(x) * h, e = x - c * nearest(lv, clamp(x / c, -1, 1));
+      if (Math.abs(x) <= c) r += f * e * e; else cl += f * e * e;
+    }
+    return { r, cl, t: r + cl };
+  }
+  L.register("quant-grid", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "int4", d: "gauss", c: 3, tween: null }, cache = {};
+    const show = knobs(root, S, 2);
+    const curveOf = () => { const key = S.f + S.d; if (!cache[key]) { const pts = []; for (let c = 1; c <= 8.001; c += 0.05) pts.push([c, qmse(QLEV[S.f], DENS[S.d], c).t]); cache[key] = pts; } return cache[key]; };
+    const best = () => curveOf().reduce((m, p) => p[1] < m[1] ? p : m);
+    wire(root, S, { best: () => { S.tween = { from: { c: S.c }, to: { c: best()[0] }, t: 0, ms: 600 }; } });
+    function draw() {
+      const P = panes(cv, { frac: 0.58, wide: 0.4, narrow: 1.25, gap: 30 }), k = P.k, lv = QLEV[S.f], dens = DENS[S.d];
+      const A = boxIn(P.a, -6, 6, 0, 0.75, 34, 36, 10, 34);
+      axes(k, A, { xs: [-6, -4, -2, 0, 2, 4, 6], fx: x => x ? `${x}σ` : "0" });
+      // density, with the clipped tails shaded
+      for (const [lo, hi, col] of [[-6, -S.c, alpha(C.bad, 0.35)], [-S.c, S.c, alpha(C.data, 0.22)], [S.c, 6, alpha(C.bad, 0.35)]]) {
+        if (hi <= lo) continue;
+        k.fillStyle = col; k.beginPath(); k.moveTo(A.X(lo), A.Y(0));
+        for (let i = 0; i <= 120; i++) { const x = lo + (hi - lo) * i / 120; k.lineTo(A.X(x), A.Y(dens(x))); }
+        k.lineTo(A.X(hi), A.Y(0)); k.closePath(); k.fill();
+      }
+      curve(k, A, dens, -6, 6, C.data, 2);
+      // the 15 or 16 representable values
+      k.strokeStyle = C.accent; k.lineWidth = 2;
+      for (const v of lv) { const x = A.X(S.c * v); if (x < A.left - 1 || x > A.left + A.width + 1) continue; k.beginPath(); k.moveTo(x, A.Y(0) + 6); k.lineTo(x, A.Y(0.62)); k.stroke(); }
+      k.strokeStyle = C.bad; k.setLineDash([4, 3]); k.lineWidth = 1.5;
+      for (const x of [-S.c, S.c]) if (Math.abs(x) <= 6) { k.beginPath(); k.moveTo(A.X(x), A.Y(0)); k.lineTo(A.X(x), A.Y(0.7)); k.stroke(); }
+      k.setLineDash([]);
+      swatches(k, [["representable value", C.accent], ["clipped tail", alpha(C.bad, 0.5)]], P.a.x + 4, P.a.y + 10, P.a.w);
+      // MSE against the clip
+      const pts = curveOf(), b = best(), top = Math.min(0.2, 4 * b[1]);
+      const B = boxIn(P.b, 1, 8, 0, top, 44, 36, 12, 34);
+      axes(k, B, { xs: [1, 2, 4, 6, 8], fx: x => `${x}σ`, ys: [0, top / 2, top], fy: y => fmt(y, 3), grid: true });
+      path(k, B, pts.map(([c, m]) => [c, Math.min(m, top)]), C.ink, 2);
+      const cur = qmse(lv, dens, S.c);
+      dot(k, B.X(b[0]), B.Y(b[1]), 4, C.good); dot(k, B.X(S.c), B.Y(Math.min(cur.t, top)), 5, C.accent);
+      label(k, "error (MSE) against the clip c", B.left, P.b.y + 12, { size: 11 });
+      const db = v => fmt(10 * Math.log10(1 / v), 1);
+      const name = { int4: "INT4 (15 evenly spaced values)", nf4: "NF4 (16 normal quantiles)", fp4: "FP4 E2M1 (15 values, denser near 0)" }[S.f];
+      out.innerHTML = `${name} on ${S.d === "gauss" ? "Gaussian" : "Laplace (heavier-tailed)"} data with unit variance, clipped at c = <b>${fmt(S.c, 2)}σ</b> · MSE <b>${cur.t.toExponential(2)}</b> = rounding ${cur.r.toExponential(2)} + clipping ${cur.cl.toExponential(2)} · SQNR <b>${db(cur.t)} dB</b> · <span style="color:${C.good}">●</span> best clip ${fmt(b[0], 2)}σ, SQNR ${db(b[1])} dB`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // ---------- Number formats playground · one scale per tensor, per row or per group, on weights with outlier columns ----------
+  L.register("granularity-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { bits: 4, o: 20, lg: 4, mode: "group", seed: 2, tween: null, lgFmt: v => String(2 ** Math.round(v)), bitsFmt: v => String(Math.round(v)), oFmt: v => `${Math.round(v)}×` };
+    const show = ints(root, S, ["lg", "bits", "o"], 1);
+    wire(root, S, { regen: () => { S.seed++; } });
+    const R = 24, N = 64;
+    function weights() {
+      const r = L.rng(S.seed * 7919), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const W = Array.from({ length: R }, () => Array.from({ length: N }, g));
+      const cols = [Math.floor(r() * N), Math.floor(r() * N)];
+      for (const row of W) for (const c of cols) row[c] *= S.o;
+      return { W, cols };
+    }
+    function quant(W, bits, G) {   // G: group size along the row (N = per output channel, 0 = per tensor)
+      const qm = 2 ** (bits - 1) - 1, all = Math.max(...W.flat().map(Math.abs));
+      return W.map(row => row.map((w, j) => {
+        let m = all;
+        if (G) { const j0 = Math.floor(j / G) * G; m = 0; for (let i = j0; i < j0 + G; i++) m = Math.max(m, Math.abs(row[i])); }
+        const s = m / qm; return clamp(Math.round(w / s), -qm, qm) * s;
+      }));
+    }
+    const relmse = (W, Q) => { let e = 0, p = 0, eo = 0; W.forEach((row, i) => row.forEach((w, j) => { e += (w - Q[i][j]) ** 2; p += w * w; })); return e / p; };
+    const relNormal = (W, Q, cols) => { let e = 0, p = 0; W.forEach((row, i) => row.forEach((w, j) => { if (!cols.includes(j)) { e += (w - Q[i][j]) ** 2; p += w * w; } })); return e / p; };
+    function heat(k, x, y, w, h, M, f, G) {
+      const cw = w / N, ch = h / R;
+      M.forEach((row, i) => row.forEach((v, j) => { const [col, a] = f(v); k.fillStyle = alpha(col, a); k.fillRect(x + j * cw, y + i * ch, cw + 0.3, ch + 0.3); }));
+      k.strokeStyle = C.ink; k.lineWidth = 1; k.strokeRect(x, y, w, h);
+      if (G && G < N) { k.strokeStyle = alpha(C.ink, 0.55); for (let j = G; j < N; j += G) { k.beginPath(); k.moveTo(x + j * cw, y); k.lineTo(x + j * cw, y + h); k.stroke(); } }
+    }
+    function draw() {
+      const bits = Math.round(S.bits), G = 2 ** Math.round(S.lg), { W, cols } = weights();
+      const Gm = S.mode === "tensor" ? 0 : S.mode === "row" ? N : G, Q = quant(W, bits, Gm);
+      const P = panes(cv, { frac: 0.5, wide: 0.36, narrow: 0.95, gap: 24 }), k = P.k;
+      const pad = 22;
+      label(k, `weights (${R} output rows × ${N} input columns)`, P.a.x, P.a.y + 12, { size: 11 });
+      heat(k, P.a.x, P.a.y + pad, P.a.w, P.a.h - pad - 4, W, v => [v >= 0 ? C.data : C.accent, Math.min(1, Math.sqrt(Math.abs(v) / (3 * S.o)) * 1.1 + 0.05)], Gm);
+      label(k, "rounding error |w − Q(w)|, darker is worse", P.b.x, P.b.y + 12, { size: 11 });
+      heat(k, P.b.x, P.b.y + pad, P.b.w, P.b.h - pad - 4, W.map((row, i) => row.map((w, j) => Math.abs(w - Q[i][j]))), v => [C.bad, Math.min(1, v / 1.2)], Gm);
+      const opts = [["per tensor", 0, 0], ["per row", N, 16 / N], [`groups of ${G}`, G, 16 / G]];
+      const cells = opts.map(([nm, g, extra]) => {
+        const q = quant(W, bits, g), on = g === Gm;
+        return `${on ? "<b>" : ""}${nm}: ${fmt(100 * relmse(W, q), 2)}% of the weights' energy, ${fmt(100 * relNormal(W, q, cols), 1)}% on ordinary columns, ${fmt(bits + extra, 2)} bits/weight${on ? "</b>" : ""}`;
+      });
+      out.innerHTML = `${bits}-bit symmetric integers, absmax scales, two input columns ${fmt(S.o, 0)}× larger than the rest · relative error: ${cells.join(" · ")}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

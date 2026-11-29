@@ -99,3 +99,18 @@ res = {
 }
 for name, (wq, bpw) in res.items():
     print(f"  {name:>36}: relative MSE {mse(w, wq)/np.mean(w**2):.4f}, SQNR {sqnr(w, wq):.1f} dB, bits per weight {bpw:.3f}")
+
+print("6. the best possible 16 levels for a Gaussian (Lloyd-Max), against INT4, NF4 and FP4 with their best clip")
+xs = np.linspace(-10, 10, 200001); hx = xs[1] - xs[0]; fx = np.exp(-xs**2 / 2) / np.sqrt(2 * np.pi)
+def grid_mse(levels, c):        # levels in [-1, 1], stretched to [-c, c]; data N(0, 1), integrated on a fine grid
+    u = np.clip(xs / c, -1, 1); q = round_to(u, np.sort(levels)) * c
+    return float(np.sum(fx * (xs - q) ** 2) * hx)
+for name, lv in (("INT4", int4 / 7), ("NF4", NF4), ("FP4", FP4 / 6)):
+    cs = np.arange(1, 8.001, 0.05); e = [grid_mse(lv, c) for c in cs]; i = int(np.argmin(e))
+    print(f"  {name}: best clip {cs[i]:.2f} sd, MSE {e[i]:.4f}")
+lv = np.linspace(-2.7, 2.7, 16)
+for _ in range(300):            # Lloyd's algorithm: boundaries at midpoints, levels at conditional means
+    idx = np.searchsorted((lv[1:] + lv[:-1]) / 2, xs)
+    lv = np.array([np.sum(xs[idx == k] * fx[idx == k]) / np.sum(fx[idx == k]) for k in range(16)])
+q = lv[np.searchsorted((lv[1:] + lv[:-1]) / 2, xs)]
+print(f"  Lloyd-Max levels (positive half): {' '.join(f'{v:.4f}' for v in lv[8:])}; MSE {np.sum(fx * (xs - q) ** 2) * hx:.4f}")

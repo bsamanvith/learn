@@ -495,4 +495,117 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ---------- conformal maps · grids bend, right angles stay right ----------
+  // Left: a grid in the domain (horizontal lines orange, vertical blue) and a draggable probe with a small right-angled cross.
+  // Right: the image of the grid and of the cross under the chosen map. Where f' ≠ 0 the image lines still meet at 90°.
+  const range = (a, b, n) => Array.from({ length: n + 1 }, (_, i) => a + (b - a) * i / n);
+  const gridLines = (x0, x1, y0, y1, nx, ny) => ({
+    h: range(y0, y1, ny).map(y => range(x0, x1, 120).map(x => [x, y])),
+    v: range(x0, x1, nx).map(x => range(y0, y1, 120).map(y => [x, y])),
+  });
+  const CMAP = {
+    sq: { name: "z²", f: z => cm(z, z), df: z => [2 * z[0], 2 * z[1]], dom: [0.75, 0.75, 1.0], img: [0.6, 0.9, 1.75], grid: gridLines(0, 1.5, 0, 1.5, 6, 6), p: [0.8, 0.5],
+      note: "z² opens the quarter-plane into the half-plane: the angle 90° at the corner 0 becomes 180°, because f'(0) = 0 there. Elsewhere angles survive." },
+    exp: { name: "eᶻ", f: cexp, df: cexp, dom: [-0.5, 1.57, 1.8], img: [0, 1.3, 3.2], grid: gridLines(-2, 1, 0, Math.PI, 6, 6), p: [0.2, 1.0],
+      note: "eᶻ wraps the strip 0 ≤ Im z ≤ π onto the upper half-plane: horizontal lines become rays, vertical lines become half-circles, meeting at right angles." },
+    jouk: { name: "z + 1/z", f: z => cadd(z, cdiv([1, 0], z)), df: z => csub([1, 0], cdiv([1, 0], cm(z, z))), dom: [0, 0, 2.6], img: [0, 0, 3.2],
+      grid: { h: [1, 1.25, 1.6, 2.1, 2.6].map(r => range(0, 2 * Math.PI, 160).map(t => [r * Math.cos(t), r * Math.sin(t)])), v: range(0, 2 * Math.PI, 16).slice(0, 16).map(t => range(1, 2.6, 60).map(r => [r * Math.cos(t), r * Math.sin(t)])) }, p: [1.2, 1.0], polar: 1,
+      note: "Joukowski's map sends the circle |z| = 1 onto the slit [−2, 2] and the outside of the circle onto the rest of the plane. Circles become ellipses, rays become hyperbolas: confocal, so they still cross at 90°. f' = 0 at ±1, the two ends of the slit." },
+    cay: { name: "(z − i)/(z + i)", f: z => cdiv(csub(z, [0, 1]), cadd(z, [0, 1])), df: z => cdiv([0, 2], cm(cadd(z, [0, 1]), cadd(z, [0, 1]))), dom: [0, 1.5, 1.8], img: [0, 0, 1.25],
+      grid: gridLines(-3, 3, 0, 3, 12, 6), p: [0.6, 1.2],
+      note: "The Cayley map is a Möbius map from the upper half-plane onto the unit disc, with i ↦ 0. Lines go to circles through 1 (the image of ∞): circles and lines go to circles and lines." },
+    inv: { name: "1/z", f: z => cdiv([1, 0], z), df: z => cdiv([-1, 0], cm(z, z)), dom: [0, 0, 2.2], img: [0, 0, 2.2], grid: gridLines(-2, 2, -2, 2, 8, 8), p: [0.9, 0.6],
+      note: "1/z turns lines not through 0 into circles through 0, and swaps inside and outside of the unit circle. It is conformal everywhere except at 0." },
+  };
+  const boxAt = (p, cx, cy, half, pad = 8) => {
+    const s = (Math.min(p.w, p.h) - 2 * pad) / (2 * half), ox = p.x + p.w / 2, oy = p.y + p.h / 2 + 6;
+    return { s, X: x => ox + (x - cx) * s, Y: y => oy - (y - cy) * s, inv: (px, py) => [cx + (px - ox) / s, cy - (py - oy) / s], left: ox - half * s, top: oy - half * s, size: 2 * half * s };
+  };
+  const polyline = (k, B, pts, color, lw = 1.4) => {
+    k.strokeStyle = color; k.lineWidth = lw; k.beginPath(); let pen = false, last = null;
+    for (const q of pts) {
+      if (!isFinite(q[0]) || !isFinite(q[1]) || Math.abs(q[0]) > 1e3 || Math.abs(q[1]) > 1e3) { pen = false; last = null; continue; }
+      const x = B.X(q[0]), y = B.Y(q[1]);
+      if (pen && last && Math.hypot(x - last[0], y - last[1]) < B.size * 0.4) k.lineTo(x, y); else k.moveTo(x, y);
+      pen = true; last = [x, y];
+    }
+    k.stroke();
+  };
+  L.register("pm-conformal", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { f: "exp", p: CMAP.exp.p.slice() };
+    wire(root, S, {}, () => { S.p = CMAP[S.f].p.slice(); });
+    let A = null;
+    L.drag(cv, { hit: (x, y) => A && Math.hypot(A.X(S.p[0]) - x, A.Y(S.p[1]) - y) < 24 ? 1 : null,
+      move: (_, x, y) => { const M = CMAP[S.f], q = A.inv(x, y), h = M.dom[2] * 0.98;
+        let p = [Math.max(M.dom[0] - h, Math.min(M.dom[0] + h, q[0])), Math.max(M.dom[1] - h, Math.min(M.dom[1] + h, q[1]))];
+        if (M.polar && Math.hypot(...p) < 1.05) { const r = Math.hypot(...p) || 1; p = [p[0] * 1.05 / r, p[1] * 1.05 / r]; }
+        if (S.f === "exp") p[1] = Math.max(0.02, Math.min(Math.PI - 0.02, p[1]));
+        if (S.f === "cay") p[1] = Math.max(0.05, p[1]);
+        if (S.f === "inv" && Math.hypot(...p) < 0.25) { const r = Math.hypot(...p) || 1; p = [p[0] * 0.25 / r, p[1] * 0.25 / r]; }
+        S.p = p; } });
+    function draw() {
+      const M = CMAP[S.f], { k, a, b } = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.9 });
+      A = boxAt(a, ...M.dom); const B = boxAt(b, ...M.img);
+      [[A, z => z], [B, M.f]].forEach(([Bx, f]) => {
+        k.save(); k.beginPath(); k.rect(Bx.left, Bx.top, Bx.size, Bx.size); k.clip();
+        k.strokeStyle = alpha(C.line, 0.9); k.lineWidth = 1; k.strokeRect(Bx.left, Bx.top, Bx.size, Bx.size);
+        k.strokeStyle = alpha(C.muted, 0.45); k.beginPath(); k.moveTo(Bx.X(-50), Bx.Y(0)); k.lineTo(Bx.X(50), Bx.Y(0)); k.moveTo(Bx.X(0), Bx.Y(-50)); k.lineTo(Bx.X(0), Bx.Y(50)); k.stroke();
+        M.grid.h.forEach(l => polyline(k, Bx, l.map(f), alpha(C.accent, 0.8)));
+        M.grid.v.forEach(l => polyline(k, Bx, l.map(f), alpha(C.data, 0.8)));
+        // the probe: two short perpendicular segments
+        const e = 0.16 * M.dom[2] / 1.8;
+        const seg = d => range(-1, 1, 20).map(s => f(cadd(S.p, [d[0] * e * s, d[1] * e * s])));
+        polyline(k, Bx, seg([1, 0]), C.accent, 3.2); polyline(k, Bx, seg([0, 1]), C.data, 3.2);
+        const c = f(S.p); dot(k, Bx.X(c[0]), Bx.Y(c[1]), 5, C.ink, C.panel, 1.5);
+        k.restore();
+      });
+      label(k, "domain: drag the dot", a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      label(k, `image under f(z) = ${M.name}`, b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      const d = M.df(S.p), m = cabs(d);
+      out.innerHTML = `At z = ${cs(S.p)}: f'(z) = ${cs(d)}, so near z the map rotates by <b>${deg(carg(d))}</b> and stretches by <b>${fmt(m, 2)}</b>, the same in every direction. ` +
+        (m < 0.03 ? "Here f' ≈ 0 and angles are <b>not</b> preserved. " : "The orange and blue strokes still cross at 90°. ") + M.note;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // ---------- conformal maps · the automorphisms of the disc ----------
+  // T(z) = e^{iθ}(z − a)/(1 − āz). Drag a in the left disc; the right disc shows the image of the polar grid. Circles go to circles,
+  // a goes to 0, and the boundary circle maps onto itself.
+  L.register("pm-mobius", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { a: [0.45, 0.25], th: 0 };
+    const show = knobs(root, S, 2);
+    wire(root, S, { home: () => { S.a = [0, 0]; S.th = 0; show(); } }, () => {});
+    const T = z => { const n = csub(z, S.a), dd = csub([1, 0], cm([S.a[0], -S.a[1]], z)), q = cdiv(n, dd); return cm([Math.cos(S.th), Math.sin(S.th)], q); };
+    let A = null;
+    L.drag(cv, { hit: (x, y) => A && Math.hypot(A.X(S.a[0]) - x, A.Y(S.a[1]) - y) < 24 ? 1 : null,
+      move: (_, x, y) => { let q = A.inv(x, y); const r = Math.hypot(...q); if (r > 0.92) q = [q[0] * 0.92 / r, q[1] * 0.92 / r]; S.a = q; } });
+    const rings = [0.2, 0.4, 0.6, 0.8], spokes = range(0, 2 * Math.PI, 12).slice(0, 12);
+    function draw() {
+      const { k, a, b } = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.9 });
+      A = boxAt(a, 0, 0, 1.12); const B = boxAt(b, 0, 0, 1.12);
+      [[A, z => z], [B, T]].forEach(([Bx, f], side) => {
+        k.fillStyle = alpha(C.accent, 0.05); k.beginPath(); k.arc(Bx.X(0), Bx.Y(0), Bx.s, 0, 2 * Math.PI); k.fill();
+        rings.forEach(r => polyline(k, Bx, range(0, 2 * Math.PI, 200).map(t => f([r * Math.cos(t), r * Math.sin(t)])), alpha(C.accent, 0.8)));
+        spokes.forEach(t => polyline(k, Bx, range(0, 1, 80).map(r => f([r * Math.cos(t), r * Math.sin(t)])), alpha(C.data, 0.7)));
+        k.strokeStyle = C.ink; k.lineWidth = 2; k.beginPath(); k.arc(Bx.X(0), Bx.Y(0), Bx.s, 0, 2 * Math.PI); k.stroke();
+        const o = f([0, 0]); dot(k, Bx.X(o[0]), Bx.Y(o[1]), 4, C.ink);
+      });
+      dot(k, A.X(S.a[0]), A.Y(S.a[1]), 8, C.bad, C.panel, 2); label(k, "a", A.X(S.a[0]) + 10, A.Y(S.a[1]) - 8, { size: 13, color: C.bad });
+      dot(k, B.X(0), B.Y(0), 8, C.bad, C.panel, 2); label(k, "T(a) = 0", B.X(0) + 10, B.Y(0) - 8, { size: 12, color: C.bad });
+      label(k, "the disc with a polar grid", a.x + 4, a.y + 14, { size: 12, color: C.ink });
+      label(k, "its image under T", b.x + 4, b.y + 14, { size: 12, color: C.ink });
+      const r2 = S.a[0] ** 2 + S.a[1] ** 2, t0 = T([0, 0]);
+      // image of the circle |z| = 0.6: centre and radius from three points
+      const P = [0, 2.1, 4.2].map(t => T([0.6 * Math.cos(t), 0.6 * Math.sin(t)]));
+      const [x1, y1] = P[0], [x2, y2] = P[1], [x3, y3] = P[2], Dd = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
+      const ux = ((x1 * x1 + y1 * y1) * (y2 - y3) + (x2 * x2 + y2 * y2) * (y3 - y1) + (x3 * x3 + y3 * y3) * (y1 - y2)) / Dd, uy = ((x1 * x1 + y1 * y1) * (x3 - x2) + (x2 * x2 + y2 * y2) * (x1 - x3) + (x3 * x3 + y3 * y3) * (x2 - x1)) / Dd;
+      out.innerHTML = `T(z) = e^{i·${fmt(S.th, 2)}}(z − a)/(1 − āz) with a = ${cs(S.a)}. It maps the disc onto itself and the boundary circle onto itself, sends a to 0 and 0 to ${cs(t0)}. ` +
+        `The circle |z| = 0.6 goes to the circle with centre ${cs([ux, uy])} and radius ${fmt(Math.hypot(x1 - ux, y1 - uy), 3)}: circles stay circles, but not concentric. ` +
+        `Lengths near 0 shrink by |T'(0)| = 1 − |a|² = <b>${fmt(1 - r2, 3)}</b>, near a they grow by 1/(1 − |a|²) = <b>${fmt(1 / (1 - r2), 3)}</b>. These maps, and only these, are the conformal bijections of the disc.`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

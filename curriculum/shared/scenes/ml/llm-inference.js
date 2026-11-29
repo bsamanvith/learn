@@ -1127,4 +1127,90 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+
+  // ---------- Quantisation-aware training · the straight-through estimator on one weight ----------
+  // Loss (Q(w) − t)² on a grid of step 0.25. The true gradient in w is zero almost everywhere; the STE uses 2(Q(w) − t).
+  L.register("ste-oscillation", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { t: 0.37, lr: 0.05, tween: null };
+    const show = knobs(root, S, 2);
+    const STEP = 0.25, Q = w => clamp(Math.round(w / STEP), -4, 4) * STEP;
+    let hist = [], w = -0.6, acc = 0;
+    const reset = () => { hist = [w = -0.6]; acc = 0; };
+    reset();
+    wire(root, S, { restart: reset });
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    function draw() {
+      const P = panes(cv, { frac: 0.42, wide: 0.4, narrow: 1.2, gap: 30 }), k = P.k;
+      const A = boxIn(P.a, -1.1, 1.1, -1.1, 1.1, 40, 30, 10, 30);
+      axes(k, A, { xs: [-1, 0, 1], ys: [-1, 0, 1], grid: true });
+      path(k, A, [[-1.1, -1.1], [1.1, 1.1]], alpha(C.ink, 0.4), 1.5, [5, 4]);
+      const pts = []; for (let i = 0; i <= 440; i++) { const x = -1.1 + 2.2 * i / 440; pts.push([x, Q(x)]); }
+      path(k, A, pts, C.accent, 2.5);
+      path(k, A, [[-1.1, S.t], [1.1, S.t]], C.good, 1.5, [3, 3]);
+      dot(k, A.X(w), A.Y(Q(w)), 5, C.ink);
+      label(k, "Q(w): forward pass uses the staircase", A.left, P.a.y + 12, { size: 11 });
+      label(k, "target t", A.left + 4, A.Y(S.t) - 6, { size: 11, color: C.good });
+      const n = 120, B = boxIn(P.b, 0, n, -0.7, 0.8, 40, 30, 10, 30);
+      axes(k, B, { xs: [0, 40, 80, 120], ys: [-0.5, 0, 0.5], grid: true });
+      for (let g2 = -0.5; g2 <= 0.75; g2 += STEP) path(k, B, [[0, g2], [n, g2]], alpha(C.accent, 0.35), 1);
+      const bd = (Math.floor(S.t / STEP) + 0.5) * STEP;
+      path(k, B, [[0, bd], [n, bd]], C.bad, 1.2, [4, 4]);
+      path(k, B, hist.map((v, i) => [i, v]), C.ink, 2);
+      path(k, B, hist.map((v, i) => [i, Q(v)]), C.accent, 1.5);
+      legend(k, [["latent w", C.ink], [P.narrow ? "Q(w)" : "Q(w), used in the forward pass", C.accent]], B.left, P.b.y + 12);
+      label(k, "rounding boundary", B.left + B.width - 4, B.Y(bd) - 6, { align: "right", size: 11, color: C.bad });
+      let flips = 0; for (let i = 1; i < hist.length; i++) if (Q(hist[i]) !== Q(hist[i - 1])) flips++;
+      out.innerHTML = `step ${hist.length - 1} · w = <b>${fmt(w, 3)}</b>, Q(w) = <b>${fmt(Q(w), 2)}</b>, loss (Q(w) − t)² = ${fmt((Q(w) - S.t) ** 2, 4)} · the STE gradient 2(Q(w) − t) keeps pushing w across the boundary at ${fmt(bd, 3)}: Q(w) has flipped <b>${flips}</b> times`;
+    }
+    return { el: root, tick(dt) {
+      stepTween(S, dt, show);
+      acc += Math.min(100, dt);
+      while (acc > 60 && hist.length <= 120) { acc -= 60; w -= S.lr * 2 * (Q(w) - S.t); hist.push(w); }
+      if (L.reduced && L.reduced()) while (hist.length <= 120) { w -= S.lr * 2 * (Q(w) - S.t); hist.push(w); }
+      draw();
+    } };
+  });
+
+  // ---------- QAT playground · accumulating a long FP8 dot product in limited precision ----------
+  L.register("accumulation-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mb: 14, prom: 128, mode: "near", tween: null, mbFmt: v => `${Math.round(v)} bits` };
+    const show = ints(root, S, ["mb"], 1);
+    wire(root, S, {}, () => {});
+    const KS = [64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384], TR = 30;
+    const rs = (x, b, tr) => { if (x === 0) return 0; const e = Math.floor(Math.log2(Math.abs(x))), q = 2 ** (e - b + 1); return (tr ? Math.trunc(x / q) : Math.round(x / q)) * q; };
+    const cache = {};
+    function curve(mb, prom) {
+      const tr = S.mode === "trunc", key = mb + "/" + prom + S.mode; if (cache[key]) return cache[key];
+      const r = L.rng(77), g = gauss(r), res = KS.map(K => {
+        let tot = 0;
+        for (let t = 0; t < TR; t++) {
+          let exact = 0, total = 0, part = 0;
+          for (let i = 0; i < K; i++) { const p = g() * (Math.abs(g()) + 0.5) + 0.6; exact += p; part = rs(part + p, mb, tr); if (prom && (i + 1) % prom === 0) { total += part; part = 0; } }
+          tot += Math.abs(total + part - exact) / Math.abs(exact);
+        }
+        return tot / TR;
+      });
+      return (cache[key] = res);
+    }
+    function draw() {
+      const mb = Math.round(S.mb), none = curve(mb, 0), pr = S.prom ? curve(mb, S.prom) : null;
+      const { k, W, H } = shape(cv, 0.42, 0.85);
+      const all = [...none, ...(pr || [])].map(v => Math.log10(Math.max(v, 1e-9)));
+      const lo = Math.floor(Math.min(...all)), hi = Math.ceil(Math.max(...all));
+      const tp = W < 560 ? 46 : 30, B = box(Math.log2(64), Math.log2(16384), lo, hi, 56, tp, W - 76, H - 42 - tp);
+      axes(k, B, { xs: [6, 8, 10, 12, 14], fx: x => (2 ** x).toLocaleString(), ys: Array.from({ length: hi - lo + 1 }, (_, i) => lo + i), fy: y => `1e${y}`, grid: true });
+      label(k, "length of the dot product K", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      path(k, B, KS.map((K, i) => [Math.log2(K), Math.log10(none[i])]), C.bad, 2.5);
+      if (pr) path(k, B, KS.map((K, i) => [Math.log2(K), Math.log10(pr[i])]), C.good, 2.5);
+      if (W < 560) {
+        legend(k, [["all in the narrow register", C.bad]], 12, 10);
+        if (pr) legend(k, [[`FP32 every ${S.prom}`, C.good]], 12, 26);
+      } else legend(k, [["accumulate everything in the limited register", C.bad], ...(pr ? [[`copy to FP32 every ${S.prom}`, C.good]] : [])], B.left, 14);
+      const i4 = KS.indexOf(4096);
+      out.innerHTML = `relative error of a sum of K products, each running total ${S.mode === "trunc" ? "truncated" : "rounded"} to <b>${mb}</b> significant bits (FP32 keeps 24) · at K = 4,096: <b>${(none[i4] * 100).toFixed(3)}%</b> accumulating in place${pr ? `, <b>${(pr[i4] * 100).toFixed(4)}%</b> when partial sums of ${S.prom} go to FP32` : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

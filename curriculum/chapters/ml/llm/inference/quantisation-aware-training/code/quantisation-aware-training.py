@@ -61,28 +61,30 @@ for it in range(400):
     # dQ/ds = round(v) - v inside the range, and qn or qp outside (Esser et al.)
     dq = np.where(v <= qn, qn, np.where(v >= qp, qp, r - v))
     g = np.mean(2 * (r * s - w) * dq)
-    s -= 0.05 * g / (1 / np.sqrt(len(w) * qp)) * (1 / np.sqrt(len(w) * qp)) if False else 0.5 * g
+    s -= 0.5 * g                                       # plain gradient descent on s (LSQ also rescales this gradient)
 print(f"  start: absmax step {np.abs(w).max()/7:.4f} (clip {np.abs(w).max():.2f} sd); learned step {s:.4f}, i.e. clip {7*s:.2f} sd (number formats: best clip 2.45 sd)")
 print(f"  MSE: absmax {np.mean((np.clip(np.round(w/(np.abs(w).max()/7)),-7,7)*np.abs(w).max()/7-w)**2):.4f}, learned {np.mean((np.clip(np.round(w/s),-7,7)*s-w)**2):.4f}")
 
 # ---------- 3. FP8 GEMM accumulation ----------
 print("3. accumulating a dot product of K FP8 products")
-def round_sig(x, bits):                                 # round to `bits` significant binary digits
+def round_sig(x, bits, mode=np.round):                  # keep `bits` significant binary digits
     e = np.floor(np.log2(np.abs(x) + 1e-300)); q = 2.0 ** (e - bits + 1)
-    return np.round(x / q) * q
-def acc(prod, bits, promote=None):
+    return mode(x / q) * q
+def acc(prod, bits, promote=None, mode=np.round):
     total, part = 0.0, 0.0
     for i, p in enumerate(prod):
-        part = round_sig(part + p, bits)
+        part = round_sig(part + p, bits, mode)
         if promote and (i + 1) % promote == 0: total += part; part = 0.0
     return total + part
 for K in (512, 4096):
-    errs = {k: [] for k in ("14-bit accumulator", "14-bit, promote every 128")}
-    for trial in range(40):
+    errs = {k: [] for k in ("14-bit accumulator", "14-bit, promote every 128", "14-bit truncating", "truncating, promote every 128")}
+    for trial in range(20):
         a, b = rng.normal(0, 1, K), np.abs(rng.normal(0, 1, K)) + 0.5      # same-sign-heavy products, as in large GEMMs
         prod = a * b + 0.6; exact = prod.sum()
         errs["14-bit accumulator"].append(abs(acc(prod, 14) - exact) / abs(exact))
         errs["14-bit, promote every 128"].append(abs(acc(prod, 14, 128) - exact) / abs(exact))
+        errs["14-bit truncating"].append(abs(acc(prod, 14, None, np.trunc) - exact) / abs(exact))
+        errs["truncating, promote every 128"].append(abs(acc(prod, 14, 128, np.trunc) - exact) / abs(exact))
     print(f"  K={K}: " + ", ".join(f"{k} mean relative error {np.mean(v):.2e}" for k, v in errs.items()))
 
 # ---------- 4. BitNet b1.58 ----------

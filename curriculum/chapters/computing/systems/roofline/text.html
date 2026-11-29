@@ -1,0 +1,173 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>Roofline analysis</h1>
+  <p class="lede">Before profiling an operation you can usually tell why it will be slow. Count the flops it does and the bytes it must move. Divide one by the other to get its arithmetic intensity, and compare that with the hardware's ratio of compute to bandwidth. The roofline model turns this comparison into a picture with two lines, and it explains a large part of ML systems design: why training runs near peak while chatbots are memory-bound, why serving systems batch requests, and why the KV cache sets a ceiling that batching cannot break. The chapter ends by proving the model's bound and deriving the intensity of every matrix multiply shape.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref> · <b>Used in:</b> <Ref to="ml/llm/efficiency">making LLMs efficient</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="intensity">
+    <h2>Arithmetic intensity</h2>
+    <p>An operation does $F$ floating-point operations and moves $Q$ bytes between HBM and the chip. Its <b>arithmetic intensity</b> is</p>
+    $$I = \frac{F}{Q}\quad\text{flops per byte}.$$
+    <p>Intensity is a property of the operation and the data layout, not of the hardware. In bf16, with 2 bytes per number:</p>
+    <ul>
+      <li>A vector add $z = x + y$ does 1 flop per element and moves 6 bytes (two reads and a write): $I = 1/6$.</li>
+      <li>A GELU does about 8 flops and moves 4 bytes per element: $I = 2$. A softmax over a row of 4,096 values does about 5 flops per element on 4 bytes: $I = 1.25$.</li>
+      <li>A matrix multiply of $m\times k$ by $k\times n$ does $2mkn$ flops and moves at least $2(mk + kn + mn)$ bytes. For $4096\times4096\times4096$ that is $I = 1365$. For a single vector, $1\times4096\times4096$, it is $I = 1.0$.</li>
+    </ul>
+    <p>Elementwise and reduction operations have intensity of order 1, whatever their size. Matrix multiplies have intensity that grows with the smallest dimension.</p>
+  </section>
+
+  <section id="roofline">
+    <h2>The roofline</h2>
+    <p>A chip has peak compute $P$ (flop/s) and memory bandwidth $\beta$ (bytes/s). The operation needs at least $F/P$ seconds of arithmetic and $Q/\beta$ seconds of data movement. Even if the two overlap perfectly, the time is at least the larger of the two, so the attainable rate is</p>
+    $$\text{attainable flop/s} = \frac{F}{\max(F/P,\ Q/\beta)} = \min(P,\ \beta I).$$
+    <p>On a log–log plot of attainable flop/s against $I$ this is a sloped line, $\beta I$, meeting a flat roof, $P$. They meet at the <b>ridge point</b> $I^* = P/\beta$. For an H100, $989\times10^{12}/3.35\times10^{12} = 295$ flops per byte. Operations to the left of the ridge are <b>memory-bound</b>: they run at $\beta I$, and the only way to speed them up is to move fewer bytes. Operations to the right are <b>compute-bound</b>: they can reach the roof, and the only way to speed them up is to do fewer flops or use faster units.</p>
+    <p>In the code a GELU can reach at most 6.7 TFLOP/s, under 1% of peak, and a vector add 0.6 TFLOP/s. A 4096-cubed matmul can reach the full 989. This is why memory-bound operations get fused (see <a href="/computing/systems/gpus-and-memory/#kernels">kernels and fusion</a>): fusing raises $I$ by removing intermediate trips to HBM.</p>
+
+  </section>
+
+  <section id="examples">
+    <h2>Examples from transformers</h2>
+    <p><b>Training.</b> A training step multiplies weight matrices by activations for many tokens at once, say $m = 4096$ or more rows. Those matmuls are far to the right of the ridge, which is why training reaches 40–60% of peak (model flops utilisation, MFU). The code's example: a step on a million tokens of an 8-billion-parameter model is $6\times8.03\times10^9\times10^6 = 4.8\times10^{16}$ flops. That is 49 s at peak on one H100, or 122 s at 40% MFU.</p>
+    <p><b>Decoding.</b> Generating text produces one token per sequence per step. Each weight matrix is multiplied by a single vector, and the intensity is about 1 flop per byte. The step time is the time to read the weights. An 8B model in bf16 is 16.1 GB, so a step takes 4.8 ms, or 209 tokens per second, whatever the GPU's flops.</p>
+    <p><b>Attention during decoding</b> is worse: each sequence reads its own KV cache, keys and values for every past token in every layer. These bytes are not shared across the batch, so batching does not raise their intensity. For a Llama-3-8B-shaped model (32 layers, 8 KV heads of dimension 128) the cache is 128 KiB per token, so a 4,096-token context is 0.54 GB per sequence. It is read once per generated token.</p>
+  </section>
+
+  <section id="batching">
+    <h2>Why batching helps, and where it stops</h2>
+    <p>Serving $B$ sequences together turns each matrix–vector product into a $B\times d$ by $d\times d$ matmul. The weights are read once per step and used $B$ times, so the intensity of the weight reads is about $B$. Throughput grows linearly in $B$ while the step stays memory-bound and the step time stays at 4.8 ms. With no KV cache, the code gets 209 tokens/s at batch 1, 13,350 at batch 64 and 53,400 at batch 256. The step becomes compute-bound only near $B = 295$, the ridge.</p>
+    <p>The KV cache changes this. With 4,096 tokens of context, batch 64 takes 15 ms per step instead of 4.8, for 4,252 tokens/s. The step time is $(W + B\cdot c\cdot\kappa)/\beta$, where $W$ is the weight bytes, $c$ the context length and $\kappa$ the KV bytes per token. So throughput $B/\text{time}$ can never exceed $\beta/(c\kappa)$, which is 6,240 tokens/s here. Memory capacity bites first: only 119 sequences of that length fit in 80 GB next to the weights. Grouped-query attention, KV quantisation and paged attention all attack this term. See <a href="/ml/llm/inference/batching-and-scheduling/">batching and scheduling</a>.</p>
+
+    <p>The playground lets you vary the batch, the context length and the GPU, and watch the ceiling and the memory wall move.</p>
+  </section>
+
+  <section id="roofline-bound">
+    <h2>Rigour: the roofline as a bound, and the intensity of a matmul</h2>
+    <p class="muted"><b>Depth D3.</b> Two short proofs. The first makes precise in what sense the roofline is achievable. The second derives the intensity of every matrix multiply shape, which explains the batching numbers above.</p>
+    <p><b>Proposition 1.</b> Suppose a device executes $F$ flops at rate at most $P$ and moves $Q$ bytes at rate at most $\beta$. Then its running time $T$ satisfies $\max(F/P, Q/\beta) \le T$. If computation and data movement are never overlapped and each runs at full rate when active, then $T = F/P + Q/\beta \le 2\max(F/P, Q/\beta)$, so the attained rate is at least $\tfrac12\min(P, \beta I)$.</p>
+    <p><em>Proof.</em> The flops need at least $F/P$ seconds of compute time and the bytes at least $Q/\beta$ seconds of transfer time, and both lie within $[0, T]$. Without overlap the two intervals are disjoint, so their lengths add, and $a + b \le 2\max(a, b)$. $\square$</p>
+    <p>The factor of 2 is worst when $F/P = Q/\beta$, that is at the ridge. The code shows it: no overlap costs nothing for a vector add (pure memory) and 1.22× for a large matmul. It costs 1.72× for the $512\times4096\times4096$ matmul, which sits near the ridge. That is why kernels overlap loads of the next tile with computation on the current one (double buffering), and why it matters most for medium-sized operations.</p>
+    <p><b>Proposition 2.</b> A matmul of $m\times k$ by $k\times n$ in a format of $b$ bytes per number, reading each input once and writing the output once, has intensity</p>
+    $$I = \frac{2mkn}{b(mk + kn + mn)} = \frac{2}{b}\cdot\frac{1}{\dfrac1m + \dfrac1n + \dfrac1k}.$$
+    <p><em>Proof.</em> Divide the numerator and the denominator by $mkn$. $\square$</p>
+    <p>So in bf16 ($b = 2$) the intensity is the harmonic combination $1/(1/m + 1/n + 1/k)$. Three consequences follow.</p>
+    <ol>
+      <li>$I < \min(m, n, k)$: one small dimension caps the intensity, however large the others. A matrix–vector product ($m = 1$) has $I < 1$.</li>
+      <li>For a decode batch, $m = B$ and $k = n = d$, so $1/I = 1/B + 2/d$. When $B \ll d$, $I \approx B$, which is why throughput grows linearly in batch.</li>
+      <li>The batch at which the weight reads reach the ridge $I^*$ solves $1/B = 1/I^* - 2/d$. For $d = 4096$ and $I^* = 295$, $B \approx 345$. Above that, adding sequences no longer comes free.</li>
+    </ol>
+    <p>The same algebra in fp8 ($b = 1$) doubles every intensity, while the H100's fp8 peak also doubles, so the ridge in flops per <em>byte</em> doubles too. Lower precision helps memory-bound decoding because it moves fewer bytes per weight, not because it does flops faster.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Four experiments:</p>
+    <ul>
+      <li>The intensity and attainable rate of common operations on an H100.</li>
+      <li>Batched decoding of an 8B model, with and without a 4,096-token KV cache, including the memory capacity limit.</li>
+      <li>The cost of not overlapping compute and memory.</li>
+      <li>A training step for comparison.</li>
+    </ul>
+    <pre><code>import numpy as np
+PEAK, BW = 989e12, 3.35e12            # H100 SXM: dense bf16 flop/s, HBM bytes/s
+ridge = PEAK / BW
+print(f"ridge point: {ridge:.0f} flops/byte")
+attain = lambda I: min(PEAK, BW * I)
+
+# 1. Arithmetic intensity of common operations (bf16, 2 bytes per number)
+def matmul(m, k, n): return 2 * m * k * n, 2 * (m * k + k * n + m * n)
+ops = {"vector add x + y": (1, 6), "GELU": (8, 4), "softmax row of 4096": (5 * 4096, 4 * 4096),
+       "matmul 4096^3": matmul(4096, 4096, 4096), "matmul 1 x 4096 x 4096 (decode)": matmul(1, 4096, 4096),
+       "matmul 64 x 4096 x 4096": matmul(64, 4096, 4096), "matmul 512 x 4096 x 4096": matmul(512, 4096, 4096)}
+for name, (f, q) in ops.items():
+    I = f / q
+    print(f"{name:32s} I = {I:8.2f}  attainable {attain(I)/1e12:6.1f} TFLOP/s  ({'compute' if I &gt; ridge else 'memory'}-bound)")
+
+# 2. Batched decoding a Llama-3-8B-sized model: every step reads all weights, plus each sequence's KV cache
+P, L, kvh, hd = 8.03e9, 32, 8, 128
+W = 2 * P                                   # bytes of bf16 weights
+kv_tok = 2 * L * kvh * hd * 2               # K and V, every layer, bf16
+print(f"weights {W/1e9:.1f} GB, KV cache {kv_tok/1024:.0f} KiB per token")
+for ctx in [0, 4096]:
+    for B in [1, 16, 64, 256, 1024]:
+        if W + B * ctx * kv_tok &gt; 80e9: print(f"  context {ctx:4d}, batch {B:4d}: KV cache does not fit in 80 GB"); continue
+        bytes_ = W + B * ctx * kv_tok
+        flops = 2 * P * B
+        t = max(flops / PEAK, bytes_ / BW)
+        print(f"  context {ctx:4d}, batch {B:4d}: step {t*1e3:6.2f} ms, {B/t:8.0f} tokens/s, {'compute' if flops/PEAK &gt; bytes_/BW else 'memory'}-bound")
+print(f"  at context 4096 at most {int((80e9 - W) // (4096 * kv_tok))} sequences fit, and throughput can never exceed BW / KV-per-sequence = {BW/(4096*kv_tok):.0f} tokens/s")
+
+# 3. Without overlap of compute and memory, time = F/P + Q/B, at most twice the roofline time max(F/P, Q/B)
+for name, (f, q) in ops.items():
+    lo, hi = max(f / PEAK, q / BW), f / PEAK + q / BW
+    print(f"  {name:32s} no-overlap slowdown {hi/lo:.2f}x")
+
+# 4. Training is compute-bound: one step on 1M tokens of the 8B model
+toks = 1_000_000
+print(f"training step on {toks} tokens: {6*P*toks:.2e} flops, {6*P*toks/PEAK:.1f} s at peak on one GPU, {6*P*toks/PEAK/0.4:.1f} s at 40% MFU")
+
+# ridge point: 295 flops/byte
+# vector add x + y                 I =     0.17  attainable    0.6 TFLOP/s  (memory-bound)
+# GELU                             I =     2.00  attainable    6.7 TFLOP/s  (memory-bound)
+# softmax row of 4096              I =     1.25  attainable    4.2 TFLOP/s  (memory-bound)
+# matmul 4096^3                    I =  1365.33  attainable  989.0 TFLOP/s  (compute-bound)
+# matmul 1 x 4096 x 4096 (decode)  I =     1.00  attainable    3.3 TFLOP/s  (memory-bound)
+# matmul 64 x 4096 x 4096          I =    62.06  attainable  207.9 TFLOP/s  (memory-bound)
+# matmul 512 x 4096 x 4096         I =   409.60  attainable  989.0 TFLOP/s  (compute-bound)
+# weights 16.1 GB, KV cache 128 KiB per token
+#   context    0, batch    1: step   4.79 ms,      209 tokens/s, memory-bound
+#   context    0, batch   16: step   4.79 ms,     3337 tokens/s, memory-bound
+#   context    0, batch   64: step   4.79 ms,    13350 tokens/s, memory-bound
+#   context    0, batch  256: step   4.79 ms,    53400 tokens/s, memory-bound
+#   context    0, batch 1024: step  16.63 ms,    61582 tokens/s, compute-bound
+#   context 4096, batch    1: step   4.95 ms,      202 tokens/s, memory-bound
+#   context 4096, batch   16: step   7.36 ms,     2174 tokens/s, memory-bound
+#   context 4096, batch   64: step  15.05 ms,     4252 tokens/s, memory-bound
+#   context 4096, batch  256: KV cache does not fit in 80 GB
+#   context 4096, batch 1024: KV cache does not fit in 80 GB
+#   at context 4096 at most 119 sequences fit, and throughput can never exceed BW / KV-per-sequence = 6240 tokens/s
+#   vector add x + y                 no-overlap slowdown 1.00x
+#   GELU                             no-overlap slowdown 1.01x
+#   softmax row of 4096              no-overlap slowdown 1.00x
+#   matmul 4096^3                    no-overlap slowdown 1.22x
+#   matmul 1 x 4096 x 4096 (decode)  no-overlap slowdown 1.00x
+#   matmul 64 x 4096 x 4096          no-overlap slowdown 1.21x
+#   matmul 512 x 4096 x 4096         no-overlap slowdown 1.72x
+# training step on 1000000 tokens: 4.82e+16 flops, 48.7 s at peak on one GPU, 121.8 s at 40% MFU</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> An A100 has 312 TFLOP/s of bf16 compute and 2.04 TB/s of bandwidth. Where is its ridge point, and is a $64\times4096\times4096$ matmul memory- or compute-bound on it?</li>
+      <li><span class="tag core">core</span> Layer norm over a $B\times d$ activation reads it, computes a mean and a variance per row, normalises and writes it. Estimate its intensity in bf16 and its attainable rate on an H100. Why does its intensity not grow with $B$ or $d$?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> Show that for fixed flops $2mkn$, the intensity in Proposition 2 is maximised when $m = n = k$. What does this say about how to split a large matmul across tiles?</li>
+      <li><span class="tag core">core</span> In the decode model, derive the batch size at which a step with context $c$ becomes compute-bound, if it ever does. Show that with $c = 4096$ and the code's numbers it never does on an H100.</li>
+      <li><span class="tag core">core</span> Attention in training computes $QK^\top$ for a sequence of length $n$ with head dimension $d_h = 128$. Treat it as an $n\times128$ by $128\times n$ matmul and find its intensity. Then explain why FlashAttention still pays off, by counting the bytes of the $n\times n$ score matrix written and read by a naive implementation.</li>
+      <li><span class="tag hard">hard</span> A model is served with weights in int4 (0.5 bytes per weight) but computes in bf16, dequantising in registers. Redo the decode analysis: how do the step time at small batch and the crossover batch change? What new cost appears?</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> $312/2.04 = 153$ flops per byte. The matmul has intensity 62 (from the code), below 153, so it is memory-bound and can reach at most $2.04\times62 = 127$ TFLOP/s.</p>
+        <p><b>2.</b> It does roughly 8 flops per element (subtract, square, two sums, a divide-and-multiply, plus the scale and shift) and moves 4 bytes per element: $I \approx 2$, so at most about 7 TFLOP/s. Each element is used a constant number of times however large the tensor is, so the ratio of flops to bytes is constant.</p>
+        <p><b>3.</b> With $mkn$ fixed, $1/m + 1/n + 1/k$ is minimised, by the AM–GM inequality, when $m = n = k$. Tiles should be as square as possible, in all three dimensions, for the most reuse per byte loaded.</p>
+        <p><b>4.</b> Compute time is $2PB/P_{\text{peak}}$ and memory time is $(W + Bc\kappa)/\beta$. They are equal when $B(2P/P_{\text{peak}} - c\kappa/\beta) = W/\beta$, which has a positive solution only if $2P/P_{\text{peak}} &gt; c\kappa/\beta$, that is, if the flops per sequence take longer than reading its KV cache. Here $2P/P_{\text{peak}} = 16.2$ µs and $c\kappa/\beta = 0.537\times10^9/3.35\times10^{12} = 160$ µs, so the step is memory-bound at every batch size.</p>
+        <p><b>5.</b> $1/I = 1/n + 1/n + 1/128$, so for long sequences $I \to 128$: below the H100 ridge, but not by much. A naive implementation writes the $n\times n$ scores to HBM, reads them for the softmax, writes the probabilities and reads them again for the product with $V$. That is about $4\times2n^2$ bytes per head against the $4nd_h$ bytes of $Q$, $K$, $V$ and the output. For $n = 4096$ that is 134 MB against 4 MB. FlashAttention keeps the scores in shared memory, so this traffic disappears.</p>
+        <p><b>6.</b> The weight bytes fall by a factor of 4, so at small batch the step takes about a quarter as long (1.2 ms for the 8B model). The flops are unchanged, so in flops per byte of weights the intensity rises fourfold and the crossover batch falls to about 74. The new cost is dequantisation: extra arithmetic per weight on the non-tensor units, which can itself become the bottleneck at large batch.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Williams, Waterman &amp; Patterson, "Roofline: an insightful visual performance model for multicore architectures"</b> (CACM, 2009). The original roofline paper.</li>
+      <li><b>Austin et al., <i>How to Scale Your Model</i></b> (2025), ch. 1. Rooflines for TPUs, GPUs and transformers, with worked exercises.</li>
+      <li><b>Pope et al., "Efficiently scaling transformer inference"</b> (2022). Roofline reasoning applied to serving large models.</li>
+      <li><b>Horace He, "Making deep learning go brrrr from first principles"</b> (2022). Compute, memory bandwidth and overhead as the three regimes.</li>
+    </ul>
+  </section>
+</article>

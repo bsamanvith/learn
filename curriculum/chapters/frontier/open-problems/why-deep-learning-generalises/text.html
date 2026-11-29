@@ -1,0 +1,113 @@
+<header class="lesson-head">
+  <div class="eyebrow">Frontier · Open problems</div>
+  <h1>Why does deep learning generalise?</h1>
+  <p class="lede">A network with millions of parameters, trained on fifty thousand images, fits every training label and still classifies new images well. Give it the same images with random labels and it fits those too, but then it can't predict anything. Classical learning theory, which bounds test error by training error plus a measure of the model's capacity, can't tell these two cases apart, because the model and its capacity are the same in both. This chapter states the puzzle precisely, collects the partial answers, shows the one setting (linear regression) where interpolation is fully understood, and lists what a complete theory would need.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/theory/double-descent#puzzle">the interpolation puzzle and double descent</Ref>, <Ref to="ml/theory/implicit-bias#minimum-norm-interpolation">implicit bias</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="the-puzzle">
+    <h2>The puzzle</h2>
+    <p>Zhang et al. (2017) trained standard image classifiers on CIFAR-10 three ways: with the true labels, with labels replaced by random ones, and with the pixels replaced by noise. All reached zero training error, and fitting random labels took only a small constant factor longer. With true labels the test accuracy was high; with random labels it was chance. Explicit regularisation (weight decay, dropout, augmentation) helped a little but was not necessary for good generalisation.</p>
+    <p>The chapter's code reproduces this in miniature. A two-layer ReLU network of width 256 is trained with Adam on 400 points in 30 dimensions, labelled by a small teacher function:</p>
+    <ul>
+      <li>true labels: 100% training accuracy by step 16, test accuracy 0.877;</li>
+      <li>20% of labels flipped: 100% by step 38, test accuracy 0.691;</li>
+      <li>40% flipped: 100% by step 41, test accuracy 0.586;</li>
+      <li>random labels: 100% by step 33, test accuracy 0.504, chance.</li>
+    </ul>
+    <p>Why this breaks the classical story: a bound of the form $L(h) \le \hat L(h) + \text{complexity}(\mathcal H)/\sqrt n$ is the same for every dataset of size $n$. Since the class $\mathcal H$ fits random labels, its Rademacher complexity on the training sample is near its maximum, and the bound must allow test error near 1/2 even when the labels are true. Nagarajan and Kolter (2019) went further: they built overparameterised settings, including networks trained by SGD, where even uniform convergence over just the set of classifiers the algorithm actually outputs is vacuous, although test error is small. Whatever explains generalisation has to depend on the particular data and on how training picks among the many networks that fit it.</p>
+  </section>
+
+  <section id="partial-answers">
+    <h2>Partial answers</h2>
+    <p><b>Implicit bias.</b> Among all interpolants, gradient descent picks particular ones: the minimum-norm solution for least squares started at zero, the maximum-margin direction for separable logistic regression (Soudry et al.), low-rank solutions for some matrix factorisations. If the true function is simple in the same sense, the bias helps. This explains a lot in linear and kernel models, but for deep networks the bias is hard to characterise outside special cases, and in the rich regime it depends on initialisation scale, step size and noise.</p>
+    <p><b>Norms and margins.</b> Bounds that replace parameter counts by products of layer norms divided by the margin (Bartlett et al.; Neyshabur et al., 2017) do separate true from random labels: random labels need larger norms for the same margin. But the bounds are numerically vacuous and, in Nagarajan and Kolter's experiments, can even grow with the training set size while test error falls.</p>
+    <p><b>Flatness.</b> Keskar et al. (2017) found that large-batch training reaches sharper minima that generalise worse. Flatness fits PAC-Bayes naturally: if the loss stays low when weights are perturbed by noise of scale $\sigma$, a posterior of width $\sigma$ has small KL to a broad prior. But sharpness is not reparameterisation invariant: Dinh et al. (2017) showed that rescaling one ReLU layer up and the next down leaves the function unchanged while making the minimum as sharp as you like. Jiang et al. (2020) compared more than 40 complexity measures over thousands of trained networks; sharpness-based PAC-Bayes measures predicted generalisation best, and several norm-based measures correlated negatively.</p>
+    <p><b>Non-vacuous bounds.</b> Dziugaite and Roy (2017) optimised a PAC-Bayes bound for a stochastic MNIST network and obtained the first non-vacuous bound for a deep network on real data. Lotfi et al. (2022) combined PAC-Bayes with compression, encoding the trained network in a small number of bits relative to a data-independent prior, and obtained bounds tight enough to be informative on image classification; the same procedure gives vacuous bounds on random labels, as it should. These are bounds for a compressed or stochastic network rather than the one deployed, and they certify generalisation after the fact rather than predict it.</p>
+    <p><b>Simplicity bias.</b> Valle-Pérez et al. (2019) showed that randomly initialised networks put most of their probability on functions of low complexity, and Mingard et al. (2021) found that SGD finds functions with probability close to their Bayesian posterior under that prior. The code checks the first claim on 7 Boolean inputs: 20 000 random two-layer networks give 19 366 distinct functions, yet the two constant functions alone take 2.5% of the samples (a uniformly random function would essentially never repeat), and the median compressed truth table is 36 bytes against 50 for uniformly random functions. Goldblum et al. (2024) argue that this is why there is no "free lunch" problem in practice: real data have low Kolmogorov complexity, and neural networks prefer low complexity. Wilson (2025) pushes the conclusion further: overparameterised networks behave like models with a flexible hypothesis space and a soft preference for simple solutions, which existing countable-hypothesis and PAC-Bayes bounds already describe.</p>
+  </section>
+
+  <section id="benign-overfitting">
+    <h2>Benign overfitting</h2>
+    <p>One case is solved: linear regression. Let $x$ have covariance $\Sigma$ with eigenvalues $\lambda_1 \ge \lambda_2 \ge \cdots$, labels $y = x^\top\theta^\star + \varepsilon$ with noise variance $\sigma^2$, and let $\hat\theta$ be the minimum-norm interpolant of $n$ samples. Bartlett, Long, Lugosi and Tsigler (2020) defined two effective ranks of the tail beyond index $k$,
+    $$r_k(\Sigma) = \frac{\sum_{i&gt;k}\lambda_i}{\lambda_{k+1}}, \qquad R_k(\Sigma) = \frac{\bigl(\sum_{i&gt;k}\lambda_i\bigr)^2}{\sum_{i&gt;k}\lambda_i^2},$$
+    let $k^\star$ be the smallest $k$ with $r_k(\Sigma) \ge bn$, and showed that, with high probability, the variance part of the excess risk is of order
+    $$\sigma^2\Bigl(\frac{k^\star}{n} + \frac{n}{R_{k^\star}(\Sigma)}\Bigr),$$
+    with a matching lower bound. Overfitting is benign, meaning the excess risk tends to zero although every noisy label is fitted, when $k^\star/n \to 0$ and $n/R_{k^\star} \to 0$, and the bias term, controlled by $r_0(\Sigma)/n$, also vanishes. In words: a few strong directions carry the signal and are estimated well; the noise is spread across a very large number of weak directions, each of which barely affects predictions.</p>
+    <p>The code tests this with $n = 100$, noise variance 0.25, 5 signal directions of variance 1, and a tail of $p - 5$ directions sharing total variance 5. The excess risk is 0.27 at $p = 50$, peaks at about 2 near $p = n$, and then falls: 0.034 at $p = 1000$ and 0.014 at $p = 20\,000$, far below the noise variance the interpolant has absorbed. The formula predicts $0.25\,(5/100 + 100/995) \approx 0.038$ and $0.25\,(5/100 + 100/19\,995) \approx 0.014$. Raising the tail's total variance to 50 makes it act as a ridge penalty that is too strong, and the risk levels off at about 0.12.</p>
+    <p>Hastie et al. (2022) computed the exact asymptotic risk of ridgeless regression as $n, p \to \infty$ with $p/n$ fixed, including the peak at $p = n$. Frei et al. (2022) proved benign overfitting for a two-layer network trained by gradient descent on noisy, well-separated high-dimensional data. Mallinar et al. (2022) added a third category: <b>tempered</b> overfitting, where interpolating noise costs a constant factor but not everything, as for kernel regression with power-law spectra, and found that real networks trained on noisy labels usually look tempered rather than benign. The code's noisy-label runs fit that picture: test accuracy falls from 0.877 to 0.691 with 20% noise, worse than ignoring the noisy labels would be but far from chance.</p>
+  </section>
+
+  <section id="what-a-full-theory-would">
+    <h2>What a full theory would need</h2>
+    <p>Each partial answer explains part of the picture. A complete theory would need at least the following.</p>
+    <ul>
+      <li><b>Assumptions about data.</b> No-free-lunch theorems guarantee that nothing generalises on every distribution, so the theory has to say what is special about images, text and other natural data, whether low intrinsic dimension, compositional structure or power-law spectra, in a form that can be checked.</li>
+      <li><b>Feature learning.</b> Kernel (NTK) limits explain interpolation but not why real networks outperform their kernels; the theory must handle the rich regime, where representations change during training.</li>
+      <li><b>The optimiser.</b> Step size, batch size, noise and training length change which solution is found; generalisation is a property of the algorithm and data together, not of the architecture alone.</li>
+      <li><b>Prediction, not certification.</b> The test, set out by Jiang et al. and later work, is whether a measure predicts how test error changes when you change width, depth, data size or hyperparameters. Bounds computed after training that are merely non-vacuous fall short of this.</li>
+      <li><b>Consistency with the phenomena.</b> Double descent, grokking, scaling laws and the fact that networks learn real patterns before memorising noise (Arpit et al., 2017) should come out of the same account.</li>
+    </ul>
+    <p>Whether this is one open problem or several is itself debated. Wilson's view is that the main puzzle is already resolved by soft inductive biases and existing bounds; others hold that we can certify generalisation but not yet explain or predict it. Both agree that linear regression is understood and deep networks are not.</p>
+  </section>
+
+  <section id="occam-bounds">
+    <h2>Rigour: Occam bounds and the random-label test</h2>
+    <p><b>Theorem (Occam bound).</b> Let $\mathcal H$ be countable, $P$ a probability distribution on $\mathcal H$ chosen before seeing data, and $\ell \in [0, 1]$ a loss. For $n$ i.i.d. samples, with probability at least $1 - \delta$, simultaneously for all $h \in \mathcal H$,
+    $$L(h) \le \hat L(h) + \sqrt{\frac{\ln(1/P(h)) + \ln(1/\delta)}{2n}}.$$</p>
+    <p><i>Proof.</i> For a fixed $h$, Hoeffding's inequality gives $\Pr[L(h) - \hat L(h) &gt; t] \le e^{-2nt^2}$. Choose $t_h$ so that $e^{-2nt_h^2} = \delta P(h)$, which is the displayed square root. By the union bound, the probability that some $h$ violates its inequality is at most $\sum_h\delta P(h) \le \delta$. ∎</p>
+    <p>If each classifier is written in a prefix-free code with $|c(h)|$ bits, Kraft's inequality lets us take $P(h) = 2^{-|c(h)|}$, so $\ln(1/P(h)) = |c(h)|\ln 2$: <i>the bound depends on how many bits it takes to describe the trained classifier, not on how many parameters the architecture has.</i> With $n = 50\,000$ and $\delta = 0.01$, the gap is 0.084 for a 1000-bit description and 0.263 for 10 000 bits.</p>
+    <p><b>Random labels force long descriptions.</b> Suppose the labels are independent fair coin flips, independent of the inputs. For a fixed $h$, $\Pr[\hat L(h) = 0] = 2^{-n}$. There are fewer than $2^{k+1}$ codewords of length at most $k$, so by the union bound
+    $$\Pr\bigl[\exists h \text{ with } |c(h)| \le k \text{ and } \hat L(h) = 0\bigr] \le 2^{k+1-n}.$$
+    So if a training procedure fits random labels with probability at least $\frac12$, its output must have $|c(h)| \ge n - 2$ bits at least a quarter of the time, and then the bound's gap is at least about $\sqrt{\ln 2/2} \approx 0.59$: vacuous, as it must be when test accuracy is chance. With true labels the same architecture can produce a classifier with a short description, and the bound can be small. The bound is data-dependent through the length of the description, which is exactly the property Zhang et al.'s experiment showed a bound needs. The open problem is to show that the networks found by training really have short descriptions under a fixed prior, and why. Compression bounds (Lotfi et al., 2022) do this numerically, after the fact.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p><code>code/why-deep-learning-generalises.py</code> runs in about ten seconds. The benign-overfitting experiment is a minimum-norm fit with a spiked spectrum:</p>
+<pre><code>lam = np.r_[np.ones(k), np.full(p - k, tail_mass / (p - k))]
+Z = rng.normal(size=(n, p)) * np.sqrt(lam); y = Z @ w + sigma * rng.normal(size=n)
+wh = Z.T @ np.linalg.solve(Z @ Z.T, y)                     # interpolates every noisy label
+risk = ((wh - w) ** 2 * lam).sum()</code></pre>
+<pre><code>1. true      : train accuracy 1.000 (100% first at step 16), test accuracy 0.877
+   random    : train accuracy 1.000 (100% first at step 33), test accuracy 0.504
+2. tail mass    5: p=50: 0.267, p=90: 2.057, ... p=1000: 0.034, p=5000: 0.021, p=20000: 0.014
+3. k =   1,000 bits: 0.084, k =  10,000 bits: 0.263, k =  50,000 bits: 0.589
+4. 20000 random networks give 19366 distinct functions; the 3 most common take 2.5% of samples</code></pre>
+    <p>🎛 The playground <a href="/curriculum/chapters/frontier/open-problems/why-deep-learning-generalises/scenes/benign.html">When interpolation is harmless</a> lets you change the number of signal directions, the tail's variance and the noise, and draws the excess risk of the minimum-norm fit against the number of features.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>"More parameters than data means overfitting."</b> Parameter count is not the relevant capacity; the data, the algorithm and the solution found matter.</li>
+      <li><b>Treating flatness as an explanation.</b> Sharpness depends on the parameterisation; only reparameterisation-aware versions, such as PAC-Bayes with a matching prior, make sense.</li>
+      <li><b>Confusing a non-vacuous bound with an explanation.</b> A bound computed for a compressed or stochastic network after training certifies; it doesn't say why training found such a network.</li>
+      <li><b>Generalising from linear regression.</b> Benign overfitting is exact for linear models with special spectra; deep networks on noisy labels are usually tempered.</li>
+      <li><b>Forgetting the data.</b> Any explanation that would apply equally to random labels proves nothing about real ones.</li>
+    </ul>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/theory/double-descent#benign">Double descent</Ref>: the risk curve of the minimum-norm interpolant and the peak at $p = n$.</li>
+      <li>← <Ref to="ml/theory/implicit-bias#minimum-norm-interpolation">Implicit bias</Ref>: which interpolant gradient descent chooses.</li>
+      <li>→ <a href="/ml/theory/pac-bayes/">PAC-Bayes</a>: the bounds that are non-vacuous today.</li>
+      <li>↔ <a href="/ml/theory/infinite-width-and-mup/">Infinite width and μP</a>: lazy versus rich training.</li>
+      <li>↔ <a href="/ml/theory/grokking-and-emergence/">Grokking</a>: memorising first, generalising much later.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Zhang, Bengio, Hardt, Recht and Vinyals, "Understanding deep learning requires rethinking generalization"</b> (2017).</li>
+      <li><b>Bartlett, Montanari and Rakhlin, "Deep learning: a statistical viewpoint"</b> (2021): the survey.</li>
+      <li><b>Bartlett, Long, Lugosi and Tsigler, "Benign overfitting in linear regression"</b> (2020).</li>
+      <li><b>Jiang et al., "Fantastic generalization measures and where to find them"</b> (2020).</li>
+      <li><b>Wilson, "Deep learning is not so mysterious or different"</b> (2025), for the optimistic view.</li>
+    </ul>
+  </section>
+</article>

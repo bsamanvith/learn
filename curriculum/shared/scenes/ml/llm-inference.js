@@ -1547,4 +1547,245 @@
     }
     return { el: root, tick(dt) { if (steps < 8000) train(L.reduced() ? 8000 : 40); draw(); } };
   });
+  // ---- serving mixture-of-experts models ----
+  // Decoding throughput against batch size: an MoE reads every expert some token picks, but computes only the active ones.
+  const MI = { BW: 3.35e12, PEAK: 1979e12, L: 32, SH: 1.6e9, EX: 3 * 4096 * 14336, KV: 131072, CTX: 2048 };
+  const miDistinct = (E, k, B) => E * (1 - Math.pow(1 - k / E, B));
+  L.register("moe-decode-cost", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lb: 4, lbFmt: v => String(Math.round(2 ** v)) };
+    const show = ints(root, S, ["lb"]);
+    wire(root, S);
+    function model() {
+      const E = 8, k = 2, ex = MI.EX;                                  // Mixtral 8x7B
+      const act = MI.SH + MI.L * k * ex, tot = MI.SH + MI.L * E * ex;
+      const moe = B => B / Math.max((MI.SH + MI.L * miDistinct(E, k, B) * ex + B * MI.CTX * MI.KV) / MI.BW, 2 * act * B / MI.PEAK);
+      const dense = N => B => B / Math.max((N + B * MI.CTX * MI.KV) / MI.BW, 2 * N * B / MI.PEAK);
+      return { E, k, ex, act, tot, moe, da: dense(act), dt: dense(tot) };
+    }
+    function draw() {
+      const { k: g, W, H } = shape(cv, 0.52, 1.05), narrow = W < 560, m = model();
+      const B = box(0, 10, 1.5, 4.5, 46, narrow ? 54 : 34, W - 62, H - (narrow ? 104 : 84));
+      axes(g, B, { xs: [0, 2, 4, 6, 8, 10], ys: [2, 3, 4], fx: v => String(2 ** v), fy: v => (10 ** v).toLocaleString(), grid: true });
+      label(g, narrow ? "batch (log scale)" : "sequences in the batch (log scale)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      label(g, narrow ? "tokens/s, one H100, FP8" : "tokens per second, one H100, FP8 weights, 2,048 tokens of context", 4, 14, { size: 11 });
+      const bmax = (80e9 - m.tot) / (MI.CTX * MI.KV), xm = Math.log2(bmax);
+      g.fillStyle = alpha(C.muted, 0.12); g.fillRect(B.X(xm), B.top, B.left + B.width - B.X(xm), B.height);
+      label(g, narrow ? "> 80 GB" : "MoE won't fit in 80 GB", B.X(xm) + 4, B.top + B.height - 8, { size: 11, color: C.muted });
+      const f = fn => x => clamp(Math.log10(fn(2 ** x)), 1.5, 4.5);
+      curve(g, B, f(m.da), 0, 10, alpha(C.good, 0.9), 2, { dash: [6, 4] });
+      curve(g, B, f(m.dt), 0, 10, alpha(C.muted, 0.9), 2, { dash: [2, 3] });
+      curve(g, B, f(m.moe), 0, 10, C.data, 3);
+      const items = [[narrow ? "MoE" : `MoE (${m.E} experts, top ${m.k})`, C.data], [narrow ? "dense 13B" : `dense ${fmt(m.act / 1e9, 0)}B (= active)`, C.good, [6, 4]], [narrow ? "dense 47B" : `dense ${fmt(m.tot / 1e9, 0)}B (= total)`, C.muted, [2, 3]]];
+      if (narrow) { items.forEach((it, i) => legend(g, [it], 4 + (i % 2) * (W / 2), 32 + Math.floor(i / 2) * 16)); } else legend(g, items, B.left, 30);
+      const lb = S.lb, Bt = Math.round(2 ** lb), tps = m.moe(Bt), d = miDistinct(m.E, m.k, Bt);
+      g.strokeStyle = alpha(C.accent, 0.7); g.setLineDash([3, 3]); g.beginPath(); g.moveTo(B.X(lb), B.top); g.lineTo(B.X(lb), B.top + B.height); g.stroke(); g.setLineDash([]);
+      dot(g, B.X(lb), B.Y(clamp(Math.log10(tps), 1.5, 4.5)), 5, C.accent);
+      const wb = (MI.SH + MI.L * d * m.ex) / 1e9;
+      out.innerHTML = `batch ${Bt}: each layer reads <b>${fmt(d, 2)}</b> of ${m.E} experts (some token picked them), ${fmt(wb, 1)} GB of weights per step, ${fmt(wb / Bt, wb / Bt < 1 ? 2 : 1)} GB per token · MoE <b>${Math.round(tps).toLocaleString()}</b> tokens/s, against ${Math.round(m.da(Bt)).toLocaleString()} for a dense model of its active size and ${Math.round(m.dt(Bt)).toLocaleString()} for one of its total size${Bt > bmax ? ` · but ${fmt(m.tot / 1e9, 1)} GB of weights plus ${fmt(Bt * MI.CTX * MI.KV / 1e9, 0)} GB of KV cache needs more than one H100` : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // Expert offloading: an LRU (or static) cache of C of 8 experts per layer, with routing that sometimes repeats.
+  L.register("expert-cache", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const POP = [3, 2, 1.5, 1.2, 1, 0.8, 0.6, 0.5], E = 8, K = 2, FETCH = 7.04e-3, LAYERS = 32, SHOW = 36;
+    const S = { C: 4, stay: 0.3, policy: "lru", stayFmt: v => fmt(v, 2), CFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["C", "stay"], 2);
+    const ORDER = [...POP.keys()].sort((a, b) => POP[b] - POP[a]);
+    function choose(r) {          // two distinct experts, weighted by popularity
+      const a = pickW(r, POP, -1); return [a, pickW(r, POP, a)];
+    }
+    function pickW(r, w, skip) { let z = 0; for (let i = 0; i < E; i++) if (i !== skip) z += w[i]; let u = r() * z; for (let i = 0; i < E; i++) { if (i === skip) continue; u -= w[i]; if (u <= 0) return i; } return E - 1 - (skip === E - 1 ? 1 : 0); }
+    function makeSim(C, stay, policy, seed) {
+      const r = L.rng(seed); let cache = policy === "static" ? ORDER.slice(0, C) : [], prev = choose(r);
+      return () => {
+        const cur = r() < stay ? prev : choose(r), hit = cur.map(e => cache.includes(e));
+        if (policy === "lru") for (const e of cur) { const i = cache.indexOf(e); if (i >= 0) cache.splice(i, 1); cache.push(e); if (cache.length > C) cache.shift(); }
+        prev = cur; return { cur, hit, cache: cache.slice() };
+      };
+    }
+    const memo = {};
+    function rates(stay, policy) {
+      const key = `${stay.toFixed(2)}|${policy}`; if (memo[key]) return memo[key];
+      const res = [0];
+      for (let C = 1; C <= E; C++) { const s = makeSim(C, stay, policy, 11 + C); let h = 0; const T = 3000; for (let t = 0; t < T; t++) h += s().hit.filter(Boolean).length; res.push(h / (T * K)); }
+      return (memo[key] = res);
+    }
+    let sim, hist, acc = 0, live = [0, 0];
+    const reset = () => { sim = makeSim(Math.round(S.C), S.stay, S.policy, 5); hist = []; live = [0, 0]; for (let i = 0; i < SHOW; i++) adv(); };
+    const adv = () => { const s = sim(); hist.push(s); if (hist.length > SHOW) hist.shift(); live[0] += s.hit.filter(Boolean).length; live[1] += K; };
+    reset();
+    wire(root, S, { restart: reset }, () => reset());
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("change", reset));
+    function draw() {
+      const P = panes(cv, { frac: 0.55, wide: 0.42, narrow: 1.2, gap: 30 }), k = P.k, Cn = Math.round(S.C);
+      // left: one layer's cache over the last tokens
+      const A = boxIn(P.a, 0, SHOW, 0, E, 30, 26, 8, 36);
+      label(k, P.narrow ? "one layer: rows are experts" : "one layer, last 36 tokens: rows are experts, shaded if cached", P.a.x, P.a.y + 12, { size: 11 });
+      const cw = A.width / SHOW, ch = A.height / E;
+      for (let e = 0; e < E; e++) label(k, String(e + 1), A.left - 8, A.top + (e + 0.5) * ch, { align: "right", base: "middle", size: 10, color: C.muted });
+      hist.forEach((s, t) => {
+        for (const e of s.cache) { k.fillStyle = alpha(C.data, 0.22); k.fillRect(A.left + t * cw + 1, A.top + e * ch + 1, cw - 2, ch - 2); }
+        s.cur.forEach((e, j) => dot(k, A.left + (t + 0.5) * cw, A.top + (e + 0.5) * ch, Math.max(2.5, Math.min(cw, ch) * 0.3), s.hit[j] ? C.good : C.bad));
+      });
+      label(k, "token →", A.left + A.width, A.top + A.height + 16, { align: "right", size: 11, color: C.muted });
+      // right: hit rate against cache size
+      const R = boxIn(P.b, 0, E, 0, 1, 40, 26, 12, 40);
+      axes(k, R, { xs: [0, 2, 4, 6, 8], ys: [0, 0.25, 0.5, 0.75, 1], fy: v => `${Math.round(100 * v)}%`, grid: true });
+      label(k, P.narrow ? "hit rate by cache size" : "hit rate against experts cached per layer", P.b.x, P.b.y + 12, { size: 11 });
+      label(k, "experts cached (of 8)", R.left + R.width / 2, R.top + R.height + 32, { align: "center", size: 11 });
+      const lr = rates(S.stay, "lru"), st = rates(S.stay, "static");
+      path(k, R, lr.map((v, i) => [i, v]), C.data, 2.5);
+      path(k, R, st.map((v, i) => [i, v]), C.accent, 2, [5, 4]);
+      path(k, R, [[0, 0], [E, 1]], alpha(C.muted, 0.8), 1.2, [2, 3]);
+      const cur = S.policy === "lru" ? lr : st;
+      dot(k, R.X(Cn), R.Y(cur[Cn]), 5, S.policy === "lru" ? C.data : C.accent);
+      legend(k, [["LRU", C.data], ["static", C.accent, [5, 4]]], R.left + 6, R.top + 10);
+      const h = cur[Cn], miss = LAYERS * K * (1 - h), t = miss * FETCH;
+      out.innerHTML = `${S.policy === "lru" ? "LRU: keep the most recently used" : "static: keep the most popular"} ${Cn} of 8 experts per layer · tokens reuse the previous token's experts with probability ${fmt(S.stay, 2)} · hit rate <b>${Math.round(100 * h)}%</b> (live: ${live[1] ? Math.round(100 * live[0] / live[1]) : 0}%) · ${fmt(miss, 1)} experts fetched per token over PCIe at 7.0 ms each = <b>${fmt(t * 1e3, 0)} ms</b> per token${t > 0 ? `, at most ${fmt(1 / t, 1)} tokens/s` : ""} · dotted line: no locality, uniform routing (C/8)`;
+    }
+    return { el: root, tick(dt) { show(); acc += dt; if (acc > 260 && !L.reduced()) { acc = 0; adv(); } draw(); } };
+  });
+  // ---- knowledge distillation ----
+  // A teacher's softmax over ten digits at temperature T, against the one-hot label.
+  L.register("soft-targets", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const V = [1.0, 2.5, 3.0, 0.5, 2.0, 0.0, -1.0, 9.0, 1.5, 4.0];
+    const S = { T: 1, TFmt: v => fmt(v, 1) };
+    const show = ints(root, S, ["T"], 1);
+    wire(root, S);
+    function draw() {
+      const { k, W, H } = shape(cv, 0.45, 0.95), narrow = W < 560;
+      const B = box(-0.5, 9.5, 0, 1, 44, 34, W - 60, H - 84);
+      axes(k, B, { ys: [0, 0.25, 0.5, 0.75, 1], fy: v => fmt(v, 2), grid: true });
+      const z = V.map(v => v / S.T), m = Math.max(...z), e = z.map(v => Math.exp(v - m)), Z = e.reduce((a, b) => a + b, 0), p = e.map(v => v / Z);
+      const bw = B.width / 10;
+      p.forEach((v, i) => {
+        const x0 = B.X(i) - bw * 0.36, w = bw * 0.72;
+        if (i === 7) { k.strokeStyle = alpha(C.ink, 0.55); k.setLineDash([4, 3]); k.lineWidth = 1.5; k.strokeRect(x0, B.Y(1), w, B.Y(0) - B.Y(1)); k.setLineDash([]); }
+        k.fillStyle = alpha(i === 7 ? C.accent : C.data, 0.85); k.fillRect(x0, B.Y(v), w, B.Y(0) - B.Y(v));
+        label(k, String(i), B.X(i), B.Y(0) + 15, { align: "center", size: 12 });
+        if (!narrow || v > 0.02) label(k, v >= 0.01 ? fmt(v, 2) : v >= 1e-4 ? v.toExponential(0) : "~0", B.X(i), B.Y(v) - 6, { align: "center", size: 10, color: C.muted });
+      });
+      label(k, narrow ? "teacher's probabilities at temperature T" : "teacher's probabilities for one image of a 7, at temperature T (dashed: the one-hot label)", 4, 14, { size: 11 });
+      label(k, "class", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      let h = 0; for (const v of p) if (v > 0) h -= v * Math.log2(v);
+      out.innerHTML = `T = ${fmt(S.T, 1)} · p(7) = <b>${fmt(p[7], 3)}</b>, p(9) = ${fmt(p[9], 3)}, p(2) = ${fmt(p[2], 3)}, p(6) = ${p[6] < 1e-3 ? p[6].toExponential(1) : fmt(p[6], 3)} · entropy <b>${fmt(h, 2)}</b> bits, against 0 for the hard label · the order and ratios of the small probabilities say that this 7 looks more like a 9 or a 2 than a 6`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // Fit one Gaussian to a two-mode teacher by forward or reverse KL.
+  L.register("kl-fit", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { sep: 2, w: 0.5, dir: "forward", sepFmt: v => fmt(v, 1), wFmt: v => fmt(v, 2) };
+    const show = ints(root, S, ["sep", "w"], 2);
+    wire(root, S);
+    const NX = 481, XS = Array.from({ length: NX }, (_, i) => -6 + 12 * i / (NX - 1)), DX = 12 / (NX - 1);
+    const g = (x, m, s) => Math.exp(-0.5 * ((x - m) / s) ** 2) / (s * Math.sqrt(2 * Math.PI));
+    const memo = {};
+    function fits() {
+      const key = `${S.sep.toFixed(2)}|${S.w.toFixed(2)}`; if (memo[key]) return memo[key];
+      const P = XS.map(x => S.w * g(x, -S.sep, 0.5) + (1 - S.w) * g(x, S.sep, 0.5)), lP = P.map(v => Math.log(v + 1e-300));
+      let bf = [Infinity], br = [Infinity];
+      for (let m = -4; m <= 4.0001; m += 0.1) for (let s = 0.2; s <= 3.5001; s += 0.05) {
+        let fk = 0, rk = 0;
+        for (let i = 0; i < NX; i++) { const q = g(XS[i], m, s) + 1e-300, lq = Math.log(q); fk += P[i] * (lP[i] - lq); rk += q * (lq - lP[i]); }
+        fk *= DX; rk *= DX;
+        if (fk < bf[0]) bf = [fk, m, s, rk]; if (rk < br[0]) br = [rk, m, s, fk];
+      }
+      return (memo[key] = { P, f: bf, r: br });
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.95), narrow = W < 560, F = fits();
+      const top = Math.max(...F.P, g(0, 0, F.r[2]), g(0, 0, F.f[2])) * 1.08;
+      const B = box(-6, 6, 0, top, 30, 40, W - 46, H - 84);
+      axes(k, B, { xs: [-6, -4, -2, 0, 2, 4, 6], ys: [], grid: false });
+      k.fillStyle = alpha(C.muted, 0.25); k.beginPath(); k.moveTo(B.X(-6), B.Y(0)); XS.forEach((x, i) => k.lineTo(B.X(x), B.Y(F.P[i]))); k.lineTo(B.X(6), B.Y(0)); k.fill();
+      const [kf, mf, sf] = F.f, [kr, mr, sr] = F.r, fw = S.dir === "forward";
+      curve(k, B, x => g(x, mf, sf), -6, 6, fw ? C.data : alpha(C.data, 0.35), fw ? 3 : 1.5, fw ? {} : { dash: [5, 4] });
+      curve(k, B, x => g(x, mr, sr), -6, 6, !fw ? C.accent : alpha(C.accent, 0.35), !fw ? 3 : 1.5, !fw ? {} : { dash: [5, 4] });
+      const items = [["teacher", alpha(C.muted, 0.6)], [narrow ? "forward KL" : "student, forward KL(p‖q)", C.data, fw ? null : [5, 4]], [narrow ? "reverse KL" : "student, reverse KL(q‖p)", C.accent, !fw ? null : [5, 4]]];
+      legend(k, items, 4, 14);
+      const [kk, m, s, other] = fw ? F.f : F.r;
+      out.innerHTML = `${fw ? "forward KL(p‖q): the student must cover every place the teacher puts mass" : "reverse KL(q‖p): the student is penalised for putting mass where the teacher has little"} · best student: mean <b>${fmt(m, 2)}</b>, sd <b>${fmt(s, 2)}</b> · its forward KL ${fmt(fw ? kk : other, 3)}, reverse KL ${fmt(fw ? other : kk, 3)} nats · modes at ±${fmt(S.sep, 1)} with weights ${fmt(S.w, 2)} and ${fmt(1 - S.w, 2)}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+  // ---- test-time compute ----
+  // Outcome-only best-of-N against step-level search with a process verifier, by sampled steps.
+  L.register("step-search", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { s: 0.6, n: 20, e: 0.1, sFmt: v => fmt(v, 2), nFmt: v => String(Math.round(v)), eFmt: v => `${Math.round(100 * v)}%` };
+    const show = ints(root, S, ["s", "n", "e"], 2);
+    wire(root, S);
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 1.0), narrow = W < 560, n = Math.round(S.n), s = S.s, e = S.e;
+      const B = box(0, 6, 0, 1, 46, 62, W - 62, H - 112);
+      axes(k, B, { xs: [0, 1, 2, 3, 4, 5, 6], ys: [0, 0.25, 0.5, 0.75, 1], fx: v => v <= 3 ? String(10 ** v) : `10^${v}`, fy: v => `${Math.round(100 * v)}%`, grid: true });
+      label(k, narrow ? "steps sampled (log scale)" : "reasoning steps sampled in total (log scale)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      label(k, narrow ? "chance of a correct solution" : `chance of a correct solution of ${n} steps`, 4, 14, { size: 11 });
+      const chain = Math.pow(s, n);
+      const outcome = x => 1 - Math.pow(1 - chain, Math.max(0, 10 ** x / n));        // whole chains, a perfect final-answer checker
+      const acc = s * (1 - e) + (1 - s) * e, c = s * (1 - e) / acc, cost = n / acc, cs = Math.pow(c, n);
+      const stepwise = x => { const m = 10 ** x / cost; return m < 1 ? 0 : 1 - Math.pow(1 - cs, Math.floor(m)); };
+      const perfect = x => { const m = 10 ** x / (n / s); return m < 1 ? 0 : 1 - Math.pow(1 - 1, Math.floor(m)); };
+      curve(k, B, outcome, 0, 6, C.data, 2.5, { n: 400 });
+      curve(k, B, perfect, 0, 6, alpha(C.good, 0.85), 2, { n: 400, dash: [6, 4] });
+      curve(k, B, stepwise, 0, 6, C.accent, 2.5, { n: 400 });
+      const items = [[narrow ? "whole chains" : "whole chains, answer checked", C.data], [narrow ? "step search" : `step search, verifier wrong ${Math.round(100 * e)}%`, C.accent], [narrow ? "perfect verifier" : "step search, perfect verifier", C.good, [6, 4]]];
+      if (narrow) items.forEach((it, i) => legend(k, [it], 4 + (i % 2) * (W / 2), 32 + Math.floor(i / 2) * 16)); else legend(k, items, 4, 36);
+      const need = chain > 0 ? n / chain : Infinity;
+      out.innerHTML = `one sampled chain of ${n} steps is right with probability <b>${chain < 1e-3 ? chain.toExponential(1) : fmt(chain, 3)}</b>, so whole-chain search needs about ${need < 1e7 ? Math.round(need).toLocaleString() : need.toExponential(1)} steps on average · a perfect step verifier needs ${fmt(n / s, 1)} · with a verifier that is wrong ${Math.round(100 * e)}% of the time, an accepted step is right with probability ${fmt(c, 3)}, so a finished chain is right with probability <b>${fmt(cs, 3)}</b> after ${fmt(cost, 1)} steps`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // A small model sampled many times against a large model sampled few times, at equal compute.
+  L.register("small-vs-large", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mu: 2, da: 3, lb: 2, muFmt: v => fmt(v, 1), daFmt: v => fmt(v, 1), lbFmt: v => String(Math.round(2 ** v)) };
+    const show = ints(root, S, ["mu", "da", "lb"], 1);
+    wire(root, S);
+    const R = 70 / 8, sig = x => 1 / (1 + Math.exp(-x)), NG = 321, G = Array.from({ length: NG }, (_, i) => -8 + 20 * i / (NG - 1));
+    function stats(M) {
+      let ws = 0, sm = 0, lg = 0, win = 0;
+      for (const d of G) {
+        const w = Math.exp(-0.5 * ((d - S.mu) / 1.5) ** 2), ps = sig(-d), pl = sig(S.da - d);
+        ws += w; sm += w * (1 - Math.pow(1 - ps, Math.round(R * M))); lg += w * (1 - Math.pow(1 - pl, M));
+        if (R * -Math.log1p(-ps) > -Math.log1p(-pl)) win += w;
+      }
+      return { sm: sm / ws, lg: lg / ws, win: win / ws };
+    }
+    function draw() {
+      const P = panes(cv, { frac: 0.5, wide: 0.42, narrow: 1.2, gap: 34 }), k = P.k;
+      const A = boxIn(P.a, 0, 6, 0, 1, 44, 30, 12, 40);
+      axes(k, A, { xs: [0, 2, 4, 6], ys: [0, 0.25, 0.5, 0.75, 1], fx: v => String(2 ** v), fy: v => `${Math.round(100 * v)}%`, grid: true });
+      label(k, P.narrow ? "solved, by compute budget" : "problems solved (perfect checker), by budget", P.a.x, P.a.y + 12, { size: 11 });
+      label(k, P.narrow ? "budget in 70B samples" : "budget, in samples of the 70B model", A.left + A.width / 2, A.top + A.height + 32, { align: "center", size: 11 });
+      const pts = Array.from({ length: 61 }, (_, i) => { const x = i / 10, st = stats(2 ** x); return [x, st.sm, st.lg]; });
+      path(k, A, pts.map(p => [p[0], p[1]]), C.data, 2.5);
+      path(k, A, pts.map(p => [p[0], p[2]]), C.accent, 2.5);
+      legend(k, [["8B × 8.75N", C.data], ["70B × N", C.accent]], A.left + 6, A.top + A.height - 14);
+      const lb = S.lb, cur = stats(2 ** lb);
+      dot(k, A.X(lb), A.Y(cur.sm), 5, C.data); dot(k, A.X(lb), A.Y(cur.lg), 5, C.accent);
+      // right: problems by difficulty, and where the small model's samples win
+      const Bx = boxIn(P.b, -6, 10, 0, 1, 30, 30, 12, 40);
+      axes(k, Bx, { xs: [-5, 0, 5, 10], ys: [0, 0.5, 1], grid: true });
+      label(k, P.narrow ? "one-sample success by difficulty" : "one-sample success rate, by problem difficulty", P.b.x, P.b.y + 12, { size: 11 });
+      label(k, "difficulty", Bx.left + Bx.width / 2, Bx.top + Bx.height + 32, { align: "center", size: 11 });
+      let cross = null;
+      for (const d of G) { const ps = sig(-d), pl = sig(S.da - d); if (cross === null && !(R * -Math.log1p(-ps) > -Math.log1p(-pl))) cross = d; }
+      if (cross !== null) { k.fillStyle = alpha(C.accent, 0.1); k.fillRect(Bx.X(Math.max(-6, cross)), Bx.top, Bx.left + Bx.width - Bx.X(Math.max(-6, cross)), Bx.height); label(k, P.narrow ? "70B wins" : "70B wins here", Bx.left + Bx.width - 4, Bx.top + 14, { align: "right", size: 11, color: C.accent }); }
+      k.fillStyle = alpha(C.muted, 0.28); k.beginPath(); k.moveTo(Bx.X(-6), Bx.Y(0));
+      for (let x = -6; x <= 10; x += 0.1) k.lineTo(Bx.X(x), Bx.Y(0.9 * Math.exp(-0.5 * ((x - S.mu) / 1.5) ** 2)));
+      k.lineTo(Bx.X(10), Bx.Y(0)); k.fill();
+      curve(k, Bx, d => sig(-d), -6, 10, C.data, 2);
+      curve(k, Bx, d => sig(S.da - d), -6, 10, C.accent, 2);
+      out.innerHTML = `budget of ${Math.round(2 ** lb)} samples of the 70B model = ${Math.round(R * 2 ** lb)} of the 8B · solved: 8B <b>${fmt(100 * cur.sm, 1)}%</b>, 70B <b>${fmt(100 * cur.lg, 1)}%</b> · right: grey is the spread of problem difficulty; the 8B model's samples win on problems where 8.75 × (−ln(1 − p<sub>8B</sub>)) > −ln(1 − p<sub>70B</sub>), which is <b>${Math.round(100 * cur.win)}%</b> of these problems`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

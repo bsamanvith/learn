@@ -34,15 +34,15 @@
     function draw() {
       const { k, a, b, narrow } = panes(cv, { frac: 0.42, wide: 0.44, narrow: 1.5 });
       // Left: the loss itself.
-      const A = boxIn(a, -3, 3, 0, 3, 34, 46, 12, 36);
+      const A = boxIn(a, -3, 3, 0, 3.6, 34, 46, 12, 36);
       axes(k, A, { xs: [-3, -2, -1, 0, 1, 2, 3], ys: [0, 1, 2, 3], fx: String, fy: String, xl: "residual u = y − q", grid: true });
       const U = []; for (let i = 0; i <= 120; i++) U.push(-3 + i / 20);
       path(k, A, U.map(u => [u, Math.abs(u) / 2]), C.ink, 1.4, [5, 4]);
       path(k, A, U.map(u => [u, rho(u, S.tau)]), C.accent, 2.6);
       label(k, `pinball loss, τ = ${fmt(S.tau, 2)} (orange)`, a.x + 4, a.y + 13, { size: 11 });
       label(k, narrow ? "dashed: |u|/2 (median)" : "dashed: |u|/2, the median's loss", a.x + 4, a.y + 29, { size: 11 });
-      label(k, `slope ${fmt(S.tau, 2)}`, A.X(0.25), A.Y(0) - 8, { align: "left", size: 11, color: C.accent });
-      label(k, `slope −${fmt(1 - S.tau, 2)}`, A.X(-0.25), A.Y(0) - 8, { align: "right", size: 11, color: C.accent });
+      label(k, `slope ${fmt(S.tau, 2)}`, A.X(3), A.Y(3.3), { align: "right", size: 11, color: C.accent });
+      label(k, `slope −${fmt(1 - S.tau, 2)}`, A.X(-3) + 4, A.Y(3.3), { align: "left", size: 11, color: C.accent });
       // Right: total loss over q for 15 points.
       const Q = []; for (let i = 0; i <= 200; i++) Q.push(-2 + 10 * i / 200);
       const R = q => Y.reduce((s, y) => s + rho(y - q, S.tau), 0), RQ = Q.map(R), ymx = Math.ceil(Math.max(...RQ) / 10) * 10;

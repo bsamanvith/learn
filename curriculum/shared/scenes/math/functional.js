@@ -1,7 +1,7 @@
 // Scenes for the functional-analysis chapters (math/functional/*): projections in L², kernels, manifolds.
 (() => {
   const L = window.Learn; if (!L) return;
-  const { fmt, C, alpha, panes, boxIn, axes, path, label, dot, knobs, wire } = L;
+  const { fmt, C, alpha, panes, boxIn, axes, path, label, dot, knobs, wire, rng, gauss } = L;
 
   // ---------- projection onto the first n functions of a basis of L²[−1, 1] ----------
   // Inner product: midpoint rule on NQ points. Orthonormal bases are re-orthonormalised by modified
@@ -121,6 +121,85 @@
         ? `best at n = ${best + 1} (${err[best].toExponential(1)}); beyond that the Gram matrix of 1, x, …, xⁿ⁻¹ is so nearly singular that rounding errors swamp the fit`
         : `Bessel: Σ cₖ² = ${fmt(sumc, 5)} of ‖f‖² = ${fmt(nf2, 5)}, and the gap is exactly ‖f − Pₙf‖²`;
       out.innerHTML = `n = ${n} · ‖f − Pₙf‖ / ‖f‖ = <b>${err[n - 1].toExponential(2)}</b> · ${tail}`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+  // ---------- kernel ridge regression: f = Σ αᵢ k(xᵢ, ·), α = (K + λI)⁻¹y ----------
+  // Jacobi eigen-decomposition of a small symmetric matrix: returns { vals, vecs } with vecs[i][j] = j-th eigenvector's i-th entry.
+  function symEig(M) {
+    const n = M.length, A = M.map(r => r.slice()), V = A.map((_, i) => A.map((_, j) => (i === j ? 1 : 0)));
+    for (let sweep = 0; sweep < 60; sweep++) {
+      let off = 0; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) off += A[i][j] * A[i][j];
+      if (off < 1e-26) break;
+      for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+        if (Math.abs(A[p][q]) < 1e-300) continue;
+        const th = (A[q][q] - A[p][p]) / (2 * A[p][q]), t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th * th + 1));
+        const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+        for (let k = 0; k < n; k++) { const akp = A[k][p], akq = A[k][q]; A[k][p] = c * akp - s * akq; A[k][q] = s * akp + c * akq; }
+        for (let k = 0; k < n; k++) { const apk = A[p][k], aqk = A[q][k]; A[p][k] = c * apk - s * aqk; A[q][k] = s * apk + c * aqk; }
+        for (let k = 0; k < n; k++) { const vkp = V[k][p], vkq = V[k][q]; V[k][p] = c * vkp - s * vkq; V[k][q] = s * vkp + c * vkq; }
+      }
+    }
+    return { vals: A.map((r, i) => r[i]), vecs: V };
+  }
+  L.register("rkhs-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { kernel: "rbf", ell: 0.1, loglam: -2 };
+    const show = knobs(root, S, 2);
+    const fstar = x => Math.sin(2 * Math.PI * x) + 0.5 * x;
+    const KERN = {
+      rbf: (a, b, l) => Math.exp(-((a - b) ** 2) / (2 * l * l)),
+      laplace: (a, b, l) => Math.exp(-Math.abs(a - b) / l),
+      poly: (a, b) => (1 + a * b) ** 3,
+      brown: (a, b) => Math.min(a, b),
+    };
+    const NAMES = { rbf: "Gaussian kernel", laplace: "Laplace kernel", poly: "cubic kernel (1 + xy)³", brown: "kernel min(x, y)" };
+    let seed = 3, xs = [], ys = [];
+    const sample = () => { const r = rng(seed); xs = []; ys = []; for (let i = 0; i < 25; i++) xs.push(r()); xs.sort((a, b) => a - b); xs.forEach(x => ys.push(fstar(x) + 0.2 * gauss(r))); };
+    sample();
+    let E = null, key = "";
+    const grid = Array.from({ length: 301 }, (_, i) => i / 300);
+    wire(root, S, { resample: () => { seed += 1; sample(); key = ""; } }, () => show());
+    function draw() {
+      const k = KERN[S.kernel], l = S.ell, lam = 10 ** S.loglam, n = xs.length;
+      const kk = S.kernel + l + seed;
+      if (kk !== key) { E = symEig(xs.map(a => xs.map(b => k(a, b, l)))); key = kk; }
+      // α = V diag(1/(μ + λ)) Vᵀ y
+      const mu = E.vals.map(v => Math.max(v, 0)), V = E.vecs;
+      const proj = mu.map((_, j) => xs.reduce((s, _, i) => s + V[i][j] * ys[i], 0));
+      const alphaV = xs.map((_, i) => mu.reduce((s, m, j) => s + V[i][j] * proj[j] / (m + lam), 0));
+      const fx = z => xs.reduce((s, xi, i) => s + alphaV[i] * k(xi, z, l), 0);
+      const F = grid.map(fx);
+      const pred = xs.map((_, i) => mu.reduce((s, m, j) => s + V[i][j] * proj[j] * m / (m + lam), 0));
+      const norm2 = mu.reduce((s, m, j) => s + m * (proj[j] / (m + lam)) ** 2, 0);
+      const dof = mu.reduce((s, m) => s + m / (m + lam), 0);
+      const train = pred.reduce((s, p, i) => s + (p - ys[i]) ** 2, 0) / n;
+      const rms = Math.sqrt(grid.reduce((s, z, i) => s + (F[i] - fstar(z)) ** 2, 0) / grid.length);
+      const { k: g, a, b } = panes(cv, { frac: 0.6, wide: 0.44, narrow: 1.5 });
+      const A = boxIn(a, 0, 1, -2, 2.2, 34, 30, 10, 34);
+      axes(g, A, { xs: [0, 0.5, 1], ys: [-2, -1, 0, 1, 2], xl: "x", yl: "" });
+      // faint bumps αᵢ k(xᵢ, ·), scaled to the panel
+      g.save(); g.beginPath(); g.rect(A.left, A.top, A.width, A.height); g.clip();
+      xs.forEach((xi, i) => { if (Math.abs(alphaV[i]) < 50) path(g, A, grid.map(z => [z, alphaV[i] * k(xi, z, l)]), alpha(C.data, 0.18), 1); });
+      path(g, A, grid.map(z => [z, fstar(z)]), alpha(C.ink, 0.5), 1.4, [5, 4]);
+      path(g, A, grid.map((z, i) => [z, F[i]]), C.accent, 2.6);
+      g.restore();
+      xs.forEach((x, i) => dot(g, A.X(x), A.Y(ys[i]), 3.6, C.ink));
+      label(g, `fit, ${NAMES[S.kernel]}`, A.left, A.top - 14, { size: 11, color: C.accent });
+      label(g, "dashed: truth", A.left + A.width, A.top - 14, { size: 10, align: "right", color: C.muted });
+      // Right: Gram eigenvalues μⱼ, log scale, with λ marked.
+      const srt = mu.map((m, j) => m).sort((p, q) => q - p);
+      const B = boxIn(b, 0.5, n + 0.5, -12, 2, 42, 30, 10, 34);
+      axes(g, B, { xs: [1, 5, 10, 15, 20, 25], ys: [2, -2, -6, -10], fy: v => `1e${v}`, xl: "j", yl: "", grid: true });
+      label(g, "eigenvalues μⱼ of K; dashed: λ", B.left, B.top - 14, { size: 11 });
+      const bw = Math.max(2, B.width / n - 3);
+      srt.forEach((m, j) => {
+        const lv = Math.max(-12, Math.min(2, Math.log10(Math.max(m, 1e-13))));
+        g.fillStyle = m > lam ? alpha(C.accent, 0.75) : alpha(C.muted, 0.35);
+        g.fillRect(B.X(j + 1) - bw / 2, B.Y(lv), bw, B.Y(-12) - B.Y(lv));
+      });
+      path(g, B, [[0.5, S.loglam], [n + 0.5, S.loglam]], C.ink, 1.4, [5, 4]);
+      out.innerHTML = `λ = ${lam.toExponential(0)} · train MSE ${fmt(train, 4)} · RMS error vs truth <b>${fmt(rms, 3)}</b> · ‖f‖²<sub>H</sub> = ${norm2 < 1e5 ? fmt(norm2, 1) : norm2.toExponential(1)} · effective degrees of freedom Σ μⱼ/(μⱼ + λ) = ${fmt(dof, 1)} of ${n}`;
     }
     return { el: root, tick() { draw(); } };
   });

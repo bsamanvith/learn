@@ -1,0 +1,92 @@
+<header class="lesson-head">
+  <div class="eyebrow">Functional analysis · 3</div>
+  <h1>Kernels and reproducing kernel Hilbert spaces</h1>
+  <p class="lede">A kernel $k(x, y)$ measures how similar two inputs are. If it is positive definite, it is secretly a dot product $\langle\varphi(x), \varphi(y)\rangle$ in a feature space that may be infinite-dimensional, and it defines a Hilbert space of functions in which evaluating at a point is continuous. The representer theorem then turns learning in that infinite-dimensional space into an $n\times n$ linear system. This deck covers which functions are kernels, the feature map, the RKHS and its norm, the representer theorem, and the kernels behind SVMs, Gaussian processes and the neural tangent kernel.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys. Change the kernel, length scale and λ in the lab.</span><span><b>Builds on:</b> <a href="/math/functional/hilbert-spaces/">Hilbert spaces</a>, <a href="/math/linalg/spectral-theorem/">spectral theorem</a> · <b>Feeds:</b> <a href="/ml/classical/svms/">SVMs</a>, <a href="/ml/classical/gaussian-processes/">Gaussian processes</a></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="puzzle" class="slide">
+    <h2>Flatter, but no longer a kernel</h2>
+    <p class="say">$k(x, y) = e^{-(x - y)^2}$ is the Gaussian kernel. Every matrix $[k(x_i, x_j)]$ it produces is positive semidefinite, which is what kernel methods need.</p>
+    <p class="q" data-step>What about $e^{-(x - y)^4}$? It is also 1 on the diagonal, decays with distance, and is even smoother at $0$.</p>
+    <p class="say" data-step>It is not a kernel. On 40 equally spaced points in $[0, 4]$ its Gram matrix has an eigenvalue of $-1.45$, so some combination $\sum c_ic_jk(x_i, x_j)$ is negative: a "squared length" below zero. The test is Bochner's theorem. A function of $x - y$ is a kernel exactly when its Fourier transform is nonnegative, and the transform of $e^{-t^4}$ dips to $-0.19$ near frequency $4.6$. The same goes for $e^{-\lvert t\rvert^p}$ with any $p > 2$, and for the indicator $\mathbf 1\{\lvert x - y\rvert < 1\}$. Looking like a similarity is not enough.</p>
+  </section>
+
+  <section id="psd-kernels" class="slide">
+    <h2>Positive-definite kernels</h2>
+    <p class="say">A symmetric function $k : \mathcal X\times\mathcal X \to \mathbb R$ is a (positive-definite) <b>kernel</b> if for every finite set of points $x_1, \dots, x_n$ and coefficients $c_i$,</p>
+    <div class="eq">$$\sum_{i,j}c_ic_jk(x_i, x_j) \ge 0,$$</div>
+    <p class="say">that is, every Gram matrix $K_{ij} = k(x_i, x_j)$ is positive semidefinite (<Ref to="math/linalg/spectral-theorem#positive-definite">positive definite matrices</Ref>).</p>
+    <div class="result" data-step>
+      <div class="label">Building kernels</div>
+      <p>Sums, positive multiples, products and pointwise limits of kernels are kernels, and so is $f(x)k(x, y)f(y)$. Hence $(1 + x^\top y)^p$, $e^{x^\top y}$ and the Gaussian $e^{-\lVert x - y\rVert^2/2\ell^2} = e^{-\lVert x\rVert^2/2\ell^2}e^{x^\top y/\ell^2}e^{-\lVert y\rVert^2/2\ell^2}$ all are.</p>
+    </div>
+    <p class="say" data-step>Products are kernels because the elementwise product of two PSD matrices is PSD (Schur). Translation-invariant kernels $k(x - y)$ are exactly the Fourier transforms of nonnegative measures (Bochner): the Gaussian transforms to a Gaussian, and the Laplace kernel $e^{-\lvert t\rvert}$ to $2/(1 + \omega^2)$.</p>
+  </section>
+
+  <section id="feature-maps" class="slide">
+    <h2>Kernels as feature maps</h2>
+    <p class="say">$(u\cdot v + 1)^2$ on $\mathbb R^2$ equals $\varphi(u)\cdot\varphi(v)$ with six features $\varphi(u) = (u_1^2, u_2^2, \sqrt2u_1u_2, \sqrt2u_1, \sqrt2u_2, 1)$. For degree 3 in 100 dimensions there are 176,851 features, but the kernel costs one dot product. That is the <b>kernel trick</b>: any algorithm that only uses dot products can run in feature space without ever forming it.</p>
+    <div class="result" data-step>
+      <div class="label">Mercer's theorem</div>
+      <p>For a continuous kernel on a compact set with a finite measure, $k(x, y) = \sum_j\lambda_j\phi_j(x)\phi_j(y)$, where $\lambda_j \ge 0$ and $\phi_j$ are the eigenvalues and orthonormal eigenfunctions of the integral operator $f \mapsto \int k(\cdot, y)f(y)\,d\mu(y)$. So $\varphi(x) = (\sqrt{\lambda_j}\phi_j(x))_j$ is a feature map into $\ell^2$.</p>
+    </div>
+    <p class="say" data-step>The Gaussian kernel needs infinitely many features. Random features approximate them: with $\omega \sim \mathcal N(0, I)$ and $b \sim U(0, 2\pi)$, $\sqrt2\cos(\omega^\top x + b)$ has expected product $k(x, y)$. On 200 points in $\mathbb R^5$, $D = 100$ random features give mean error $0.075$ and $D = 10{,}000$ give $0.008$, shrinking like $1/\sqrt D$.</p>
+  </section>
+
+  <section id="rkhs" class="slide">
+    <h2>The RKHS</h2>
+    <p class="say">Take the functions $k_x = k(x, \cdot)$, form their finite combinations $f = \sum_i\alpha_ik_{x_i}$, define $\langle k_x, k_y\rangle = k(x, y)$, and complete. The result $\mathcal H_k$ is a Hilbert space of functions with the <b>reproducing property</b></p>
+    <div class="eq">$$f(x) = \langle f, k_x\rangle_{\mathcal H}\qquad\text{for every } f \in \mathcal H_k,\ x \in \mathcal X .$$</div>
+    <p class="say" data-step>So evaluation is continuous, $\lvert f(x)\rvert \le \sqrt{k(x, x)}\,\lVert f\rVert_{\mathcal H}$, which is exactly what fails in $L^2$ (<Ref to="math/functional/hilbert-spaces#riesz">Riesz representation</Ref>). Conversely, every Hilbert space of functions with continuous evaluations has a unique such kernel (Moore–Aronszajn).</p>
+    <p class="say" data-step>The norm measures roughness. For $k(x, y) = \min(x, y)$ on $[0, 1]$, the covariance of Brownian motion, $\mathcal H_k$ is the functions with $f(0) = 0$ and $\lVert f\rVert^2 = \int_0^1f'(x)^2\,dx$. Interpolating four points with this kernel gives the piecewise linear interpolant, and $\alpha^\top K\alpha = 3.3833 = \int f'^2$. For the Gaussian kernel on $\mathbb R$ the squared norm is, up to a constant, $\sum_m\frac{(\ell^2/2)^m}{m!}\lVert f^{(m)}\rVert_{L^2}^2$: every derivative is penalised, so its RKHS holds only infinitely differentiable functions.</p>
+  </section>
+
+  <section id="rkhs-lab-slide" class="slide">
+    <h2>Lab: kernel ridge regression</h2>
+    <p class="say">Twenty-five noisy samples of $\sin2\pi x + \frac x2$. The fit minimises $\sum_i(f(x_i) - y_i)^2 + \lambda\lVert f\rVert_{\mathcal H}^2$, which gives $f = \sum_i\alpha_ik(x_i, \cdot)$ with $\alpha = (K + \lambda I)^{-1}y$. Faint curves are the individual bumps $\alpha_ik(x_i, \cdot)$. The right panel shows the eigenvalues of $K$: directions with eigenvalue far below $\lambda$ are switched off.</p>
+    <p class="q" data-step>With the Gaussian kernel, set $\lambda = 10^{-8}$ and $\ell = 0.1$: why does the fit go wild? Which kernel gives a jagged fit at small $\lambda$, and which cannot fit the data at all?</p>
+    <figure class="plate" data-scene="rkhs-lab" data-step>
+      <div class="stage">
+        <canvas aria-label="Noisy data, a kernel ridge regression fit built from kernel bumps, and the eigenvalues of the Gram matrix on a log scale with the ridge parameter marked."></canvas>
+        <div class="toolbar">
+          <div class="seg" data-opt="kernel" role="group" aria-label="Kernel"><button type="button" data-v="rbf">Gaussian</button><button type="button" data-v="laplace">Laplace</button><button type="button" data-v="poly">cubic</button><button type="button" data-v="brown">min(x, y)</button></div>
+          <div class="sliders">
+            <label for="rk-ell">length scale ℓ <input id="rk-ell" type="range" data-k="ell" min="0.02" max="1" step="0.01"><output data-out="ell"></output></label>
+            <label for="rk-lam">log₁₀ λ <input id="rk-lam" type="range" data-k="loglam" min="-8" max="1" step="0.5"><output data-out="loglam"></output></label>
+          </div>
+          <button type="button" data-act="resample">New data</button>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="say" data-step>At tiny $\lambda$ the fit interpolates the noise. Eigenvalues of the Gaussian Gram matrix fall below $10^{-8}$, so $\alpha$ is huge and $\lVert f\rVert_{\mathcal H}$ explodes: in simulation, the error against the truth is $13.8$ at $\lambda = 10^{-6}$ and $0.22$ at $10^{-2}$. The Laplace and Brownian kernels interpolate with kinks, since their RKHSs contain functions with only one derivative. The cubic kernel spans only cubics, four eigenvalues, and cannot follow a full sine period.</p>
+  </section>
+
+  <section id="representer" class="slide">
+    <h2>The representer theorem</h2>
+    <div class="result">
+      <div class="label">Representer theorem (Kimeldorf–Wahba, Schölkopf–Herbrich–Smola)</div>
+      <p>For any loss $L$ and increasing $\Omega$, every minimiser over $\mathcal H_k$ of $L\big(f(x_1), \dots, f(x_n)\big) + \Omega(\lVert f\rVert_{\mathcal H})$ has the form $f = \sum_{i=1}^n\alpha_ik(x_i, \cdot)$.</p>
+    </div>
+    <p class="say" data-step>Proof in one line: split $f = f_\parallel + f_\perp$ with $f_\parallel$ in the span of the $k_{x_i}$. Then $f_\perp(x_i) = \langle f_\perp, k_{x_i}\rangle = 0$, so the loss ignores $f_\perp$, while $\lVert f\rVert^2 = \lVert f_\parallel\rVert^2 + \lVert f_\perp\rVert^2$. Dropping $f_\perp$ can only help. In the lab's setting, adding 200 extra centres leaves the objective at $1.138806$ to six digits.</p>
+    <p class="say" data-step>With squared loss this is kernel ridge regression, and its prediction equals the posterior mean of a Gaussian process with covariance $k$ and noise variance $\lambda$ (<Ref to="ml/classical/gaussian-processes">Gaussian processes</Ref>). With hinge loss it is the support vector machine, whose $\alpha_i$ vanish except at the support vectors (<Ref to="ml/classical/svms">SVMs</Ref>).</p>
+  </section>
+
+  <section id="examples" class="slide">
+    <h2>Kernels you should know</h2>
+    <p class="say"><b>Linear</b> $x^\top y$: the RKHS is the linear functions, with $\lVert f\rVert = \lVert w\rVert$. <b>Polynomial</b> $(1 + x^\top y)^p$: polynomials of degree $\le p$. <b>Gaussian</b> $e^{-\lVert x - y\rVert^2/2\ell^2}$: very smooth functions; its Mercer eigenvalues fall faster than exponentially (on $[0, 1]$ with $\ell = 0.1$: $0.26$, then $5\times10^{-3}$ by the 10th and $2\times10^{-7}$ by the 20th). <b>Laplace</b> $e^{-\lVert x - y\rVert/\ell}$ and <b>Matérn</b>: functions with finitely many derivatives, and eigenvalues decaying polynomially.</p>
+    <p class="say" data-step>The <b>neural tangent kernel</b> $\Theta(x, y) = \nabla_\theta f_\theta(x)^\top\nabla_\theta f_\theta(y)$ describes a very wide network trained by gradient descent with small steps: training is then kernel regression with $\Theta$. The kernel is fixed by the architecture and the initialisation, which is why the limit explains some behaviour of wide networks but not feature learning, where the kernel itself changes.</p>
+  </section>
+
+  <section id="check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>1. Is k(x, y) = cos(x − y) a kernel? What is its feature map?</summary><div><p>Yes: $\cos(x - y) = \cos x\cos y + \sin x\sin y$, so $\varphi(x) = (\cos x, \sin x)$ and its Gram matrices have rank at most 2.</p></div></details>
+    <details><summary>2. State the reproducing property.</summary><div><p>$f(x) = \langle f, k(x, \cdot)\rangle_{\mathcal H}$ for every $f$ in the RKHS; in particular $\langle k_x, k_y\rangle = k(x, y)$.</p></div></details>
+    <details><summary>3. Why does the minimiser of a regularised loss lie in the span of k(xᵢ, ·)?</summary><div><p>The part orthogonal to that span vanishes at every data point, so it does not change the loss, and it only increases the norm.</p></div></details>
+    <details><summary>4. What is the kernel ridge regression solution?</summary><div><p>$f(x) = k_x^\top(K + \lambda I)^{-1}y$, where $(k_x)_i = k(x_i, x)$; it equals the GP posterior mean with noise variance $\lambda$.</p></div></details>
+    <p class="say">Next: <a href="/ml/classical/gaussian-processes/">Gaussian processes</a>, or <a href="/ml/classical/svms/">SVMs</a>.</p>
+  </section>
+</article>

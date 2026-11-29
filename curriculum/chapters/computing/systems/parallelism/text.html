@@ -1,0 +1,202 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computing · Systems for ML</div>
+  <h1>Parallel training: data, tensor and pipeline</h1>
+  <p class="lede">A frontier model is trained on thousands of accelerators at once. This chapter covers the three ways to split the work. Data parallelism gives every device a copy of the model and its own slice of the batch. Tensor parallelism splits each matrix multiply across devices. Pipeline parallelism gives each device a different group of layers. Each has a communication cost and a memory cost, and real systems combine all three with sharding of optimiser state, experts and sequences. The rigour section proves that ring all-reduce is bandwidth-optimal and derives the pipeline bubble.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="computing/systems/gpus-and-memory">GPUs and the memory hierarchy</Ref>, <Ref to="ml/nn/stochastic-optimisation">stochastic optimisation</Ref> · <b>Used in:</b> <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling</Ref></span></div>
+</header>
+
+<article class="lesson">
+  <section id="data-parallel">
+    <h2>Data parallelism and all-reduce</h2>
+    <p>The simplest split keeps a full copy of the model on each of $p$ devices. Each device takes its own micro-batch, computes the gradient on it, and then the devices <b>average</b> their gradients so that every copy takes the identical optimiser step. Averaging is exact: the gradient of the mean loss over the combined batch is the mean of the per-device gradients. So data parallelism with $p$ devices computes the same update as one device with a $p$-times larger batch.</p>
+    <p>The averaging step is an <b>all-reduce</b>: every device contributes a vector of $N$ numbers and every device ends with the sum. The obvious way, sending everything to one parameter server and back, makes that server receive $(p - 1)N$ numbers. Its link becomes a bottleneck that grows with $p$. <b>Ring all-reduce</b> arranges the devices in a ring and cuts each vector into $p$ chunks. It runs in two phases:</p>
+    <ul>
+      <li><b>Reduce-scatter</b>, $p - 1$ steps. At each step every device sends one chunk to its right neighbour, which adds it into its own copy. After $p - 1$ steps each device holds the complete sum of one chunk.</li>
+      <li><b>All-gather</b>, $p - 1$ steps. The finished chunks are passed around the ring until every device has all of them.</li>
+    </ul>
+    <p>Each device sends $2(p - 1)$ chunks of $N/p$ numbers: $2(p - 1)N/p &lt; 2N$, almost independent of $p$. The code implements both phases with message passing between simulated workers. It checks the result against the true sum and counts exactly $1.000N$, $1.500N$, $1.750N$ and $1.969N$ sent per worker for $p = 2, 4, 8$ and 64.</p>
+    <p>Two practical points. Gradients become available layer by layer during the backward pass, so frameworks (PyTorch DDP, for example) start all-reducing the last layers' gradients while earlier layers are still being differentiated. This hides most of the communication. And the memory cost is the problem: every device holds the full parameters, gradients and optimiser state.</p>
+  </section>
+
+  <section id="sharding">
+    <h2>Sharded optimiser states (ZeRO, FSDP)</h2>
+    <p>Training with Adam in mixed precision stores 16 bytes per parameter. That is 2 for bf16 weights, 2 for bf16 gradients, and 12 for the fp32 master weights and the two Adam moments. A 70B-parameter model therefore needs 1,120 GB on every data-parallel device, far more than any GPU has. <b>ZeRO</b> (Rajbhandari et al., 2020) observes that this replication is wasteful and shards the state across the $d$ data-parallel devices instead. In the code, with $d = 64$:</p>
+    <ul>
+      <li><b>Stage 1</b> shards the optimiser states: 293 GB per GPU.</li>
+      <li><b>Stage 2</b> also shards the gradients, which are reduce-scattered instead of all-reduced: 155 GB.</li>
+      <li><b>Stage 3</b>, also known as FSDP, also shards the parameters themselves, all-gathering each layer just before it is used: 17.5 GB.</li>
+    </ul>
+    <p>A reduce-scatter plus an all-gather is exactly an all-reduce, so stages 1 and 2 cost no extra communication. Stage 3 adds one more all-gather of the parameters per pass. The <a href="/computing/systems/sharded-training/">sharded training</a> chapter covers the details.</p>
+  </section>
+
+  <section id="tensor-parallel">
+    <h2>Tensor parallelism</h2>
+    <p>Sharding fixes memory but not compute per layer. When a single layer is too large or too slow for one device, its matrix multiplies are split. Megatron-LM (Shoeybi et al., 2019) does this for a transformer's MLP, $Y = \mathrm{GeLU}(XA)B$, with two complementary splits:</p>
+    <ul>
+      <li>Split $A$ by <b>columns</b>, $A = [A_1, \ldots, A_t]$. Device $i$ computes $\mathrm{GeLU}(XA_i)$. GeLU acts elementwise, so each device's slice of the hidden layer is exact, and no communication is needed.</li>
+      <li>Split $B$ by <b>rows</b> to match. Device $i$ computes $\mathrm{GeLU}(XA_i)B_i$, and $Y = \sum_i\mathrm{GeLU}(XA_i)B_i$. One all-reduce sums the partial outputs.</li>
+    </ul>
+    <p>The code checks that the sum over 2 and 4 devices equals the full MLP. Attention is split the same way, by heads. So each transformer layer needs two all-reduces of activations in the forward pass and two in the backward pass. These happen on the critical path, every layer, which is why tensor parallelism is kept within a node's NVLink domain (typically 8 GPUs). Splitting in the other order, rows first, would need a communication between the two matmuls, before the nonlinearity.</p>
+  </section>
+
+  <section id="pipeline">
+    <h2>Pipeline parallelism</h2>
+    <p>Pipeline parallelism gives each of $p$ devices (stages) a consecutive group of layers, and passes activations forward and gradients backward between neighbours. Communication is small, one activation tensor per micro-batch per boundary, so pipelines can cross slow links. The problem is idle time. With one batch, stage 2 waits for stage 1's forward pass, and stage 1 waits for stage 2's backward pass. So the batch is cut into $m$ <b>micro-batches</b> that flow through like an assembly line, and the idle time, the <b>bubble</b>, is confined to filling and draining the pipeline.</p>
+    <p><b>GPipe</b> runs all $m$ forward passes, then all $m$ backward passes. Its bubble fraction is $(p - 1)/(m + p - 1)$. But each stage must keep the activations of all $m$ micro-batches until their backward passes, so memory grows with $m$. <b>1F1B</b> (one forward, one backward, from PipeDream) starts each micro-batch's backward pass as soon as possible. After a warm-up, each stage alternates one forward and one backward. It has the same bubble but keeps at most $p$ micro-batches in flight. The code simulates both schedules event by event, with a backward pass twice as long as a forward pass. For $p = 4$ and $m = 16$ both take 57 time units, a bubble of 15.8% matching the formula. GPipe holds 16 micro-batches of activations and 1F1B holds 4. With $m = 64$ the bubble falls to 4.5%. Interleaved schedules, which give each device several non-adjacent stages, and zero-bubble schedules, which split the backward pass into its two matmuls, shrink the bubble further.</p>
+  </section>
+
+  <section id="expert-parallel">
+    <h2>Expert and sequence parallelism, and putting it together</h2>
+    <p>A <b>mixture-of-experts</b> layer routes each token to a few of many expert MLPs. <b>Expert parallelism</b> places different experts on different devices. Each token travels to its experts' devices and back: two <b>all-to-all</b> exchanges per layer, whose cost depends on how evenly the router spreads the load. <b>Sequence</b> (or context) <b>parallelism</b> splits long sequences across devices, for example ring attention, which passes blocks of keys and values around a ring while each device attends with its own block of queries.</p>
+    <p>Large runs combine everything into a multi-dimensional mesh of devices. Tensor parallelism runs within a node, where links are fastest and communication is per layer. Pipeline parallelism runs across groups of nodes, where communication is light. Data parallelism with sharding runs across everything else, where communication can overlap with compute. Llama 3 405B, for instance, was trained on 16,384 H100s with 8-way tensor, 16-way pipeline and 128-way data parallelism, plus context parallelism for long sequences. The product is $8\times16\times128 = 16{,}384$.</p>
+  </section>
+
+  <section id="allreduce-optimal">
+    <h2>Rigour: ring all-reduce is optimal, and the pipeline bubble</h2>
+    <p class="muted"><b>Depth D3.</b> Two results. Ring all-reduce sends the minimum possible amount of data per device. And the bubble formula follows from a critical-path argument.</p>
+    <p><b>Model.</b> $p$ devices each hold a vector of $N$ numbers. Each device can send and receive at most $\beta$ numbers per second, and the time is dominated by bandwidth, not latency.</p>
+    <p><b>Theorem 1.</b> Any all-reduce algorithm requires some device to send at least $2(p - 1)N/p$ numbers. Ring all-reduce attains this.</p>
+    <p><em>Proof.</em> Fix one coordinate $c$, and order all message deliveries in time. Let $\tau$ be the first moment at which some device, the root, holds the complete sum $\sum_rx_r[c]$. Every message carries numbers, and a number that depends on $x_r[c]$ counts as information about coordinate $c$.</p>
+    <ul>
+      <li><b>Before $\tau$.</b> The root's sum depends on every $x_r[c]$. So each of the other $p - 1$ devices must have sent at least one number about $c$ before $\tau$. These sends have different senders, so there are at least $p - 1$ of them.</li>
+      <li><b>After $\tau$.</b> No other device held the sum before $\tau$, so each of the other $p - 1$ devices must receive at least one number about $c$ at or after $\tau$. These have different receivers: at least $p - 1$ more sends, disjoint in time from the first group.</li>
+    </ul>
+    <p>So every coordinate needs at least $2(p - 1)$ sent numbers, and the whole vector at least $2(p - 1)N$. Spread over $p$ senders, some device sends at least $2(p - 1)N/p$. In the ring algorithm every device sends exactly that: $2(p - 1)$ chunks of $N/p$. $\square$</p>
+    <p>So with each device's link running at $\beta$, all-reduce takes at least $2\frac{p - 1}{p}\cdot\frac{N}{\beta}$, which is nearly independent of $p$. Ring all-reduce does have a latency term proportional to $p$, from its $2(p - 1)$ sequential steps. At large $p$, tree and hierarchical algorithms trade a little bandwidth for less latency.</p>
+    <p><b>Theorem 2.</b> In a pipeline of $p$ stages with $m$ micro-batches, where every forward pass takes time $f$ and every backward pass time $b$ on each stage, any schedule takes at least $(m + p - 1)(f + b)$. GPipe and 1F1B both achieve it, so the idle fraction of each stage is $\frac{p - 1}{m + p - 1}$.</p>
+    <p><em>Proof of the lower bound.</em> Follow the last stage, $p - 1$. It cannot start before $(p - 1)f$, because the first micro-batch must first go forward through stages $0, \ldots, p - 2$. From then on it has $m$ forward and $m$ backward passes to do, $m(f + b)$ of work, so its last backward pass ends no earlier than $(p - 1)f + m(f + b)$. That micro-batch's gradient must then still go backward through stages $p - 2, \ldots, 0$, which takes $(p - 1)b$. So</p>
+    $$T \ge (p - 1)f + m(f + b) + (p - 1)b = (m + p - 1)(f + b). \qquad\square$$
+    <p>Each stage is busy for $m(f + b)$ of this time, so the idle fraction is $1 - \frac{m}{m + p - 1} = \frac{p - 1}{m + p - 1}$. The code's simulation reproduces it exactly, with $f = 1$ and $b = 2$, for both schedules. The two schedules differ only in memory: 1F1B starts the backward passes early, so at most $p - s$ micro-batches are in flight on stage $s$.</p>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Four experiments:</p>
+    <ul>
+      <li>Ring all-reduce with simulated message passing.</li>
+      <li>Megatron's tensor-parallel MLP.</li>
+      <li>Event-level simulations of the GPipe and 1F1B pipeline schedules.</li>
+      <li>Per-GPU memory under data parallelism and the three ZeRO stages.</li>
+    </ul>
+    <pre><code>import numpy as np
+rng = np.random.default_rng(0)
+
+# 1. Ring all-reduce: reduce-scatter then all-gather, each worker talking only to its right neighbour
+def ring_allreduce(xs):
+    p = len(xs); chunks = [np.array_split(x.copy(), p) for x in xs]; sent = 0
+    for step in range(p - 1):                     # reduce-scatter: after it, worker r owns the sum of chunk r+1
+        msgs = [(r, (r - step) % p, chunks[r][(r - step) % p].copy()) for r in range(p)]
+        for r, c, data in msgs:
+            chunks[(r + 1) % p][c] += data; sent += data.size
+    for step in range(p - 1):                     # all-gather: pass the finished chunks around the ring
+        msgs = [(r, (r + 1 - step) % p, chunks[r][(r + 1 - step) % p].copy()) for r in range(p)]
+        for r, c, data in msgs:
+            chunks[(r + 1) % p][c] = data; sent += data.size
+    return [np.concatenate(c) for c in chunks], sent / p
+N = 1_000_000
+for p in [2, 4, 8, 64]:
+    xs = [rng.standard_normal(N) for _ in range(p)]
+    out, per_worker = ring_allreduce(xs)
+    ok = all(np.allclose(o, sum(xs)) for o in out)
+    print(f"p = {p:2d}: correct {ok}, each worker sends {per_worker/N:.3f} N (2(p-1)/p = {2*(p-1)/p:.3f}); a central server would receive {p-1} N")
+
+# 2. Tensor parallelism (Megatron MLP): split A by columns and B by rows; one all-reduce at the end
+X, A, B = rng.standard_normal((8, 64)), rng.standard_normal((64, 256)), rng.standard_normal((256, 64))
+gelu = lambda z: 0.5 * z * (1 + np.tanh(0.7978845608 * (z + 0.044715 * z**3)))
+for t in [2, 4]:
+    parts = [gelu(X @ Ai) @ Bi for Ai, Bi in zip(np.split(A, t, axis=1), np.split(B, t, axis=0))]
+    print(f"tensor-parallel MLP over {t} devices equals the full MLP: {np.allclose(sum(parts), gelu(X @ A) @ B)}")
+
+# 3. Pipeline parallelism: simulate GPipe and 1F1B schedules; forward takes 1, backward 2
+def simulate(p, m, schedule):
+    orders = []
+    for s in range(p):
+        if schedule == "gpipe":
+            orders.append([('F', i) for i in range(m)] + [('B', i) for i in range(m)])
+        else:                                       # 1F1B: warm up, then alternate one forward, one backward
+            w = min(p - s - 1, m); o = [('F', i) for i in range(w)]; f, b = w, 0
+            while b &lt; m:
+                if f &lt; m: o.append(('F', f)); f += 1
+                o.append(('B', b)); b += 1
+            orders.append(o)
+    done, free, peak = {}, [0] * p, [0] * p
+    pos = [0] * p; live = [0] * p
+    while any(pos[s] &lt; len(orders[s]) for s in range(p)):
+        for s in range(p):
+            if pos[s] == len(orders[s]): continue
+            kind, i = orders[s][pos[s]]
+            dep = [('F', s - 1, i)] if kind == 'F' and s &gt; 0 else []
+            if kind == 'B': dep = [('F', s, i)] + ([('B', s + 1, i)] if s &lt; p - 1 else [])
+            if all(d in done for d in dep):
+                start = max([free[s]] + [done[d] for d in dep])
+                free[s] = done[(kind, s, i)] = start + (1 if kind == 'F' else 2)
+                live[s] += 1 if kind == 'F' else -1; peak[s] = max(peak[s], live[s]); pos[s] += 1
+    T = max(free); ideal = 3 * m
+    return T, 1 - ideal / T, max(peak)
+p = 4
+for m in [1, 4, 16, 64]:
+    for sch in ["gpipe", "1f1b"]:
+        T, bubble, act = simulate(p, m, sch)
+        print(f"p = {p}, m = {m:2d}, {sch:5s}: time {T:4d}, bubble {bubble:.1%} ((p-1)/(m+p-1) = {(p-1)/(m+p-1):.1%}), peak activations {act:2d} micro-batches")
+
+# 4. Memory for a 70B model trained with Adam in mixed precision: 2 (bf16 params) + 2 (grads) + 12 (fp32 master, m, v) bytes/param
+P, d = 70e9, 64
+full = 16 * P
+for name, b in [("data parallel", 16), ("ZeRO-1 (shard optimiser states)", 2 + 2 + 12 / d),
+                ("ZeRO-2 (+ gradients)", 2 + (2 + 12) / d), ("ZeRO-3 / FSDP (+ parameters)", 16 / d)]:
+    print(f"{name:32s} {P*b/1e9:7.1f} GB per GPU on {d} GPUs")
+
+# p =  2: correct True, each worker sends 1.000 N (2(p-1)/p = 1.000); a central server would receive 1 N
+# p =  4: correct True, each worker sends 1.500 N (2(p-1)/p = 1.500); a central server would receive 3 N
+# p =  8: correct True, each worker sends 1.750 N (2(p-1)/p = 1.750); a central server would receive 7 N
+# p = 64: correct True, each worker sends 1.969 N (2(p-1)/p = 1.969); a central server would receive 63 N
+# tensor-parallel MLP over 2 devices equals the full MLP: True
+# tensor-parallel MLP over 4 devices equals the full MLP: True
+# p = 4, m =  1, gpipe: time   12, bubble 75.0% ((p-1)/(m+p-1) = 75.0%), peak activations  1 micro-batches
+# p = 4, m =  1, 1f1b : time   12, bubble 75.0% ((p-1)/(m+p-1) = 75.0%), peak activations  1 micro-batches
+# p = 4, m =  4, gpipe: time   21, bubble 42.9% ((p-1)/(m+p-1) = 42.9%), peak activations  4 micro-batches
+# p = 4, m =  4, 1f1b : time   21, bubble 42.9% ((p-1)/(m+p-1) = 42.9%), peak activations  4 micro-batches
+# p = 4, m = 16, gpipe: time   57, bubble 15.8% ((p-1)/(m+p-1) = 15.8%), peak activations 16 micro-batches
+# p = 4, m = 16, 1f1b : time   57, bubble 15.8% ((p-1)/(m+p-1) = 15.8%), peak activations  4 micro-batches
+# p = 4, m = 64, gpipe: time  201, bubble 4.5% ((p-1)/(m+p-1) = 4.5%), peak activations 64 micro-batches
+# p = 4, m = 64, 1f1b : time  201, bubble 4.5% ((p-1)/(m+p-1) = 4.5%), peak activations  4 micro-batches
+# data parallel                     1120.0 GB per GPU on 64 GPUs
+# ZeRO-1 (shard optimiser states)    293.1 GB per GPU on 64 GPUs
+# ZeRO-2 (+ gradients)               155.3 GB per GPU on 64 GPUs
+# ZeRO-3 / FSDP (+ parameters)        17.5 GB per GPU on 64 GPUs</code></pre>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <ol>
+      <li><span class="tag warm-up">warm-up</span> Show that averaging the gradients from $p$ devices, each computed on its own micro-batch of size $b$, gives the gradient of the mean loss over the combined batch of size $pb$.</li>
+      <li><span class="tag core">core</span> An 8B-parameter model's bf16 gradients are all-reduced across 1,024 GPUs whose network links run at 50 GB/s. How long does the bandwidth term of ring all-reduce take? Why does it barely change with the number of GPUs?</li>
+      <li><span class="tag core">core</span><span class="tag key">key</span> In Megatron's MLP, explain why splitting $A$ by rows and $B$ by columns would force a communication before the GeLU. What would that communication be?</li>
+      <li><span class="tag core">core</span> A pipeline has 8 stages. How many micro-batches are needed to bring the bubble below 10%? Below 5%? What limits $m$ in practice?</li>
+      <li><span class="tag core">core</span> With ZeRO-3 on 64 GPUs, a 70B model needs 17.5 GB of state per GPU. What else must fit in memory, and why does activation checkpointing matter?</li>
+      <li><span class="tag hard">hard</span><span class="tag key">key</span> Show that a reduce-scatter followed by an all-gather computes an all-reduce. Use Theorem 1's argument to find the minimum data each device must send in a reduce-scatter alone.</li>
+    </ol>
+    <details>
+      <summary>Answers</summary>
+      <div>
+        <p><b>1.</b> The mean loss over $pb$ examples is $\frac1p\sum_{r}\big(\frac1b\sum_{i\in\text{batch }r}\ell_i\big)$. Differentiation is linear, so its gradient is $\frac1p\sum_r g_r$, where $g_r$ is device $r$'s mean-loss gradient.</p>
+        <p><b>2.</b> $N = 8\times10^9$ numbers, 16 GB. The ring sends $2(p - 1)/p \approx 2$ times that per device: about 32 GB at 50 GB/s, so 0.64 s. The factor $2(p - 1)/p$ tends to 2, so the bandwidth term is almost constant in $p$. The latency term, $2(p - 1)$ steps, does grow, which is why large clusters use hierarchical or tree algorithms.</p>
+        <p><b>3.</b> With $A$ split by rows, matching a column split of $X$, device $i$ computes $X_iA_i$, which is only a partial sum of $XA$. GeLU is nonlinear, so $\mathrm{GeLU}(\sum_iX_iA_i) \ne \sum_i\mathrm{GeLU}(X_iA_i)$. The partial sums must be all-reduced before the GeLU. Megatron's order puts the only communication after the second matmul.</p>
+        <p><b>4.</b> $7/(m + 7) &lt; 0.1$ needs $m &gt; 63$, so $m = 64$. Below 5% needs $m &gt; 133$, so $m = 134$. The global batch size limits $m$, since micro-batches times micro-batch size times data-parallel degree is the global batch, and large batches eventually hurt optimisation. Tiny micro-batches also run the matmuls inefficiently.</p>
+        <p><b>5.</b> Activations saved for the backward pass, temporary buffers for the all-gathered layers, and the communication buffers. Activations grow with batch size, sequence length and depth, and for long sequences can exceed the model state. Activation checkpointing stores only some layers' inputs and recomputes the rest during the backward pass, trading about a third more compute for much less memory.</p>
+        <p><b>6.</b> After reduce-scatter, device $r$ holds the full sum of chunk $r$. All-gather then gives every device every chunk, which is the full sum vector. For reduce-scatter alone, each coordinate's $p - 1$ remote inputs must reach the device that owns it: $p - 1$ sends per coordinate, $(p - 1)N$ in total, so at least $(p - 1)N/p$ per device. The ring achieves exactly this.</p>
+      </div>
+    </details>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul class="refs">
+      <li><b>Austin et al., <i>How to Scale Your Model</i></b> (2025), ch. 5–6. Sharding notation and the cost of each kind of parallelism, with exercises.</li>
+      <li><b>Shoeybi et al., "Megatron-LM"</b> (2019), §3, and <b>Narayanan et al., "Efficient large-scale language model training on GPU clusters using Megatron-LM"</b> (2021). Tensor and pipeline parallelism, and how to combine them.</li>
+      <li><b>Rajbhandari et al., "ZeRO: memory optimizations toward training trillion parameter models"</b> (2020), §4–5.</li>
+      <li><b>Huang et al., "GPipe"</b> (2019), and <b>Narayanan et al., "PipeDream"</b> (2019). Pipeline schedules.</li>
+      <li><b>Patarasuk &amp; Yuan, "Bandwidth optimal all-reduce algorithms for clusters of workstations"</b> (2009). The optimality of ring all-reduce.</li>
+    </ul>
+  </section>
+</article>

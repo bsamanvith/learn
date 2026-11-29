@@ -1,0 +1,143 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM inference and efficiency</div>
+  <h1>Test-time compute: chain of thought, sampling, search and verifiers</h1>
+  <p class="lede">A trained model's accuracy is not fixed: it rises with the computation spent on each question. This chapter treats test-time compute as a resource to be allocated. It shows why a chain of thought adds serial computation, proves how fast majority voting converges, works out what parallel samples cost on real hardware, shows the exponential gain of checking steps rather than whole answers and how verifier errors erode it, and derives when sampling a small model beats calling a large one.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref>, <Ref to="ml/llm/in-context-learning-and-reasoning">in-context learning and reasoning</Ref>, <Ref to="math/probability/limit-theorems">limit theorems</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Cobbe et al. (2021) trained a model to solve grade-school maths problems, and a second model to judge whether a solution was right. Sampling 100 solutions and keeping the one the judge liked best gave about the same improvement as making the solver 30 times larger. A model's size is fixed when it is trained; the computation spent on each question is not. How should that computation be spent, and how far can it go?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: an exam with scratch paper and time</h2>
+    <p>A student sitting an exam can do three things with extra time. Work on scratch paper, which lets them do calculations too long to do in their head. Solve the problem several times and go with the answer that comes up most. Or check each line as they write it and redo the lines that fail. Scratch paper is chain of thought, repeated solving is sampling and voting, line-by-line checking is search with a verifier. Each has its own law of returns, and a weak student with lots of time can match a strong student with little, but only on questions the weak student can sometimes get right.</p>
+  </section>
+
+  <section id="chain-of-thought">
+    <h2>Chain of thought as computation</h2>
+    <p>Asking a model to reason step by step before answering (Wei et al., 2022) raises accuracy on multi-step problems. One reason is purely computational. Let a decoder have $L$ layers and generate $T$ tokens after the prompt.</p>
+    <div class="result"><span class="label">Proposition 1 (serial depth of a chain)</span>
+      <p>The longest chain of layer applications that each depend on the previous one has length $L$ for the first generated token and $L(T+1)$ for an answer given after $T$ tokens of chain of thought.</p>
+    </div>
+    <p><b>Proof.</b> Every dependency inside the network goes from the output of layer $\ell - 1$ to layer $\ell$, either within one token or, through attention to cached keys and values, from an earlier token to a later one. Along any path of such dependencies the layer index therefore rises by one per step, so the path has at most $L$ steps. The only dependency that returns to the bottom of the network is a sampled token, which becomes the input embedding of the next position. A path can therefore be cut into at most $T + 1$ segments by the $T$ generated tokens before the answer, each of at most $L$ steps: $L(T+1)$ in all. The path that climbs all $L$ layers at each position and passes through each sampled token attains it. Without generated tokens, $T = 0$ and the bound is $L$. $\blacksquare$</p>
+    <p>Depth matters because some problems need it. Composing $n$ permutations, evaluating nested arithmetic or simulating a finite automaton for $n$ steps require circuit depth that grows with $n$, under standard conjectures in circuit complexity, so a fixed-depth transformer answering in one token fails for large $n$. With a chain of thought of polynomial length, transformers can solve exactly the problems solvable in polynomial time (Merrill and Sabharwal, 2024), and Feng et al. (2023) gave explicit constructions for arithmetic and linear equations. The other reasons, and whether the written chain is faithful to the computation, are discussed in <Ref to="ml/llm/reasoning-models">reasoning models</Ref>.</p>
+    <p>The cost is plain: a chain of $T$ tokens costs $T$ decoding steps, and decoding is the slow, memory-bound phase (see the <a href="/ml/llm/inference/inference-pipeline/">inference pipeline</a>). Reasoning models routinely write thousands of tokens per question.</p>
+  </section>
+
+  <section id="self-consistency">
+    <h2>Self-consistency and majority vote</h2>
+    <p>Sampling $n$ chains at a positive temperature and taking the most frequent final answer (self-consistency; Wang et al., 2023) treats the reasoning as a latent variable and estimates the mode of the answer distribution. How fast?</p>
+    <div class="result"><span class="label">Proposition 2 (majority vote converges exponentially)</span>
+      <p>Let each of $n$ independent samples give the right answer with probability $p$ and wrong answer $w$ with probability $q_w$, with $p \gt q_w$ for every $w$. The probability that some wrong answer gets at least as many votes as the right one is at most</p>
+      <div class="eq">$$\sum_w \big(1 - (\sqrt p - \sqrt{q_w})^2\big)^n \;\le\; m\,e^{-n(\sqrt p - \sqrt{q^*})^2},$$</div>
+      <p>where $m$ is the number of wrong answers and $q^* = \max_w q_w$.</p>
+    </div>
+    <p><b>Proof.</b> Fix a wrong answer $w$, and let $X_i$ be $+1$ if sample $i$ is right, $-1$ if it is $w$, and 0 otherwise. Answer $w$ ties or beats the right one iff $\sum_i X_i \le 0$. For any $\lambda \gt 0$, Markov's inequality applied to $e^{-\lambda\sum X_i}$ gives</p>
+    <div class="eq">$$\Pr\Big(\sum_i X_i \le 0\Big) \le \big(\mathbb E\,e^{-\lambda X}\big)^n = \big(pe^{-\lambda} + q_we^{\lambda} + 1 - p - q_w\big)^n.$$</div>
+    <p>The bracket is minimised at $e^{\lambda} = \sqrt{p/q_w}$, where it equals $2\sqrt{pq_w} + 1 - p - q_w$ $= 1 - (\sqrt p - \sqrt{q_w})^2$. A union bound over $w$ gives the sum, and $1 - x \le e^{-x}$ the exponential form. $\blacksquare$</p>
+    <p>The rate is the squared distance between $\sqrt p$ and $\sqrt{q^*}$, and it can be small. With $p = 0.4$ and wrong answers at 0.3, 0.2 and 0.1, the code finds the majority right 62%, 78%, 92% and 99% of the time for 15, 45, 135 and 405 samples, and the bound guarantees at least 95% at 405. Three consequences:</p>
+    <ul>
+      <li>A single sample can be more often wrong than right ($p \lt 1/2$) and voting still converges to the right answer, provided no single wrong answer is as likely.</li>
+      <li>If some wrong answer is more likely than the right one, voting converges to it. This is why majority-vote curves flatten at a ceiling below 100%, as <Ref to="ml/llm/reasoning-models">reasoning models</Ref> shows across a benchmark.</li>
+      <li>Voting needs answers that can be compared for equality: numbers, multiple choice, short strings. For proofs or code, it needs a verifier instead, or a model asked to pick the most consistent of several answers.</li>
+    </ul>
+  </section>
+
+  <section id="best-of-n-and-coverage">
+    <h2>Best-of-N, coverage and the cost of samples</h2>
+    <p>Coverage, the probability that at least one of $k$ samples is right, is $\mathrm{pass@}k = 1 - (1-p)^k$ for a problem with per-sample success $p$. Across a benchmark it rises roughly as a power law in $k$ (Brown et al., 2024; derived from the distribution of $p$ in <Ref to="ml/llm/reasoning-models">reasoning models</Ref>). Coverage becomes accuracy only if something picks the right sample: unit tests, a proof checker, or a learned verifier.</p>
+    <p>What does a sample cost? Decoding is limited by reading memory (see <Ref to="ml/llm/inference/batching-and-scheduling">batching and scheduling</Ref>). Generating $N$ samples of the same prompt as one batch shares both the weight reads and the prompt's KV cache.</p>
+    <div class="result"><span class="label">Proposition 3 (the time for parallel samples)</span>
+      <p>With $W$ bytes of weights, $\kappa$ bytes of cache per token, a shared prompt of $P$ tokens, bandwidth $\beta$, peak arithmetic $F$ and $N_p$ parameters, a decoding step at position $t$ of $N$ parallel samples takes about</p>
+      <div class="eq">$$\max\!\Big(\frac{W + \kappa(P + Nt)}{\beta},\ \frac{2N_pN}{F}\Big),$$</div>
+      <p>so while the first term dominates, $N$ samples take less than twice as long as one as long as $\kappa Nt \lt W + \kappa P$.</p>
+    </div>
+    <p><b>Proof.</b> Each step reads the weights once and every token of cache once: the shared prompt once, and each sample's own $t$ generated tokens. Its arithmetic is about $2N_p$ per sample. The step takes at least the longer of reading and computing, and ratio of the memory term for $N$ samples to that for one is $1 + \kappa(N-1)t/(W + \kappa(P + t))$, which is less than 2 under the stated condition. $\blacksquare$</p>
+    <p>For an 8B model in BF16 on an H100, with a 1,000-token prompt and 2,000 tokens per sample, the code gives 9.7 s for one sample, 10.9 s for 16, 14.5 s for 64 and 29.2 s for 256. Without sharing the prompt's cache, 64 samples take 19.5 s. The binding cost is memory: 256 samples need 67 GB of cache. Serving systems therefore treat parallel sampling as a batching problem with prefix sharing (<a href="/ml/llm/inference/paged-attention/">paged attention</a>), and in latency terms best-of-$N$ is nearly free until the caches fill the GPU.</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Samples are right 30% of the time, and the commonest wrong answer has 25%. Does majority vote converge, and how fast?</summary><p>Yes, since $0.30 \gt 0.25$, but slowly: the rate is $(\sqrt{0.30} - \sqrt{0.25})^2 \approx 0.0023$ per sample.</p></details>
+    <details><summary>Why does sharing the prompt's KV cache matter for best-of-N?</summary><p>Without it every sample stores and reads its own copy of the prompt, multiplying the cache memory and the bytes read per step.</p></details>
+    <details><summary>What does a chain of $T$ tokens buy a 32-layer model, computationally?</summary><p>About $32(T+1)$ sequential layer applications instead of 32.</p></details>
+  </section>
+
+  <section id="verifiers-and-search">
+    <h2>Verifiers and search</h2>
+    <p>A verifier scores candidates. An <b>outcome reward model</b> (ORM) scores a finished answer; a <b>process reward model</b> (PRM) scores each step. Lightman et al. (2023) trained a PRM on 800,000 human step labels; choosing among samples with it solved 78% of a representative subset of the MATH test set, well above outcome supervision. Verifiers can also be generative (a model asked to check the work and say yes or no) or exact (unit tests, a proof checker, a calculator).</p>
+    <p>With a step verifier, search can grow a solution step by step: sample several next steps, keep the best (beam search), look ahead a few steps before deciding, or run a tree search (Tree of Thoughts, Yao et al., 2023; Monte Carlo tree search). The gain over sampling whole solutions can be exponential.</p>
+    <div class="result"><span class="label">Proposition 4 (step-level search)</span>
+      <p>Let a solution need $n$ steps, each sampled step being right with probability $s$, independently. (a) Sampling whole solutions until one is right takes $s^{-n}$ solutions on average. (b) With a verifier that accepts each right step with probability $1 - r$ and each wrong step with probability $a$, resampling each step until one is accepted takes $n/(s(1-r) + (1-s)a)$ sampled steps on average, and the finished solution is right with probability</p>
+      <div class="eq">$$c^n, \qquad c = \frac{s(1-r)}{s(1-r) + (1-s)a}.$$</div>
+    </div>
+    <p><b>Proof.</b> (a) A whole solution is right with probability $s^n$; the number of tries is geometric with mean $s^{-n}$. (b) Each sampled step is accepted with probability $\alpha = s(1-r) + (1-s)a$, so the number of samples per step is geometric with mean $1/\alpha$, and $n/\alpha$ in all. Given that a step was accepted, it is right with probability $s(1-r)/\alpha = c$ by Bayes' rule, independently across steps, so all $n$ accepted steps are right with probability $c^n$. $\blacksquare$</p>
+    <p>For $n = 20$ and $s = 0.6$: whole solutions are right with probability $3.7\times10^{-5}$, about 27,000 solutions or 547,000 steps; a perfect step verifier ($a = r = 0$) needs 33 steps. With $a = r = 0.1$, each accepted step is right with probability 0.93 and the solution only 24% of the time; with $a = 0.2$, 6%. The code confirms both by simulation. Search amplifies the verifier: a good one turns exponential cost into linear, and a mediocre one is exploited step after step. In practice PRMs help most for choosing among finished samples and for guiding moderate search, and less as rewards for RL, where they can be gamed.</p>
+  </section>
+
+  <section id="sequential-compute">
+    <h2>Thinking longer: sequential compute</h2>
+    <p>Compute can also be spent along one chain: revising an answer, checking a step, trying another approach when one fails. Reasoning models are trained with reinforcement learning to do this (see <Ref to="ml/llm/reasoning-models">reasoning models</Ref>), and their accuracy rises with the length of their thinking; OpenAI reported o1's accuracy growing roughly linearly in the logarithm of test-time compute. Length can be controlled directly. s1 (Muennighoff et al., 2025) fine-tuned a 32B model on 1,000 reasoning traces and controlled its thinking with <i>budget forcing</i>: cutting the chain off at a budget, or appending "Wait" when it tried to stop early, which made it re-examine its answer and raised its maths scores.</p>
+    <p>Sequential and parallel compute are complements. Snell et al. (2024) found that on easier questions sequential revision beat parallel sampling at equal compute, on harder ones parallel sampling and search did better, and choosing per question was more than four times as efficient as best-of-$N$. Longer is not always better: models also <i>overthink</i>, spending thousands of tokens on easy questions, and an over-long chain can talk itself out of a right answer.</p>
+  </section>
+
+  <section id="compute-optimal-inference">
+    <h2>Compute-optimal test-time scaling</h2>
+    <p>Given a budget, should it buy a larger model or more samples of a smaller one? Suppose a sample of the large model costs $\rho$ times one of the small model, both are used with a perfect checker, and on a given problem one sample succeeds with probability $p_s$ (small) or $p_\ell$ (large).</p>
+    <div class="result"><span class="label">Proposition 5 (when the small model's samples win)</span>
+      <p>With a budget of $M$ large samples, or $\rho M$ small ones, the small model solves the problem with higher probability iff</p>
+      <div class="eq">$$\rho\,\big({-\ln}(1 - p_s)\big) \gt {-\ln}(1 - p_\ell),$$</div>
+      <p>independently of $M$. For small success rates this is approximately $\rho\,p_s \gt p_\ell$.</p>
+    </div>
+    <p><b>Proof.</b> The small model fails with probability $(1-p_s)^{\rho M}$ and the large with $(1 - p_\ell)^M$. The first is smaller iff $\rho M\ln(1 - p_s) \lt M\ln(1 - p_\ell)$; divide by $-M$. For small $x$, $-\ln(1-x) \approx x$. $\blacksquare$</p>
+    <p>So the question is decided problem by problem, by the ratio of success rates. The small model's samples win where it has a non-negligible chance, and lose where it has almost none, however large the budget. In the code, an 8B and a 70B model ($\rho = 8.75$) are given logistic success curves on problems of varying difficulty: on an easy set the 8B model's samples win on 96% of problems, on a medium set on 39%, on a hard set on 1%. This is the pattern Snell et al. measured: test-time compute could substitute for a model 14 times larger on problems where the small model had some success, but not on the hardest. Wu et al. (2024) likewise found a 7B model with tree search matching a 34B model on MATH at equal compute.</p>
+    <p>Real budgets add more terms: verifiers that are not perfect (so more samples eventually hurt, see <Ref to="ml/llm/reasoning-models">reasoning models</Ref>), latency (parallel samples are faster than one long chain of the same total length), memory for caches, and the training compute already sunk into the larger model.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/test-time-compute/scenes/small-vs-large-lab.html">Small or large lab: sample an 8B model or a 70B one, at equal compute</a></p></blockquote>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Comparing at equal samples instead of equal compute.</b> Count FLOPs or dollars, including the verifier's.</li>
+      <li><b>pass@k is not accuracy.</b> Without a checker someone must still pick the right answer.</li>
+      <li><b>Voting on free text.</b> Majority vote needs answers that can be compared; normalise them first.</li>
+      <li><b>Trusting the verifier.</b> Search optimises the verifier's score; its errors compound across steps and its blind spots are found by enough samples.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/test-time-compute.py</code> computes majority-vote accuracy against Proposition 2's bound, the time for parallel samples on an H100 with and without a shared prompt, step-level search with perfect and imperfect verifiers checked by simulation, and the comparison of a small model's samples with a large model's at equal compute.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/inference/test-time-compute/scenes/small-vs-large-lab.html">Small or large lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/decoding-and-sampling">Decoding and sampling</Ref>: every method here is a way of sampling.</li>
+      <li>← <Ref to="ml/llm/in-context-learning-and-reasoning">In-context learning and reasoning</Ref>: chain of thought began as a prompting technique.</li>
+      <li>← <Ref to="math/probability/limit-theorems">Limit theorems</Ref>: concentration behind majority vote.</li>
+      <li>→ <Ref to="ml/llm/reasoning-models">Reasoning models</Ref>: models trained with RL to use test-time compute.</li>
+      <li>→ <Ref to="frontier/threads/reasoning-and-test-time">Reasoning and test-time compute (frontier)</Ref>: current research.</li>
+      <li>↔ <Ref to="ml/llm/inference/batching-and-scheduling">Batching and scheduling</Ref>: parallel samples are a batch with a shared prefix.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Wei et al., <i>Chain-of-Thought Prompting Elicits Reasoning in Large Language Models</i> (2022).</li>
+      <li>Wang et al., <i>Self-Consistency Improves Chain of Thought Reasoning in Language Models</i> (2023).</li>
+      <li>Cobbe et al., <i>Training Verifiers to Solve Math Word Problems</i> (2021).</li>
+      <li>Lightman et al., <i>Let's Verify Step by Step</i> (2023).</li>
+      <li>Snell et al., <i>Scaling LLM Test-Time Compute Optimally Can Be More Effective than Scaling Model Parameters</i> (2024).</li>
+      <li>Brown et al., <i>Large Language Monkeys: Scaling Inference Compute with Repeated Sampling</i> (2024).</li>
+      <li>Muennighoff et al., <i>s1: Simple Test-Time Scaling</i> (2025).</li>
+    </ul>
+  </section>
+
+</article>

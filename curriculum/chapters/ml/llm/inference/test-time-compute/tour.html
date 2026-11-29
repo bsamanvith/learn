@@ -1,0 +1,71 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM inference and efficiency</div>
+  <h1>Thinking longer instead of being bigger</h1>
+  <p class="lede">A model can buy accuracy at inference time: by writing out its reasoning, by sampling many answers and voting, or by searching with a verifier. This tour asks what each one buys, what it costs on a GPU, and when spending inference compute on a small model beats using a larger one.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/decoding-and-sampling">decoding and sampling</Ref>, <Ref to="ml/llm/in-context-learning-and-reasoning">in-context learning and reasoning</Ref>, <Ref to="math/probability/limit-theorems">limit theorems</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>A dial on the answer</h2>
+    <p class="say">In 2024 OpenAI showed that o1's accuracy on competition maths rose steadily as it was allowed to think longer, roughly linearly in the logarithm of its test-time compute. The model did not change; the amount of computation per question did.</p>
+    <p class="q" data-step>Why would writing more tokens make a fixed network smarter?</p>
+    <p class="say" data-step>Each token passes through a fixed number of layers. A network of 32 layers that must answer at once has 32 sequential steps of computation. Every token it writes is read by all the later ones, so a chain of $T$ tokens gives it about $32T$.</p>
+  </section>
+
+  <section id="tour-vote" class="slide">
+    <h2>Ask several times and vote</h2>
+    <p class="say">Sample many reasoning chains and take the most common final answer: self-consistency. Suppose each chain is right with probability 0.4, and the wrong chains split 0.3, 0.2 and 0.1 among three wrong answers.</p>
+    <p class="q" data-step>One sample is right 40% of the time. What does the majority of 135 samples achieve?</p>
+    <p class="say" data-step>92%, and 99% with 405. The right answer only has to be the most likely one, not a likely one. The error falls exponentially, at a rate set by $(\sqrt{0.4} - \sqrt{0.3})^2$. If a wrong answer were more likely than the right one, voting would lock onto it instead.</p>
+  </section>
+
+  <section id="tour-cheap" class="slide">
+    <h2>Parallel samples are cheap</h2>
+    <p class="say">Decoding is limited by reading the weights, not by arithmetic. Sixty-four samples of one prompt read the weights once per step between them, and share the prompt's cache.</p>
+    <p class="q" data-step>An 8B model writes 2,000 tokens in 9.7 s on an H100. How long for 64 samples at once?</p>
+    <p class="say" data-step>About 14.5 s, 1.5 times as long, for 64 times the samples. The cost that grows is memory for the 64 caches, 17 GB. Latency-bound servers have spare arithmetic, and parallel sampling spends it.</p>
+  </section>
+
+  <section id="tour-search" class="slide">
+    <h2>Checking each step</h2>
+    <p class="say">A long solution must get every step right. If a step is right with probability $s$, a chain of $n$ steps is right with probability $s^n$, and sampling whole chains until one is right takes about $s^{-n}$ chains. A verifier that checks each step lets the search retry only the step that failed.</p>
+    <figure class="plate" data-scene="step-search">
+      <div class="stage">
+        <canvas aria-label="Chance of a correct solution against the total number of reasoning steps sampled, on a log scale. Sampling whole chains needs hundreds of thousands of steps for a 20-step problem; step search with a perfect verifier succeeds after about 33 steps; step search with an imperfect verifier finishes quickly but is right less often."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ss-s">step right <input id="ss-s" type="range" data-k="s" min="0.4" max="0.95" step="0.05"><output data-out="s"></output></label>
+            <label for="ss-n">steps <input id="ss-n" type="range" data-k="n" min="2" max="40" step="1"><output data-out="n"></output></label>
+            <label for="ss-e">verifier wrong <input id="ss-e" type="range" data-k="e" min="0" max="0.3" step="0.01"><output data-out="e"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-verifier" class="slide">
+    <h2>The verifier is the bottleneck</h2>
+    <p class="say">With 20 steps each right 60% of the time, a perfect step checker finds a correct solution after about 33 sampled steps; sampling whole chains would need over 500,000.</p>
+    <p class="q" data-step>Now let the checker wrongly accept 10% of bad steps and reject 10% of good ones. How often is the finished solution right?</p>
+    <p class="say" data-step>24% of the time. Each accepted step is right with probability 0.93, and twenty of them compound. Search is only as good as the verifier, which is why process reward models, trained to judge steps, became a research area of their own.</p>
+  </section>
+
+  <section id="tour-small" class="slide">
+    <h2>A small model with many tries, or a big one with few?</h2>
+    <p class="say">A 70B model costs about 8.75 times as much per token as an 8B one. With a checker that recognises a right answer, 8.75 samples of the small model cost the same as one of the large.</p>
+    <p class="q" data-step>On which problems does the small model's sampling win?</p>
+    <p class="say" data-step>On problems it solves at least sometimes: there, $8.75\,p_{8B} \gt p_{70B}$, roughly. On problems it almost never solves, no number of samples helps, and the large model wins. Test-time compute substitutes for model size on easy and medium problems, not on hard ones.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>When does majority voting converge to the right answer?</summary><p>When the right answer is the single most likely final answer; the error then falls exponentially in the number of samples.</p></details>
+    <details><summary>Why are parallel samples cheap in decoding?</summary><p>Each step reads the weights once for all samples, and decoding is limited by memory reads; the extra cost is cache memory and, eventually, cache reads.</p></details>
+    <details><summary>Why does step-level search beat sampling whole chains, and what limits it?</summary><p>It retries only the failed step, turning $s^{-n}$ chains into about $n/s$ steps; an imperfect step verifier's errors compound over the steps.</p></details>
+    <p class="say"><b>Next:</b> the text proves these results and compares the methods at equal compute.</p>
+  </section>
+
+</article>

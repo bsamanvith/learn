@@ -351,4 +351,115 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- Newton's method: the local quadratic model, pure vs damped Newton, BFGS and GD ----------
+  L.register("newton-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { fn: "rosen", x0: -1.2, y0: 1.0 };
+    const FN = {
+      rosen: {
+        name: "Rosenbrock: (1 − x)² + 100(y − x²)²", box: [-2, 2, -1, 3], start: [-1.2, 1.0], xs: [1, 1],
+        f: (x, y) => (1 - x) ** 2 + 100 * (y - x * x) ** 2,
+        g: (x, y) => [-2 * (1 - x) - 400 * x * (y - x * x), 200 * (y - x * x)],
+        H: (x, y) => [[2 - 400 * (y - 3 * x * x), -400 * x], [-400 * x, 200]], log: true,
+      },
+      quad: (() => {
+        const mu = 0.02, c = Math.cos(Math.PI / 6), s = Math.sin(Math.PI / 6);
+        const Hm = [[c * c * mu + s * s, c * s * (mu - 1)], [c * s * (mu - 1), s * s * mu + c * c]];
+        return {
+          name: "quadratic, κ = 50, axes turned 30°", box: [-1.2, 1.2, -1.2, 1.2], start: [-1.0, 0.9], xs: [0, 0],
+          f: (x, y) => 0.5 * (Hm[0][0] * x * x + 2 * Hm[0][1] * x * y + Hm[1][1] * y * y),
+          g: (x, y) => [Hm[0][0] * x + Hm[0][1] * y, Hm[0][1] * x + Hm[1][1] * y], H: () => Hm, log: true,
+        };
+      })(),
+      saddle: {
+        name: "x²/2 + y⁴/4 − y²/2: minima at (0, ±1), saddle at 0", box: [-1.5, 1.5, -1.5, 1.5], start: [1.0, 0.3], xs: [0, 1],
+        f: (x, y) => x * x / 2 + y ** 4 / 4 - y * y / 2,
+        g: (x, y) => [x, y ** 3 - y], H: (x, y) => [[1, 0], [0, 3 * y * y - 1]], fmin: -0.25,
+      },
+      bowl: {
+        name: "√(1 + x² + y²): convex, but pure Newton sends r to −r³", box: [-3, 3, -3, 3], start: [1.2, 0.5], xs: [0, 0],
+        f: (x, y) => Math.sqrt(1 + x * x + y * y),
+        g: (x, y) => { const q = Math.sqrt(1 + x * x + y * y); return [x / q, y / q]; },
+        H: (x, y) => { const q2 = 1 + x * x + y * y, q3 = q2 ** 1.5; return [[(q2 - x * x) / q3, -x * y / q3], [-x * y / q3, (q2 - y * y) / q3]]; }, fmin: 1,
+      },
+    };
+    wire(root, S, {}, key => { if (key === "fn") { [S.x0, S.y0] = FN[S.fn].start; } });
+    const solve = (H, g, shift = 0) => { const a = H[0][0] + shift, b = H[0][1], d = H[1][1] + shift, det = a * d - b * b; return [(d * g[0] - b * g[1]) / det, (a * g[1] - b * g[0]) / det]; };
+    const eig = H => { const t = (H[0][0] + H[1][1]) / 2, r = Math.hypot((H[0][0] - H[1][1]) / 2, H[0][1]); return [t - r, t + r]; };
+    const METHODS = [
+      { key: "gd", name: "gradient descent", col: () => C.muted },
+      { key: "newton", name: "pure Newton", col: () => C.accent },
+      { key: "damped", name: "damped Newton", col: () => C.data },
+      { key: "bfgs", name: "BFGS", col: () => C.ink },
+    ];
+    const K = 60;
+    const run = (F, m) => {
+      let x = [S.x0, S.y0], B = [[1, 0], [0, 1]];
+      const pts = [x.slice()], gn = [Math.hypot(...F.g(...x))];
+      for (let k = 0; k < K; k++) {
+        const g = F.g(...x);
+        if (Math.hypot(...g) < 1e-12) break;
+        let d;
+        if (m === "gd") d = [-g[0], -g[1]];
+        else if (m === "newton") { const s = solve(F.H(...x), g); d = [-s[0], -s[1]]; }
+        else if (m === "damped") { const H = F.H(...x), lo = eig(H)[0], sh = lo > 1e-6 ? 0 : -lo + 1e-3 * (1 + Math.abs(lo)); const s = solve(H, g, sh); d = [-s[0], -s[1]]; }
+        else { const s = solve(B, g); d = [-s[0], -s[1]]; }
+        let a = 1;
+        if (m !== "newton") { const f0 = F.f(...x), sl = g[0] * d[0] + g[1] * d[1]; while (F.f(x[0] + a * d[0], x[1] + a * d[1]) > f0 + 1e-4 * a * sl && a > 1e-12) a *= 0.5; if (a <= 1e-12) break; }
+        const xn = [x[0] + a * d[0], x[1] + a * d[1]];
+        if (m === "bfgs") {
+          const s = [xn[0] - x[0], xn[1] - x[1]], gnw = F.g(...xn), y = [gnw[0] - g[0], gnw[1] - g[1]], sy = s[0] * y[0] + s[1] * y[1];
+          if (sy > 1e-14) {
+            const Bs = [B[0][0] * s[0] + B[0][1] * s[1], B[1][0] * s[0] + B[1][1] * s[1]], sBs = s[0] * Bs[0] + s[1] * Bs[1];
+            B = [0, 1].map(i => [0, 1].map(j => B[i][j] - Bs[i] * Bs[j] / sBs + y[i] * y[j] / sy));
+          }
+        }
+        x = xn;
+        if (!isFinite(x[0]) || Math.hypot(...x) > 1e8) { pts.push(x); gn.push(Infinity); break; }
+        pts.push(x.slice()); gn.push(Math.hypot(...F.g(...x)));
+      }
+      return { pts, gn };
+    };
+    let A = null;
+    L.drag(cv, {
+      hit: (x, y) => A && Math.hypot(A.X(S.x0) - x, A.Y(S.y0) - y) < 18 ? "p" : null,
+      move: (_, x, y) => { const [x0, x1, y0, y1] = FN[S.fn].box; S.x0 = Math.max(x0, Math.min(x1, x0 + (x - A.left) / A.width * (x1 - x0))); S.y0 = Math.max(y0, Math.min(y1, y1 - (y - A.top) / A.height * (y1 - y0))); },
+    });
+    function draw() {
+      const F = FN[S.fn], [bx0, bx1, by0, by1] = F.box, { k, a, b } = panes(cv, { frac: 0.5, wide: 0.46, narrow: 1.5 });
+      const side = Math.min(a.w, a.h) - 8;
+      A = L.box(bx0, bx1, by0, by1, a.x + (a.w - side) / 2, a.y + 4, side, side);
+      k.strokeStyle = C.line; k.strokeRect(A.left, A.top, A.width, A.height);
+      const fmin = F.fmin ?? 0, f0 = F.f(S.x0, S.y0);
+      const lev = F.log ? Array.from({ length: 16 }, (_, i) => fmin + Math.max(f0, 1e-3) * 4 * Math.pow(0.4, i)) : Array.from({ length: 14 }, (_, i) => fmin + 0.02 + 0.25 * i * i * (F.f(bx1, by1) - fmin) / 169);
+      L.isolines(k, A, F.f, lev, i => alpha(C.muted, 0.18 + 0.3 * (1 - i / lev.length)), { x0: bx0, x1: bx1, y0: by0, y1: by1, n: 100 });
+      // The local quadratic model at the start, and the Newton step to its stationary point.
+      const g0 = F.g(S.x0, S.y0), H0 = F.H(S.x0, S.y0), ev = eig(H0), st = solve(H0, g0), xn = [S.x0 - st[0], S.y0 - st[1]];
+      const model = (x, y) => { const dx = x - S.x0, dy = y - S.y0; return g0[0] * dx + g0[1] * dy + 0.5 * (H0[0][0] * dx * dx + 2 * H0[0][1] * dx * dy + H0[1][1] * dy * dy); };
+      const mn = model(...xn), span = Math.abs(mn) + 1e-9;
+      L.isolines(k, A, model, [0.25, 0.5, 0.75].map(t => mn + (ev[0] > 0 ? 1 : -1) * t * span), () => alpha(C.accent, 0.55), { x0: bx0, x1: bx1, y0: by0, y1: by1, n: 80, lw: 1.2 });
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      const R = {};
+      for (const m of METHODS) { R[m.key] = run(F, m.key); const P = R[m.key].pts.slice(0, m.key === "gd" ? K : 25); path(k, A, P, alpha(m.col(), 0.85), m.key === "gd" ? 1 : 1.6); P.forEach(([u, v]) => dot(k, A.X(u), A.Y(v), m.key === "gd" ? 1.4 : 2.4, m.col())); }
+      if (isFinite(xn[0])) L.arrow(k, A.X(S.x0), A.Y(S.y0), A.X(xn[0]), A.Y(xn[1]), alpha(C.accent, 0.8), 2);
+      k.restore();
+      dot(k, A.X(S.x0), A.Y(S.y0), 7, C.ink, C.panel); dot(k, A.X(F.xs[0]), A.Y(F.xs[1]), 3.5, C.bad || C.accent);
+      label(k, "drag the start · orange rings: the quadratic model there", A.left + 6, A.top + A.height - 8, { size: 10 });
+      // Right: log10 |∇f| against iteration.
+      const B = boxIn(b, 0, 40, -12, 3, 42, 44, 12, 34);
+      axes(k, B, { xs: [0, 10, 20, 30, 40], ys: [3, 0, -4, -8, -12], fy: v => v === 0 ? "1" : `1e${v}`, xl: "iteration", yl: "|∇f|", grid: true });
+      const steps = {};
+      METHODS.forEach((m, j) => {
+        const G = R[m.key].gn, P = R[m.key].pts;
+        path(k, B, G.slice(0, 41).map((v, i) => [i, Math.max(-12.5, Math.min(3.3, Math.log10(Math.max(v, 1e-14))))]), m.col(), 2);
+        label(k, m.name, B.left + (j % 2) * B.width / 2, B.top - 26 + 14 * (j >> 1), { size: 11, color: m.col() });
+        const end = P[P.length - 1], hit = G.findIndex(v => v < 1e-8);
+        const atMin = Math.hypot(end[0] - F.xs[0], Math.abs(end[1]) - Math.abs(F.xs[1])) < 1e-3, saddle = S.fn === "saddle" && Math.hypot(...end) < 1e-3;
+        steps[m.key] = !isFinite(G[G.length - 1]) ? "diverges" : hit < 0 ? `> ${K}` : saddle ? `${hit} (to the saddle)` : `${hit}${atMin ? "" : " (not the minimum)"}`;
+      });
+      const kind = ev[0] > 0 ? "positive definite: the model is a bowl and the step goes to its bottom" : ev[1] < 0 ? "negative definite: the model is a cap and pure Newton jumps to its top" : "indefinite: the model is a saddle and pure Newton jumps to it";
+      out.innerHTML = `${F.name} · Hessian at the start has eigenvalues ${fmt(ev[0], 3)} and ${fmt(ev[1], 3)}, ${kind} · iterations to |∇f| < 10⁻⁸: GD <b>${steps.gd}</b>, pure Newton <b style="color:var(--accent)">${steps.newton}</b>, damped Newton <b style="color:var(--data)">${steps.damped}</b>, BFGS <b>${steps.bfgs}</b>`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

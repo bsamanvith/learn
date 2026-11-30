@@ -1,0 +1,55 @@
+<header class="lesson-head">
+  <h1>Can a tile bonus change the winning route?</h1>
+  <p class="lede">A student gets a point for reaching a library square. An enthusiastic designer also pays for every visit to a bright tile. A detour can now beat the intended route.</p>
+</header>
+<article class="lesson">
+  <section id="the-reward-hypothesis">
+    <h2>Define the outcome before choosing feedback</h2>
+    <p>Return adds discounted transition rewards. In <Ref to="rl/foundations/mdps-and-bellman">an MDP</Ref> the reward, discount, initial states and termination rules jointly specify the objective. Decide whether the library game values eventual arrival, prompt arrival or collecting many books. These produce different rankings. Compare a few trajectories by hand before running an optimiser.</p>
+  </section>
+  <section id="potential-based-shaping">
+    <h2>Cancel the intermediate bonuses</h2>
+    <p>Define $F(s,s')=\gamma\Phi(s')-\Phi(s)$. Summing discounted bonuses over $T$ moves cancels all intermediate terms, leaving $-\Phi(s_0)+\gamma^T\Phi(s_T)$. Set terminal potentials to zero in a stopped episodic game. Every trajectory from the same starting square then receives the same return offset, so its policy ranking survives. Bounded potentials also dispose of the far boundary in an infinite discounted process.</p>
+  </section>
+  <section id="sparse-rewards">
+    <h2>Distinguish finding reward from accelerating credit</h2>
+    <p>When many walks end before reaching the library, a learner may repeatedly see zero. A potential can provide local feedback even on partial walks. The policy-invariance argument concerns the objective under its assumptions. It does not guarantee that the chosen potential helps a particular learner explore or that short training runs discover the same policy.</p>
+  </section>
+  <section id="specification-gaming">
+    <h2>Try the profitable detour</h2>
+    <p>A bonus for every arrival at the bright tile creates an incentive to revisit it. Inspect loop paths, stops and time limits, including the metric the designer actually cares about. The gap between a measurable proxy and a desired outcome also motivates <Ref to="frontier/open-problems/alignment">alignment</Ref>. The classroom board allows exact returns for the two candidate routes.</p>
+  </section>
+  <section id="code"><h2>Score both routes under three reward functions</h2>
+<p>Use the same transitions and discount for each comparison. The potential at the terminal library is exactly zero.</p>
+<pre><code>gamma = 0.9
+potential = {"start": -2, "tile": -1, "library": 0}
+paths = {"direct": ["start", "tile", "library"],
+         "detour": ["start", "tile", "start", "tile", "library"]}
+for name, path in paths.items():
+    base = shaped = naive = 0.0
+    for t, (s, nxt) in enumerate(zip(path, path[1:])):
+        r = float(nxt == "library")
+        weight = gamma**t
+        base += weight * r
+        naive += weight * (r + 0.5 * (nxt == "tile"))
+        shaped += weight * (r + gamma * potential[nxt] - potential[s])
+    assert abs(shaped - base + potential[path[0]]) &lt; 1e-9
+    print(f"{name:6} base={base:.3f} shaped={shaped:.3f} visit-bonus={naive:.3f}")
+
+# direct base=0.900 shaped=2.900 visit-bonus=1.400
+# detour base=0.729 shaped=2.729 visit-bonus=1.634
+</code></pre>
+<p>The visit bonus reverses the two routes, while potential shaping adds two to both. A designer looking only at the naive training return would select the detour.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute the direct base return for start, tile, library at γ=0.9.</p><details><summary>Solution</summary><p>Only the second move pays, so return is 0.9.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Compute the four-move loop base return.</p><details><summary>Solution</summary><p>The point arrives on transition four and contributes 0.9³=0.729.</p></details></li>
+      <li><p><span class="tag key">key</span> Let Φ(start)=−2, Φ(tile)=−1 and Φ(library)=0. Find the first bonus.</p><details><summary>Solution</summary><p>0.9(−1)−(−2)=1.1.</p></details></li>
+      <li><p><span class="tag key">key</span> Compute the second direct bonus and the total discounted bonus.</p><details><summary>Solution</summary><p>The second pays 1. Total bonus is 1.1+0.9=2.</p></details></li>
+      <li><p><span class="tag key">key</span> When is the naive visit bonus b enough to prefer the loop?</p><details><summary>Solution</summary><p>The extra visit adds γ²b and delays the point by γ−γ³. Thus b must exceed (1−γ²)/γ for 0&lt;γ&lt;1.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Can step penalties change the objective?</p><details><summary>Solution</summary><p>Yes. With undiscounted finite episodes a penalty per step explicitly favours shorter paths, even if the base reward tied them.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What extra state would a first-visit-only reward require?</p><details><summary>Solution</summary><p>Track whether the bright tile has been visited. Otherwise identical squares can produce different rewards for the same next move.</p></details></li>
+    </ol>
+  </section>
+</article>

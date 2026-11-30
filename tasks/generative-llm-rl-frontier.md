@@ -32,15 +32,15 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-014 | done | `frontier/threads/multimodal-foundation-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
 | gen6-015 | done | `frontier/threads/interpretability` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
 | gen6-016 | done | `frontier/reading/how-to-read-a-paper` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
-| gen6-017 | in-progress | `rl/value/rainbow-and-distributional` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-018 | in-progress | `rl/value/eligibility-traces` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-019 | in-progress | `rl/value/function-approximation-theory` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-020 | in-progress | `rl/planning/world-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-021 | in-progress | `rl/planning/model-predictive-control` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-022 | in-progress | `rl/policy/natural-policy-gradient` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-023 | in-progress | `rl/policy/deterministic-policy-gradients` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-024 | in-progress | `rl/foundations/reward-design` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-025 | in-progress | `rl/foundations/pomdps` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
+| gen6-017 | done | `rl/value/rainbow-and-distributional` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-018 | done | `rl/value/eligibility-traces` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-019 | done | `rl/value/function-approximation-theory` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-020 | done | `rl/planning/world-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-021 | done | `rl/planning/model-predictive-control` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-022 | done | `rl/policy/natural-policy-gradient` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-023 | done | `rl/policy/deterministic-policy-gradients` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-024 | done | `rl/foundations/reward-design` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-025 | done | `rl/foundations/pomdps` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
 | gen6-026 | open | `ml/generative/autoregressive-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-027 | open | `ml/generative/normalising-flows` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-028 | open | `ml/generative/energy-based-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |

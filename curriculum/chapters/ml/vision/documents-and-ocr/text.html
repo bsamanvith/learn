@@ -1,0 +1,66 @@
+<header class="lesson-head">
+  <div class="eyebrow">Computer vision</div>
+  <h1>OCR and document understanding</h1>
+  <p class="lede">Reading text in images, from classic OCR to models that parse whole documents, tables and forms end to end.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Which total belongs to which table?</h2>
+<p>A library order form has two columns headed “Requested” and “Received”. Both contain the number twelve. Even perfect transcription leaves an unresolved question if the system forgets where the numbers appeared.</p></section>
+
+<section id="text-detection-and-recognition">
+  <h2>Text detection and recognition</h2>
+<p>OCR can separate page analysis, line detection, recognition and reading order. A detector proposes boxes or quadrilaterals around text. Rectification maps a tilted line to a regular strip. The recogniser then predicts its characters. Thresholding and connected components can work on clean scans. Learned detectors help when lighting, fonts or curved baselines vary.</p>
+<p>Evaluate detection overlap and line recognition separately. Giving the recogniser a crop that cuts off the first letter sets a ceiling on exact transcription. Feeding it a correct crop during diagnosis isolates that failure from character confusion. Reading two columns across each row can corrupt the text even when every line is recognised correctly.</p>
+</section>
+
+<section id="ctc-and-sequence-recognition">
+  <h2>CTC and sequence recognition</h2>
+<p>A line encoder produces a distribution over characters plus a blank for each horizontal step. Connectionist temporal classification (CTC) first merges consecutive repeated frame labels, then drops blanks. “B O O K” at frame level collapses to “BOK”. “B O blank O K” survives as “BOOK”. The order of the two operations matters.</p>
+<p>Training sums the probabilities of all paths collapsing to the known line. It therefore needs a line transcript but no character boxes. Left-to-right monotonicity makes a rectified line a suitable input. A whole form containing columns and side notes generally needs layout analysis before that assumption makes sense.</p>
+</section>
+
+<section id="layout-aware-models">
+  <h2>Layout-aware models</h2>
+<p>LayoutLM combines token content with coordinates. For a form field, the nearest token on the same row might be its value, while a column header describes every item below it. Normalise coordinates against page dimensions so the same physical position remains comparable after resizing. Preserve a mapping back to the original image for inspection.</p>
+<p>A table is more than the order of its words. Recover row, column and merged-cell relations and then attach text to cells. A single misplaced cell can leave character error rate unchanged while altering every value under a header. Split by template or supplier when testing generalisation to unfamiliar layouts.</p>
+</section>
+
+<section id="end-to-end-document-models">
+  <h2>End-to-end document models</h2>
+<p>A model such as Donut maps page pixels directly to a serialised target through a visual encoder and an autoregressive decoder. Training pairs specify the output schema. A model can learn that the string following a field marker must be a date, even without a separate OCR engine.</p>
+<p>Schema validity and visual grounding are distinct measurements. A syntactically valid date can disagree with the printed one. Compare fields against labelled values, inspect crops when confidence is low, and test blank fields. An end-to-end model can avoid an OCR bottleneck but also makes the source of one wrong digit harder to isolate.</p>
+</section>
+
+<section id="ctc-frame-budget">
+  <h2>Rigour · the minimum width of a CTC line</h2>
+<p>Let a target have $U$ characters and let $r$ count adjacent equal target pairs. Every character must occupy a distinct nonblank frame run. Each of the $r$ equal neighbours additionally needs an intervening blank, because otherwise the two runs merge. Therefore every CTC path needs at least $U+r$ frames. The bound is tight: emit each character once and insert one blank exactly between equal neighbours. Additional frames can be blanks at either end.</p>
+<p>“BOOK” needs five frames, “BOOKKEEPER” needs thirteen for ten characters and three equal pairs. A vision encoder with too aggressive horizontal downsampling can make the target impossible even if all input pixels are legible. The minimum-frame test diagnoses such cases before training. Speech recognition uses the same collapse map over time.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Construct a shortest legal frame path and decode it again. The underscore represents a CTC blank.</p>
+<pre><code>from itertools import groupby
+
+def shortest(word):
+    path = []
+    for i, ch in enumerate(word):
+        if i and word[i - 1] == ch:
+            path.append("_")
+        path.append(ch)
+    return "".join(path)
+
+for word in ("MAP", "BOOK", "BOOKKEEPER", "AAAA"):
+    path = shortest(word)
+    decoded = "".join(ch for ch, _ in groupby(path) if ch != "_")
+    assert decoded == word
+    print(word, path, len(path))
+
+# MAP MAP 3
+# BOOK BO_OK 5
+# BOOKKEEPER BO_OK_KE_EPER 13
+# AAAA A_A_A_A 7</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/vision/object-detection">Object detection</Ref> · <Ref to="ml/audio/speech-recognition">Speech recognition</Ref></p>
+</article>

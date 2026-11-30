@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <h1>Scaling laws and data</h1>
+  <p class="lede">Two training runs consume the same number of tokens. One reads each example once. The other reads the same small corpus four times. Which part of a scaling-law prediction has changed?</p>
+</header>
+<article class="lesson">
+  <section id="power-laws">
+    <h2>Fit a relationship over a measured range</h2>
+    <p>Kaplan and colleagues measured how language modelling loss varies with model size, training data and compute. A useful illustrative form is $L=E+A N^{-\alpha}+B D^{-\beta}$, with positive coefficients and exponents. The floor $E$ is a model parameter in the fit. Plotting raw loss on log axes may hide a power law in excess loss $L-E$.</p>
+    <p>The <Ref to="physics/mechanics/dimensional-analysis">dimensional analysis chapter</Ref> explains why units matter. Measuring tokens in billions changes a fitted coefficient even if every prediction is identical. Extrapolation also assumes a similar data mixture, optimiser and evaluation distribution. Inspect residuals and hold out scale ranges before trusting a forecast.</p>
+  </section>
+  <section id="compute-optimal">
+    <h2>Compare allocations along one budget</h2>
+    <p>For dense transformer training the <Ref to="ml/llm/pretraining-and-scaling">pretraining and scaling chapter</Ref> develops the approximation $C\approx 6ND$. At fixed $K=C/6$, substituting $D=K/N$ into the excess loss gives $A N^{-\alpha}+B(N/K)^\beta$. Differentiating in log size gives the balance condition $\alpha A N^{-\alpha}=\beta B D^{-\beta}$.</p>
+    <p>Along that simplified optimum, $N$ grows as $K^{\beta/(\alpha+\beta)}$ and $D$ as $K^{\alpha/(\alpha+\beta)}$. Equal exponents mean both grow like the square root of compute. Hoffmann and colleagues studied this allocation empirically. The ratio observed for a training family does not set a universal budget once data quality, inference demand or architecture changes.</p>
+  </section>
+  <section id="data-quality">
+    <h2>Specify what counts as another sample</h2>
+    <p>FineWeb compares stages of web-data preparation. A filtering experiment should match model, training tokens and evaluation protocol while changing the filtering rule. Removing duplicate documents changes how often their language patterns appear, and may free capacity for other topics.</p>
+    <p>A filter can improve one benchmark while reducing coverage elsewhere. Report mixture composition and stratified evaluation. Keep evaluation examples and near duplicates out of the training split. A familiar-looking held-out passage can make an apparent scaling gain mostly a leakage effect.</p>
+  </section>
+  <section id="data-constraints">
+    <h2>Assign repeats their marginal contribution</h2>
+    <p>Muennighoff and colleagues examine repeated data in compute-constrained training. For a transparent toy law, let each pass over $U$ unique tokens contribute a fraction $r$ of the previous pass’s contribution. For $k$ complete passes set $D_{eff}=U(1+r+\cdots+r^{k-1})$. This is a modelling choice for an experiment, not a fitted empirical constant.</p>
+    <p>With $U=64$ units and $r=1/2$, the first four passes contribute 64, 32, 16 and 8 effective units. Doubling the consumed tokens from 128 to 256 increases the effective count from 96 to 120. Training compute still pays for every consumed token. When comparing architectures or allocations, report both counts.</p>
+  </section>
+  <section id="synthetic">
+    <h2>Audit where variation enters</h2>
+    <p>A synthetic arithmetic corpus can contain many phrasings of a narrow set of sums, or genuinely new operand pairs with verified answers. Counting generated tokens treats both as additional volume. Check unique underlying tasks, difficulty, answer validity and performance on unseen families before interpreting gains.</p>
+    <p>Compare three matched-token experiments: repeat a seed set, generate paraphrases of the same tasks, or generate new operand pairs and check their sums. A result favouring new pairs would support a coverage explanation for this toy domain. Language modelling on open-ended text requires other quality and diversity measures.</p>
+  </section>
+  <section id="code"><h2>Compare raw tokens and effective tokens</h2>
+<p>Normalise corpus size to 64 units, use a square-root exponent and hold the model-size term fixed. The printed quantity is the data-dependent part of excess loss. The coefficient makes its one-pass value equal to one.</p>
+<pre><code>unique = 64
+for epochs in (1, 2, 4, 8, 16):
+    raw = unique * epochs
+    effective = unique * sum(0.5**i for i in range(epochs))
+    fresh_term = (unique / raw)**0.5
+    repeat_term = (unique / effective)**0.5
+    print(f"passes={epochs:2d}  raw={raw:4d}  effective={effective:6.2f}  "
+          f"fresh={fresh_term:.3f}  repeat={repeat_term:.3f}")
+
+# passes= 1  raw=  64  effective= 64.00  fresh=1.000  repeat=1.000
+# passes= 2  raw= 128  effective= 96.00  fresh=0.707  repeat=0.816
+# passes= 4  raw= 256  effective=120.00  fresh=0.500  repeat=0.730
+# passes= 8  raw= 512  effective=127.50  fresh=0.354  repeat=0.708
+# passes=16  raw=1024  effective=128.00  fresh=0.250  repeat=0.707
+</code></pre>
+<p>The repeat curve tends to 1/√2 because its effective count tends to 128. The matched-budget fresh-data curve keeps falling in the assumed law. Neither curve estimates a measured language-model loss. The gap makes the hypothesis about repeated data explicit and testable.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Find effective data after three passes at U = 64 and r = 1/2.</p><details><summary>Solution</summary><p>64 + 32 + 16 = 112 units.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive effective data for r between zero and one and explain the limit at r = 1.</p><details><summary>Solution</summary><p>The geometric sum is U(1−rᵏ)/(1−r). At r = 1 all passes count fully and the sum is Uk.</p></details></li>
+      <li><p><span class="tag core">core</span> At N = 2 and D = 32, compute 1/√N + 1/√D and compare with N = D = 8.</p><details><summary>Solution</summary><p>The unbalanced value is about 0.884. The balanced value is about 0.707 at the same product 64.</p></details></li>
+      <li><p><span class="tag code">code</span> Change r to 0.75. Predict the limiting normalised repeat term.</p><details><summary>Solution</summary><p>The limiting effective data is 64/(1−0.75) = 256. The loss term approaches √(64/256) = 0.5.</p></details></li>
+      <li><p><span class="tag core">core</span> A filter removes every duplicated passage but also removes most bilingual examples. What should be reported?</p><details><summary>Solution</summary><p>Report total and unique tokens, the bilingual share, evaluation by language and the effect on matched-token runs. An overall mean can hide the trade-off.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Show that for equal exponents and fixed product the optimal ratio N/D depends on the coefficients.</p><details><summary>Solution</summary><p>For equal exponent a, the balance condition is A N⁻ᵃ = B D⁻ᵃ. Rearranging gives N/D = (A/B)^(1/a), so equality of exponents alone does not force N = D.</p></details></li>
+    </ol>
+  </section>
+</article>

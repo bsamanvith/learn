@@ -122,7 +122,7 @@ function inspect() {
   }
   // Maths. Display equations must fit their column on wide screens (the page shrinks a slightly wide one to
   // fit) and, where they can't on a phone, say they scroll. Inline formulas must not break across lines on
-  // phones, a paragraph that is only one formula is display maths rendered inline, and no raw TeX may show.
+  // any screen, a paragraph that is only one formula is display maths rendered inline, and no raw TeX may show.
   for (const d of document.querySelectorAll(".katex-display")) {
     if (!visible(d) || !d.clientWidth) continue;
     const over = d.scrollWidth - d.clientWidth;
@@ -135,7 +135,7 @@ function inspect() {
     // A break is only a fault when the whole formula would have fitted on one line.
     const rects = html ? [...html.getClientRects()].filter((r) => r.width > 1) : [];
     const natural = rects.reduce((w, r) => w + r.width, 0), line = (k.parentElement?.closest("p, li, td, th, dd, div, summary, figcaption, blockquote") ?? k.parentElement)?.getBoundingClientRect().width ?? 0;
-    if (vw < 800 && new Set(rects.map((r) => Math.round(r.bottom / 4))).size > 1 && natural < line * 0.8) problems.push({ kind: "math-broken", detail: `"${tex}" breaks across lines` });
+    if (new Set(rects.map((r) => Math.round(r.bottom / 4))).size > 1 && natural < line * 0.8) problems.push({ kind: "math-broken", detail: `"${tex}" breaks across lines` });
     const p = k.parentElement;
     if (p?.tagName === "P" && p.textContent.trim() === k.textContent.trim() && !p.closest("td, li, .tile, summary")) problems.push({ kind: "math-squeezed", detail: `"${tex}" is a display equation set inline` });
   }
@@ -184,7 +184,8 @@ for (const pg of PAGES) {
     const page = await ctx.newPage();
     const errors = [];
     page.on("pageerror", (e) => errors.push(String(e.message).slice(0, 160)));
-    await page.goto(origin + BASE + pg.path, { waitUntil: "networkidle" });
+    const response = await page.goto(origin + BASE + pg.path, { waitUntil: "networkidle" });
+    if (!response?.ok()) errors.push(`Page returned HTTP ${response?.status() ?? "no response"}`);
     if (pg.wait) await page.waitForTimeout(pg.wait);
     await page.evaluate(() => document.fonts.ready);
     // Pages can script a few interactions: { "click": selector } then { "visible": selector } asserts the

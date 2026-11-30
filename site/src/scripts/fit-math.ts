@@ -10,11 +10,6 @@ export function fitMath() {
     if (r >= 0.8) d.style.fontSize = `${Math.floor(r * 1000) / 10}%`;
     if (d.scrollWidth > d.clientWidth + 1) d.classList.add("scrolls");
   }
-  // Inline formulas: keep each on one line when it fits in under 90% of its line; let long ones break.
-  const inl = [...document.querySelectorAll<HTMLElement>(".katex")].filter((k) => !k.closest(".katex-display") && k.offsetParent);
-  inl.forEach((k) => k.classList.add("nobr"));
-  const wide = inl.filter((k) => { const box = (k.parentElement!.closest("p, li, td, th, dd, div, summary, figcaption, blockquote") ?? k.parentElement!).getBoundingClientRect().width; return box > 0 && k.getBoundingClientRect().width > box * 0.9; });
-  wide.forEach((k) => k.classList.remove("nobr"));
 }
 let fitQueued = false;
 export const queueFit = () => { if (!fitQueued) { fitQueued = true; requestAnimationFrame(() => { fitQueued = false; fitMath(); }); } };

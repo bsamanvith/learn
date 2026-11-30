@@ -10,7 +10,7 @@ and the audio chapters would go in a new `audio.js`. Check every YouTube id with
 `https://www.youtube.com/oembed?url=…`, and never invent one. Before shipping a batch, run
 `pnpm validate`, `pnpm -C site build`, and screenshot each page on desktop and phone in both themes.
 
-Updated: 2026-11-30. Batch 4 is recorded below.
+Updated: 2026-11-30. The two chapter batches and the bibliography repair are recorded below.
 
 ## Tasks
 
@@ -74,14 +74,16 @@ Distant supervision, retrieval, linking and extractive QA. The bounded-span lab 
 Five written chapters, five verified Python outputs, zero curriculum errors or warnings and a successful Astro/Pagefind build. Captured 60 local screenshots covering text, interactive tour and standalone playground on desktop and phone in both themes.
 
 ### vna-7: Batch 5: NLP evaluation, documents and OCR, audio
-- status: in-progress
+- status: done
 - owner: Vision, NLP and audio chapters
 - updated: 2026-11-30
-- **Chapters:** `ml/nlp/nlp-evaluation`, `ml/vision/documents-and-ocr`, `ml/audio/audio-representations`, `ml/audio/speech-recognition`, `ml/audio/audio-generation`
-- **Next step:** add references, write each chapter in full, and create `curriculum/shared/scenes/ml/audio.js` for the audio scenes. Suggested ideas:
-  - Audio representations: STFT and mel spectrogram, with the Nyquist and Gabor uncertainty bound.
-  - Speech recognition: CTC loss with forward–backward, and Whisper.
-  - Audio generation: WaveNet, neural codecs (EnCodec, SoundStream) with residual vector quantisation, and AudioLM.
+- next: none
+- pr: #138
+- files: ml/nlp/nlp-evaluation, ml/vision/documents-and-ocr, ml/audio/audio-representations, ml/audio/speech-recognition, ml/audio/audio-generation, curriculum/shared/scenes/ml/audio.js
+
+Each chapter has a tour, a D3 derivation, retrieval questions, a working playground and a verified Python experiment. The experiments cover paired tests, repeated OCR labels, sampling aliases, CTC path probabilities and residual quantisation. Fourteen added references load in PyYAML. The local site built, the link checker found zero broken links, and 60 screenshots cover the five text pages, live tours and standalone playgrounds on desktop and phone in both themes. Widget curation is still pending individual review.
+
+[Chapter content commit](https://github.com/bsamanvith/learn/commit/1ad0381).
 
 ### vna-8: Make the bibliography readable by PyYAML
 - **Status:** done

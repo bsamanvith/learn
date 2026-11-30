@@ -1,0 +1,122 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>Reward models: Bradley–Terry, training and over-optimisation</h1>
+  <p class="lede">Reinforcement learning from human feedback needs a reward, and human judgement comes as comparisons, not numbers. A reward model fits a scalar score to pairwise preferences under the Bradley–Terry model, and the policy is then trained to maximise that score. This chapter derives the model and its likelihood, shows why reward-model accuracy is capped by label noise, computes how far best-of-n moves a policy, explains over-optimisation, and covers process reward models, generative judges and AI feedback.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/training/supervised-fine-tuning">supervised fine-tuning</Ref>, <Ref to="math/statistics/likelihood">likelihood</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Writing an excellent answer to "Explain quantum tunnelling to a ten-year-old" is hard; saying which of two answers is better is easy. So post-training collects comparisons. InstructGPT's labellers ranked 4 to 9 answers per prompt, giving up to 36 pairs each. But when two labellers judged the same pair they agreed about 73% of the time, and the trained reward model predicted held-out human choices about as well. A score that is "wrong" more than a quarter of the time became the objective that turned GPT-3 into an assistant. How can that work, and where does it break?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a judge with a blind spot</h2>
+    <p>A reward model is a judge you train by showing it which of two answers people preferred. It learns their taste well on average, including their habits: a liking for longer, more confident, better formatted answers. A writer who is rewarded by that judge and writes many drafts will at first get genuinely better, and then start writing for the judge's blind spots: longer, more confident, more formatted, but not better. Everything in this chapter is about getting the first effect without the second.</p>
+  </section>
+
+  <section id="bradley-terry">
+    <h2>The Bradley–Terry model</h2>
+    <p>Bradley and Terry (1952) modelled paired comparisons by giving each item a strength. For a prompt $x$ and responses $y_1, y_2$, with reward $r(x, y)$:</p>
+    <div class="eq">$$P(y_1 \succ y_2 \mid x) = \sigma\big(r(x, y_1) - r(x, y_2)\big) = \frac{e^{r(x, y_1)}}{e^{r(x, y_1)} + e^{r(x, y_2)}}.$$</div>
+    <p>Equivalently, the preferred response is the one with the larger $r + \varepsilon$, where the $\varepsilon$ are independent Gumbel noises. Given labelled pairs (winner $y_w$, loser $y_l$), the reward model minimises the negative log-likelihood</p>
+    <div class="eq">$$\mathcal L(r) = -\sum_{\text{pairs}}\log\sigma\big(r(x, y_w) - r(x, y_l)\big).$$</div>
+    <div class="result"><span class="label">Proposition 1 (Bradley–Terry is logistic regression on differences)</span>
+      <p>If $r(x, y) = \theta^\top\phi(x, y)$ for features $\phi$, then $\mathcal L$ is the logistic-regression loss with inputs $\phi(x, y_w) - \phi(x, y_l)$ and all labels 1, so it is convex in $\theta$ with gradient</p>
+      <div class="eq">$$\nabla_\theta\mathcal L = -\sum\big(1 - \sigma(\Delta)\big)\big(\phi(x, y_w) - \phi(x, y_l)\big),\qquad \Delta = \theta^\top\big(\phi(x, y_w) - \phi(x, y_l)\big).$$</div>
+      <p>For any reward function, $\mathcal L(r + c(x)) = \mathcal L(r)$ for every function $c$ of the prompt alone: rewards are identified only up to a per-prompt constant.</p>
+    </div>
+    <p><b>Proof.</b> $\Delta$ is linear in $\theta$ and $-\log\sigma$ is convex, so $\mathcal L$ is convex. Since $\frac{d}{d\Delta}\log\sigma(\Delta)$ $= 1 - \sigma(\Delta)$, the chain rule gives the gradient. Adding $c(x)$ to both rewards of a pair leaves their difference, and so every term, unchanged. $\blacksquare$</p>
+    <p>The gradient pushes hardest on pairs the model currently gets wrong or is unsure about ($\sigma(\Delta)$ small). Because only differences matter, reward models are often normalised afterwards, for example to mean zero over a reference set, before being used in RL. In the code, rewards of 30 responses are fitted from 200, 2,000 and 20,000 labelled pairs: correlation with the true rewards rises from 0.85 to 0.98 to 0.997.</p>
+  </section>
+
+  <section id="training-reward-models">
+    <h2>Training reward models</h2>
+    <p>In practice $r$ is a copy of the SFT model with its output layer replaced by a scalar head reading the final token's hidden state. It is trained for about one epoch (more overfits quickly), on pairs grouped by prompt so that all comparisons of one prompt share a batch. Variants include a <i>margin</i> term that asks for a larger gap when labellers say the preference is strong (Llama 2), and separate reward models for helpfulness and safety whose scores are combined.</p>
+    <div class="result"><span class="label">Proposition 2 (the accuracy ceiling)</span>
+      <p>If labels are drawn from the Bradley–Terry model with true rewards $r^\star$, then no predictor can exceed accuracy</p>
+      <div class="eq">$$\mathbb E\big[\sigma(|\Delta^\star|)\big],\qquad \Delta^\star = r^\star(x, y_1) - r^\star(x, y_2),$$</div>
+      <p>where the expectation is over the pairs, and the true rewards attain it.</p>
+    </div>
+    <p><b>Proof.</b> For a given pair the label is 1 with probability $\sigma(\Delta^\star)$. Any prediction of the label is correct with probability $\sigma(\Delta^\star)$ or $1 - \sigma(\Delta^\star)$ $= \sigma(-\Delta^\star)$, so at most $\max(\sigma(\Delta^\star), \sigma(-\Delta^\star))$ $= \sigma(|\Delta^\star|)$, achieved by predicting the response with the higher true reward. Average over pairs. $\blacksquare$</p>
+    <p>If reward gaps between compared answers are roughly normal with standard deviation 1, the ceiling is 67.5%; with standard deviation 2 it is 77.8%. InstructGPT's 73% agreement between labellers corresponds to this regime, which is why reward models with held-out accuracy around 70% can be near-perfect predictors of the underlying preferences. In the code, the fitted model reaches 0.759 held-out accuracy with 20,000 pairs, exactly the accuracy of the true rewards on the same labels. Benchmarks such as RewardBench therefore test reward models on pairs with a clear correct answer (a right and a wrong solution, a safe and an unsafe reply) rather than on noisy human labels.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/reward-models/scenes/bt-lab.html">Bradley–Terry lab: fitting rewards from noisy comparisons</a></p></blockquote>
+  </section>
+
+  <section id="over-optimisation">
+    <h2>Over-optimisation</h2>
+    <p>The reward model is used to improve a policy, either by RL (see <Ref to="ml/llm/preference-optimisation">preference optimisation</Ref> and <Ref to="rl/frontier/rl-for-llms">RL for LLMs</Ref>) or, most simply, by <i>best-of-$n$</i>: sample $n$ responses and keep the one with the highest reward. How far does that move the policy?</p>
+    <div class="result"><span class="label">Proposition 3 (the KL divergence of best-of-n)</span>
+      <p>If the reward of a sample from the base policy $\pi$ has a continuous distribution, the best-of-$n$ policy $\pi_n$ satisfies</p>
+      <div class="eq">$$\mathrm{KL}(\pi_n\,\|\,\pi) = \log n - \frac{n-1}{n}.$$</div>
+    </div>
+    <p><b>Proof.</b> Let $F$ be the distribution function of the reward $R(y)$ under $\pi$. The best of $n$ independent samples has reward distribution $F^n$, so $\pi_n(y) = \pi(y)\,nF(R(y))^{n-1}$. Then $\mathrm{KL}$ $= \mathbb E_{\pi_n}[\log(nF^{n-1})]$ $= \log n + (n-1)\mathbb E_{\pi_n}[\log F(R)]$. Under $\pi_n$, $U = F(R)$ is the maximum of $n$ uniforms, with density $nu^{n-1}$, so $\mathbb E[\log U]$ $= \int_0^1 nu^{n-1}\log u\,du$ $= -1/n$. $\blacksquare$</p>
+    <p>So best-of-16 moves only 1.84 nats from the base policy and best-of-256 only 4.55; the code confirms these by simulation. (When rewards have ties or the response space is discrete, the formula is an upper bound.)</p>
+    <p><b>Goodhart's law.</b> A reward model is a proxy, right on average and wrong in systematic ways. Selecting the extreme of a proxy selects for its errors as much as for the target: "when a measure becomes a target, it ceases to be a good measure". The code builds a small example. Each response has a bounded quality and a length; the true reward is quality minus a penalty for length far from ideal, while the proxy reward is quality plus a bias towards length (reward models do learn that longer answers tend to win; Singhal et al., 2023, found much of the reward gain in RLHF came from length) plus noise. Best-of-$n$ on the proxy raises the true reward from −0.25 to a peak of +0.79 at $n = 32$ (2.5 nats), after which it falls to +0.24 at $n = 4{,}096$ while the proxy keeps rising, because at large $n$ the winner is whichever answer is longest. With a "better" reward model whose length bias is half as large, the peak comes later (at $n = 256$) and higher (+1.02).</p>
+    <p>Gao et al. (2023) measured this at scale, using a 6B "gold" reward model in place of humans and proxy reward models from 3M to 3B parameters. With $d$ $= \sqrt{\mathrm{KL}(\pi\,\|\,\pi_\text{init})}$, the gold reward followed</p>
+    <div class="eq">$$R_\text{bon}(d) = d(\alpha_\text{bon} - \beta_\text{bon}d),\qquad R_\text{RL}(d) = d(\alpha_\text{RL} - \beta_\text{RL}\log d),$$</div>
+    <p>rising, peaking and falling, with coefficients that improve smoothly with the proxy's size. The practical consequences: RL against a reward model keeps a KL penalty to the starting policy; reward models are retrained on fresh comparisons of the current policy's outputs (iterated RLHF); ensembles of reward models are harder to exploit than one; and where a verifiable reward exists, as in maths or code with tests, it is preferred to a learned one (see <Ref to="ml/llm/training/rl-with-verifiable-rewards">RL with verifiable rewards</Ref>).</p>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>Write the Bradley–Terry likelihood of one labelled pair.</summary><p>$\sigma\big(r(x, y_w) - r(x, y_l)\big)$; the loss is its negative logarithm.</p></details>
+    <details><summary>Reward gaps between compared answers have standard deviation 1. What held-out accuracy should a perfect reward model get?</summary><p>About $\mathbb E[\sigma(|Z|)] \approx 0.675$.</p></details>
+    <details><summary>How far is best-of-64 from the base policy?</summary><p>$\log 64 - 63/64 \approx 3.17$ nats.</p></details>
+  </section>
+
+  <section id="process-and-generative-rms">
+    <h2>Process and generative reward models</h2>
+    <p>An <b>outcome reward model</b> scores a whole response. For multi-step reasoning, a <b>process reward model</b> (PRM) scores each step, so a solution can be judged by its weakest step and credit can be assigned within it. Lightman et al. (2024) had humans label about 800,000 steps of model-written solutions to MATH problems as correct, incorrect or neutral (PRM800K). Choosing the best of 1,860 sampled solutions per problem, the PRM picked a correct one 78.2% of the time, against 72.4% for an outcome reward model and 69.6% for majority voting. Labelling steps by hand is expensive, so later work labels a step by how often completions sampled from it reach the right answer (Math-Shepherd), which needs only final-answer checks.</p>
+    <p>A <b>generative reward model</b>, or LLM-as-judge, asks a language model to compare or grade responses in words, often reasoning before the verdict. Zheng et al. (2023) found GPT-4's judgements on chat questions agreed with human experts over 80% of the time, the same as experts agreed with each other, but documented systematic biases: preferring the first-presented answer (position bias), longer answers (verbosity bias) and its own outputs (self-preference). Swapping positions and averaging, and rubric-based prompts, reduce them. Generative judges cost far more per score than a scalar head but can use reasoning and explicit criteria, and they make up much of modern evaluation (see <Ref to="ml/llm/evaluation">evaluation</Ref>).</p>
+  </section>
+
+  <section id="ai-feedback">
+    <h2>AI feedback and constitutions</h2>
+    <p>Human comparisons are slow and expensive. <b>Constitutional AI</b> (Bai et al., 2022) replaced human harmlessness labels with a model's own judgements: the model critiques and revises its answers according to a written list of principles (the constitution), and a reward model is trained on AI-generated comparisons guided by the same principles. <b>RLAIF</b> (Lee et al., 2023) found that AI-labelled preferences gave summarisation and dialogue policies about as good as human-labelled ones. Today most preference data is at least partly AI-generated.</p>
+    <p>The risks mirror the judge's biases: an AI labeller that prefers verbosity or its own style passes that preference to the reward model and then to the policy, and errors shared by the judge and the policy are invisible to both. Human data is still used to calibrate and audit AI feedback.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Reading 70% accuracy as failure.</b> With noisy labels the ceiling is near there; compare with inter-annotator agreement.</li>
+      <li><b>Optimising without a KL anchor.</b> The proxy reward rises while real quality falls.</li>
+      <li><b>Length and format exploits.</b> Check what correlates with reward: length, lists, confident tone.</li>
+      <li><b>Stale reward models.</b> A reward model trained on the SFT model's outputs is out of distribution on the RL policy's later outputs; retrain on fresh comparisons.</li>
+      <li><b>Unnormalised rewards.</b> Rewards are defined only up to a per-prompt constant; normalise before combining or comparing.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/reward-models.py</code> fits Bradley–Terry rewards from simulated pairwise labels and compares their held-out accuracy with the true rewards', computes the accuracy ceiling for several spreads of reward gaps, checks the KL formula for best-of-$n$ by simulation, and runs best-of-$n$ against a length-biased proxy reward to show the true reward rising, peaking and falling.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/reward-models/scenes/bt-lab.html">Bradley–Terry lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/classical/logistic-regression">Logistic regression</Ref> and <Ref to="math/statistics/likelihood">likelihood</Ref>: the fitting machinery.</li>
+      <li>← <Ref to="ml/llm/training/supervised-fine-tuning">Supervised fine-tuning</Ref>: the starting point of both reward model and policy.</li>
+      <li>→ <Ref to="ml/llm/preference-optimisation">Preference optimisation</Ref>: using the reward, or skipping it with DPO.</li>
+      <li>→ <Ref to="ml/llm/training/rl-with-verifiable-rewards">RL with verifiable rewards</Ref>: when a checker can replace the reward model.</li>
+      <li>→ <Ref to="ml/llm/alignment">Alignment</Ref>: RLHF in context.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Bradley and Terry, <i>Rank Analysis of Incomplete Block Designs: I. The Method of Paired Comparisons</i> (1952).</li>
+      <li>Ouyang et al., <i>Training Language Models to Follow Instructions with Human Feedback</i> (2022).</li>
+      <li>Gao, Schulman and Hilton, <i>Scaling Laws for Reward Model Overoptimization</i> (2023).</li>
+      <li>Lightman et al., <i>Let's Verify Step by Step</i> (2024).</li>
+      <li>Bai et al., <i>Constitutional AI: Harmlessness from AI Feedback</i> (2022).</li>
+      <li>Lambert et al., <i>RewardBench: Evaluating Reward Models for Language Modeling</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

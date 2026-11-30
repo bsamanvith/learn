@@ -1,0 +1,125 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>Supervised fine-tuning and instruction tuning</h1>
+  <p class="lede">Supervised fine-tuning (SFT) trains a pretrained model on example conversations, with the same next-token loss as pretraining but counted only on the responses. It is the first step of post-training and the cheapest. This chapter covers how conversations become training text, what masking and loss normalisation do mathematically, how instruction data is built, what SFT changes in a model and what it cannot add, how packing removes padding waste exactly, and how fine-tuning erodes earlier abilities.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/language-modelling">language modelling</Ref>, <Ref to="ml/llm/alignment">alignment</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>Ask a pretrained base model "What is the capital of Australia?" and it may continue with three more quiz questions, because on the web a question is often followed by more questions. The knowledge is there: ask it to complete "The capital of Australia is" and it says Canberra. InstructGPT (Ouyang et al., 2022) showed how little it takes to change that. After fine-tuning on about 13,000 human-written demonstrations and then training on preferences, a 1.3B model was preferred by labellers to the 175B GPT-3 it came from. What exactly does fine-tuning on demonstrations teach, and why does so little data suffice?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a well-read new employee</h2>
+    <p>A graduate who has read a library knows a great deal, but on the first day at a help desk does not know the job: answer the question asked, at the right length, politely, and decline some requests. A week of shadowing teaches that. It does not teach new facts, and if the trainer insists on answers the graduate does not actually know, the graduate learns to make things up confidently. SFT is that week of shadowing.</p>
+  </section>
+
+  <section id="chat-formats-and-masking">
+    <h2>Chat formats and loss masking</h2>
+    <p>A conversation is turned into one token sequence by a <i>chat template</i>: special tokens mark the start and end of each turn and its role (system, user, assistant, tool), for example <code>&lt;|im_start|&gt;user … &lt;|im_end|&gt;&lt;|im_start|&gt;assistant … &lt;|im_end|&gt;</code>. The template is part of the model's interface: using a different one at inference than in training degrades answers, which is why tokenizers ship with their template.</p>
+    <p>Write a single-turn example as a prompt $x$ (system and user turns, with the template's tokens) and a response $y = (y_1, \dots, y_m)$. The SFT loss counts only response tokens:</p>
+    <div class="eq">$$\mathcal L_\text{SFT}(\theta) = -\sum_{t=1}^{m}\log p_\theta(y_t \mid x, y_{&lt;t}).$$</div>
+    <div class="result"><span class="label">Proposition 1 (masking gives the conditional likelihood)</span>
+      <p>The unmasked loss on the whole sequence splits as</p>
+      <div class="eq">$$-\log p_\theta(x, y) = -\log p_\theta(x) + \mathcal L_\text{SFT}(\theta).$$</div>
+      <p>So the masked loss is the negative log-likelihood of the response given the prompt, and its minimisers over a data set of pairs are the models whose conditional $p_\theta(y \mid x)$ fits the data, with $p_\theta(x)$ left free. For a conversation with several assistant turns, masking every non-assistant token gives $-\sum_j\log p_\theta(a_j \mid h_j)$, where $h_j$ is everything before assistant turn $a_j$.</p>
+    </div>
+    <p><b>Proof.</b> By the chain rule, $\log p_\theta(x, y)$ $= \sum_{t}\log p_\theta(x_t \mid x_{&lt;t}) + \sum_t\log p_\theta(y_t \mid x, y_{&lt;t})$ $= \log p_\theta(x) + \log p_\theta(y \mid x)$. The multi-turn case applies the same split to each assistant turn, grouping all other tokens into the context. $\blacksquare$</p>
+    <p>The code shows the consequence on a toy chat distribution. Both versions learn the right answer to each kind of user turn, but unmasked training also moves the model's distribution of user turns from the base model's uniform $(0.25, 0.25, 0.25, 0.25)$ to the data's $(0.4, 0.3, 0.2, 0.1)$: capacity and gradient spent on predicting users. Some recipes keep a small loss on prompts for very short responses, but masking is the default.</p>
+  </section>
+
+  <section id="instruction-data">
+    <h2>Instruction data</h2>
+    <p>Early instruction tuning (FLAN, Wei et al., 2022) converted dozens of existing NLP data sets into instructions with templates and showed that models then followed unseen instructions zero-shot. InstructGPT used human-written demonstrations of answers to real user prompts. Self-Instruct (Wang et al., 2023) and Alpaca bootstrapped data by having a model write instructions and answers itself. Three lessons have held up since.</p>
+    <ul>
+      <li><b>Quality and diversity beat quantity.</b> LIMA (Zhou et al., 2023) fine-tuned a 65B LLaMA on 1,000 carefully curated examples; human judges rated its answers as good as or better than GPT-4's in 43% of comparisons.</li>
+      <li><b>Build the mixture skill by skill.</b> Tülu 3 (Lambert et al., 2024) assembles about 940,000 examples from targeted sources (maths, code, precise instruction following, safety, multilingual, general chat), adds synthetic data for each skill where evaluations show gaps, and decontaminates against its benchmarks.</li>
+      <li><b>Most modern SFT data is synthetic.</b> Responses are written or rewritten by stronger models, then filtered. That is a form of <a href="/ml/llm/distillation/">distillation</a>, and it inherits the teacher's errors and style.</li>
+    </ul>
+    <p>Typical settings for full fine-tuning are a learning rate around $10^{-5}$ (Tülu 3 used $5\times10^{-6}$ for its 8B model), linear warmup and decay, two or three epochs, and an effective batch of about 128 examples.</p>
+  </section>
+
+  <section id="what-sft-changes">
+    <h2>What SFT changes</h2>
+    <p>The <i>superficial alignment hypothesis</i> (Zhou et al., 2023) holds that a model's knowledge and abilities are learned in pretraining, and fine-tuning mainly selects the format and style in which to express them. Two kinds of evidence support it. Lin et al. (2024) compared base and aligned models token by token on the same contexts and found that they pick the same most likely token at the large majority of positions; the differences concentrate on stylistic tokens such as discourse markers and safety disclaimers. And they matched much of SFT's effect with no training at all, by prompting the base model with three well-chosen example conversations.</p>
+    <p>The other side is what SFT cannot do safely. Gekhman et al. (2024) fine-tuned models on question–answer pairs and split them by whether the base model already knew the answer. Examples with new facts were fitted much more slowly, and as they were fitted the model's tendency to hallucinate on held-out questions rose roughly linearly. A model trained to state facts it does not know learns to state things it does not know. That is the case for building SFT data from what the model can already do, and for teaching new knowledge in (continued) pretraining instead (see <Ref to="ml/llm/training/mid-training">mid-training</Ref>).</p>
+  </section>
+
+  <section id="packing-and-efficiency">
+    <h2>Packing and efficiency</h2>
+    <p><b>Loss normalisation.</b> A batch holds examples of very different lengths, and how their per-token losses are averaged decides how much each example counts.</p>
+    <div class="result"><span class="label">Proposition 2 (example weights under averaging)</span>
+      <p>Let example $i$ have $n_i$ response tokens and mean per-token loss $\ell_i$. Averaging over all response tokens in the batch gives example $i$ weight $n_i/\sum_jn_j$; averaging per sequence gives weight $1/N$. If the batch is split into $M$ micro-batches whose per-token means are averaged, example $i$ in micro-batch $b$ gets weight $\frac1M\cdot n_i/T_b$, where $T_b$ is the token count of micro-batch $b$. This equals the full-batch per-token weight for every batch only if all $T_b$ are equal.</p>
+    </div>
+    <p><b>Proof.</b> The batch loss under each scheme is a linear combination of the $\ell_i$; read off the coefficients. Full-batch per-token: $\sum_in_i\ell_i/\sum_jn_j$. Per sequence: $\frac1N\sum_i\ell_i$. Micro-batched: $\frac1M\sum_b\sum_{i\in b}n_i\ell_i/T_b$. The last equals the first for all $\ell$ iff $1/(MT_b) = 1/\sum_jn_j$ for every $b$, that is $T_b = \sum_jn_j/M$. $\blacksquare$</p>
+    <p>In the code, examples of 20, 50, 400 and 30 tokens get weights $(0.04, 0.10, 0.80, 0.06)$ when averaged per token, and $(0.14, 0.36, 0.47, 0.04)$ when split into micro-batches $\{20, 50\}$ and $\{400, 30\}$: the 20-token example counts 3.6 times as much as it should. A widely used library computed gradient accumulation this way until late 2024, so results changed with the accumulation setting. Correct implementations sum token losses over all micro-batches and divide once.</p>
+    <p><b>Padding and packing.</b> Batched sequences must have the same length. Padding each to the longest in its batch wastes the difference. In the code, 20,000 example lengths with median 348 tokens and a long tail (99th percentile 2,799): with batches of 8 in random order only 36% of computed tokens are real, with batches of 32 only 22%, and padding everything to 4,096 leaves 13%. Grouping batches by length recovers 99% but makes batches less mixed. <i>Packing</i> concatenates examples into full rows: first-fit-decreasing packing fills 2,540 rows of 4,096 tokens to 99.98%.</p>
+    <div class="result"><span class="label">Proposition 3 (packing without cross-contamination)</span>
+      <p>Pack examples into one row, restart position indices at each example, and use a block-diagonal causal attention mask, so that a token attends only to earlier tokens of its own example. Then every token's hidden states, and hence the loss, are exactly those of the example processed alone.</p>
+    </div>
+    <p><b>Proof.</b> Induct over layers. At the input, each token's embedding depends only on its own token and position, which match the unpacked case because positions restart. If at layer $\ell$ every token's state equals its unpacked state, then at layer $\ell+1$ attention combines only states from the same example at the same positions with the same weights (the mask removes all others and softmax renormalises over the same set), and the per-token MLP and normalisation act identically. $\blacksquare$</p>
+    <p>Without the mask, packed examples attend to unrelated text before them, which slightly changes what is learned; with it, packing is free accuracy-wise. Efficient attention kernels accept variable-length packed batches directly, so the block-diagonal mask costs nothing extra.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/supervised-fine-tuning/scenes/packing-lab.html">Packing lab: padding, grouping and packing</a></p></blockquote>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>What objective does the masked SFT loss optimise?</summary><p>The negative log-likelihood of the responses given their context, $-\log p_\theta(y \mid x)$.</p></details>
+    <details><summary>Under full-batch per-token averaging, how much weight does a 400-token example get among examples of 20, 50, 400 and 30 tokens?</summary><p>$400/500 = 0.8$.</p></details>
+    <details><summary>What two things make packing exact?</summary><p>Position indices restarting for each example, and a block-diagonal attention mask.</p></details>
+  </section>
+
+  <section id="forgetting">
+    <h2>Forgetting</h2>
+    <p>Fine-tuning moves the weights towards a narrow distribution, and abilities the SFT data does not exercise can degrade: knowledge benchmarks drop slightly, calibration of the base model's probabilities is lost, and a model fine-tuned heavily on one skill gets worse at others. The analysis in <Ref to="ml/llm/training/mid-training">mid-training</Ref> applies directly: forgetting concentrates on directions both the old and the new data constrain, and the remedies are the same.</p>
+    <ul>
+      <li><b>Small learning rates and few epochs</b>, so the weights stay near the pretrained ones.</li>
+      <li><b>Mixing in general data</b>: the SFT mixture covers many skills, and some recipes add a little pretraining-style text.</li>
+      <li><b>Low-rank updates</b> such as LoRA, which change fewer directions and forget less, at some cost in what they can learn (see <Ref to="ml/llm/training/lora-and-peft">LoRA and PEFT</Ref>).</li>
+    </ul>
+    <p>After SFT, models are usually trained further on preferences or with reinforcement learning (see <Ref to="ml/llm/training/reward-models">reward models</Ref>), which can teach what demonstrations cannot: which of several acceptable answers is better.</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Template mismatch.</b> Training and serving with different chat templates, or forgetting the end-of-turn token so the model never learns to stop.</li>
+      <li><b>Loss on prompts by accident.</b> A missing mask makes the model learn to write user turns, and sometimes to continue the conversation on its own.</li>
+      <li><b>Normalisation that changes with batch layout.</b> Per-micro-batch averaging, and changing packing or batch size between experiments, silently reweights examples.</li>
+      <li><b>Packing without document masks.</b> Examples attend to unrelated text.</li>
+      <li><b>Teaching facts through SFT.</b> Unknown facts in responses raise hallucination rates.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/supervised-fine-tuning.py</code> computes the maximum-likelihood solutions of masked and unmasked SFT on a toy chat distribution, the example weights under three averaging schemes, and the fraction of real tokens under padding, length grouping and packing for 20,000 realistic example lengths.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/supervised-fine-tuning/scenes/packing-lab.html">Packing lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/language-modelling">Language modelling</Ref>: the same loss, now masked.</li>
+      <li>← <Ref to="ml/llm/alignment">Alignment</Ref>: where SFT sits in post-training.</li>
+      <li>→ <Ref to="ml/llm/training/lora-and-peft">LoRA and PEFT</Ref>: fine-tuning with a fraction of the memory.</li>
+      <li>→ <Ref to="ml/llm/training/reward-models">Reward models</Ref>: the next step of post-training.</li>
+      <li>↔ <Ref to="ml/llm/training/mid-training">Mid-training</Ref>: where new knowledge should be taught instead.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Ouyang et al., <i>Training Language Models to Follow Instructions with Human Feedback</i> (2022).</li>
+      <li>Zhou et al., <i>LIMA: Less Is More for Alignment</i> (2023).</li>
+      <li>Lambert et al., <i>Tülu 3: Pushing Frontiers in Open Language Model Post-Training</i> (2024).</li>
+      <li>Gekhman et al., <i>Does Fine-Tuning LLMs on New Knowledge Encourage Hallucinations?</i> (2024).</li>
+      <li>Lin et al., <i>The Unlocking Spell on Base LLMs: Rethinking Alignment via In-Context Learning</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

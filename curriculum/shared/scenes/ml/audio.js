@@ -24,7 +24,7 @@
     const scene = sliderScene(root, freq => {
       const alias = Math.abs((freq + 4) % 8 - 4);
       const samples = Array.from({length: 8}, (_, n) => Math.cos(2 * Math.PI * freq * n / 8));
-      return `Input ${freq} kHz · baseband ${alias} kHz · sampling rate 8 kHz<br>Eight samples: ${samples.map(x => x.toFixed(2)).join(", ")}`;
+      return `Orange: input ${freq} kHz · teal: baseband ${alias} kHz · dots: samples at 8 kHz<br>Eight samples: ${samples.map(x => x.toFixed(2)).join(", ")}`;
     });
     scene.tick = () => {
       const freq = Number(input.value), alias = Math.abs((freq + 4) % 8 - 4);

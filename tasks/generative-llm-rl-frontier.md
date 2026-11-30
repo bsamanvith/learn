@@ -14,49 +14,49 @@ How to pick up a task: set its status to in-progress with the date and your thre
 
 ## Tasks
 
-| id | status | chapter or files | next step | updated |
-|---|---|---|---|---|
-| gen6-001 | open (partly done) | `frontier/threads/state-space-and-hybrids (code/, text.html, scene recall-capacity in curriculum/shared/scenes/ml/frontier-threads.js)` | Text, code and playground are done and verified; status is still stub. Next: write tour.html, checks.yaml and chapter.yaml (topics, references, video, fun facts, status written). Add these references to curriculum/references.yaml, all verified on arXiv: arora2024-zoology 2312.04927, yang2024-deltanet 2406.06484, jelassi2024-repeat 2402.01032, waleffe2024-mamba-study 2406.07887, de2024-griffin 2402.19427, peng2023-rwkv 2305.13048, sun2023-retnet 2307.08621, schlag2021-fast-weights 2102.11174, yang2024-gla 2312.06635. Then do a visual pass of recall-capacity at 390 and 1100 px in light and dark. | 2026-11-30 |
-| gen6-002 | open | `frontier/threads/mixture-of-experts` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line; ml/arch/mixture-of-experts is already written, so use a different experiment (routing capacity/token dropping, expert-parallel all-to-all cost). | 2026-11-30 |
-| gen6-003 | open | `frontier/threads/reasoning-and-test-time` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line from CoT to RL-trained reasoners; experiment on best-of-n / majority vote scaling. | 2026-11-30 |
-| gen6-004 | open | `frontier/threads/long-context-and-memory` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line; experiment on RoPE extrapolation or lost-in-the-middle. | 2026-11-30 |
-| gen6-005 | open | `frontier/threads/efficient-inference` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line; link to the LLM inference thread's ml/llm/inference/* chapters, don't duplicate them. | 2026-11-30 |
-| gen6-006 | open | `frontier/threads/world-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-007 | open | `frontier/threads/agents` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-008 | open | `frontier/threads/alignment-and-safety` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-009 | open | `frontier/threads/scaling-and-data` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-010 | open | `frontier/threads/ai-for-science` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-011 | open | `frontier/threads/ai-for-mathematics` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-012 | open | `frontier/threads/diffusion-beyond-images` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-013 | open | `frontier/threads/embodied-ai` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-014 | open | `frontier/threads/multimodal-foundation-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-015 | open | `frontier/threads/interpretability` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 |
-| gen6-016 | open | `frontier/reading/how-to-read-a-paper` | Write the full chapter from the stub. | 2026-11-30 |
-| gen6-017 | open | `rl/value/rainbow-and-distributional` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-018 | open | `rl/value/eligibility-traces` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-019 | open | `rl/value/function-approximation-theory` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-020 | open | `rl/planning/world-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-021 | open | `rl/planning/model-predictive-control` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-022 | open | `rl/policy/natural-policy-gradient` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-023 | open | `rl/policy/deterministic-policy-gradients` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-024 | open | `rl/foundations/reward-design` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-025 | open | `rl/foundations/pomdps` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-026 | open | `ml/generative/autoregressive-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-027 | open | `ml/generative/normalising-flows` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-028 | open | `ml/generative/energy-based-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-029 | open | `ml/generative/latent-and-video-diffusion` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-030 | open | `ml/generative/consistency-and-distillation` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-031 | open | `ml/generative/discrete-diffusion` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-032 | open | `ml/generative/evaluating-generative-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-033 | open | `ml/llm/retrieval` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-034 | open | `ml/llm/long-context` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-035 | open | `ml/llm/agents-and-tools` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-036 | open | `ml/llm/multimodal` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-037 | open | `ml/llm/code-and-math-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-038 | open | `ml/llm/hallucination-and-factuality` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-039 | open | `ml/llm/synthetic-data` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-040 | open | `ml/interp/attribution-methods` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-041 | open | `ml/interp/causal-interventions` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-042 | open | `ml/interp/steering` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 |
-| gen6-043 | open | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | Migrated texts still say 'Lesson NN' / 'M4' in places. Replace those mentions with links to the matching chapters (skip <pre> blocks). There was a helper script, delesson.py, but it lived in scratch space and is gone, so redo it. | 2026-11-30 |
-| gen6-044 | open | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | Not started; follow principles/problem-books.md. | 2026-11-30 |
+| id | status | chapter or files | next step | updated | owner | pr |
+|---|---|---|---|---| --- | --- |
+| gen6-001 | done | `frontier/threads/state-space-and-hybrids` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #125 |
+| gen6-002 | done | `frontier/threads/mixture-of-experts` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #137 |
+| gen6-003 | done | `frontier/threads/reasoning-and-test-time` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #137 |
+| gen6-004 | done | `frontier/threads/long-context-and-memory` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
+| gen6-005 | done | `frontier/threads/efficient-inference` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
+| gen6-006 | done | `frontier/threads/world-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-007 | done | `frontier/threads/agents` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-008 | done | `frontier/threads/alignment-and-safety` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-009 | done | `frontier/threads/scaling-and-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-010 | done | `frontier/threads/ai-for-science` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-011 | done | `frontier/threads/ai-for-mathematics` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-012 | done | `frontier/threads/diffusion-beyond-images` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-013 | done | `frontier/threads/embodied-ai` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-014 | done | `frontier/threads/multimodal-foundation-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-015 | done | `frontier/threads/interpretability` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-016 | done | `frontier/reading/how-to-read-a-paper` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-017 | done | `rl/value/rainbow-and-distributional` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-018 | done | `rl/value/eligibility-traces` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-019 | done | `rl/value/function-approximation-theory` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-020 | done | `rl/planning/world-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-021 | done | `rl/planning/model-predictive-control` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-022 | done | `rl/policy/natural-policy-gradient` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-023 | done | `rl/policy/deterministic-policy-gradients` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-024 | done | `rl/foundations/reward-design` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-025 | done | `rl/foundations/pomdps` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
+| gen6-026 | done | `ml/generative/autoregressive-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-027 | done | `ml/generative/normalising-flows` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-028 | done | `ml/generative/energy-based-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-029 | done | `ml/generative/latent-and-video-diffusion` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-030 | done | `ml/generative/consistency-and-distillation` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-031 | done | `ml/generative/discrete-diffusion` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-032 | done | `ml/generative/evaluating-generative-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-033 | done | `ml/llm/retrieval` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-034 | done | `ml/llm/long-context` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-035 | done | `ml/llm/agents-and-tools` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-036 | done | `ml/llm/multimodal` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-037 | done | `ml/llm/code-and-math-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-038 | done | `ml/llm/hallucination-and-factuality` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-039 | done | `ml/llm/synthetic-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-040 | done | `ml/interp/attribution-methods` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-041 | done | `ml/interp/causal-interventions` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-042 | done | `ml/interp/steering` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-043 | done | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #144 |
+| gen6-044 | done | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #159 |

@@ -691,4 +691,103 @@
   }
   L.register("thermal-landau",landauBranches);
   L.register("thermal-landau-lab",landauBranches);
+
+
+  function quantumShells(root) {
+    const state = {temp:1.5, statistics:"bose"};
+    const cv = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    const levels = Array.from({length:37},(_,n)=>n);
+    let previousKey, counts, mu;
+    function draw() {
+      const key = state.temp + "/" + state.statistics;
+      if (key !== previousKey) {
+        const bose = state.statistics==="bose";
+        function populations(mu) {
+          return levels.map(n=>{
+            const x = (n-mu)/state.temp;
+            const degeneracy = (n+1)*(n+2)/2;
+            return degeneracy/(bose ? Math.expm1(x) : Math.exp(x)+1);
+          });
+        }
+        let lo = -100, hi = bose ? -1e-12 : 36;
+        for (let i=0;i<64;i++) {
+          const mid = (lo+hi)/2;
+          if (populations(mid).reduce((a,b)=>a+b,0)<50) lo=mid;
+          else hi=mid;
+        }
+        mu = (lo+hi)/2;
+        counts = populations(mu);
+        previousKey = key;
+      }
+      const {k,W,H} = shape(cv,0.44,0.84);
+      const peak = Math.max(...counts);
+      const B = L.box(-0.8,36.8,0,1.18*peak,50,25,W-70,H-70);
+      axes(k,B,{xs:[0,12,24,36],ys:[0,peak],fy:v=>fmt(v,1),xl:"energy shell n",yl:"particles per shell"});
+      bars(k,B,levels,counts,0.88,C.data);
+      out.textContent = "Mean total 50 · temperature "+fmt(state.temp,2)+" · chemical potential "+fmt(mu,3)+
+        " · ground population "+fmt(counts[0],2)+" · most populated shell "+counts.indexOf(peak);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-quantum-shells",quantumShells);
+  L.register("thermal-quantum-shells-lab",quantumShells);
+
+
+  function isingDecimation(root) {
+    const state = {coupling:1, step:1};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.83);
+      const spacing = 2**state.step;
+      const t = Math.tanh(state.coupling);
+      const corr = x=>Math.exp(x*Math.log(t));
+      const B = L.box(0,32,0,1.16,48,26,W-70,H-70);
+      axes(k,B,{xs:[0,8,16,24,32],ys:[0,0.5,1],xl:"distance in original sites",yl:"spin correlation"});
+      path(k,B,Array.from({length:129},(_,i)=>[i/4,corr(i/4)]),C.data,2);
+      for(let x=0;x<=32;x+=spacing) dot(k,B.X(x),B.Y(corr(x)),4.5,C.accent);
+      const effective = Math.atanh(corr(spacing));
+      out.textContent = "Spacing "+spacing+" · effective K "+fmt(effective,5)+
+        " · ξ in original sites "+fmt(-1/Math.log(t),3)+" · ξ in retained sites "+fmt(-1/(spacing*Math.log(t)),3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-decimation",isingDecimation);
+  L.register("thermal-decimation-lab",isingDecimation);
+
+
+  function frustratedLoop(root) {
+    const state = {temp:1, flux:"negative"};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    function draw() {
+      const third = state.flux === "negative" ? -1 : 1;
+      const counts = [0,0,0,0], levels = [-3,-1,1,3];
+      for (const a of [-1,1]) for (const b of [-1,1]) for (const c of [-1,1]) {
+        const energy = -a*b-b*c-third*c*a;
+        counts[(energy+3)/2]++;
+      }
+      const weights = levels.map((e,i)=>counts[i]*Math.exp(-e/state.temp));
+      const z = weights.reduce((a,b)=>a+b,0);
+      const probs = weights.map(w=>w/z);
+      const {k,W,H} = shape(canvas,0.44,0.83);
+      const B = L.box(-4.3,4.3,0,1.39,46,26,W-66,H-72);
+      axes(k,B,{xs:levels,ys:[0,0.5,1],xl:"energy / J",yl:"probability"});
+      bars(k,B,levels,probs,0.72,C.data);
+      for(let i=0;i<levels.length;i++){
+        if(counts[i]) label(k,counts[i]+" states",B.X(levels[i]),B.Y(probs[i])-9,{align:"center",size:11});
+      }
+      out.textContent = "Bond product "+(third<0?"−1":"+1")+" · lowest energy "+levels[counts.findIndex(n=>n>0)]+
+        " J · mean energy "+fmt(probs.reduce((sum,p,i)=>sum+p*levels[i],0),3)+" J · Z = "+fmt(z,3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-frustrated-loop",frustratedLoop);
+  L.register("thermal-frustrated-loop-lab",frustratedLoop);
 })();

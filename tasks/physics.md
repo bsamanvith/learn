@@ -14,7 +14,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
 | PHY-005 | done | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | none | 2026-11-30 | Physics ledger | [#142](https://github.com/bsamanvith/learn/pull/142) |
 | PHY-006 | done | Thermodynamics and statistical mechanics (part 2): `physics/thermal/information-and-thermodynamics`, `physics/thermal/ising-model`, `physics/thermal/kinetic-theory`, `physics/thermal/laws-of-thermodynamics`, `physics/thermal/mean-field` | none | 2026-11-30 | Physics ledger | [#147](https://github.com/bsamanvith/learn/pull/147) |
-| PHY-007 | in-progress | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 | Physics ledger | |
+| PHY-007 | done | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | none | 2026-11-30 | Physics ledger | [#151](https://github.com/bsamanvith/learn/pull/151) |
 | PHY-008 | open | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-009 | open | Waves and optics (part 1): `physics/waves/coherence-and-lasers`, `physics/waves/dispersion-and-group-velocity`, `physics/waves/doppler-and-shocks`, `physics/waves/fourier-analysis-of-waves`, `physics/waves/fourier-optics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-010 | open | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -59,6 +59,8 @@ PHY-002 verification in [#136](https://github.com/bsamanvith/learn/pull/136): th
 PHY-005 verification: [blackbody radiation, #139](https://github.com/bsamanvith/learn/pull/139) and [four thermal chapters, #142](https://github.com/bsamanvith/learn/pull/142). Ran all five chapter simulations and exercised all ten tour/lab figures at 1200px and 390px.
 
 PHY-006 verification in [#147](https://github.com/bsamanvith/learn/pull/147): ran all five simulations and checked ten tour and standalone figures at 1200px and 390px, including the relative colours of the two Ising spin states.
+
+PHY-007 verification: [work and phase transitions, #149](https://github.com/bsamanvith/learn/pull/149) and [quantum statistics, renormalisation and spin glasses, #151](https://github.com/bsamanvith/learn/pull/151). Ran all five NumPy scripts and exercised the ten tour and standalone figures at 1200px and 390px.
 
 ## Checklist for one chapter (stub → written)
 

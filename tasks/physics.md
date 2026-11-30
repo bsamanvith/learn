@@ -6,9 +6,9 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 
 ## Tasks
 
-| id | status | what (chapter ids / files) | next step | updated |
-| --- | --- | --- | --- | --- |
-| PHY-001 | open (paused, partial work on main) | `physics/mechanics/orbits`. Done: `sims/orbits.py` (equal areas, Kepler III, apsidal angles, barycentres, precession and Mercury's 43″, figure eight, Pythagorean chaos), and the scenes `orb-areas`, `orb-effpot`, `orb-twobody`, `orb-threebody`, `orb-lab` in `curriculum/shared/scenes/physics/mechanics.js`. | Write `tour.html` (slides angular-momentum, effective-potential, kepler, two-body, three-body, using the four tour scenes), `text.md`, `checks.yaml`, `problems/exercises.md` (prefix OR), the playground `scenes/orbit-lab.html` (scene `orb-lab`) and `scenes/index.yaml`. Then set `status: written` and add `<Ref>`s for both `requires` edges. Do a visual pass of every figure; none has been screenshotted yet. | 2026-11-30 |
+| id | status | what (chapter ids / files) | next step | updated | owner | pr |
+| --- | --- | --- | --- | --- | --- | --- |
+| PHY-001 | done | `physics/mechanics/orbits` | none | 2026-11-30 | Physics ledger | [#127](https://github.com/bsamanvith/learn/pull/127) |
 | PHY-002 | open | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
@@ -51,6 +51,9 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-041 | open | Field theory (part 2): `physics/fields/renormalisation`, `physics/fields/symmetry-breaking` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-042 | open | Applied physics and physics for ML (part 1): `physics/applied/biophysics`, `physics/applied/climate-physics`, `physics/applied/fusion-energy`, `physics/applied/geophysics`, `physics/applied/neural-dynamics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-043 | open | Applied physics and physics for ML (part 2): `physics/applied/physics-informed-ml`, `physics/applied/physics-of-computation`, `physics/applied/plasma-physics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
+
+PHY-001 verification in [#127](https://github.com/bsamanvith/learn/pull/127): ran the NumPy simulation, exercised the four tour figures and standalone lab at 1200px and 390px, and checked all 15 retrieval questions and 14 worked exercises were present.
+
 ## Checklist for one chapter (stub → written)
 
 Copy the shape of a finished chapter, for example `curriculum/chapters/physics/analytical/noether/`.

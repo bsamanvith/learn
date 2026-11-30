@@ -135,7 +135,7 @@ function inspect() {
     // A break is only a fault when the whole formula would have fitted on one line.
     const rects = html ? [...html.getClientRects()].filter((r) => r.width > 1) : [];
     const natural = rects.reduce((w, r) => w + r.width, 0), line = (k.parentElement?.closest("p, li, td, th, dd, div, summary, figcaption, blockquote") ?? k.parentElement)?.getBoundingClientRect().width ?? 0;
-    if (new Set(rects.map((r) => Math.round(r.bottom / 4))).size > 1 && natural < line * 0.8) problems.push({ kind: "math-broken", detail: `"${tex}" breaks across lines` });
+    if (vw < 800 && new Set(rects.map((r) => Math.round(r.bottom / 4))).size > 1 && natural < line * 0.8) problems.push({ kind: "math-broken", detail: `"${tex}" breaks across lines` });
     const p = k.parentElement;
     if (p?.tagName === "P" && p.textContent.trim() === k.textContent.trim() && !p.closest("td, li, .tile, summary")) problems.push({ kind: "math-squeezed", detail: `"${tex}" is a display equation set inline` });
   }

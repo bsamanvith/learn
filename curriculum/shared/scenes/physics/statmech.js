@@ -790,4 +790,63 @@
   }
   L.register("thermal-frustrated-loop",frustratedLoop);
   L.register("thermal-frustrated-loop-lab",frustratedLoop);
+
+
+  function capacityCrossover(root) {
+    const state = {dim:"32", load:2};
+    const cv = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    let cachedDim, probabilities;
+    function draw() {
+      const dim = Number(state.dim);
+      if (dim!==cachedDim) {
+        // At p=1 the binomial has zero trials. Grow its distribution one trial at a time.
+        let masses = [1];
+        probabilities = [1];
+        for(let p=1;p<=4*dim;p++) {
+          probabilities.push(Math.min(1,masses.slice(0,dim).reduce((a,b)=>a+b,0)));
+          masses = Array.from({length:p+1},(_,j)=>((masses[j]||0)+(masses[j-1]||0))/2);
+        }
+        cachedDim = dim;
+      }
+      const {k,W,H} = shape(cv,0.45,0.84);
+      const B = L.box(0,4,0,1.15,48,24,W-70,H-72);
+      axes(k,B,{xs:[0,1,2,3,4],ys:[0,0.5,1],xl:"patterns / dimension",yl:"separation probability"});
+      path(k,B,probabilities.slice(1).map((v,i)=>[(i+1)/dim,v]),C.data,2.4);
+      const p = Math.max(1,Math.round(state.load*dim));
+      dot(k,B.X(p/dim),B.Y(probabilities[p]),5,C.accent);
+      out.textContent = "Dimension "+dim+" · patterns "+p+" · realised load "+fmt(p/dim,3)+
+        " · probability of separability "+fmt(probabilities[p],5);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-capacity",capacityCrossover);
+  L.register("thermal-capacity-lab",capacityCrossover);
+
+
+  function gibbsPiston(root) {
+    const state = {temp:1.5, pressure:1.25};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.84);
+      const volume = state.temp/state.pressure;
+      const lo = Math.max(0.05,volume/4), hi = volume*2.2;
+      // Subtract the equilibrium value so the physically relevant work penalty is visible.
+      const excess = v => state.pressure*(v-volume)-state.temp*Math.log(v/volume);
+      const height = Math.max(excess(lo),excess(hi));
+      const B = L.box(lo,hi,-0.09*height,1.23*height,51,26,W-72,H-72);
+      axes(k,B,{xs:[lo,volume,hi],ys:[0,height],fx:v=>fmt(v,2),fy:v=>fmt(v,2),xl:"trial volume",yl:"excess F + pV"});
+      path(k,B,Array.from({length:201},(_,i)=>{const v=lo+(hi-lo)*i/200;return [v,excess(v)];}),C.data,2.4);
+      dot(k,B.X(volume),B.Y(0),5,C.accent);
+      out.textContent = "Equilibrium V = "+fmt(volume,3)+" · internal p = "+fmt(state.temp/volume,2)+
+        " · curvature T/V² = "+fmt(state.temp/volume**2,3)+" · isothermal compressibility = "+fmt(1/state.pressure,3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-gibbs-piston",gibbsPiston);
+  L.register("thermal-gibbs-piston-lab",gibbsPiston);
 })();

@@ -55,6 +55,34 @@ Thus the three side ratios for ordinary interior cevians through $P$ are $Z/Y,X/
 
 **Choosing coordinates.** If a side ratio is squared, the weights encode it immediately. For example the three cevians cutting $BC,CA,AB$ in the ratios $c^2/b^2,a^2/c^2,b^2/a^2$ concur at $(a^2:b^2:c^2)$, the symmedian point. If the givens concern right angles or tangents, a unit circumcircle often shortens the calculation. Signed area ratios survive every invertible affine change of frame, while a perpendicularity calculation uses the metric.
 
+## A faded example
+
+A line from $A$ cuts $BC$ in the ratio $2:1$. A line from $B$ cuts $CA$ in the ratio $3:2$. Start with $Y=1$, infer $Z$, then use $X/Z=3/2$. Predict the weight of $A$ after normalization and the ratio on $AB$.
+
+<details><summary>Complete the calculation</summary>
+
+The first relation gives $Z=2$ and the second gives $X=3$. The normalized weight of $A$ is $3/6=1/2$. The ratio on $AB$ is $Y/X=1/3$.
+
+</details>
+
+## Quick checks
+
+<details><summary>What does a zero weight of C tell you?</summary>
+
+The point lies on the full line through $A$ and $B$. Use the other weights to distinguish a point on the segment from one on its extension.
+
+</details>
+
+<details><summary>Can you test perpendicularity by checking whether a nonzero complex direction quotient is real?</summary>
+
+A real quotient tests parallel directions. A purely imaginary quotient tests perpendicular directions.
+
+</details>
+
+## Simulation
+
+Run the chapter's **coordinates.py** simulation in the Playground. It finds altitude intersections from two independent linear equations and compares them with the vertex sum. It also reconstructs points from signed areas, including two points outside the triangle. When the triangle approaches a line the denominator tends to zero, which explains why numerical answers can then become unstable.
+
 ## Independent reading
 
 Evan Chen, *Euclidean Geometry in Mathematical Olympiads*, develops both coordinate methods in chapters 6 and 7. For more practice deriving line equations and working with signed coordinates, see the handout by Max Schindler and Evan Chen. [Barycentric Coordinates in Olympiad Geometry](https://web.evanchen.cc/handouts/bary/bary-full.pdf)

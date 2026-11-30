@@ -23,7 +23,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-013 | done | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | none | 2026-11-30 | Physics ledger | [#162](https://github.com/bsamanvith/learn/pull/162) |
 | PHY-014 | done | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | none | 2026-11-30 | Physics ledger | [#163](https://github.com/bsamanvith/learn/pull/163) |
 | PHY-015 | done | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | none | 2026-11-30 | Physics ledger | [#164](https://github.com/bsamanvith/learn/pull/164) |
-| PHY-016 | in-progress | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 | Physics ledger | |
+| PHY-016 | done | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | none | 2026-11-30 | Physics ledger | [#165](https://github.com/bsamanvith/learn/pull/165) |
 | PHY-017 | open | Quantum mechanics (part 1): `physics/quantum/angular-momentum`, `physics/quantum/decoherence`, `physics/quantum/density-matrices`, `physics/quantum/entanglement`, `physics/quantum/hydrogen-atom` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-018 | open | Quantum mechanics (part 2): `physics/quantum/identical-particles`, `physics/quantum/interpretations`, `physics/quantum/operators-and-measurement`, `physics/quantum/path-integrals`, `physics/quantum/perturbation-theory` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-019 | open | Quantum mechanics (part 3): `physics/quantum/quantum-computing`, `physics/quantum/quantum-error-correction`, `physics/quantum/quantum-harmonic-oscillator`, `physics/quantum/quantum-information`, `physics/quantum/quantum-machine-learning` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -77,6 +77,8 @@ PHY-013 verification in [#162](https://github.com/bsamanvith/learn/pull/162): Ex
 PHY-014 verification in [#163](https://github.com/bsamanvith/learn/pull/163): Ran all five NumPy models and inspected ten tour and standalone figures at 1200px and 390px. Verified Gaussian flux, gauge cancellation, induction by finite differences, field energy flow and polarization-analyser transmission.
 
 PHY-015 verification in [#164](https://github.com/bsamanvith/learn/pull/164): Executed five NumPy models and checked all ten tour and playground figures at 1200px and 390px. Verified the loop field, hysteresis area, charge and energy flux in a capacitor, coaxial-shell energy and both dipole angular integrals.
+
+PHY-016 verification in [#165](https://github.com/bsamanvith/learn/pull/165): Ran the tensor-boost and guide-cutoff NumPy models and inspected all four tour and lab figures at 1200px and 390px. Checked both Lorentz invariants, disappearance of a crossed field, the transverse TM eigenvalue, group speed and cavity energy lifetime.
 
 ## Checklist for one chapter (stub → written)
 

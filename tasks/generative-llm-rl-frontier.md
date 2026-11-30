@@ -48,15 +48,15 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-030 | done | `ml/generative/consistency-and-distillation` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
 | gen6-031 | done | `ml/generative/discrete-diffusion` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
 | gen6-032 | done | `ml/generative/evaluating-generative-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
-| gen6-033 | open | `ml/llm/retrieval` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-034 | open | `ml/llm/long-context` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-035 | open | `ml/llm/agents-and-tools` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-036 | open | `ml/llm/multimodal` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-037 | open | `ml/llm/code-and-math-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-038 | open | `ml/llm/hallucination-and-factuality` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-039 | open | `ml/llm/synthetic-data` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-040 | open | `ml/interp/attribution-methods` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-041 | open | `ml/interp/causal-interventions` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-042 | open | `ml/interp/steering` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
+| gen6-033 | done | `ml/llm/retrieval` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-034 | done | `ml/llm/long-context` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-035 | done | `ml/llm/agents-and-tools` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-036 | done | `ml/llm/multimodal` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-037 | done | `ml/llm/code-and-math-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-038 | done | `ml/llm/hallucination-and-factuality` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-039 | done | `ml/llm/synthetic-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-040 | done | `ml/interp/attribution-methods` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-041 | done | `ml/interp/causal-interventions` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-042 | done | `ml/interp/steering` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
 | gen6-043 | done | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #144 |
 | gen6-044 | open | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | Not started; follow principles/problem-books.md. | 2026-11-30 | none |  |

@@ -192,6 +192,7 @@ for (const pg of PAGES) {
     const acted = [];
     for (const st of pg.steps ?? []) {
       try {
+        if (st.select) await page.selectOption(st.select, st.value, { timeout: 3000 });
         if (st.click) { await page.click(st.click, { timeout: 3000 }); await page.waitForTimeout(st.wait ?? 300); }
         if (st.clear) {
           // { clear: selector }: after a jump, the element's top sits below every sticky bar.

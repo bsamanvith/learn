@@ -133,10 +133,14 @@ export function start() {
     linkSvg.replaceChildren();
     map.classList.toggle("has-focus", !!id);
     for (const c of map.querySelectorAll<HTMLElement>("[data-area]")) c.classList.remove("on", "from", "to");
-    if (matchMedia("(max-width: 720px)").matches) return;
+    if (map.hidden || matchMedia("(max-width: 720px)").matches) return;
     const box = map.getBoundingClientRect();
     // Cards in a folded lane have no box; their links are left out.
-    const rect = (a: string) => { const r = map.querySelector<HTMLElement>(`[data-area="${CSS.escape(a)}"]`)?.getBoundingClientRect(); return r && r.width ? r : undefined; };
+    const rects = new Map<string, DOMRect>();
+    for (const card of map.querySelectorAll<HTMLElement>("details[open] [data-area]:not([hidden])")) {
+      rects.set(card.dataset.area!, card.getBoundingClientRect());
+    }
+    const rect = (a: string) => rects.get(a);
     // Fan each card's links out along its edge so they don't merge into one trunk.
     const slots = new Map<string, number>();
     const slot = (card: string, side: string, total: number) => {
@@ -252,8 +256,8 @@ export function start() {
   function renderSheet(sh: Sheet) {
     current = sh;
     const inView = new Set(sh.ids);
-    stepOf = layout(sh.ids).step;
     const { rows, step } = layout(sh.ids);
+    stepOf = step;
     sheetEl.classList.toggle("is-index", sh.kind === "all");
     $("[data-legend]").innerHTML = sh.kind === "all"
       ? `<span class="lgi"><span class="lg lg-read"></span> read</span> <span class="lgi"><span class="lg lg-started"></span> started</span> <span class="lgi"><span class="lg lg-new"></span> not yet</span> <span class="lgi"><span class="lg-stub">grey text:</span> outline only</span> <span class="lgi">Pick a chapter to light up what it needs (orange) and what it unlocks.</span>`
@@ -296,13 +300,24 @@ export function start() {
   // chapters grouped by area, flowing into as many columns as fit. A wall of tiles stops working past a few
   // hundred chapters; this stays scannable at thousands because a cell is one area's chapters at one step.
   let onlySubject: string | undefined;
+  let onlyArea = "";
+  let updateStep: (() => void) | undefined;
+  let frame = 0;
+  function scheduleStep() {
+    if (!updateStep || frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; updateStep?.(); });
+  }
+  addEventListener("scroll", scheduleStep, { passive: true });
+  addEventListener("resize", scheduleStep);
   function renderIndex(rows: string[][], sh: Sheet) {
     const sid = onlySubject && subj.has(onlySubject) ? onlySubject : D.subjects[0].id;
     const x = subj.get(sid)!;
     const count = (s: string) => D.chapters.filter((c) => c.s === s).length;
     const chips = `<div class="ix-filter" role="group" aria-label="Subject">${D.subjects.map((y) =>
       `<button type="button" data-only="${y.id}" aria-pressed="${sid === y.id}" style="--c:${y.c}"><i></i>${esc(y.t)} <span class="mono">${count(y.id)}</span></button>`).join("")}</div>`;
-    const steps = rows.map((r, i) => ({ i, ids: r.filter((id) => ch.get(id)!.s === sid) })).filter((r) => r.ids.length);
+    const ownAreas = D.areas.filter((a) => a.s === sid).sort((a, b) => a.t.localeCompare(b.t));
+    const filter = `<label class="ix-area-filter">Area <select data-area-filter><option value="">All areas</option>${ownAreas.map((a) => `<option value="${a.id}"${a.id === onlyArea ? " selected" : ""}>${esc(a.t)}</option>`).join("")}</select></label>`;
+    const steps = rows.map((r, i) => ({ i, ids: r.filter((id) => ch.get(id)!.s === sid && (!onlyArea || areaOf(id) === onlyArea)) })).filter((r) => r.ids.length);
     const jump = `<nav class="ix-jump" aria-label="Jump to step"><span class="muted">Step</span>${steps.map((r) => `<a href="#ix-step-${r.i + 1}">${r.i + 1}</a>`).join("")}</nav>`;
     // Phones fold each step to one line ("Step 3 · 22 chapters · Geometry, Linear algebra +6") and open only
     // the first step that still has unread chapters, so a subject of hundreds of chapters is a short list.
@@ -323,12 +338,40 @@ export function start() {
         html += `<details class="ix-fold" id="ix-step-${r.i + 1}"${r.i === firstOpen ? " open" : ""}><summary><b>Step ${r.i + 1}</b> <span class="mono muted">${r.ids.length} chapter${r.ids.length === 1 ? "" : "s"}${(() => { const k = r.ids.filter((id) => read[id] === "read").length; return k ? ` · ${k} read` : ""; })()}</span><span class="ix-fold-areas">${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}</span></summary>${body}</details>`;
       } else html += `<section class="ix-row" id="ix-step-${r.i + 1}"><h3 class="ix-step"><b>${r.i + 1}</b><span class="mono muted">${r.ids.length}</span></h3>${body}</section>`;
     }
-    sheetEl.innerHTML = chips + `<div class="ix-sub"><h3 class="ix-title" style="--c:${x.c}">${esc(x.t)} <span class="mono muted">${count(sid)} chapters in ${steps.length} steps</span></h3>${jump}</div>` + html + `</div>`;
+    sheetEl.innerHTML = chips + filter + `<div class="ix-sub"><h3 class="ix-title" style="--c:${x.c}">${esc(x.t)} <span class="mono muted">${steps.reduce((n, r) => n + r.ids.length, 0)} chapters in ${steps.length} steps</span></h3>${jump}</div>` + html + `</div>`;
     sheetEl.querySelectorAll<HTMLButtonElement>("[data-only]").forEach((b) => b.addEventListener("click", () => {
       onlySubject = b.dataset.only;
+      onlyArea = "";
+      panel.hidden = true;
       unselect();
-      renderIndex(rows, sh);
+      renderIndex(rows, { ...sh, select: undefined });
+      sheetEl.querySelector<HTMLButtonElement>('[data-only][aria-pressed="true"]')?.focus({ preventScroll: true });
     }));
+    const filterEl = $<HTMLSelectElement>("[data-area-filter]", sheetEl);
+    filterEl.addEventListener("change", () => {
+      onlyArea = filterEl.value;
+      panel.hidden = true;
+      unselect();
+      renderIndex(rows, { ...sh, select: undefined });
+      $<HTMLSelectElement>("[data-area-filter]", sheetEl).focus({ preventScroll: true });
+    });
+    const bar = $(".ix-sub", sheetEl);
+    const links = [...sheetEl.querySelectorAll<HTMLAnchorElement>(".ix-jump a")];
+    const sections = [...sheetEl.querySelectorAll<HTMLElement>(".index > [id]")];
+    let active: HTMLAnchorElement | undefined;
+    updateStep = () => {
+      const edge = bar.getBoundingClientRect().bottom + 17;
+      let i = 0;
+      while (i + 1 < sections.length && sections[i + 1].getBoundingClientRect().top <= edge) i++;
+      const link = links[i];
+      if (link !== active) {
+        active?.removeAttribute("aria-current");
+        link?.setAttribute("aria-current", "step");
+        active = link;
+      }
+      sheetEl.style.setProperty("--jump-height", `${bar.offsetHeight}px`);
+    };
+    scheduleStep();
     // Jumping to a folded step opens it.
     sheetEl.querySelectorAll<HTMLAnchorElement>(".ix-jump a").forEach((j) => j.addEventListener("click", () => {
       const t = sheetEl.querySelector<HTMLDetailsElement>(j.getAttribute("href")!);
@@ -487,6 +530,7 @@ export function start() {
   type Route = { area?: string; goal?: string; view?: string; focus?: string };
   const intro = { title: $("[data-title]").textContent!, sub: $("[data-sub]").innerHTML };
   function show(r: Route) {
+    updateStep = undefined;
     // Old links: ?focus=<area> or ?focus=<chapter> with nothing else.
     if (r.focus && !r.area && !r.goal && r.view !== "all") {
       if (area.has(r.focus)) r = { area: r.focus };
@@ -537,7 +581,7 @@ export function start() {
       crumb.textContent = "";
       nav("all");
       document.title = "All chapters · Atlas · learn";
-      if (r.focus && ch.has(r.focus)) onlySubject = ch.get(r.focus)!.s;
+      if (r.focus && ch.has(r.focus)) { onlySubject = ch.get(r.focus)!.s; onlyArea = ""; }
       else onlySubject ??= upNext()[0]?.c.s ?? D.subjects[0].id;
       renderSheet({ kind: "all", ids: D.chapters.map((c) => c.id), ports: false, edges: "focus", select: r.focus });
     }
@@ -571,10 +615,28 @@ export function start() {
   read = load().read;
   paintMap();
   paintNext();
-  // Phones: fold every lane except the ones holding what's next, so the Map opens as a short list of subjects.
-  if (matchMedia("(max-width: 720px)").matches) {
-    const first = upNext()[0]?.c.s ?? D.subjects[0].id;
-    for (const lane of root.querySelectorAll<HTMLDetailsElement>("details[data-lane]")) lane.open = lane.dataset.lane === first;
+  for (const lane of map.querySelectorAll<HTMLDetailsElement>("details[data-lane]")) {
+    const pager = lane.querySelector<HTMLElement>("[data-lane-pages]");
+    if (!pager) continue;
+    const cards = [...lane.querySelectorAll<HTMLElement>("[data-area]")];
+    const last = Number(cards.at(-1)!.dataset.page);
+    const prev = $<HTMLButtonElement>("[data-prev]", pager);
+    const next = $<HTMLButtonElement>("[data-next-page]", pager);
+    let page = 0;
+    const display = (n: number) => {
+      page = n;
+      for (const c of cards) c.hidden = Number(c.dataset.page) !== page;
+      const first = cards.findIndex((c) => !c.hidden) + 1;
+      const end = first + cards.filter((c) => !c.hidden).length - 1;
+      $("[data-range]", pager).textContent = `Areas ${first}–${end} of ${cards.length}`;
+      prev.disabled = page === 0;
+      next.disabled = page === last;
+      showLinks();
+    };
+    prev.addEventListener("click", () => display(page - 1));
+    next.addEventListener("click", () => display(page + 1));
+    pager.hidden = false;
+    display(0);
   }
   show(routeOf());
   document.addEventListener("learn:progress", () => { read = load().read; paintMap(); paintNext(); });

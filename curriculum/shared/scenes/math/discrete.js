@@ -227,4 +227,91 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // ---------- thresholds in G(n, p): P(no copy) against the Poisson limit, with the second-moment bound ----------
+  const binom = (n, k) => { if (k < 0 || k > n) return 0; let r = 1; for (let i = 1; i <= k; i++) r = r * (n - k + i) / i; return r; };
+  const NT = 60;
+  const MODES = {
+    triangle: { name: "triangle", p: c => c / NT, cs: [0, 4], ticks: [0, 1, 2, 3, 4], pl: "p = c/n",
+      E: p => binom(NT, 3) * p ** 3,
+      V: p => binom(NT, 3) * (p ** 3 - p ** 6) + binom(NT, 3) * 3 * (NT - 3) * (p ** 5 - p ** 6) },
+    isolated: { name: "isolated vertex", p: c => Math.min(1, Math.max(0, (Math.log(NT) + c) / NT)), cs: [-3, 4], ticks: [-3, -1, 1, 3], pl: "p = (log n + c)/n",
+      E: p => NT * (1 - p) ** (NT - 1),
+      V: p => { const q = (1 - p) ** (NT - 1); return NT * q + NT * (NT - 1) * (1 - p) ** (2 * NT - 3) - (NT * q) ** 2; } },
+    k4: { name: "K₄", p: c => c * NT ** (-2 / 3), cs: [0, 3], ticks: [0, 1, 2, 3], pl: "p = c n^(−2/3)",
+      E: p => binom(NT, 4) * p ** 6,
+      V: p => { const N4 = binom(NT, 4); return N4 * (p ** 6 - p ** 12) + N4 * 6 * binom(NT - 4, 2) * (p ** 11 - p ** 12) + N4 * 4 * (NT - 4) * (p ** 9 - p ** 12); } },
+  };
+  function sampleG(p, r) {
+    const nb = Array.from({ length: NT }, () => new Set()), E = [];
+    for (let i = 0; i < NT; i++) for (let j = i + 1; j < NT; j++) if (r() < p) { nb[i].add(j); nb[j].add(i); E.push([i, j]); }
+    return { nb, E };
+  }
+  function copies(mode, G, limit = Infinity) {   // list of copies (vertex sets), up to limit
+    const out = [];
+    if (mode === "isolated") { for (let i = 0; i < NT && out.length < limit; i++) if (!G.nb[i].size) out.push([i]); return out; }
+    for (const [i, j] of G.E) {
+      const common = [...G.nb[i]].filter(k => k > j && G.nb[j].has(k));
+      if (mode === "triangle") { for (const k of common) { out.push([i, j, k]); if (out.length >= limit) return out; } }
+      else for (let a = 0; a < common.length; a++) for (let b = a + 1; b < common.length; b++)
+        if (G.nb[common[a]].has(common[b])) { out.push([i, j, common[a], common[b]]); if (out.length >= limit) return out; }
+    }
+    return out;
+  }
+  const mcCache = {};
+  function monteCarlo(mode) {
+    if (mcCache[mode]) return mcCache[mode];
+    const M = MODES[mode], r = rng(2024), pts = [], T = 120;
+    for (let t = 0; t <= 10; t++) {
+      const c = M.cs[0] + (M.cs[1] - M.cs[0]) * t / 10; let z = 0;
+      for (let k = 0; k < T; k++) if (!copies(mode, sampleG(M.p(c), r), 1).length) z++;
+      pts.push([c, z / T]);
+    }
+    return (mcCache[mode] = pts);
+  }
+
+  L.register("threshold-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "triangle", c: 1.5, seed: 1 };
+    const show = knobs(root, S, 2);
+    let G = null, key = "";
+    wire(root, S, { resample: () => { S.seed++; } }, key => { if (key === "mode") { const M = MODES[S.mode], sl = root.querySelector('input[data-k="c"]'); if (sl) { sl.min = M.cs[0]; sl.max = M.cs[1]; } S.c = { triangle: 1.5, isolated: 0, k4: 1 }[S.mode]; } show(); });
+    function draw() {
+      const M = MODES[S.mode];
+      const sl = root.querySelector('input[data-k="c"]');
+      if (sl && (+sl.min !== M.cs[0] || +sl.max !== M.cs[1])) { sl.min = M.cs[0]; sl.max = M.cs[1]; S.c = Math.min(M.cs[1], Math.max(M.cs[0], S.c)); show(); }
+      const p = M.p(S.c), k = `${S.mode}|${S.c}|${S.seed}`;
+      if (k !== key) { G = sampleG(p, rng(1000 + S.seed * 7919 + Math.round(S.c * 1000))); key = k; }
+      const found = copies(S.mode, G, 500);
+      const { k: ctx, a: pa, b: pb } = panes(cv, { frac: 0.48, wide: 0.44, narrow: 1.5 });
+      // Left: the sampled graph on a circle, copies highlighted.
+      const R = Math.min(pa.w, pa.h - 24) / 2 - 12, cx = pa.x + pa.w / 2, cy = pa.y + 24 + (pa.h - 24) / 2;
+      const P = i => [cx + R * Math.cos(2 * Math.PI * i / NT - Math.PI / 2), cy + R * Math.sin(2 * Math.PI * i / NT - Math.PI / 2)];
+      ctx.strokeStyle = alpha(C.ink, 0.14); ctx.lineWidth = 1; ctx.beginPath();
+      for (const [i, j] of G.E) { const a = P(i), b = P(j); ctx.moveTo(...a); ctx.lineTo(...b); }
+      ctx.stroke();
+      const hot = new Set();
+      ctx.strokeStyle = C.accent; ctx.lineWidth = 2.2; ctx.beginPath();
+      for (const S2 of found) { S2.forEach(v => hot.add(v)); for (let a = 0; a < S2.length; a++) for (let b = a + 1; b < S2.length; b++) { ctx.moveTo(...P(S2[a])); ctx.lineTo(...P(S2[b])); } }
+      ctx.stroke();
+      for (let i = 0; i < NT; i++) { const [x, y] = P(i); dot(ctx, x, y, hot.has(i) ? 4.5 : 3, hot.has(i) ? C.accent : C.data, hot.has(i) ? C.ink : null, 1); }
+      label(ctx, `G(60, ${fmt(p, 3)}): ${G.E.length} edges, ${found.length} ${M.name}${found.length === 1 ? "" : "s"}`, pa.x + 6, pa.y + 12, { size: 11 });
+      // Right: P(no copy) against c.
+      const B = boxIn(pb, M.cs[0], M.cs[1], 0, 1, 40, 26, 10, 34);
+      axes(ctx, B, { xs: M.ticks, ys: [0, 0.5, 1], xl: `c   (${M.pl})`, yl: "", grid: true });
+      label(ctx, `P(no ${M.name})`, B.left, B.top - 10, { size: 11 });
+      const curve = [], bound = [];
+      for (let t = 0; t <= 120; t++) {
+        const c = M.cs[0] + (M.cs[1] - M.cs[0]) * t / 120, pp = M.p(c), E = M.E(pp);
+        curve.push([c, Math.exp(-E)]);
+        bound.push([c, Math.min(1, M.V(pp) / (E * E))]);
+      }
+      path(ctx, B, bound, C.muted, 1.5, [4, 3]);
+      path(ctx, B, curve, C.accent, 2);
+      for (const [c, f] of monteCarlo(S.mode)) dot(ctx, B.X(c), B.Y(f), 3.5, C.data);
+      ctx.strokeStyle = alpha(C.ink, 0.5); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(B.X(S.c), B.top); ctx.lineTo(B.X(S.c), B.top + B.height); ctx.stroke();
+      const E = M.E(p), V = M.V(p);
+      out.innerHTML = `${M.name}, n = 60, c = ${fmt(S.c, 2)}, p = ${fmt(p, 4)} · E[X] = <b>${fmt(E, 3)}</b> · this sample: <b>${found.length}</b> · Poisson e<sup>−E[X]</sup> = <b>${fmt(Math.exp(-E), 3)}</b> (orange) · second-moment bound Var X / E[X]² = ${fmt(Math.min(V / (E * E), 99), 3)} (dashed) · dots: 120 random graphs per c`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
 })();

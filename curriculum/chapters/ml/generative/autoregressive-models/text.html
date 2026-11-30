@@ -1,0 +1,56 @@
+<header class="lesson-head">
+  <h1>A probability for every stripe</h1>
+  <p class="lede">Three tiles are painted black or white in order. A model can score all eight finished stripes exactly, yet it must paint a new stripe one tile at a time.</p>
+</header>
+<article class="lesson">
+  <section id="the-chain-rule-factorisation">
+    <h2>Multiply conditional probabilities</h2>
+    <p>From <Ref to="math/probability/joint-and-conditional">the probability chain rule</Ref>, a length-three stripe has mass $p(x_1)p(x_2\mid x_1)p(x_3\mid x_1,x_2)$. This identity assumes no independence. Our particular model uses only the preceding tile, a separate modelling restriction. Log likelihood turns the product into a sum of next-tile log probabilities, as in <Ref to="ml/llm/language-modelling">language modelling</Ref>.</p>
+  </section>
+  <section id="masked-networks">
+    <h2>Prevent future tiles leaking into training</h2>
+    <p>A causal mask removes every path from a future or current target to its predictor. Masked <Ref to="ml/arch/cnns">convolutions</Ref> in PixelCNN enforce a pixel order. MADE assigns degrees to hidden units to enforce a dependency order through masked weights. With a known training stripe every conditional can be evaluated in a single masked pass.</p>
+  </section>
+  <section id="wavenet">
+    <h2>Expand the causal receptive field</h2>
+    <p>WaveNet stacks dilated causal convolutions. A kernel of width two at dilation $d$ uses the current input and the one $d$ positions earlier. Stacking dilations 1, 2 and 4 gives eight reachable positions at unit stride. Shift the audio input relative to the prediction target so the sample being scored never appears as its own predictor.</p>
+  </section>
+  <section id="sampling-and-exposure-bias">
+    <h2>Generate from the model’s own prefixes</h2>
+    <p>During teacher forcing the prefix comes from data. During free-running generation it contains previous model samples, so conditional errors can put the model on unfamiliar prefixes. This changes the distribution on which errors accumulate. Evaluate both held-out log likelihood and long sampled runs. Sampling remains sequential even if scoring a known stripe is parallel.</p>
+  </section>
+  <section id="code"><h2>Enumerate the stripe distribution</h2>
+<p>Use ordered conditionals, then check the joint normalisation and the expected number of flips.</p>
+<pre><code>from itertools import product
+
+def mass(stripe, copy):
+    p = 0.5
+    for left, right in zip(stripe, stripe[1:]):
+        p *= copy if left == right else 1 - copy
+    return p
+
+for copy in (0.5, 0.8, 0.95):
+    stripes = list(product((0, 1), repeat=3))
+    total = sum(mass(s, copy) for s in stripes)
+    flips = sum(mass(s, copy) * sum(a != b for a, b in zip(s, s[1:]))
+                for s in stripes)
+    print(f"copy={copy:.2f} sum={total:.3f} P(000)={mass((0,0,0), copy):.3f} flips={flips:.3f}")
+
+# copy=0.50 sum=1.000 P(000)=0.125 flips=1.000
+# copy=0.80 sum=1.000 P(000)=0.320 flips=0.400
+# copy=0.95 sum=1.000 P(000)=0.451 flips=0.100
+</code></pre>
+<p>Normalisation stays fixed while mass moves from alternating to uniform stripes. The mean number of flips equals twice the per-transition flip probability.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> What is the probability of 000 with a fair start and copy probability 0.8?</p><details><summary>Solution</summary><p>It is 0.5×0.8²=0.32.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> What is the probability of 010?</p><details><summary>Solution</summary><p>Both transitions flip, so 0.5×0.2²=0.02.</p></details></li>
+      <li><p><span class="tag key">key</span> Find the probability the first and third tiles agree.</p><details><summary>Solution</summary><p>Zero or two flips give 0.8²+0.2²=0.68.</p></details></li>
+      <li><p><span class="tag key">key</span> Would switching to right-to-left order always change the optimal joint distribution?</p><details><summary>Solution</summary><p>With unrestricted exact conditionals either order represents the same joint. Restricted networks can fit the orders differently.</p></details></li>
+      <li><p><span class="tag key">key</span> Why shift the target when using a convolution containing its current input?</p><details><summary>Solution</summary><p>Otherwise the network can copy the answer from that input and achieve invalid held-out scores under teacher forcing.</p></details></li>
+      <li><p><span class="tag deep">deep</span> For N tiles, what is the probability all tiles are identical?</p><details><summary>Solution</summary><p>Either starting colour is allowed. Each subsequent tile must copy, giving 0.8 raised to N−1.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What happens at copy probability one?</p><details><summary>Solution</summary><p>Only two uniform stripes have nonzero mass; a held-out flip receives infinite negative log likelihood.</p></details></li>
+    </ol>
+  </section>
+</article>

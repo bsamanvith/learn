@@ -138,4 +138,133 @@
   L.register("physics-optical-transfer",opticalTransfer);
   L.register("physics-optical-transfer-lab",opticalTransfer);
 
+
+
+  const thinLens = experiment({u:2}, (k,W,H,s,out)=>{
+    const {u}=s, h=0.5;
+    const B=L.box(-3.7,4.2,-2,2,34,20,W-54,H-59);
+    axes(k,B,{xs:[-3,-1,0,1,3],ys:[],xl:"distance / focal length",yl:"ray height"});
+    k.save();
+    k.beginPath(); k.rect(B.left,B.top,B.width,B.height); k.clip();
+    path(k,B,[[-3.7,0],[4.2,0]],C.muted,1);
+    path(k,B,[[0,-1.7],[0,1.7]],C.ink,2.2);
+    path(k,B,[[-u,0],[-u,h]],C.accent,3);
+    dot(k,B.X(-u),B.Y(h),4,C.accent);
+    const parallel = Math.abs(u-1)<1e-8;
+    const v=parallel?Infinity:u/(u-1);
+    for (const [atLens,slope] of [[h,-h],[0,-h/u]]){
+      path(k,B,[[-u,h],[0,atLens],[4.2,atLens+slope*4.2]],C.data,1.8);
+      if(v<0) path(k,B,[[0,atLens],[-3.7,atLens-3.7*slope]],C.muted,1.4,[4,3]);
+    }
+    if(Number.isFinite(v) && v>=-3.7 && v<=4.2){
+      path(k,B,[[v,0],[v,-v*h/u]],C.accent,2.1);
+      dot(k,B.X(v),B.Y(-v*h/u),4,C.accent);
+    }
+    k.restore();
+    out.textContent=parallel?"Object at the front focal plane · emerging rays parallel · image at infinity":
+      (v>0?"Real":"Virtual")+" image at v/f = "+fmt(v,3)+" · magnification "+fmt(-v/u,3)+
+      ((v< -3.7 || v>4.2)?" · image lies beyond plot":"");
+  });
+  L.register("physics-thin-lens",thinLens);
+  L.register("physics-thin-lens-lab",thinLens);
+
+
+
+  const slitArray = experiment({count:4, fraction:0.5}, (k,W,H,s,out)=>{
+    const sinc=x=>Math.abs(x)<1e-8?1:Math.sin(Math.PI*x)/(Math.PI*x);
+    const envelope=q=>sinc(s.fraction*q)**2;
+    const intensity=q=>{
+      let real=0,imag=0;
+      for(let j=0;j<s.count;j++){
+        const phase=2*Math.PI*q*j;
+        real+=Math.cos(phase); imag+=Math.sin(phase);
+      }
+      return envelope(q)*(real*real+imag*imag)/(s.count*s.count);
+    };
+    const B=L.box(-2.5,2.5,0,1.20,46,26,W-66,H-70);
+    axes(k,B,{xs:[-2,-1,0,1,2],ys:[0,0.5,1],xl:"d sin θ / λ",yl:"relative intensity"});
+    path(k,B,samples(-2.5,2.5,701,envelope),C.muted,1.6,[5,3]);
+    path(k,B,samples(-2.5,2.5,701,intensity),C.data,2.2);
+    out.textContent="Slits "+s.count+" · first array null at q = "+fmt(1/s.count,3)+
+      " · first envelope zero at |q| = "+fmt(1/s.fraction,3)+" · solid: array · dashed: one slit";
+  });
+  L.register("physics-slit-array",slitArray);
+  L.register("physics-slit-array-lab",slitArray);
+
+
+
+  const layerMedium = experiment({fraction:0.5}, (k,W,H,s,out)=>{
+    const parallel=f=>2+6*f;
+    const normal=f=>1/(f/8+(1-f)/2);
+    const B=L.box(0,1,1,9,48,26,W-68,H-70);
+    axes(k,B,{xs:[0,0.5,1],ys:[2,5,8],xl:"fraction of dielectric A",yl:"relative permittivity"});
+    path(k,B,samples(0,1,151,parallel),C.data,2.4);
+    path(k,B,samples(0,1,151,normal),C.accent,2.3,[5,3]);
+    for(const [fn,color] of [[parallel,C.data],[normal,C.accent]]){
+      dot(k,B.X(s.fraction),B.Y(fn(s.fraction)),4.7,color);
+    }
+    out.textContent="A fraction "+fmt(s.fraction,2)+" · parallel (solid) "+fmt(parallel(s.fraction),3)+
+      " · normal (dashed) "+fmt(normal(s.fraction),3);
+  });
+  L.register("physics-layer-medium",layerMedium);
+  L.register("physics-layer-medium-lab",layerMedium);
+
+
+
+  const photonOverlap = experiment({delay:0, overlap:0.9}, (k,W,H,s,out)=>{
+    const probability=x=>0.5*(1-s.overlap*Math.exp(-x*x/4));
+    const B=L.box(-5,5,-0.03,0.64,50,26,W-70,H-70);
+    axes(k,B,{xs:[-4,-2,0,2,4],ys:[0,0.25,0.5],xl:"delay / photon duration",yl:"coincidence probability"});
+    path(k,B,[[-5,0.5],[5,0.5]],C.muted,1.3,[4,3]);
+    path(k,B,samples(-5,5,301,probability),C.data,2.4);
+    dot(k,B.X(s.delay),B.Y(probability(s.delay)),5,C.accent);
+    out.textContent="Selected delay "+fmt(s.delay,2)+" · internal overlap² "+fmt(s.overlap,2)+
+      " · coincidence probability "+fmt(probability(s.delay),4)+" · distinguishable baseline 0.5";
+  });
+  L.register("physics-photon-overlap",photonOverlap);
+  L.register("physics-photon-overlap-lab",photonOverlap);
+
+
+
+  function starPair(root) {
+    const state={sep:1.22, aperture:1};
+    const cv=root.querySelector("canvas");
+    const out=root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    // The circular-pupil amplitude is 2 J1(z)/z; use its convergent power series.
+    function airy(z) {
+      let sum=1,term=1;
+      for(let j=1;j<=36;j++){
+        term*=-z*z/(4*j*(j+1));
+        sum+=term;
+        if(Math.abs(term)<1e-15) break;
+      }
+      return sum*sum;
+    }
+    let oldKey, points, peak, centre;
+    function draw(){
+      const key=state.sep+"/"+state.aperture;
+      if(key!==oldKey){
+        const signal=x=>airy(Math.PI*state.aperture*(x-state.sep/2))+airy(Math.PI*state.aperture*(x+state.sep/2));
+        points=samples(-3,3,481,signal);
+        peak=Math.max(...points.map(p=>p[1]));
+        centre=signal(0);
+        oldKey=key;
+      }
+      const {k,W,H}=shape(cv,0.44,0.83);
+      const B=L.box(-3,3,0,2.28,47,26,W-68,H-70);
+      axes(k,B,{xs:[-2,0,2],ys:[0,1,2],xl:"angle in λ/D₀",yl:"relative intensity"});
+      path(k,B,points,C.data,2.4);
+      for(const sign of [-1,1]){
+        const x=sign*state.sep/2;
+        path(k,B,[[x,0],[x,0.15]],C.accent,2.2);
+      }
+      out.textContent="Separation "+fmt(state.sep,2)+" λ/D₀ · Rayleigh spacing "+fmt(1.21967/state.aperture,3)+
+        " λ/D₀ · centre / peak "+fmt(centre/peak,3)+" · ticks mark star positions";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("physics-star-pair",starPair);
+  L.register("physics-star-pair-lab",starPair);
+
 })();

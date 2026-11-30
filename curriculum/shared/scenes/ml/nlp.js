@@ -850,7 +850,7 @@
       const lw = nr ? 70 : 90, top = nr ? 84 : 96, cell = Math.floor(Math.min((W - lw - 24) / src.length, (H - top - 10) / tgt.length));
       heatAlign(k, src, tgt, A, lw, top, cell, { rowHi: i, size: nr ? 10 : 11 });
       const best = A[i].indexOf(Math.max(...A[i]));
-      out.innerHTML = `writing <b>${esc(tgt[i])}</b>, the decoder looks mostly at <b>${esc(src[best])}</b> (weight ${fmt(A[i][best], 2)}) · the reversed block "European Economic Area" → "zone économique européenne" shows as an anti-diagonal: attention learns the reordering, with no alignment ever given`;
+      out.innerHTML = `writing <b>${esc(tgt[i])}</b>, the decoder looks mostly at <b>${esc(src[best])}</b> (weight ${fmt(A[i][best], 2)}) · the reversed block "European Economic Area" → "zone économique européenne" appears as an anti-diagonal in this hand-set illustration`;
     }
     return { el: root, tick() { draw(); } };
   });
@@ -933,10 +933,75 @@
     function run() {
       const b = bleuParts(hypEl.value, refEl.value), cf = chrF(hypEl.value, refEl.value), rc = ngrams(b.r, 1);
       const used = new Map(); view.innerHTML = b.h.map(w => { const u = used.get(w) || 0; used.set(w, u + 1); return u < (rc.get(w) || 0) ? `<mark class="rx-m rx-0">${esc(w)}</mark>` : `<span style="text-decoration: line-through; opacity: .6">${esc(w)}</span>`; }).join(" ");
-      out.innerHTML = b.ps.map(([m, t], i) => `${i + 1}-gram precision ${m}/${t}${t ? ` = ${fmt(m / t, 3)}` : ""}`).join(" · ") + `<br>length ${b.h.length} vs reference ${b.r.length} · brevity penalty ${fmt(b.bp, 3)} · <b>BLEU ${fmt(b.bleu, 3)}</b> (geometric mean of the four precisions × penalty; zero if any precision is zero) · <b>chrF ${fmt(cf, 3)}</b> (character 1–6-grams, recall weighted twice) · highlighted: hypothesis words that count as unigram matches after clipping`;
+      out.innerHTML = b.ps.map(([m, t], i) => `${i + 1}-gram precision ${m}/${t}${t ? ` = ${fmt(m / t, 3)}` : ""}`).join(" · ") + `<br>length ${b.h.length} vs reference ${b.r.length} · brevity penalty ${fmt(b.bp, 3)} · <b>BLEU ${fmt(b.bleu, 3)}</b> (geometric mean of the four precisions × penalty; zero if any precision is zero) · <b>chrF ${fmt(cf, 3)}</b> (character 1–6-grams, β = 2) · highlighted: hypothesis words that count as unigram matches after clipping`;
     }
     hypEl.value = presets.paraphrase; refEl.value = REF; S.preset = "paraphrase"; root.querySelectorAll("[data-opt=preset] button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === "paraphrase")));
     run();
     return { el: root, tick() {} };
   });
+  // Discrete controls recompute only when a learner changes the input.
+  function rangeLab(root, render) {
+    const input = root.querySelector("input[type=range]");
+    const value = root.querySelector("output");
+    const readout = root.querySelector("[data-role=readout]");
+    function update() {
+      value.textContent = input.value;
+      readout.innerHTML = render(Number(input.value));
+    }
+    input.addEventListener("input", update);
+    update();
+    return { el: root, tick() {} };
+  }
+
+  L.register("encoder-contrast", root => rangeLab(root, score => {
+    const prob = Math.exp(score) / (Math.exp(score) + 3);
+    const rows = [prob, ...Array(3).fill((1 - prob) / 3)].map((p, i) =>
+      `<li>${i ? "Negative " + i : "Positive"} <progress value="${p}" max="1"></progress> ${p.toFixed(3)}</li>`);
+    return `<ul>${rows.join("")}</ul>Loss ${(-Math.log(prob)).toFixed(3)} · uniform baseline ${Math.log(4).toFixed(3)}`;
+  }));
+
+  L.register("tag-paths", root => rangeLab(root, bonus => {
+    const paths = [["N N", 2], ["N V", 1 + bonus], ["V N", 1], ["V V", 0]];
+    const z = paths.reduce((sum, [, s]) => sum + Math.exp(s), 0);
+    const top = Math.max(...paths.map(([, s]) => s));
+    const rows = paths.map(([path, s]) => {
+      const prob = Math.exp(s) / z;
+      return `<li>${path} · score ${s} · <progress value="${prob}" max="1"></progress> ${prob.toFixed(3)}${s === top ? " · best" : ""}</li>`;
+    });
+    return "<p>N = noun, V = verb. Each noun earns one point.</p><ul>" + rows.join("") + "</ul>";
+  }));
+
+  L.register("parse-stack", root => rangeLab(root, step => {
+    function replay(actions) {
+      const stack = ["ROOT"], buffer = ["birds", "build", "nests"], arcs = [];
+      for (const action of actions.slice(0, step)) {
+        if (action === "shift") stack.push(buffer.shift());
+        else {
+          const right = stack.pop(), left = stack.pop();
+          const [head, dep] = action === "left" ? [right, left] : [left, right];
+          stack.push(head);
+          arcs.push(head + " → " + dep);
+        }
+      }
+      return `<p>Action <b>${actions[step - 1] || "start"}</b><br>Stack: ${stack.join(" | ")}<br>Buffer: ${buffer.join(" ") || "empty"}<br>Arcs: ${arcs.sort().join(", ") || "none"}</p>`;
+    }
+    return "<b>Attach left child early</b>" + replay(["shift", "shift", "left", "shift", "right", "right"]) +
+      "<b>Attach right child first</b>" + replay(["shift", "shift", "shift", "right", "left", "right"]);
+  }));
+
+  L.register("qa-span", root => rangeLab(root, limit => {
+    const words = ["meet", "in", "old", "Cedar", "Hall"];
+    const starts = [0, 0, 5, 3, 1], ends = [0, 0, 0, 1, 6];
+    let best = -Infinity, first = 0, last = 0;
+    for (let j = 0; j < words.length; j++) {
+      for (let i = Math.max(0, j - limit + 1); i <= j; i++) {
+        if (starts[i] + ends[j] > best) {
+          best = starts[i] + ends[j]; first = i; last = j;
+        }
+      }
+    }
+    const line = words.map((w, i) => i >= first && i <= last ? "<mark>" + w + "</mark>" : w).join(" ");
+    return `<p>${line}</p>Start scores: ${starts.join(", ")}<br>End scores: ${ends.join(", ")}<br>Winning score: ${starts[first]} + ${ends[last]} = ${best}`;
+  }));
+
 })();

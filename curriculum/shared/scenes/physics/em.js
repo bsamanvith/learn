@@ -413,4 +413,44 @@
   L.register("physics-dipole-pattern",dipolePattern);
   L.register("physics-dipole-pattern-lab",dipolePattern);
 
+
+  const fieldBoost=experiment({kind:"electric",beta:0.3},(k,W,H,s,out)=>{
+    const magnetic=s.kind==="magnetic", nullWave=s.kind==="wave", tilted=s.kind==="tilted";
+    const ey=magnetic?0.5:1, by=tilted?0.4:0, bz=magnetic||nullWave?1:0.5;
+    const g=1/Math.sqrt(1-s.beta*s.beta);
+    const e=[g*(ey-s.beta*bz),g*s.beta*by], b=[g*by,g*(bz-s.beta*ey)];
+    const cx=W/2, cy=H/2, reach=0.36*Math.min(W,H), scale=reach/Math.max(1,Math.hypot(...e),Math.hypot(...b));
+    k.strokeStyle=C.line; k.lineWidth=1.3; k.beginPath();
+    k.moveTo(cx-reach,cy); k.lineTo(cx+reach,cy); k.moveTo(cx,cy-reach); k.lineTo(cx,cy+reach); k.stroke();
+    label(k,"y",cx+reach+4,cy+3,{color:C.ink}); label(k,"z",cx+3,cy-reach-4,{color:C.ink});
+    function arrow(vector,color) {
+      const dx=scale*vector[0],dy=-scale*vector[1],len=Math.hypot(dx,dy);
+      if(len<2) {dot(k,cx,cy,3.5,color);return;}
+      const x=cx+dx,y=cy+dy,nx=dx/len,ny=dy/len,h=Math.min(9,len/3);
+      k.strokeStyle=color;k.lineWidth=2.6;k.beginPath();k.moveTo(cx,cy);k.lineTo(x,y);
+      k.lineTo(x-h*nx+0.5*h*ny,y-h*ny-0.5*h*nx);k.moveTo(x,y);k.lineTo(x-h*nx-0.5*h*ny,y-h*ny+0.5*h*nx);k.stroke();
+    }
+    arrow(e,C.data);arrow(b,C.accent);
+    out.textContent="E′ (blue) magnitude "+fmt(Math.hypot(...e),3)+" · cB′ (orange) magnitude "+fmt(Math.hypot(...b),3)+
+      " · E′² − (cB′)² = "+fmt(e[0]**2+e[1]**2-b[0]**2-b[1]**2,3)+" · E′·cB′ = "+fmt(e[0]*b[0]+e[1]*b[1],3);
+  });
+  L.register("physics-field-boost",fieldBoost);
+  L.register("physics-field-boost-lab",fieldBoost);
+
+
+  const rectangularModes={TE10:[1,0],TE20:[2,0],TE01:[0,1],TM11:[1,1]};
+  const guideCutoff=experiment({mode:"TE10",freq:1.25},(k,W,H,s,out)=>{
+    const [m,n]=rectangularModes[s.mode], cutoff=Math.hypot(m,n/0.6), diff=s.freq*s.freq-cutoff*cutoff;
+    const wave=Math.PI*Math.sqrt(Math.abs(diff)), B=L.box(0,3,-1.12,1.28,43,26,W-62,H-70);
+    axes(k,B,{xs:[0,1,2,3],ys:[-1,0,1],xl:"axial distance / wide side",yl:"normalized modal field"});
+    const value=diff>=0?z=>Math.cos(wave*z):z=>Math.exp(-wave*z);
+    path(k,B,samples(0,3,361,value),C.data,2.4);
+    const regime=Math.abs(diff)<1e-10?"cutoff · axial wave number zero":diff>0?
+      "propagating · group speed / c = "+fmt(Math.sqrt(diff)/s.freq,3):
+      "evanescent · attenuation × wide side = "+fmt(wave,3);
+    out.textContent=s.mode+" · cutoff / TE10 cutoff = "+fmt(cutoff,3)+" · "+regime;
+  });
+  L.register("physics-guide-cutoff",guideCutoff);
+  L.register("physics-guide-cutoff-lab",guideCutoff);
+
 })();

@@ -777,7 +777,7 @@
       const z = weights.reduce((a,b)=>a+b,0);
       const probs = weights.map(w=>w/z);
       const {k,W,H} = shape(canvas,0.44,0.83);
-      const B = L.box(-4.3,4.3,0,1.17,46,26,W-66,H-72);
+      const B = L.box(-4.3,4.3,0,1.39,46,26,W-66,H-72);
       axes(k,B,{xs:levels,ys:[0,0.5,1],xl:"energy / J",yl:"probability"});
       bars(k,B,levels,probs,0.72,C.data);
       for(let i=0;i<levels.length;i++){

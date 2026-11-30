@@ -26,11 +26,11 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-14 | done | math/optimisation/online-convex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-15 | done | math/optimisation/nonconvex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-16 | done | math/optimisation/minimax-and-games | none | 2026-11-30 | Content worker 3 | #146 |
-| cw3-17 | open | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-18 | open | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-19 | open | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-20 | open | math/optimisation/black-box-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-21 | open | math/optimisation/optimal-control | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-17 | in-progress | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-18 | in-progress | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-19 | in-progress | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-20 | in-progress | math/optimisation/black-box-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-21 | in-progress | math/optimisation/optimal-control | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
 | cw3-22 | open | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-23 | open | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-24 | open | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

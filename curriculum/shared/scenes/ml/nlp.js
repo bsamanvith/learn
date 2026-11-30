@@ -1004,4 +1004,14 @@
     return `<p>${line}</p>Start scores: ${starts.join(", ")}<br>End scores: ${ends.join(", ")}<br>Winning score: ${starts[first]} + ${ends[last]} = ${best}`;
   }));
 
+  L.register("eval-pairs", root => rangeLab(root, wins => {
+    const counts = [1, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1];
+    const tail = Math.min(wins, 10 - wins);
+    const extreme = counts.reduce((sum, count, k) => sum + (Math.min(k, 10 - k) <= tail ? count : 0), 0);
+    return `A alone: ${wins} · B alone: ${10 - wins}<br>
+      <progress max="10" value="${wins}"></progress><br>
+      ${extreme} of 1,024 equally likely assignments are at least this imbalanced.<br>
+      Two-sided probability: ${(extreme / 1024).toFixed(6)}`;
+  }));
+
 })();

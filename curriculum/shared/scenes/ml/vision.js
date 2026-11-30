@@ -1565,4 +1565,20 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  L.register("ocr-runs", root => {
+    const select = root.querySelector("select"), out = root.querySelector("[data-role=readout]");
+    function update() {
+      const chars = [...select.value], path = [];
+      chars.forEach((ch, i) => {
+        if (i && ch === chars[i - 1]) path.push("blank");
+        path.push(ch);
+      });
+      out.textContent = path.join(" · ") + " → " + select.value +
+        ". Minimum frames: " + path.length + " (" + chars.length + " letters, " + (path.length - chars.length) + " separating blanks).";
+    }
+    select.addEventListener("change", update);
+    update();
+    return { el: root, tick() {} };
+  });
+
 })();

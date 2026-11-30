@@ -334,4 +334,37 @@
   }
   L.register("thermal-planck",blackbody);
   L.register("thermal-spectrum-lab",blackbody);
+
+  function countingBath(root) {
+    const S = {sites:32, mode:"isolated", bias:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function draw() {
+      const N=S.sites, logCount=[0];
+      for(let n=1;n<=N;n++) logCount.push(logCount[n-1]+Math.log((N-n+1)/n));
+      const finite=S.mode==="isolated";
+      // The isolated pair has N excitations among 2N sites; the complementary
+      // block contributes another binomial multiplicity C(N,N-n)=C(N,n).
+      const weights=logCount.map((v,n)=>finite?2*v:v+n*(S.mode==="open"?S.bias:0));
+      const largest=Math.max(...weights), shifted=weights.map(v=>Math.exp(v-largest));
+      const total=shifted.reduce((a,b)=>a+b,0), p=shifted.map(v=>v/total);
+      const mean=p.reduce((s,v,n)=>s+n*v,0);
+      const sd=Math.sqrt(p.reduce((s,v,n)=>s+v*(n-mean)**2,0));
+      const peak=Math.max(...p), {k,W,H}=shape(cv,0.45,0.85);
+      const B=L.box(-0.025,1.025,0,1.2*peak,48,30,W-68,H-74);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,peak/2,peak],fy:v=>fmt(v,2),xl:"fraction of sites",yl:"probability"});
+      k.fillStyle=C.data;
+      p.forEach((v,n)=>{
+        const width=Math.max(1,B.width/(N+1)*0.8);
+        k.fillRect(B.X(n/N)-width/2,B.Y(v),width,B.Y(0)-B.Y(v));
+      });
+      out.textContent=(finite?"Finite isolated pair":S.mode==="open"?"Particle reservoir":"Canonical, equal site weights")+
+        " · mean count "+fmt(mean,2)+" · standard deviation "+fmt(sd,3)+" · relative width "+fmt(sd/mean,3)+
+        (S.mode==="open"?" · bias is chemical potential in thermal units.":" · reservoir bias applies only in the particle-exchange view.");
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ensembles",countingBath);
+  L.register("thermal-bath-lab",countingBath);
 })();

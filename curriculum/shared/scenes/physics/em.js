@@ -304,4 +304,113 @@
   L.register("physics-polarization-ellipse",polarizationEllipse);
   L.register("physics-polarization-ellipse-lab",polarizationEllipse);
 
+
+  const wireField=experiment({hole:0,radius:0.75},(k,W,H,s,out)=>{
+    const a=s.hole, b=r=>r<=a?0:Math.min(1,(r*r-a*a)/(1-a*a))/r;
+    const B=L.box(0,3,0,1.23,45,26,W-67,H-70);
+    k.save(); k.fillStyle=C.data; k.globalAlpha=0.10;
+    k.fillRect(B.X(a),B.top,B.X(1)-B.X(a),B.height); k.restore();
+    axes(k,B,{xs:[0,1,2,3],ys:[0,0.5,1],xl:"radius / outer radius",yl:"azimuthal field / surface field"});
+    path(k,B,samples(0,3,301,b),C.data,2.4);
+    dot(k,B.X(s.radius),B.Y(b(s.radius)),4,C.accent);
+    out.textContent="Shaded region carries uniform current density · B/B(surface) = "+fmt(b(s.radius),3)+
+      " · enclosed current fraction = "+fmt(s.radius*b(s.radius),3);
+  });
+  L.register("physics-wire-field",wireField);
+  L.register("physics-wire-field-lab",wireField);
+
+
+  function momentBranch(h,scale,rising) {
+    let sum=0;
+    for(let i=0;i<=100;i++) {
+      const threshold=scale*(0.15+0.7*i/100);
+      sum+=rising?(h>=threshold?1:-1):(h<=-threshold?-1:1);
+    }
+    return sum/101;
+  }
+
+  const momentLoop=experiment({material:"domains",scale:1,probe:0},(k,W,H,s,out)=>{
+    const domains=s.material==="domains", B=L.box(-1.5,1.5,-1.12,1.28,45,25,W-66,H-68);
+    axes(k,B,{xs:[-1,0,1],ys:[-1,0,1],xl:"scaled applied field",yl:"scaled magnetization"});
+    if(domains) {
+      if(s.lastScale!==s.scale) {
+        s.curves=[true,false].map(rising=>samples(-1.5,1.5,301,h=>momentBranch(h,s.scale,rising)));
+        s.lastScale=s.scale;
+      }
+      for(const rising of [true,false]) {
+        const value=h=>momentBranch(h,s.scale,rising);
+        path(k,B,s.curves[rising?0:1],rising?C.data:C.accent,2,rising?[]:[4,3]);
+        dot(k,B.X(s.probe),B.Y(value(s.probe)),3.5,rising?C.data:C.accent);
+      }
+      out.textContent="Major loop · solid: increasing H · dashed: decreasing H · probe M↑ = "+
+        fmt(momentBranch(s.probe,s.scale,true),2)+" · M↓ = "+fmt(momentBranch(s.probe,s.scale,false),2);
+    } else {
+      const value=h=>Math.tanh(h/s.scale);
+      path(k,B,samples(-1.5,1.5,201,value),C.data,2.4);
+      dot(k,B.X(s.probe),B.Y(value(s.probe)),4,C.accent);
+      out.textContent="Independent equilibrium moments · scale is temperature · M = "+fmt(value(s.probe),3)+
+        " · zero-field slope = "+fmt(1/s.scale,3);
+    }
+  });
+  L.register("physics-moment-loop",momentLoop);
+  L.register("physics-moment-loop-lab",momentLoop);
+
+
+  const capacitorFlux=experiment({surface:"gap",time:0.8,process:"charge"},(k,W,H,s,out)=>{
+    const charging=s.process==="charge", gap=s.surface==="gap";
+    const q=charging?1-Math.exp(-s.time):Math.exp(-s.time);
+    const current=(charging?1:-1)*Math.exp(-s.time);
+    const wire=gap?0:current, displacement=gap?current:0;
+    const B=L.box(0,3,-1.1,1.2,43,26,W-67,H-72);
+    axes(k,B,{xs:[],ys:[-1,0,1],yl:"signed current / initial magnitude"});
+    path(k,B,[[0,0],[3,0]],C.muted,1);
+    const entries=[[0.5,wire,"wire",C.data],[1.5,displacement,"field",C.accent],[2.5,current,"total",C.ink]];
+    for(const [x,i,name,color] of entries) {
+      const left=B.X(x-0.22), right=B.X(x+0.22);
+      k.fillStyle=color; k.fillRect(left,Math.min(B.Y(i),B.Y(0)),right-left,Math.max(1.5,Math.abs(B.Y(i)-B.Y(0))));
+      label(k,name,B.X(x),B.top+B.height+18,{align:"center",color:C.ink});
+    }
+    out.textContent=(gap?"Surface through vacuum gap":"Surface across feed wire")+" · total current = "+fmt(current,3)+
+      " · charge = "+fmt(q,3)+" · inward rim power = "+fmt(q*current,3)+" (normalized)";
+  });
+  L.register("physics-capacitor-flux",capacitorFlux);
+  L.register("physics-capacitor-flux-lab",capacitorFlux);
+
+
+  const coaxEnergy=experiment({outer:4,probe:0.5,view:"potential"},(k,W,H,s,out)=>{
+    const b=s.outer, r=1+s.probe*(b-1), log=Math.log(b), potential=s.view==="potential";
+    const value=x=>potential?Math.log(b/x)/log:Math.log(x)/log;
+    const B=L.box(1,b,0,1.21,46,26,W-68,H-70);
+    axes(k,B,{xs:[1,(1+b)/2,b],fx:x=>fmt(x,1),ys:[0,0.5,1],xl:"radius / inner radius",yl:potential?"potential / applied voltage":"enclosed energy fraction"});
+    path(k,B,samples(1,b,241,value),C.data,2.5);
+    dot(k,B.X(r),B.Y(value(r)),4,C.accent);
+    out.textContent="r/a = "+fmt(r,2)+" · V/V₀ = "+fmt(Math.log(b/r)/log,3)+
+      " · energy inside probe / total = "+fmt(Math.log(r)/log,3)+" · C/(2πεℓ) = "+fmt(1/log,3);
+  });
+  L.register("physics-coax-energy",coaxEnergy);
+  L.register("physics-coax-energy-lab",coaxEnergy);
+
+
+  const dipolePattern=experiment({source:"dipole",angle:60,wavelength:550},(k,W,H,s,out)=>{
+    const dip=s.source==="dipole", factor=t=>dip?Math.sin(t)**2:(1+Math.cos(t)**2)/2;
+    const cx=W/2,cy=H/2,rad=0.38*Math.min(W,H);
+    const X=(a,f)=>cx+rad*f*Math.sin(a), Y=(a,f)=>cy-rad*f*Math.cos(a);
+    k.beginPath(); k.moveTo(cx,cy-rad*1.08); k.lineTo(cx,cy+rad*1.08);
+    k.strokeStyle=C.muted; k.setLineDash([3,4]); k.lineWidth=1; k.stroke(); k.setLineDash([]);
+    k.beginPath();
+    for(let i=0;i<=240;i++){
+      const t=2*Math.PI*i/240, f=factor(t);
+      if(i===0)k.moveTo(X(t,f),Y(t,f));else k.lineTo(X(t,f),Y(t,f));
+    }
+    k.strokeStyle=C.data; k.lineWidth=2.5; k.stroke();
+    const ang=s.angle*Math.PI/180, value=factor(ang);
+    k.beginPath(); k.moveTo(cx,cy); k.lineTo(X(ang,value),Y(ang,value)); k.strokeStyle=C.accent; k.stroke();
+    dot(k,X(ang,value),Y(ang,value),4,C.accent);
+    label(k,dip?"dipole axis":"incident axis",cx+5,cy-rad*1.04,{size:11,color:C.ink});
+    out.textContent="Radius: normalized angular intensity · angle factor = "+fmt(value,3)+
+      " · intensity / peak at 550 nm = "+fmt(value*(550/s.wavelength)**4,3);
+  });
+  L.register("physics-dipole-pattern",dipolePattern);
+  L.register("physics-dipole-pattern-lab",dipolePattern);
+
 })();

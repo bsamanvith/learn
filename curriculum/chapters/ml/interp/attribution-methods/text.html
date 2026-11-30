@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <h1>Who gets credit for opening the two-key box?</h1>
+  <p class="lede">The output of a tiny model is x²y. Starting from zero, both inputs are needed. Local derivatives, path-integrated attributions and feature-coalition values answer different questions even for this single expression.</p>
+</header>
+<article class="lesson">
+  <section id="gradient-saliency">
+    <h2>Ask a local sensitivity question</h2>
+    <p>A gradient from <Ref to="ml/nn/backpropagation">backpropagation</Ref> measures infinitesimal sensitivity of a chosen scalar output at the current input. For $f=x^2y$, the components are $2xy$ and $x^2$. Their units depend on input scaling. A saturated model can have a small local derivative even when a large change of input would alter the output substantially.</p>
+  </section>
+  <section id="integrated-gradients">
+    <h2>Integrate from a declared baseline</h2>
+    <p>Integrated gradients multiply each input displacement by its average partial derivative along a path, usually the straight line from a baseline. With the zero baseline and endpoint (2,1), points on the path are (2t,t). The integrands after multiplying by displacement are $8t^2$ and $4t^2$. Their integrals sum to the output difference of four.</p>
+  </section>
+  <section id="shap">
+    <h2>Average over orders of revealing features</h2>
+    <p>Shapley attribution uses marginal contributions to coalitions, following <Ref to="math/games/cooperative-games">cooperative game theory</Ref>. Specify the missing-feature convention. With missing inputs replaced by zero, neither feature alone opens the box. Whichever arrives last receives the full four in that order, so averaging orders assigns two to each. Conditional replacement under a data distribution defines another game.</p>
+  </section>
+  <section id="sanity-checks">
+    <h2>Test whether the explanation follows the model</h2>
+    <p>Choose the output, baseline and units before comparing maps. Randomise learned weights or labels and recompute attributions to test whether the method responds to learned structure. Check baseline sensitivity and perturb meaningful groups of correlated inputs. Completeness is a consistency property of the chosen comparison, not evidence that an attribution describes a causal mechanism.</p>
+  </section>
+  <section id="code"><h2>Compute the two allocations</h2>
+<p>Midpoint quadrature estimates the integrated shares, while two feature orders give exact Shapley shares under zero replacement.</p>
+<pre><code>from itertools import permutations
+
+def model(x, y):
+    return x*x*y
+
+for n in (4, 16, 128):
+    ts = [(i+0.5)/n for i in range(n)]
+    ig = [sum(k*t*t for t in ts)/n for k in (8, 4)]
+    print(f"steps={n:3d} IG=({ig[0]:.4f},{ig[1]:.4f}) residual={4-sum(ig):.5f}")
+shap = [0.0, 0.0]
+for order in permutations((0, 1)):
+    point = [0, 0]
+    for i in order:
+        before = model(*point)
+        point[i] = (2, 1)[i]
+        shap[i] += (model(*point)-before)/2
+print("Shapley", shap)
+
+# steps=  4 IG=(2.6250,1.3125) residual=0.06250
+# steps= 16 IG=(2.6641,1.3320) residual=0.00391
+# steps=128 IG=(2.6666,1.3333) residual=0.00006
+# Shapley [2.0, 2.0]
+</code></pre>
+<p>Quadrature converges to a two-to-one division while the coalition game splits credit equally. Both sum to the same finite change in the limit.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute f(2,1) and f(0,0).</p><details><summary>Solution</summary><p>The outputs are 4 and 0.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Compute the input gradient at (2,1).</p><details><summary>Solution</summary><p>It is (4,4).</p></details></li>
+      <li><p><span class="tag key">key</span> Why do raw gradients sum to eight instead of four?</p><details><summary>Solution</summary><p>Their sum describes a particular infinitesimal direction, not allocation of the finite four-point change.</p></details></li>
+      <li><p><span class="tag key">key</span> Integrate 8t² from zero to one.</p><details><summary>Solution</summary><p>It gives 8/3. The y share is 4/3.</p></details></li>
+      <li><p><span class="tag key">key</span> If y is inserted before x, which feature receives the whole marginal contribution?</p><details><summary>Solution</summary><p>x arrives last and raises the value from zero to four.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Change the baseline to (2,0) with the same endpoint. Who receives the change under integrated gradients?</p><details><summary>Solution</summary><p>Only y moves, so its allocation is four and x receives zero.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Can a complete attribution prove either input caused an observed real-world event?</p><details><summary>Solution</summary><p>No. It allocates a specified model-output contrast; a causal claim needs justified interventions or assumptions.</p></details></li>
+    </ol>
+  </section>
+</article>

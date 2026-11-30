@@ -183,4 +183,125 @@
   L.register("physics-grounded-plane",groundedPlane);
   L.register("physics-grounded-plane-lab",groundedPlane);
 
+
+  const waveFlux=experiment({back:0.5,phase:0,view:"fields"},(k,W,H,s,out)=>{
+    const angle=2*Math.PI*s.phase, b=s.back, fields=s.view==="fields";
+    function amplitudes(x) {
+      const a=Math.cos(2*Math.PI*x-angle), r=b*Math.cos(2*Math.PI*x+angle);
+      return [a+r,a-r];
+    }
+    const B=L.box(0,1,fields?-2.25:-1.12,fields?2.35:2.15,43,26,W-64,H-70);
+    axes(k,B,{xs:[0,0.5,1],ys:fields?[-2,0,2]:[-1,0,1,2],xl:"position / wavelength",yl:fields?"normalized fields":"normalized energy and flux"});
+    path(k,B,samples(0,1,251,x=>{const [e,bm]=amplitudes(x);return fields?e:(e*e+bm*bm)/2;}),C.data,2.5);
+    path(k,B,samples(0,1,251,x=>{const [e,bm]=amplitudes(x);return fields?bm:e*bm;}),C.accent,2,[4,3]);
+    out.textContent=(fields?"Solid: E · dashed: cB":"Solid: energy density · dashed: signed flux")+
+      " · period-mean flux = "+fmt((1-b*b)/2,3)+" · period-mean energy = "+fmt((1+b*b)/2,3);
+  });
+  L.register("physics-wave-flux",waveFlux);
+  L.register("physics-wave-flux-lab",waveFlux);
+
+
+  function gaussianNormal(mu,d) {
+    return (1-d*mu)/Math.pow(1+d*d-2*d*mu,1.5);
+  }
+  const gaussianSphere=experiment({where:"inside",offset:0.5},(k,W,H,s,out)=>{
+    const d=s.where==="inside"?s.offset:2-s.offset;
+    const cx=W*0.45, cy=H/2, rad=Math.min(W/4.65,H*0.38);
+    const n=128;
+    for(let i=0;i<n;i++) {
+      const a=2*Math.PI*i/n, b=2*Math.PI*(i+1)/n;
+      const value=gaussianNormal(Math.cos((a+b)/2),d);
+      k.beginPath(); k.arc(cx,cy,rad,a,b+0.006);
+      k.strokeStyle=value>=0?C.data:C.accent;
+      k.lineWidth=1.3+6*Math.abs(value)/(1+Math.abs(value)); k.stroke();
+    }
+    dot(k,cx,cy,2.5,C.muted);
+    dot(k,cx+d*rad,cy,6,C.accent);
+    label(k,"+q",cx+d*rad,cy-12,{align:"center",color:C.ink});
+    const steps=300;
+    let flux=0;
+    for(let i=0;i<=steps;i++) {
+      const angle=Math.PI*i/steps;
+      const weight=i===0||i===steps?1:(i%2?4:2);
+      flux+=weight*Math.sin(angle)*gaussianNormal(Math.cos(angle),d);
+    }
+    flux*=Math.PI/(6*steps);
+    out.textContent="Charge offset / radius = "+fmt(d,2)+" · integrated flux / (q/ε₀) = "+fmt(Math.abs(flux)<0.0005?0:flux,3)+
+      " · thicker rim: larger |normal field| · orange rim: inward";
+  });
+  L.register("physics-gaussian-sphere",gaussianSphere);
+  L.register("physics-gaussian-sphere-lab",gaussianSphere);
+
+
+  const gaugeCancellation=experiment({strength:1,phase:0.25,view:"terms"},(k,W,H,s,out)=>{
+    const angle=2*Math.PI*s.phase, a=s.strength, terms=s.view==="terms";
+    const B=L.box(-Math.PI,Math.PI,terms?-1.8:-4.8,terms?2.8:5,47,26,W-68,H-70);
+    axes(k,B,{xs:[-Math.PI,0,Math.PI],fx:x=>x===0?"0":x<0?"−π":"π",ys:terms?[-1,0,1,2]:[-4,0,4],xl:"position x",yl:terms?"electric field terms":"potential components (scaled)"});
+    if(terms) {
+      const contribution=x=>a*Math.cos(x)*Math.sin(angle);
+      path(k,B,samples(-Math.PI,Math.PI,201,x=>1-contribution(x)),C.data,2);
+      path(k,B,samples(-Math.PI,Math.PI,201,contribution),C.accent,2,[5,3]);
+      path(k,B,[[-Math.PI,1],[Math.PI,1]],C.ink,1.6,[2,3]);
+      out.textContent="Solid: −∂ₓφ · dashed: −∂ₜAₓ · dotted: sum Eₓ = 1 · Bᶻ = 0.6";
+    } else {
+      path(k,B,samples(-Math.PI,Math.PI,201,x=>-x+a*Math.sin(x)*Math.sin(angle)),C.data,2);
+      path(k,B,samples(-Math.PI,Math.PI,201,x=>a*Math.cos(x)*Math.cos(angle)),C.accent,2,[5,3]);
+      out.textContent="Solid: scalar φ · dashed: Aₓ · unchanged Aᵧ = 0.6x · Eₓ = 1";
+    }
+  });
+  L.register("physics-gauge-cancellation",gaugeCancellation);
+  L.register("physics-gauge-cancellation-lab",gaugeCancellation);
+
+
+  const rotatingCoil=experiment({phase:45,rate:2},(k,W,H,s,out)=>{
+    const a=s.phase*Math.PI/180, x=W/2, y=H/2, r=Math.min(W,H)*0.31;
+    for(let j=-2;j<=2;j++) {
+      const lineY=y+j*r*0.43, left=x-r*1.46, right=x+r*1.46;
+      k.beginPath(); k.moveTo(left,lineY); k.lineTo(right,lineY);
+      k.lineTo(right-5,lineY-3); k.moveTo(right,lineY); k.lineTo(right-5,lineY+3);
+      k.strokeStyle=C.line; k.lineWidth=1.6; k.stroke();
+    }
+    const nx=Math.cos(a), ny=-Math.sin(a), tx=-ny, ty=nx;
+    k.beginPath(); k.moveTo(x-r*tx,y-r*ty); k.lineTo(x+r*tx,y+r*ty);
+    k.strokeStyle=C.data; k.lineWidth=5; k.stroke();
+    const endX=x+r*0.78*nx, endY=y+r*0.78*ny;
+    k.beginPath(); k.moveTo(x,y); k.lineTo(endX,endY);
+    k.lineTo(endX-8*nx+4*tx,endY-8*ny+4*ty);
+    k.moveTo(endX,endY); k.lineTo(endX-8*nx-4*tx,endY-8*ny-4*ty);
+    k.strokeStyle=C.accent; k.lineWidth=2.1; k.stroke();
+    dot(k,x,y,3,C.ink);
+    label(k,"B →",x+r*1.44,y-r*0.95,{align:"right",color:C.ink});
+    const linkage=2*Math.cos(a), emf=2*2*Math.PI*s.rate*Math.sin(a);
+    out.textContent="Coil seen edge-on · arrow: positive normal · flux linkage = "+fmt(linkage,2)+
+      " mWb turn · emf = "+fmt(emf,2)+" mV";
+  });
+  L.register("physics-rotating-coil",rotatingCoil);
+  L.register("physics-rotating-coil-lab",rotatingCoil);
+
+
+  const polarizationEllipse=experiment({mix:45,delay:60,analyser:20},(k,W,H,s,out)=>{
+    const rad=Math.PI/180, a=s.mix*rad, d=s.delay*rad, theta=s.analyser*rad;
+    const ax=Math.cos(a), ay=Math.sin(a), cx=W/2, cy=H/2, scale=0.37*Math.min(W,H);
+    const X=x=>cx+scale*x, Y=y=>cy-scale*y;
+    function segment(x0,y0,x1,y1,col,dash=[]) {
+      k.save(); k.beginPath(); k.moveTo(X(x0),Y(y0)); k.lineTo(X(x1),Y(y1));
+      k.strokeStyle=col; k.setLineDash(dash); k.lineWidth=1.5; k.stroke(); k.restore();
+    }
+    segment(-1.08,0,1.08,0,C.line); segment(0,-1.08,0,1.08,C.line);
+    const nx=Math.cos(theta), ny=Math.sin(theta);
+    segment(-nx,-ny,nx,ny,C.accent,[5,3]);
+    k.beginPath();
+    for(let j=0;j<=180;j++) {
+      const t=2*Math.PI*j/180, x=X(ax*Math.cos(t)), y=Y(ay*Math.cos(t-d));
+      if(j===0) k.moveTo(x,y); else k.lineTo(x,y);
+    }
+    k.strokeStyle=C.data; k.lineWidth=2.5; k.stroke();
+    label(k,"Eₓ",X(1.11),Y(0)+3,{color:C.ink});
+    label(k,"Eᵧ",X(0)+4,Y(1.08)-4,{color:C.ink});
+    const power=(ax*nx+ay*ny*Math.cos(d))**2+(ay*ny*Math.sin(d))**2;
+    out.textContent="Solid: electric field over one cycle · dashed: analyser axis · transmitted intensity = "+fmt(power,3)+" of incident";
+  });
+  L.register("physics-polarization-ellipse",polarizationEllipse);
+  L.register("physics-polarization-ellipse-lab",polarizationEllipse);
+
 })();

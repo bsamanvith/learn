@@ -1,14 +1,14 @@
 <header class="lesson-head">
-  <div class="eyebrow">Lesson 28 · Stage 7: large language models</div>
+  <div class="eyebrow">Large language models</div>
   <h1>Fine-tuning and alignment</h1>
   <p class="lede">A pretrained model continues text the way the internet would, which is not the same as being helpful. This lesson covers the steps that turn it into an assistant. Supervised fine-tuning teaches it the format of a conversation. A reward model learns human preferences from comparisons, through the Bradley–Terry model. Reinforcement learning then pushes the model towards high reward while a KL penalty holds it near where it started; this objective has a closed-form optimum, and that optimum is what makes direct preference optimisation (DPO) possible. The code runs all of it on a model small enough to enumerate every response, so the RL solution can be checked against the formula, and it shows the central failure of the method: optimise a learned reward too hard and the true reward goes down.</p>
-  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/llm/language-modelling/">lesson 26</a>, <a href="/ml/classical/logistic-regression/">lesson 03</a>, <a href="/math/information/entropy-and-kl/">M4</a></span><span><b>Math pulled in:</b> the Bradley–Terry model, KL divergence and the Gibbs variational principle, the score-function gradient, change of variables between rewards and policies</span></div>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/llm/language-modelling/">language modelling</a>, <a href="/ml/classical/logistic-regression/">logistic regression</a>, <a href="/math/information/entropy-and-kl/">entropy and KL divergence</a></span><span><b>Math pulled in:</b> the Bradley–Terry model, KL divergence and the Gibbs variational principle, the score-function gradient, change of variables between rewards and policies</span></div>
 </header>
 
 <article class="lesson">
   <section id="idea">
     <h2>The idea</h2>
-    <p>Ask a pretrained model "What is the capital of France?" and a likely continuation is "What is the capital of Germany?", because on the web a question is often followed by more questions, as in a quiz. Pretraining (lesson 27) produces a model of text, and what we want is a model of <i>good answers</i>, which is a different distribution. Fine-tuning moves the model from one to the other in three stages, as set out for InstructGPT by Ouyang et al. (2022):</p>
+    <p>Ask a pretrained model "What is the capital of France?" and a likely continuation is "What is the capital of Germany?", because on the web a question is often followed by more questions, as in a quiz. <a href="/ml/llm/pretraining-and-scaling/">Pretraining</a> produces a model of text, and what we want is a model of <i>good answers</i>, which is a different distribution. Fine-tuning moves the model from one to the other in three stages, as set out for InstructGPT by Ouyang et al. (2022):</p>
     <ol>
       <li><b>Supervised fine-tuning (SFT).</b> Collect tens of thousands of prompts with responses written by people, and continue training on them with the usual next-token loss.</li>
       <li><b>Reward modelling.</b> Sample several responses to each prompt from the SFT model, have people say which they prefer, and fit a model $r_\phi(x, y)$ that scores a response $y$ to a prompt $x$.</li>
@@ -19,7 +19,7 @@
 
   <section id="sft">
     <h2>Supervised fine-tuning</h2>
-    <p>SFT is pretraining on different data. Each example is a conversation formatted with special tokens that mark who is speaking, for example <code>&lt;|user|&gt;</code> and <code>&lt;|assistant|&gt;</code>, and the loss is the cross-entropy of lesson 26 with one change: it is summed only over the assistant's tokens, since the model should learn to write responses, not prompts:</p>
+    <p>SFT is pretraining on different data. Each example is a conversation formatted with special tokens that mark who is speaking, for example <code>&lt;|user|&gt;</code> and <code>&lt;|assistant|&gt;</code>, and the loss is the cross-entropy of <a href="/ml/llm/language-modelling/">language modelling</a> with one change: it is summed only over the assistant's tokens, since the model should learn to write responses, not prompts:</p>
     <div class="eq">$$\mathcal{L}_\text{SFT}(\theta) = -\sum_{(x, y)}\sum_{i=1}^{|y|}\log\pi_\theta(y_i\mid x, y_{&lt;i}).$$</div>
     <p>From here on the model is called a <b>policy</b> $\pi_\theta(y\mid x)$, the RL word for a distribution over actions (here, whole responses) given a state (the prompt). The SFT model becomes the <b>reference policy</b> $\pi_\text{ref}$.</p>
     <p>SFT works with surprisingly little data. LIMA (Zhou et al., 2023) fine-tuned a 65-billion-parameter model on 1,000 carefully chosen examples and got a capable assistant, which suggests that SFT mainly teaches format and style, and that the knowledge comes from pretraining. But SFT can only imitate: the model learns to produce responses like the demonstrations, including their mistakes, and it never learns which of its own outputs are bad.</p>
@@ -35,7 +35,7 @@
     <p>It follows from a simple story: the person perceives each response's quality as its reward plus independent Gumbel noise and picks the higher one (exercise 1). Only differences of rewards matter, so $r$ is defined only up to an additive constant per prompt. Elo ratings in chess are the same model, scaled.</p>
     <p>Fitting $r_\phi$ to a dataset of preferences, each a prompt with a winning response $y_w$ and a losing response $y_l$, by maximum likelihood gives the loss</p>
     <div class="eq">$$\mathcal{L}_\text{RM}(\phi) = -\mathbb{E}_{(x, y_w, y_l)}\log\sigma\big(r_\phi(x, y_w) - r_\phi(x, y_l)\big),$$</div>
-    <p>which is logistic regression (lesson 03) on the difference of two scores. In practice $r_\phi$ is the SFT model with its output layer replaced by a single number, read off the final token.</p>
+    <p>which is <a href="/ml/classical/logistic-regression/">logistic regression</a> on the difference of two scores. In practice $r_\phi$ is the SFT model with its output layer replaced by a single number, read off the final token.</p>
     <p>A reward model is only an approximation of what people want. It sees a limited number of comparisons, mostly of responses that the SFT model tends to produce, and it can be wrong about anything else. Keep this in mind for the next section.</p>
   </section>
 
@@ -57,10 +57,10 @@
 
   <section id="rl">
     <h2>Optimising it with policy gradients</h2>
-    <p>The gradient of an expectation under the policy is given by the score-function (REINFORCE) identity of lesson 22, $\nabla_\theta\mathbb{E}_{\pi_\theta}[R] = \mathbb{E}_{\pi_\theta}\big[R\,\nabla_\theta\log\pi_\theta(y)\big]$. For the KL term, $\nabla_\theta\mathbb{E}_{\pi_\theta}\big[\log\pi_\theta - \log\pi_\text{ref}\big] = \mathbb{E}_{\pi_\theta}\big[(\log\pi_\theta - \log\pi_\text{ref})\nabla_\theta\log\pi_\theta\big]$, because the extra term $\mathbb{E}_{\pi_\theta}[\nabla_\theta\log\pi_\theta]$ is zero. So the whole gradient is</p>
+    <p>The gradient of an expectation under the policy is given by the score-function (REINFORCE) identity of <a href="/ml/generative/vaes/">variational autoencoders</a>, $\nabla_\theta\mathbb{E}_{\pi_\theta}[R] = \mathbb{E}_{\pi_\theta}\big[R\,\nabla_\theta\log\pi_\theta(y)\big]$. For the KL term, $\nabla_\theta\mathbb{E}_{\pi_\theta}\big[\log\pi_\theta - \log\pi_\text{ref}\big] = \mathbb{E}_{\pi_\theta}\big[(\log\pi_\theta - \log\pi_\text{ref})\nabla_\theta\log\pi_\theta\big]$, because the extra term $\mathbb{E}_{\pi_\theta}[\nabla_\theta\log\pi_\theta]$ is zero. So the whole gradient is</p>
     <div class="eq">$$\nabla_\theta J = \mathbb{E}_{y\sim\pi_\theta}\Big[\big(R(y) - b\big)\nabla_\theta\log\pi_\theta(y)\Big], \qquad R(y) = r(y) - \beta\log\frac{\pi_\theta(y)}{\pi_\text{ref}(y)},$$</div>
     <p>where $b$ is any baseline that does not depend on $y$; subtracting it leaves the gradient unbiased and reduces its variance. In words: sample responses, score each with the reward minus the KL penalty, and raise the log-probability of the responses that scored above average. Since $\log\pi_\theta(y) = \sum_i\log\pi_\theta(y_i\mid y_{&lt;i})$, this is a weighted version of the SFT gradient on the model's own samples.</p>
-    <p>InstructGPT used PPO (Schulman et al., 2017), which adds two things to this: a learned value function that gives each token its own baseline, and a clipped objective that lets one batch of samples be reused for several gradient steps without moving the policy too far. Both are explained in stage 8, lesson 39. More recent work often uses simpler variants: GRPO (Shao et al., 2024) replaces the value function with the mean reward of a group of responses to the same prompt, which is the batch-mean baseline used in the code below.</p>
+    <p>InstructGPT used PPO (Schulman et al., 2017), which adds two things to this: a learned value function that gives each token its own baseline, and a clipped objective that lets one batch of samples be reused for several gradient steps without moving the policy too far. Both are explained in <a href="/rl/policy/trust-regions-and-ppo/">trust regions and PPO</a>. More recent work often uses simpler variants: GRPO (Shao et al., 2024) replaces the value function with the mean reward of a group of responses to the same prompt, which is the batch-mean baseline used in the code below.</p>
   </section>
 
   <section id="dpo">
@@ -219,7 +219,7 @@ for epoch in range(1, 32001):
 
   <section id="beyond">
     <h2>Beyond human labels</h2>
-    <p>Human comparisons are slow and expensive, and several lines of work replace some of them. <b>RLAIF</b> and Constitutional AI (Bai et al., 2022) have a model compare responses against a written list of principles, and train the reward model on its labels. <b>Verifiable rewards</b> are used where correctness can be checked automatically: whether a maths answer matches the reference, or whether code passes its tests. With a reward that cannot be fooled in the same way as a learned one, RL can be run much harder, and this is how the reasoning models of lesson 30 are trained. Methods such as KTO (Ethayarajh et al., 2024) learn from single responses labelled good or bad, rather than pairs.</p>
+    <p>Human comparisons are slow and expensive, and several lines of work replace some of them. <b>RLAIF</b> and Constitutional AI (Bai et al., 2022) have a model compare responses against a written list of principles, and train the reward model on its labels. <b>Verifiable rewards</b> are used where correctness can be checked automatically: whether a maths answer matches the reference, or whether code passes its tests. With a reward that cannot be fooled in the same way as a learned one, RL can be run much harder, and this is how the reasoning models of <a href="/ml/llm/in-context-learning-and-reasoning/">in-context learning and reasoning</a> are trained. Methods such as KTO (Ethayarajh et al., 2024) learn from single responses labelled good or bad, rather than pairs.</p>
   </section>
 
   <section id="exercises">

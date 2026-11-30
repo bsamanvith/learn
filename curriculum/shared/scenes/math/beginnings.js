@@ -39,7 +39,7 @@
       const g2 = rng(st.seed * 7 + 3);
       for (let j = 0; j <= 30; j++) { const x = 1 + 3 * j / 30, n = Math.round(10 ** x); let h = 0; for (let i = 0; i < n; i++) h += g2() < 0.5; const e = Math.max(1e-3, Math.abs(h / n - 0.5)); L.dot(k, B.X(x), B.Y(Math.log10(e)), 3, alpha(C.data, 0.8), C.panel, 1); }
       label(k, "|fₙ − ½| for one run · 1/(2√n)", B.left + 4, B.top - 4, { size: 11, color: C.muted });
-      out.innerHTML = `Six runs of ${N.toLocaleString()} fair flips. The fractions wander early and settle near ½, but never stop wiggling: after ${N.toLocaleString()} flips the runs end between ${fmt(0.5 - Math.max(...errs), 3)} and ${fmt(0.5 + Math.max(...errs), 3)}. `
+      out.innerHTML = `Six runs of ${N.toLocaleString()} fair flips. The fractions wander early and settle near ½, but never stop wiggling: after ${N.toLocaleString()} flips every run ends within ${fmt(Math.max(...errs), 3)} of ½. `
         + `The typical error is about 1/(2√n) = <b>${fmt(0.5 / Math.sqrt(N), 4)}</b>: one more decimal place costs 100 times more flips.`;
     } else if (S.mode === "swamp") {
       const lx = 2 + 4 * S.u, M = Math.round(10 ** lx); if (ou) ou.textContent = `${M.toLocaleString()} more flips`;

@@ -624,4 +624,71 @@
   }
   L.register("thermal-meanfield",meanField);
   L.register("thermal-meanfield-lab",meanField);
+
+
+  function trapQuench(root) {
+    const state = {shift: 2, offset: 0.5};
+    const canvas = root.querySelector("canvas");
+    const readout = root.querySelector("[data-role=readout]");
+    knobs(root, state, 2);
+    function draw() {
+      const {k, W, H} = shape(canvas, 0.44, 0.84);
+      const {shift, offset} = state;
+      const dissipation = shift * shift / 2;
+      const extent = dissipation + 3 * shift;
+      const peak = 1 / (Math.sqrt(2 * Math.PI) * shift);
+      const left = offset - extent, right = offset + extent;
+      const plot = L.box(left, right, 0, 1.25 * peak, 54, 26, W-74, H-72);
+      axes(k, plot, {xs:[offset-dissipation, offset, offset+dissipation].filter((x,i)=>W>600 || i===1),
+        ys:[0, peak], fx:x=>fmt(x,1), fy:y=>fmt(y,2), xl:"work / kB T", yl:"density"});
+      function gaussian(mean) {
+        return Array.from({length:241}, (_,i)=>{
+          const x = left + (right-left)*i/240;
+          return [x, peak*Math.exp(-0.5*((x-mean)/shift)**2)];
+        });
+      }
+      path(k,plot,gaussian(offset+dissipation),C.data,2.4);
+      path(k,plot,gaussian(offset-dissipation),C.accent,2.4,[5,3]);
+      dot(k,plot.X(offset),plot.Y(peak*Math.exp(-shift*shift/8)),4,C.ink);
+      readout.textContent = "Solid: forward work · dashed: reflected reverse work · crossing ΔF / kB T = "+
+        fmt(offset,2)+" · mean dissipated work / kB T = "+fmt(dissipation,2);
+    }
+    return {el:root, tick:draw};
+  }
+  L.register("thermal-work-quench",trapQuench);
+  L.register("thermal-work-quench-lab",trapQuench);
+
+
+  function landauBranches(root) {
+    const state = {r:0.1875, quartic:"negative"};
+    const canvas = root.querySelector("canvas");
+    const readout = root.querySelector("[data-role=readout]");
+    knobs(root,state,4);
+    wire(root,state);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.84);
+      const b = state.quartic === "negative" ? -1 : 1;
+      const f = m => state.r*m*m/2 + b*m**4/4 + m**6/6;
+      const extrema = [0];
+      const disc = b*b-4*state.r;
+      if (disc >= 0) {
+        for (const y of new Set([(-b+Math.sqrt(disc))/2,(-b-Math.sqrt(disc))/2])) {
+          if (y>0) extrema.push(-Math.sqrt(y),Math.sqrt(y));
+        }
+      }
+      extrema.sort((a,c)=>a-c);
+      const best = Math.min(...extrema.map(f));
+      const winners = extrema.filter(m=>Math.abs(f(m)-best)<1e-10);
+      const span = Math.max(0.65, ...extrema.map(m=>Math.abs(m)+0.18));
+      const height = Math.max(0.012,f(span),...extrema.map(f))-best;
+      const plot = L.box(-span,span,best-0.12*height,best+1.22*height,60,26,W-82,H-72);
+      axes(k,plot,{xs:[-span/1.2,0,span/1.2],ys:[best,best+height],fx:v=>fmt(v,2),fy:v=>fmt(v,3),xl:"order parameter m",yl:"free energy"});
+      path(k,plot,Array.from({length:301},(_,i)=>{const m=span*(i/150-1);return [m,f(m)];}),C.data,2.4);
+      for (const m of winners) dot(k,plot.X(m),plot.Y(f(m)),5,C.accent);
+      readout.textContent = "r = "+fmt(state.r,4)+" · b = "+b+" · equilibrium m = "+winners.map(v=>fmt(v,3)).join(", ")+" · dots mark equal lowest energies";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-landau",landauBranches);
+  L.register("thermal-landau-lab",landauBranches);
 })();

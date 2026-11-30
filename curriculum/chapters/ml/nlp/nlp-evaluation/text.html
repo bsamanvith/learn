@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Evaluating NLP: benchmarks and metrics</h1>
+  <p class="lede">Accuracy, F1, BLEU, ROUGE and benchmark suites like GLUE each measure something narrow, and their weaknesses shaped how LLMs are evaluated.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Two systems tie on accuracy</h2>
+<p>A curator labels 100 catalogue entries. Ninety are ordinary books and ten are maps. One system always says “book”. Another finds five maps but wrongly flags five books. Each gets ninety labels right. Which one would help a reader find a map?</p></section>
+
+<section id="task-metrics">
+  <h2>Task metrics</h2>
+<p>Treat map as positive. For the second system the counts are five true positives, five false positives, five false negatives and 85 true negatives. Precision and recall are both one half, so $F_1=2TP/(2TP+FP+FN)=0.5$. The all-book baseline retrieves no maps and gets map F1 zero. Record the convention used when a denominator is zero.</p>
+<p>Micro-averaging pools counts before computing the score. Macro-averaging gives each class equal weight after scoring separately. In single-label multiclass classification micro F1 equals accuracy when all classes are included. In extractive QA exact match rewards a complete normalised answer. Token F1 gives partial credit to “Cedar” for “Cedar Hall”. Specify the handling of punctuation, case and repeated words.</p>
+</section>
+
+<section id="generation-metrics">
+  <h2>Generation metrics</h2>
+<p>For translation, corpus BLEU combines clipped n-gram precisions and a brevity penalty. In summarisation, ROUGE-1 recall asks what fraction of reference unigrams the summary covers, using clipped counts. ROUGE-L uses the longest common subsequence and can give credit for words separated by gaps. Implementations report different precision, recall or F variants. Publish the variant and tokenisation.</p>
+<p>Suppose the reference reads “library opens Monday” and the candidate reads “library opens Tuesday”. Unigram precision and recall are both two thirds even though the day is wrong. A learned score trained on human ratings can use contextual meaning, but its reliability depends on language, domain and annotation protocol. Include a focused factual check when a wrong date would defeat the task.</p>
+</section>
+
+<section id="benchmarks">
+  <h2>Benchmarks</h2>
+<p>GLUE combines tasks such as inference, sentiment and paraphrase detection. SuperGLUE introduced harder tasks including reading comprehension. A suite’s combined score inherits its task definitions, weights and metrics. To understand a gain, inspect per-task scores and whether both systems used the same splits and resources.</p>
+<p>Repeatedly choosing models with access to the same test results makes the test part of development. Near duplicates across train and test can inflate scores, especially if variants of one source document occur in both. Group the split at the unit that matches deployment and report performance on meaningful slices, including their sizes.</p>
+</section>
+
+<section id="human-evaluation">
+  <h2>Human evaluation</h2>
+<p>A human evaluation starts with a question a rater can answer consistently. For the noticeboard example, ask whether the date and opening time are supported by the source. Fluency and factual agreement deserve separate items. Randomise output order, hide system identity and allow ties in a preference test. Agreement on an ambiguous rubric measures a property of the rubric as well as of the raters.</p>
+<p>Cohen’s kappa discounts chance agreement using annotators’ marginal label frequencies. If both use “correct” 90% of the time, expected independent agreement is $0.9^2+0.1^2=0.82$. At observed agreement 0.90, kappa is $(0.90-0.82)/(1-0.82)\approx0.44$. Always report prevalence and raw agreement alongside the adjusted value.</p>
+</section>
+
+<section id="paired-comparisons">
+  <h2>Rigour · testing a paired accuracy difference</h2>
+<p>Compare systems on the same items. Write $d_i$ for A’s correctness indicator minus B’s. Under the null that the two labels are exchangeable within each independent item, swapping system identities flips the sign of a nonzero $d_i$. Items where both systems agree have zero difference under every swap. Conditional on $m$ discordant items, A’s win count has a binomial distribution with parameters $m$ and one half.</p>
+<p>If A alone wins eight cases and B alone wins two, the two-sided probability of an imbalance at least that large is $2(1+10+45)/2^{10}=0.109375$. Reporting only the observed difference hides how little evidence ten discordant cases provide. If many items belong to the same document, independence at item level may fail. Swap or bootstrap at the document level when that is the independent sampling unit. For nonlinear corpus metrics recompute the full metric for each resample.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Enumerate the lower binomial tail and use symmetry for the second tail. Holding the number of disagreements fixed makes the effect of one changed decision visible.</p>
+<pre><code>from math import comb
+
+def paired_p(a_wins, b_wins):
+    m = a_wins + b_wins
+    tail = sum(comb(m, k) for k in range(min(a_wins, b_wins) + 1))
+    return min(1, 2 * tail / 2**m)
+
+for a in (5, 8, 9, 10):
+    print(a, 10 - a, f"{paired_p(a, 10-a):.6f}")
+
+# 5 5 1.000000
+# 8 2 0.109375
+# 9 1 0.021484
+# 10 0 0.001953</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/nlp/text-classification">Text classification and sentiment</Ref> · <Ref to="ml/llm/evaluation">Evaluating language models</Ref></p>
+</article>

@@ -20,12 +20,12 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-08 | open | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-09 | open | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-10 | open | math/functional/optimal-transport | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-11 | open | math/optimisation/convex-analysis | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-12 | open | math/optimisation/proximal-methods | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-13 | open | math/optimisation/mirror-descent | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-14 | open | math/optimisation/online-convex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-15 | open | math/optimisation/nonconvex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-16 | open | math/optimisation/minimax-and-games | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-11 | in-progress | math/optimisation/convex-analysis | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-12 | in-progress | math/optimisation/proximal-methods | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-13 | in-progress | math/optimisation/mirror-descent | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-14 | in-progress | math/optimisation/online-convex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-15 | in-progress | math/optimisation/nonconvex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-16 | in-progress | math/optimisation/minimax-and-games | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
 | cw3-17 | open | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-18 | open | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-19 | open | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

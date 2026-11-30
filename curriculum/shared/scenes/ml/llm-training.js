@@ -459,4 +459,42 @@
       readout.textContent = 'Starting probability ' + fmt(state.q, 2) + ' · Optimal probability ' + fmt(prob(state.beta), 3);
     } };
   });
+
+  L.register("mixed-reward-groups", root => {
+    const canvas = root.querySelector("canvas");
+    const output = root.querySelector("[data-role=readout]");
+    const state = { g: 4, p: 0.5 };
+    knobs(root, state);
+    return { el: root, tick() {
+      const { k, W, H } = shape(canvas, 0.48, 0.85);
+      const frame = box(0, 1, 0, 1, 40, 32, W - 57, H - 77);
+      const mixed = p => 1 - p ** state.g - (1 - p) ** state.g;
+      axes(k, frame, { xs: [0, 0.25, 0.5, 0.75, 1], ys: [0, 0.5, 1], grid: true });
+      curve(k, frame, mixed, 0, 1, C.data, 3);
+      dot(k, frame.X(state.p), frame.Y(mixed(state.p)), 5, C.accent);
+      label(k, "Probability of a mixed group", 6, 16, { size: 12 });
+      label(k, "Single-answer success probability", frame.left + frame.width / 2, H - 8, { align: "center", size: 12 });
+      output.textContent = state.g + ' draws · mixed group ' + fmt(mixed(state.p), 4) + ' · all fail ' + fmt((1-state.p) ** state.g, 4);
+    } };
+  });
+
+  L.register("trace-selection", root => {
+    const canvas = root.querySelector("canvas");
+    const output = root.querySelector("[data-role=readout]");
+    const state = { prior: 0.5, guess: 0.2 };
+    knobs(root, state);
+    return { el: root, tick() {
+      const { k, W, H } = shape(canvas, 0.48, 0.85);
+      const frame = box(0, 1, 0, 1, 40, 32, W - 57, H - 76);
+      const rate = p => 0.8 * p + state.guess * (1-p);
+      const share = p => 0.8 * p / rate(p);
+      axes(k, frame, { xs: [0, 0.5, 1], ys: [0, 0.5, 1], grid: true });
+      curve(k, frame, p => p, 0, 1, C.muted, 1, { dash: [3, 3] });
+      curve(k, frame, share, 0, 1, C.data, 3);
+      dot(k, frame.X(state.prior), frame.Y(share(state.prior)), 5, C.accent);
+      label(k, "Counting share among survivors", 6, 16, { size: 12 });
+      label(k, "Counting share in proposals", frame.left + frame.width / 2, H - 8, { align: "center", size: 12 });
+      output.textContent = 'Overall pass rate ' + fmt(rate(state.prior), 3) + ' · Counting among survivors ' + fmt(share(state.prior), 3);
+    } };
+  });
 })();

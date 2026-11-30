@@ -1,0 +1,38 @@
+<header class="lesson-head">
+  <h1>Learning from a checker</h1>
+  <p class="lede">A tutor samples several answers to a fraction problem. One is right. Follow that bit of feedback from the checker to the update and see what happens on prompts where every answer is wrong.</p>
+  <p class="meta">Builds on <Ref to="rl/frontier/rl-for-llms">rl for llms</Ref>, <Ref to="rl/policy/trust-regions-and-ppo">trust regions and ppo</Ref>, <Ref to="ml/llm/training/supervised-fine-tuning">supervised fine tuning</Ref>.</p>
+</header>
+
+<article class="lesson">
+  <section id="verifiable-rewards">
+    <h2>What exactly does the checker reward?</h2>
+    <p>Ask a writer to simplify a fraction and put its result in a final answer box. A checker can parse the box, test equality by cross multiplication, and check that the denominator is positive and the terms coprime. Omitting the last test quietly changes the task. Exact string matching introduces the opposite error if harmless notation changes should be accepted. Build a small set of equivalences, counterexamples and malformed answers before fitting a policy to this reward.</p>
+    <p>For a prompt, draw a completion $y$ from $\pi_\theta$ and score it with $R(y)$. Differentiating the finite sum of probabilities times rewards gives the score-function gradient $\mathbb E[R(y)\nabla\log\pi_\theta(y)]$. Autoregressive factorisation makes the score a sum over sampled token log probabilities. One terminal reward reaches all sampled tokens; the estimator alone cannot identify which step fixed a mistake.</p>
+  </section>
+
+  <section id="group-relative-advantages">
+    <h2>Rigour: what a group baseline subtracts</h2>
+    <p>GRPO samples $G$ independent completions of the same prompt from an old policy. It measures each reward against its siblings. Consider the centred advantage $A_i=R_i-\bar R$ first. With binary rewards and one success among four draws, the success gets $0.75$, each failure $-0.25$. Dividing by the population standard deviation gives $1.732$ and $-0.577$. Implementations may use a sample standard deviation and a stabilising epsilon; always specify the convention.</p>
+    <p><b>Proposition 1.</b> At the sampling policy, with independent draws and no ratio clipping, multiplying each sequence score by its group-centred reward yields $(1-1/G)$ times the expected ordinary policy gradient. <i>Proof.</i> Let $s_i=\nabla\log\pi(y_i)$. Its expectation is zero because probabilities sum to one. For $j\ne i$, independence gives $\mathbb E[s_iR_j]=0$. The self term in the mean contributes $\mathbb E[s_iR_i]/G$. Subtracting it leaves the claimed factor. Using the mean of the other draws removes this shrinkage. It does not undo changes due to random standardisation, sequence weighting or policy reuse.</p>
+    <p>PPO limits some incentives when reusing the rollouts. Let $\rho_t$ be the current-to-old probability ratio of the sampled token given the same prefix. Its surrogate uses the smaller of $\rho_t A_i$ and $\operatorname{clip}(\rho_t,1-\epsilon,1+\epsilon)A_i$. With $\epsilon=0.2$, a positive advantage of one and ratio $1.4$ contribute $1.2$. With advantage minus one the same ratio contributes $-1.4$; clipping depends on the sign. This is a surrogate, not a hard bound on the policy's KL.</p>
+  </section>
+
+  <section id="biases-and-fixes">
+    <h2>Two denominators change the update</h2>
+    <p>When a group contains a fraction $f$ of successes, its population reward deviation is $\sqrt{f(1-f)}$. Dividing by it makes a rare success carry a large positive coefficient and a rare failure a large negative one. Homogeneous groups give no within-prompt contrast. Across prompts the standardised estimator weights difficulty differently from the expected-reward gradient.</p>
+    <p>A per-response mean divides each token coefficient by that answer's length. For equal sequence advantages a long answer receives less weight per token, including a weaker per-token penalty when it is wrong. Dr. GRPO removes reward-deviation scaling and uses a fixed length normaliser; centring by the group mean remains. DAPO instead pools over sampled tokens in its batch, allows a larger upper clip threshold, dynamically samples groups with reward variation, and shapes overlong-response penalties. Filtering groups changes which prompts enter updates; report both useful tokens and total generations spent.</p>
+  </section>
+
+  <section id="entropy-and-exploration">
+    <h2>When a group has nothing to teach</h2>
+    <p><b>Proposition 2.</b> For independent Bernoulli rewards with common success probability $p$, a group has a nonzero centred advantage with probability $1-p^G-(1-p)^G$. <i>Proof.</i> All-success and all-failure groups are disjoint. Subtract their probabilities from one. For four draws at $p=0.5$ the result is $0.875$; at $p=0.1$ it is $0.3438$.</p>
+    <p>A low-entropy writer may repeat one wrong answer until every group looks identical. A larger group helps only if useful alternatives have some sampling mass. Track token entropy at matched prefixes, distinct strategies, group pass fractions and length distributions. A drop in entropy on a punctuation token says little about mathematical exploration. A higher upper clip can permit larger probability increases for rare successful tokens; it cannot guarantee exploration.</p>
+  </section>
+
+  <section id="what-rl-adds">
+    <h2>One attempt and a sampling budget answer different questions</h2>
+    <p>Pass@1 averages individual success probabilities. With $k$ independent attempts for the same prompt the chance of any success is $1-(1-p)^k$. Average this quantity over prompts after applying the nonlinear transform per prompt. Computing it at the average success probability silently treats all tasks as equally hard.</p>
+    <p>For two equally frequent tasks, change success probabilities from $(0.5,0.5)$ to $(0.95,0.10)$. Mean pass@1 rises from $0.5$ to $0.525$, while pass@4 falls from $0.9375$ to $0.6719$. Sharpening one familiar strategy can hide declining coverage elsewhere. This is a constructed example; establishing what a real model learned requires matched prompts, sampler, budget, checker and uncertainty estimates.</p>
+  </section>
+</article>

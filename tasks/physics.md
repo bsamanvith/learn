@@ -6,9 +6,9 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 
 ## Tasks
 
-| id | status | what (chapter ids / files) | next step | updated |
-| --- | --- | --- | --- | --- |
-| PHY-001 | open (paused, partial work on main) | `physics/mechanics/orbits`. Done: `sims/orbits.py` (equal areas, Kepler III, apsidal angles, barycentres, precession and Mercury's 43″, figure eight, Pythagorean chaos), and the scenes `orb-areas`, `orb-effpot`, `orb-twobody`, `orb-threebody`, `orb-lab` in `curriculum/shared/scenes/physics/mechanics.js`. | Write `tour.html` (slides angular-momentum, effective-potential, kepler, two-body, three-body, using the four tour scenes), `text.md`, `checks.yaml`, `problems/exercises.md` (prefix OR), the playground `scenes/orbit-lab.html` (scene `orb-lab`) and `scenes/index.yaml`. Then set `status: written` and add `<Ref>`s for both `requires` edges. Do a visual pass of every figure; none has been screenshotted yet. | 2026-11-30 |
+| id | status | what (chapter ids / files) | next step | updated | owner | pr |
+| --- | --- | --- | --- | --- | --- | --- |
+| PHY-001 | in-progress | `physics/mechanics/orbits`. Done: `sims/orbits.py` (equal areas, Kepler III, apsidal angles, barycentres, precession and Mercury's 43″, figure eight, Pythagorean chaos), and the scenes `orb-areas`, `orb-effpot`, `orb-twobody`, `orb-threebody`, `orb-lab` in `curriculum/shared/scenes/physics/mechanics.js`. | Write `tour.html` (slides angular-momentum, effective-potential, kepler, two-body, three-body, using the four tour scenes), `text.md`, `checks.yaml`, `problems/exercises.md` (prefix OR), the playground `scenes/orbit-lab.html` (scene `orb-lab`) and `scenes/index.yaml`. Then set `status: written` and add `<Ref>`s for both `requires` edges. Do a visual pass of every figure; none has been screenshotted yet. | 2026-11-30 | Physics ledger | |
 | PHY-002 | open | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |

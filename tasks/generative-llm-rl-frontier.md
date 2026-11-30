@@ -19,12 +19,12 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-001 | done | `frontier/threads/state-space-and-hybrids` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #125 |
 | gen6-002 | done | `frontier/threads/mixture-of-experts` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #137 |
 | gen6-003 | done | `frontier/threads/reasoning-and-test-time` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #137 |
-| gen6-004 | open | `frontier/threads/long-context-and-memory` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line; experiment on RoPE extrapolation or lost-in-the-middle. | 2026-11-30 | none |  |
-| gen6-005 | open | `frontier/threads/efficient-inference` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts). Reading line; link to the LLM inference thread's ml/llm/inference/* chapters, don't duplicate them. | 2026-11-30 | none |  |
-| gen6-006 | in-progress | `frontier/threads/world-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-007 | in-progress | `frontier/threads/agents` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-008 | in-progress | `frontier/threads/alignment-and-safety` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-009 | in-progress | `frontier/threads/scaling-and-data` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
+| gen6-004 | done | `frontier/threads/long-context-and-memory` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
+| gen6-005 | done | `frontier/threads/efficient-inference` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
+| gen6-006 | done | `frontier/threads/world-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-007 | done | `frontier/threads/agents` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-008 | done | `frontier/threads/alignment-and-safety` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-009 | done | `frontier/threads/scaling-and-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
 | gen6-010 | open | `frontier/threads/ai-for-science` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
 | gen6-011 | open | `frontier/threads/ai-for-mathematics` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
 | gen6-012 | open | `frontier/threads/diffusion-beyond-images` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |

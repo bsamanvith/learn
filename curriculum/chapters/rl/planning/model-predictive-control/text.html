@@ -1,0 +1,65 @@
+<header class="lesson-head">
+  <h1>Which part of the plan should survive a surprise?</h1>
+  <p class="lede">A cursor must reach square 3. Someone nudges it after the first move. Which of yesterday’s instructions still make sense?</p>
+</header>
+<article class="lesson">
+  <section id="receding-horizon-planning">
+    <h2>Solve again from the observed square</h2>
+    <p>Choose actions $u_0,\ldots,u_{H-1}$ that minimise predicted running cost plus a terminal cost. Apply only the first move. Observe the new square and solve the finite problem again. The horizon advances even if the target stays fixed. <Ref to="math/optimisation/optimal-control">Optimal control</Ref> supplies the finite-horizon objective. A terminal cost can make progress visible when the target lies beyond the horizon.</p>
+  </section>
+  <section id="shooting-and-cem">
+    <h2>Search over sequences</h2>
+    <p>Shooting draws complete action sequences, rolls them through the model and keeps the lowest-cost sequence. For three actions and horizon four there are 81 candidates, so we can enumerate every one. The cross-entropy method (CEM) instead samples a population, keeps an elite fraction and refits the proposal to the elites. Premature concentration can hide good sequences. A fixed evaluation budget makes planner comparisons meaningful.</p>
+  </section>
+  <section id="mpc-with-learned-models">
+    <h2>Check the model exactly where the planner uses it</h2>
+    <p>In <Ref to="rl/planning/model-based-and-mcts">model-based planning</Ref> the planner queries a simulator. A learned simulator can predict ordinary trajectories well and still exaggerate the benefit of an unusual action. PETS propagates uncertainty through an ensemble using sampled trajectories. TD-MPC couples a learned latent model with a terminal value estimate. Replanning shortens exposure to prediction drift but cannot repair a systematically wrong first move.</p>
+  </section>
+  <section id="constraints">
+    <h2>Reject infeasible rollouts</h2>
+    <p>Constrain every predicted square to the board, and restrict actions to −1, 0 or 1. A hard constraint excludes a sequence even if its predicted terminal error is tiny. A finite penalty can trade the violation against other rewards. With model error, predicted feasibility alone does not establish actual feasibility. In this example we log the disturbance separately from the model.</p>
+  </section>
+  <section id="code"><h2>Replay a disturbance under two execution rules</h2>
+<p>The optimiser enumerates feasible moves on squares 0 through 5. Both controllers see the same initial board and receive the same one-square nudge after move one.</p>
+<pre><code>from itertools import product
+
+def plan(start, target, horizon):
+    candidates = []
+    for sequence in product((-1, 0, 1), repeat=horizon):
+        x, cost = start, 0
+        for action in sequence:
+            x += action
+            if not 0 &lt;= x &lt;= 5:
+                break
+            cost += (x - target) ** 2 + 0.1 * abs(action)
+        else:
+            candidates.append((cost + (x - target) ** 2, sequence))
+    return min(candidates)[1]
+
+for feedback in (False, True):
+    x = 0
+    original = plan(x, 3, 4)
+    trace = [x]
+    for t in range(4):
+        action = plan(x, 3, 4)[0] if feedback else original[t]
+        x += action + int(t == 0)
+        trace.append(x)
+    print("feedback", feedback, "squares", trace, "final error", abs(x - 3))
+
+# feedback False squares [0, 2, 3, 4, 4] final error 1
+# feedback True squares [0, 2, 3, 3, 3] final error 0
+</code></pre>
+<p>Open-loop execution replays the original third move and overshoots. Feedback notices that the second move has already reached the target. Compare the intermediate states as well as the endpoint.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Count sequences at H=5 with three moves.</p><details><summary>Solution</summary><p>There are 3⁵=243 before feasibility filtering.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> A cursor is at 4 on a board ending at 5. Is (+1,+1,−1) feasible?</p><details><summary>Solution</summary><p>No. Its second intermediate square is 6.</p></details></li>
+      <li><p><span class="tag key">key</span> Compute running cost at x=2, target 3, action +1.</p><details><summary>Solution</summary><p>The next error vanishes and movement costs 0.1.</p></details></li>
+      <li><p><span class="tag key">key</span> Remove the nudge. Predict both traces in the printed experiment.</p><details><summary>Solution</summary><p>Both visit 0,1,2,3,3 because their nominal predictions now agree with observations.</p></details></li>
+      <li><p><span class="tag key">key</span> Can one huge terminal penalty guarantee every intermediate state is feasible?</p><details><summary>Solution</summary><p>No. Paths can leave and re-enter the board with equal final error. Check or penalise intermediate states explicitly.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Design a test of model bias in the planner.</p><details><summary>Solution</summary><p>Select plans with the learned model, evaluate the same starts and actions in the true simulator, then compare prediction errors against uniformly sampled feasible plans.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Why might a wider search worsen true performance with an imperfect model?</p><details><summary>Solution</summary><p>It offers more opportunities to find falsely low predicted costs. Measure actual rollout cost versus search budget.</p></details></li>
+    </ol>
+  </section>
+</article>

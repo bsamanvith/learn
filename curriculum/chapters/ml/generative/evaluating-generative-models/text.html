@@ -1,0 +1,56 @@
+<header class="lesson-head">
+  <h1>Two generators can tie on moments and disagree on every sample</h1>
+  <p class="lede">A reference emits −1 or +1 equally often. A second generator emits mostly zero and occasionally a larger magnitude. Match the mean and variance exactly, then ask which measurements can tell the generators apart.</p>
+</header>
+<article class="lesson">
+  <section id="likelihood-and-bits-per-dimension">
+    <h2>Score held-out observations</h2>
+    <p>A model assigning discrete mass $p(x)$ uses $-\log_2 p(x)/d$ bits per dimension on an observation of dimension d. Average over held-out examples with the same representation. Continuous-density likelihood needs a consistent quantisation or dequantisation convention before comparing image bits. For <Ref to="ml/generative/diffusion">diffusion models</Ref> distinguish a variational bound from an exact reported likelihood.</p>
+  </section>
+  <section id="fid-and-inception-scores">
+    <h2>Inspect the feature assumptions</h2>
+    <p>FID approximates extracted features by two <Ref to="math/probability/the-gaussian">Gaussian distributions</Ref> and compares their means and covariances. In one dimension the squared Fréchet expression is $(m_1-m_2)^2+(s_1-s_2)^2$ for standard deviations s. Distinct distributions with equal moments therefore tie. Inception Score uses predicted labels on generated samples, rewarding confident individual predictions and diversity across the set; it never directly compares to real examples.</p>
+  </section>
+  <section id="precision-and-recall-for-generators">
+    <h2>Separate fidelity from coverage</h2>
+    <p>Feature-space generator precision asks whether generated points lie near real support; recall asks whether real points lie near generated support. In finite-sample implementations neighbourhood sizes, sample counts and feature representation matter. For a finite alphabet we can define exact support membership and see mode dropping without a nearest-neighbour estimate.</p>
+  </section>
+  <section id="human-evaluation">
+    <h2>Blind the comparison</h2>
+    <p>A human evaluation needs a defined question, matched prompts, randomised side order, and an explicit tie policy. Keep prompts and raters identifiable for uncertainty estimates. An assessment of sharpness may favour a narrow generator even when an assessment of range does not. Report both the number of prompts and ratings per prompt.</p>
+  </section>
+  <section id="code"><h2>Measure a moment tie and a dropped mode</h2>
+<p>Use population masses, so sampling noise cannot explain the discrepancy. Precision and recall are exact weighted support tests for this discrete example.</p>
+<pre><code>from math import sqrt
+
+real = {-1: 0.5, 1: 0.5}
+def moments(p):
+    mean = sum(x*w for x, w in p.items())
+    return mean, sqrt(sum(w*(x-mean)**2 for x, w in p.items()))
+
+for name, model in (("matched", real), ("moment tie", {-2: .125, 0: .75, 2: .125}),
+                    ("one mode", {1: 1.0})):
+    mean, sd = moments(model)
+    distance = mean**2 + (sd-1)**2
+    precision = sum(w for x,w in model.items() if x in real)
+    recall = sum(w for x,w in real.items() if x in model)
+    print(f"{name:10} moment distance={distance:.2f} precision={precision:.2f} recall={recall:.2f}")
+
+# matched    moment distance=0.00 precision=1.00 recall=1.00
+# moment tie moment distance=0.00 precision=0.00 recall=0.00
+# one mode   moment distance=2.00 precision=1.00 recall=0.50
+</code></pre>
+<p>The moment tie and disjoint support coexist. Dropping one real mode instead retains perfect support precision and loses half the reference mass.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> For a single bit assigned probability 1/4, find bits per dimension.</p><details><summary>Solution</summary><p>It costs −log₂(1/4)=2 bits.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Compute the reference mean and variance for equally likely −1,+1.</p><details><summary>Solution</summary><p>Mean zero and variance one.</p></details></li>
+      <li><p><span class="tag key">key</span> Place mass 3/4 at zero and 1/8 at each of ±2. Compute its variance.</p><details><summary>Solution</summary><p>The mean is zero and the second moment is 4×1/4=1.</p></details></li>
+      <li><p><span class="tag key">key</span> Compute the scalar Gaussian feature distance between these distributions.</p><details><summary>Solution</summary><p>Both mean and standard deviation match, so it equals zero.</p></details></li>
+      <li><p><span class="tag key">key</span> Compute exact support precision and recall for the second distribution.</p><details><summary>Solution</summary><p>Neither support overlaps the other. Both quantities are zero.</p></details></li>
+      <li><p><span class="tag deep">deep</span> If a generated distribution has 99% at +1 and 1% at −1, how do exact support metrics behave?</p><details><summary>Solution</summary><p>Both equal one because both modes exist. They cannot detect the wrong relative frequencies.</p></details></li>
+      <li><p><span class="tag deep">deep</span> How could you detect that last error?</p><details><summary>Solution</summary><p>Compare mode frequencies, held-out log loss or total variation; estimate uncertainty from independent samples.</p></details></li>
+    </ol>
+  </section>
+</article>

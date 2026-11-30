@@ -1,0 +1,57 @@
+<header class="lesson-head">
+  <h1>Multimodal foundation models</h1>
+  <p class="lede">A caption names exactly the two shapes in a picture but swaps their positions. A retrieval model gives it the same score as the correct caption. What information did its representation discard?</p>
+</header>
+<article class="lesson">
+  <section id="contrastive">
+    <h2>Decide what each negative example tests</h2>
+    <p>CLIP learns image and text encoders by increasing the similarity of paired examples relative to alternatives in a batch. Scores are typically scaled dot products of normalised embeddings. Correctly pairing “a red square” with its picture can be solved using object identity alone. A negative caption that describes the same objects with reversed positions tests binding between an object and a role.</p>
+    <p>Represent an ordered pair of different shapes $(a,b)$ by the sum of their one-hot vectors $e_a+e_b$. This vector is identical for $(b,a)$. Normalisation or a lower softmax temperature cannot restore the lost order. The <Ref to="ml/llm/multimodal">multimodal chapter</Ref> places such dual encoders alongside models that admit richer cross-modal interactions.</p>
+  </section>
+  <section id="fused">
+    <h2>Let a question select visual evidence</h2>
+    <p>Flamingo connects visual features with a language model using mechanisms including gated cross-attention. LLaVA connects a visual encoder to a language model and uses visual instruction tuning. A decoder answering “which object is on the left?” can attend to a location only if the visual representation supplies useful position information. Fusion cannot reconstruct a distinction that the encoder has already removed from every token.</p>
+    <p>Our toy encoder concatenates an unordered block with separate left and right blocks: $z(a,b)=[e_a+e_b,\lambda e_a,\lambda e_b]$. A swapped pair agrees on the first block and disagrees on both role blocks. For distinct objects the swapped cosine is $1/(1+\lambda^2)$. This simple formula measures a representational margin. A learned system may use different channels or shortcuts.</p>
+  </section>
+  <section id="any-to-any">
+    <h2>Trace the input, shared computation and output</h2>
+    <p>Retrieving a caption from a list produces an index. Generating an unseen caption requires a decoder. Generating an image or audio waveform also requires a representation that can be converted back into that modality, such as image latents or audio codes. Training losses, token rates and decoding costs can therefore differ within a multimodal system.</p>
+    <p>Evaluate a concrete direction of transfer. For image-to-text ask which caption is correct after swapping only the objects’ positions. For text-to-image generate from both orders and score whether the rendered relation changes with the instruction. A high score for image retrieval cannot stand in for that second test. In the playground the candidates are fixed, so its probabilities describe a two-choice retrieval task.</p>
+  </section>
+  <section id="code"><h2>Give a swapped caption the same vocabulary</h2>
+<p>Build the vectors explicitly. Compare the correct and reversed caption for a scene with shape 0 on the left and shape 1 on the right. Use a two-choice softmax with logit scale four.</p>
+<pre><code>from math import exp, sqrt
+
+def encode(a, b, weight):
+    left = [float(i == a) for i in range(3)]
+    right = [float(i == b) for i in range(3)]
+    raw = [x+y for x,y in zip(left,right)] + [weight*x for x in left+right]
+    norm = sqrt(sum(x*x for x in raw))
+    return [x/norm for x in raw]
+
+for weight in (0, 0.5, 1, 2):
+    image = encode(0,1,weight)
+    reversed_caption = encode(1,0,weight)
+    swapped = sum(x*y for x,y in zip(image,reversed_caption))
+    prob = 1/(1+exp(4*(swapped-1)))
+    print(f"role weight={weight:.1f}  swapped cosine={swapped:.3f}  "
+          f"correct probability={prob:.3f}")
+
+# role weight=0.0  swapped cosine=1.000  correct probability=0.500
+# role weight=0.5  swapped cosine=0.800  correct probability=0.690
+# role weight=1.0  swapped cosine=0.500  correct probability=0.881
+# role weight=2.0  swapped cosine=0.200  correct probability=0.961
+</code></pre>
+<p>With no role features the two captions split the probability equally. At weight one the correct caption gets about 88.1%. Since every positive role weight gives the correct caption a strictly higher score in this clean example, top-one accuracy alone hides the change in margin.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute the unnormalised unordered vector for shapes 0 and 2 out of three possible shapes.</p><details><summary>Solution</summary><p>It is (1,0,1), identical in either order.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the swapped cosine at role weight λ.</p><details><summary>Solution</summary><p>The unnormalised squared norm of either vector is 2+2λ². The shared unordered dot product is 2, giving 1/(1+λ²).</p></details></li>
+      <li><p><span class="tag core">core</span> At λ = 0 what happens to the two-choice probability at logit scale 100?</p><details><summary>Solution</summary><p>It remains one half because the logits are tied.</p></details></li>
+      <li><p><span class="tag code">code</span> Add a third caption with a different object count, then compare the two-choice and three-choice probabilities.</p><details><summary>Solution</summary><p>Include its exponentiated score in the denominator. Even when the best caption stays fixed, adding a candidate with finite score reduces its normalised probability.</p></details></li>
+      <li><p><span class="tag core">core</span> Which assumption fails if the two scene objects are identical?</p><details><summary>Solution</summary><p>Swapping the objects no longer changes the scene. The purported negative is then another correct caption.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Construct a test for an object-location shortcut caused by colours in the training set.</p><details><summary>Solution</summary><p>Use matched scenes containing the same colours and objects in both left-right orders. Balance the association between colour and side and compare within-pair accuracy.</p></details></li>
+    </ol>
+  </section>
+</article>

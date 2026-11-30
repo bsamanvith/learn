@@ -476,4 +476,152 @@
   }
   L.register("thermal-gas-modes",gasModes);
   L.register("thermal-gas-lab",gasModes);
+
+  function informationEngine(root) {
+    const S={left:0.5,error:0.1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    const entropy=p=>p<=0 || p>=1?0:-p*Math.log(p)-(1-p)*Math.log1p(-p);
+    function values(p,e){
+      const record=p*(1-e)+(1-p)*e;
+      return [entropy(record)-entropy(e),entropy(record),record];
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.46,0.85);
+      const B=L.box(0,0.5,0,0.84,42,28,W-62,H-68);
+      axes(k,B,{xs:[0,0.25,0.5],ys:[0,0.35,0.7],xl:"readout error",yl:"energy / (kB T)"});
+      const gain=[],cost=[];
+      for(let i=0;i<=100;i++){
+        const e=i/200,[work,reset]=values(S.left,e);
+        gain.push([e,work]);cost.push([e,reset]);
+      }
+      path(k,B,cost,C.muted,1.5,[5,3]);path(k,B,gain,C.data,2.3);
+      const [work,reset,record]=values(S.left,S.error);
+      dot(k,B.X(S.error),B.Y(work),5,C.accent);
+      out.textContent="Feedback work / (kB T) "+fmt(work,4)+" · independent reset bound "+fmt(reset,4)+
+        " (dashed) · record reports left with probability "+fmt(record,3)+". Work is averaged over both sides and both reports.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-feedback",informationEngine);
+  L.register("thermal-demon-lab",informationEngine);
+
+  function isingPatch(root) {
+    const S={temp:2.3,method:"metro",sweeps:30,seed:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    const side=20;
+    let spins, energy, mag;
+    function sample(){
+      const random=rng(S.seed), n=side*side;
+      spins=Array.from({length:n},()=>random()<0.5?-1:1);
+      const at=(x,y)=>spins[((y+side)%side)*side+((x+side)%side)];
+      for(let attempt=0;attempt<S.sweeps*n;attempt++){
+        const i=Math.floor(random()*n),y=Math.floor(i/side),x=i%side;
+        const neighbours=at(x-1,y)+at(x+1,y)+at(x,y-1)+at(x,y+1);
+        if(S.method==="gibbs"){
+          spins[i]=random()<1/(1+Math.exp(-2*neighbours/S.temp))?1:-1;
+        } else {
+          const delta=2*spins[i]*neighbours;
+          if(delta<=0 || random()<Math.exp(-delta/S.temp)) spins[i]*=-1;
+        }
+      }
+      energy=0;
+      mag=spins.reduce((a,b)=>a+b,0)/n;
+      for(let y=0;y<side;y++) for(let x=0;x<side;x++) energy-=at(x,y)*(at(x+1,y)+at(x,y+1))/n;
+    }
+    knobs(root,S,1);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",sample));
+    wire(root,S,{},sample);
+    sample();
+    function draw(){
+      const {k,W,H}=shape(cv,0.5,0.95), size=Math.min(W-40,H-30), cell=size/side;
+      spins.forEach((s,i)=>{
+        k.fillStyle=s>0?C.data:C.panel;
+        k.fillRect((W-size)/2+(i%side)*cell,(H-size)/2+Math.floor(i/side)*cell,cell+0.3,cell+0.3);
+      });
+      out.textContent="20 × 20 torus · "+S.sweeps+" sweeps from seeded random spins · magnetisation per spin "+
+        fmt(mag,3)+" · energy per spin / J "+fmt(energy,3)+". Blue is +1. This is one finite trajectory.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ising",isingPatch);
+  L.register("thermal-spin-lab",isingPatch);
+
+  function collisions(root){
+    const S={horizontal:0.9,time:0};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function state(t){
+      const a=0.25+(S.horizontal/2-0.25)*Math.exp(-t),b=0.5-a;
+      return {a,b,H:2*(a*Math.log(a)+b*Math.log(b))};
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), B=L.box(0,5,-1.46,-0.68,46,26,W-66,H-70);
+      axes(k,B,{xs:[0,2.5,5],ys:[-1.4,-1.1,-0.8],xl:"collision time",yl:"H = Σ f log f"});
+      const pts=Array.from({length:101},(_,j)=>[j/20,state(j/20).H]);
+      path(k,B,pts,C.data,2.2);
+      const cur=state(S.time);
+      dot(k,B.X(S.time),B.Y(cur.H),5,C.accent);
+      out.textContent="East and west fractions "+fmt(cur.a,3)+" each · north and south "+fmt(cur.b,3)+
+        " each · net E+W → N+S rate "+fmt(cur.a*cur.a-cur.b*cur.b,4)+" · H "+fmt(cur.H,4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-collision",collisions);
+  L.register("thermal-collision-lab",collisions);
+
+  function thermalContact(root){
+    const S={ratio:2,time:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function draw(){
+      const hot=400,cold=280,Ch=100*S.ratio,Cc=100,Tf=(Ch*hot+Cc*cold)/(Ch+Cc);
+      const pair=t=>[Tf+Cc/(Ch+Cc)*(hot-cold)*Math.exp(-t),Tf-Ch/(Ch+Cc)*(hot-cold)*Math.exp(-t)];
+      const {k,W,H}=shape(cv,0.45,0.85),B=L.box(0,5,260,440,46,24,W-66,H-66);
+      axes(k,B,{xs:[0,2.5,5],ys:[280,340,400],xl:"time / τ",yl:"temperature (K)"});
+      const warm=[],cool=[];
+      for(let n=0;n<=100;n++){
+        const t=n/20,[a,b]=pair(t); warm.push([t,a]);cool.push([t,b]);
+      }
+      path(k,B,warm,C.accent,2);path(k,B,cool,C.data,2);
+      const [a,b]=pair(S.time);
+      dot(k,B.X(S.time),B.Y(a),4.5,C.accent);dot(k,B.X(S.time),B.Y(b),4.5,C.data);
+      out.textContent="Hot block "+fmt(a,2)+" K · cold block "+fmt(b,2)+" K · common final temperature "+
+        fmt(Tf,2)+" K · entropy gain "+fmt(Ch*Math.log(a/hot)+Cc*Math.log(b/cold),3)+" J/K";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-contact",thermalContact);
+  L.register("thermal-contact-lab",thermalContact);
+
+  function meanField(root){
+    const S={temp:0.7,field:0,view:"energy"};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);wire(root,S);
+    const xlog=x=>x>0?x*Math.log(x):0;
+    function draw(){
+      const energy=m=>-m*m/2-S.field*m+S.temp*(xlog((1+m)/2)+xlog((1-m)/2));
+      const points=Array.from({length:501},(_,i)=>{const m=-1+i/250;return [m,energy(m)];});
+      let best=points[0];
+      for(const p of points) if(p[1]<best[1]-1e-12) best=p;
+      const energyView=S.view==="energy";
+      const {k,W,H}=shape(cv,0.45,0.85);
+      const lo=energyView?best[1]-0.05:-1.2,hi=energyView?Math.max(...points.map(p=>p[1]))+0.15:1.25;
+      const B=L.box(-1,1,lo,hi,48,25,W-68,H-68);
+      axes(k,B,{xs:[-1,0,1],ys:energyView?[best[1],hi-0.1]:[-1,0,1],fy:v=>fmt(v,2),xl:"magnetisation m",yl:energyView?"trial free energy":"updated m"});
+      if(energyView){
+        path(k,B,points,C.data,2);dot(k,B.X(best[0]),B.Y(best[1]),5,C.accent);
+      }else{
+        path(k,B,[[-1,-1],[1,1]],C.muted,1.4,[4,3]);
+        path(k,B,points.map(([m])=>[m,Math.tanh((m+S.field)/S.temp)]),C.data,2);
+      }
+      const symmetric=S.field===0 && S.temp<1;
+      out.textContent="kB T / (zJ) "+fmt(S.temp,2)+" · h / (zJ) "+fmt(S.field,2)+" · "+
+        (symmetric?"two equal minima at m ≈ ±"+fmt(Math.abs(best[0]),3):"minimum near m = "+fmt(best[0],3))+
+        " · trial free energy per spin / (zJ) "+fmt(best[1],4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-meanfield",meanField);
+  L.register("thermal-meanfield-lab",meanField);
 })();

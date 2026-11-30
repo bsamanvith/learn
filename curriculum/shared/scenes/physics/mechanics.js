@@ -610,4 +610,66 @@
   }
   L.register("orb-threebody", root => nbScene(root, { init: { cfg: "eight" } }));
   L.register("orb-lab", root => nbScene(root, { init: { cfg: "pyth" } }));
+
+  // The components of a fixed angular momentum in the rotating principal-axis frame.
+  function racket(root) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { axis: "middle", tilt: 0.03, t: 0 };
+    const moments = [1, 2, 3], axisIndex = { least: 0, middle: 1, greatest: 2 };
+    const dt = 0.02, duration = 24;
+    let samples;
+    function derivative(w) {
+      const [a, b, c] = w;
+      return [-b * c, a * c, -a * b / 3];
+    }
+    function displaced(w, k, dt) { return w.map((v, i) => v + dt * k[i]); }
+    function reset() {
+      let w = [S.tilt, S.tilt, S.tilt];
+      w[axisIndex[S.axis]] = 1;
+      samples = [w];
+      for (let i = 0; i < Math.round(duration / dt); i++) {
+        const k1 = derivative(w), k2 = derivative(displaced(w, k1, dt / 2));
+        const k3 = derivative(displaced(w, k2, dt / 2)), k4 = derivative(displaced(w, k3, dt));
+        w = w.map((v, j) => v + dt * (k1[j] + 2*k2[j] + 2*k3[j] + k4[j]) / 6);
+        samples.push(w);
+      }
+    }
+    knobs(root, S, 2);
+    wire(root, S, {}, reset);
+    root.querySelector('input[data-k="tilt"]').addEventListener("input", reset);
+    reset();
+    function draw() {
+      const j = axisIndex[S.axis], w = samples[Math.round(S.t / dt)];
+      const l = w.map((v, i) => moments[i] * v);
+      const norm = Math.hypot(...l);
+      // Project the selected principal axis into a meridian containing the fixed L.
+      // This view discards the azimuth about L and keeps the true inclination.
+      const cosine = Math.max(-1, Math.min(1, l[j] / norm));
+      const sine = Math.sqrt(1 - cosine * cosine);
+      const P = panes(cv, { frac: 0.38, wide: 0.44, narrow: 1.12 }), { k } = P;
+      const cx = P.a.x + P.a.w/2, cy = P.a.y + P.a.h/2;
+      const radius = 0.31 * Math.min(P.a.w, P.a.h);
+      arrow(k,cx,cy+radius,cx,cy-radius-12,C.ink,1.5,[3,3]);
+      label(k,"fixed L",cx+8,cy-radius-9,{size:12});
+      const dx = radius*sine, dy = -radius*cosine;
+      k.strokeStyle=C.muted; k.lineWidth=5; k.beginPath();
+      k.moveTo(cx-dx,cy-dy); k.lineTo(cx+dx,cy+dy); k.stroke();
+      dot(k,cx+dx,cy+dy,7,C.accent);
+      dot(k,cx-dx,cy-dy,6,C.data);
+      label(k,"marked body axis",P.a.x+8,P.a.y+P.a.h-14,{size:12});
+      const B = boxIn(P.b, 0,duration,-1.15,1.15,46,24,16,38);
+      axes(k,B,{xs:[0,6,12,18,24],ys:[-1,0,1],xl:"time",yl:"cos(inclination)"});
+      const points = [];
+      for(let i=0;i<samples.length;i+=4){
+        const Lbody=samples[i].map((v,n)=>v*moments[n]);
+        points.push([i*dt,Lbody[j]/Math.hypot(...Lbody)]);
+      }
+      path(k,B,points,C.data,2);
+      dot(k,B.X(S.t),B.Y(cosine),5,C.accent);
+      out.textContent = "Time " + fmt(S.t,2) + " · marked " + S.axis + " axis · angle to fixed angular momentum " + fmt(Math.acos(cosine)*180/Math.PI,1) + "°";
+    }
+    return { el:root, tick:draw };
+  }
+  L.register("rigid-racket", racket);
+  L.register("rigid-spin-lab", racket);
 })();

@@ -2,6 +2,7 @@
 // (consent page, then the local DEV_LOGIN stand-in for GitHub), exchange the code, call /mcp and /api.
 import { SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { addInvite } from '../src/store/users';
 import { testEnv } from './helpers';
 
 const BASE = 'http://localhost:8787';
@@ -116,6 +117,45 @@ describe('sign-in and protected endpoints', () => {
     expect(mine).toBeTruthy();
     await rpc(fresh.access_token, { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'connected_apps', arguments: { revoke: mine.id } } });
     expect((await rpc(fresh.access_token, { jsonrpc: '2.0', id: 7, method: 'tools/list', params: {} })).status).toBe(401);
+  });
+
+  it('sets up an invited learner, reads their saved chapter note and builds their plan over MCP', async () => {
+    const login = 'fixture-first-learner';
+    await addInvite(testEnv.DB, '@' + login, 'learner', 'local-test');
+    const previous = testEnv.DEV_LOGIN;
+    testEnv.DEV_LOGIN = login;
+    let token: string;
+    try {
+      token = (await signIn()).access_token;
+    } finally {
+      testEnv.DEV_LOGIN = previous;
+    }
+
+    let id = 1;
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const res = await rpc(token, { jsonrpc: '2.0', id: id++, method: 'tools/call', params: { name, arguments: args } });
+      expect(res.status).toBe(200);
+      const body = await res.json() as { result: { isError?: boolean; structuredContent: Record<string, unknown> } };
+      expect(body.result.isError, name).toBeFalsy();
+      return body.result.structuredContent;
+    };
+    expect(await call('get_started')).toMatchObject({ stage: 'new', you: { login } });
+    const target = 'ml/llm/attention';
+    await call('update_profile', {
+      display_name: 'Fixture learner', goals: 'Understand attention', focus: [{ id: target }],
+      minutes_per_day: 25, prefs: { strategy: 'foundations-first' }, onboarded: true,
+    });
+    expect(await call('get_started')).toMatchObject({ stage: 'ready', profile: { display_name: 'Fixture learner' } });
+
+    const body = 'Check why scaled dot products divide by the square root of the head dimension.';
+    const note = await call('add_note', { target, body });
+    expect(await call('list_notes', { target })).toMatchObject({ count: 1, notes: [{ id: note.id, target, body }] });
+
+    const plan = await call('plan_path', { targets: [target] });
+    expect(plan).toMatchObject({ strategy: 'foundations-first', chapters: 6 });
+    expect(plan.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: target })]));
+    const saved = await call('save_path', { targets: [target], title: 'Attention study plan' });
+    expect(await call('get_profile')).toMatchObject({ login, active_plan: { slug: saved.slug, goal: [target] } });
   });
 
   it('turns away someone not on the invite list', async () => {

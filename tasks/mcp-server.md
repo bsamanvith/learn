@@ -23,10 +23,12 @@ Updated: 2026-11-30
 - **Next step:** none
 
 ### mcp-2: Confirm the first real learner journey
-- **Status:** open
-- **Next step:** Samanvith connects `…/mcp` in Claude (reconnect to pick up the new tools), says
-  "set me up on learn", adds a note on a chapter and asks for a plan. Fix anything that fails.
-- **Done when:** onboarding, a note and a plan all work for a real signed-in user.
+- **Status:** blocked
+- **Owner:** Samanvith
+- **Updated:** 2026-11-30
+- **PR:** #124
+- **Next step:** Samanvith has deferred the live account check. When resumed, confirm onboarding, a saved chapter note and a plan with a real signed-in learner through the Claude connector.
+- **Local verification:** The local Worker accepted an invited fixture learner via OAuth and PKCE. Using the protected MCP HTTP transport, the learner finished onboarding, saved and retrieved a chapter note, generated a six-chapter plan using their preferred order, and saved it as the active plan. All 23 MCP tests passed against local bindings (`pnpm -C mcp test`).
 
 ### mcp-3: Usage guard rails on Cloudflare
 - **Status:** done

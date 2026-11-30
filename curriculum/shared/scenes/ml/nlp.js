@@ -824,4 +824,119 @@
     }
     return { el: root, tick() { draw(); } };
   });
+
+  // ======================================================================================
+  // Sequence-to-sequence models and machine translation
+  // ======================================================================================
+
+  // A soft-alignment heat map: rows are output words, columns input words, as attention learns it.
+  function heatAlign(k, src, tgt, A, x0, y0, cell, { rowHi = -1, size = 11 } = {}) {
+    src.forEach((w, j) => { k.save(); k.translate(x0 + (j + 0.5) * cell + 3, y0 - 6); k.rotate(-Math.PI / 3); label(k, w, 0, 0, { size, color: C.ink }); k.restore(); });
+    tgt.forEach((w, i) => label(k, w, x0 - 6, y0 + (i + 0.5) * cell, { size, align: "right", base: "middle", color: i === rowHi ? C.accent : C.ink }));
+    A.forEach((row, i) => row.forEach((v, j) => { k.fillStyle = alpha(i === rowHi || rowHi < 0 ? C.accent : C.ink, 0.04 + 0.9 * v); k.fillRect(Math.round(x0 + j * cell), Math.round(y0 + i * cell), Math.ceil(cell) - 1, Math.ceil(cell) - 1); }));
+    if (rowHi >= 0) { k.strokeStyle = C.accent; k.lineWidth = 2; k.strokeRect(x0 - 1, y0 + rowHi * cell - 1, src.length * cell + 1, cell + 1); }
+  }
+
+  // Tour: attention weights of an English-to-French translation; pick an output word to see where it looks.
+  L.register("align-heat", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { k: 6 }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    const src = "the agreement on the European Economic Area was signed in August 1992 <end>".split(" ");
+    const tgt = "l' accord sur la zone économique européenne a été signé en août 1992 <end>".split(" ");
+    const main = [[0], [1], [2], [3], [6], [5], [4], [7], [7, 8], [8], [9], [10], [11], [12]];
+    const A = tgt.map((_, i) => { const row = src.map(() => 0.004); main[i].forEach(j => { row[j] += 0.8 / main[i].length; if (j > 0) row[j - 1] += 0.06; if (j < src.length - 1) row[j + 1] += 0.06; }); const z = row.reduce((a, b) => a + b, 0); return row.map(v => v / z); });
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.15 : 0.62), i = Math.round(S.k);
+      const lw = nr ? 70 : 90, top = nr ? 84 : 96, cell = Math.floor(Math.min((W - lw - 24) / src.length, (H - top - 10) / tgt.length));
+      heatAlign(k, src, tgt, A, lw, top, cell, { rowHi: i, size: nr ? 10 : 11 });
+      const best = A[i].indexOf(Math.max(...A[i]));
+      out.innerHTML = `writing <b>${esc(tgt[i])}</b>, the decoder looks mostly at <b>${esc(src[best])}</b> (weight ${fmt(A[i][best], 2)}) · the reversed block "European Economic Area" → "zone économique européenne" shows as an anti-diagonal: attention learns the reordering, with no alignment ever given`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: IBM Model 1 trained by EM on six German-English sentence pairs; the translation table sharpens.
+  L.register("ibm-em", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { it: 3 }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    const corpus = [["das haus", "the house"], ["das buch", "the book"], ["ein buch", "a book"], ["ein haus", "a house"], ["das kleine haus", "the small house"], ["ein kleines buch", "a small book"]];
+    const pairs = corpus.map(([f, e]) => [f.split(" "), ["NULL", ...e.split(" ")]]);
+    const Fw = ["das", "ein", "haus", "buch", "kleine", "kleines"], Ew = ["NULL", "the", "a", "house", "book", "small"];
+    const hist = []; let t = Object.fromEntries(Fw.map(f => [f, Object.fromEntries(Ew.map(e => [e, 1 / Fw.length]))]));
+    for (let it = 0; it <= 30; it++) {
+      const cnt = Object.fromEntries(Fw.map(f => [f, Object.fromEntries(Ew.map(e => [e, 0]))])), tot = Object.fromEntries(Ew.map(e => [e, 0])); let ll = 0;
+      pairs.forEach(([f, e]) => f.forEach(fw => { const z = e.reduce((s2, ew) => s2 + t[fw][ew], 0); ll += Math.log(z / e.length); e.forEach(ew => { cnt[fw][ew] += t[fw][ew] / z; tot[ew] += t[fw][ew] / z; }); }));
+      hist.push({ t, ll });
+      t = Object.fromEntries(Fw.map(f => [f, Object.fromEntries(Ew.map(e => [e, tot[e] ? cnt[f][e] / tot[e] : 0]))]));
+    }
+    function draw() {
+      const nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 1.2 : 0.46), h = hist[Math.round(S.it)];
+      const gw = nr ? W - 80 : W * 0.5, cell = Math.floor(Math.min((gw) / Ew.length, (nr ? H * 0.5 : H - 70) / Fw.length)), x0 = 72, y0 = 46;
+      label(k, "t(German word | English word), each column sums to 1", 8, 14, { size: 11 });
+      Ew.forEach((e, j) => label(k, e, x0 + (j + 0.5) * cell, y0 - 8, { size: 11, align: "center", color: C.ink }));
+      Fw.forEach((f, i) => label(k, f, x0 - 8, y0 + (i + 0.5) * cell, { size: 11, align: "right", base: "middle", color: C.ink }));
+      Fw.forEach((f, i) => Ew.forEach((e, j) => { const v = h.t[f][e]; k.fillStyle = alpha(C.accent, 0.04 + 0.9 * v); k.fillRect(x0 + j * cell, y0 + i * cell, cell - 2, cell - 2); if (cell > 30) label(k, fmt(v, 2), x0 + (j + 0.5) * cell, y0 + (i + 0.5) * cell, { size: 10, align: "center", base: "middle", color: v > 0.55 ? "#fff" : C.muted }); }));
+      const P = nr ? { x: 8, y: y0 + Fw.length * cell + 30, w: W - 16, h: H - (y0 + Fw.length * cell + 30) } : { x: x0 + Ew.length * cell + 30, y: 0, w: W - (x0 + Ew.length * cell + 30), h: H };
+      const B = boxIn(P, 0, 30, -26, -15, 44, 24, 10, 36);
+      axes(k, B, { xs: [0, 10, 20, 30], ys: [-25, -20, -15], fx: v => fmt(v, 0), fy: v => fmt(v, 0), xl: "EM iteration", yl: "log-likelihood", grid: true });
+      path(k, B, hist.map((q, i) => [i, q.ll]), C.data, 2); dot(k, B.X(Math.round(S.it)), B.Y(h.ll), 4, C.accent);
+      out.innerHTML = `iteration ${Math.round(S.it)} · log-likelihood ${fmt(h.ll, 3)} · t(haus | house) = ${fmt(h.t.haus.house, 3)}, t(das | the) = ${fmt(h.t.das.the, 3)} · no sentence comes with an alignment: "haus" wins "house" because it is the only word that appears every time "house" does, and "das" and "ein" explain away the rest`;
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Text: beam search on a toy three-step model where greedy decoding and a narrow beam both miss the best output.
+  L.register("beam-search", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { beam: 1 }; knobs(root, S, 0); wire(root, S, {}, () => {});
+    const P = { "": { a: 0.6, b: 0.4 }, a: { a: 0.5, b: 0.5 }, b: { a: 0.7, b: 0.3 }, aa: { a: 0.5, b: 0.5 }, ab: { a: 0.55, b: 0.45 }, ba: { a: 0.95, b: 0.05 }, bb: { a: 0.6, b: 0.4 } };
+    const prob = s => [...s].reduce((acc, c, i) => acc * P[s.slice(0, i)][c], 1);
+    function search(B) {
+      let beams = [""]; const kept = [new Set([""])];
+      for (let d = 0; d < 3; d++) { const cand = beams.flatMap(s => ["a", "b"].map(c => s + c)); cand.sort((x, y) => prob(y) - prob(x) || (x < y ? -1 : 1)); beams = cand.slice(0, B); kept.push(new Set(beams)); }
+      return { best: beams[0], kept };
+    }
+    function draw() {
+      const B = Math.round(S.beam), r = search(B), nr = narrowOf(cv), { k, W, H } = fit(cv, nr ? 0.95 : 0.42);
+      const X = s => { if (!s) return W / 2; let lo = 0, hi = 1; for (const c of s) { const m = (lo + hi) / 2; if (c === "a") hi = m; else lo = m; } return 20 + (W - 40) * (lo + hi) / 2; };
+      const Y = s => 26 + (H - 70) * s.length / 3;
+      const all = ["", "a", "b", "aa", "ab", "ba", "bb", "aaa", "aab", "aba", "abb", "baa", "bab", "bba", "bbb"];
+      const opt = all.filter(s => s.length === 3).sort((x, y) => prob(y) - prob(x))[0];
+      all.forEach(s => { if (!s) return; const par = s.slice(0, -1), on = r.kept[s.length].has(s), onPath = opt.startsWith(s); k.strokeStyle = onPath ? C.data : on ? C.accent : alpha(C.muted, 0.35); k.lineWidth = onPath || on ? 2.2 : 1; k.beginPath(); k.moveTo(X(par), Y(par)); k.lineTo(X(s), Y(s)); k.stroke(); label(k, fmt(P[par][s.slice(-1)], 2), (X(par) + X(s)) / 2 + (s.endsWith("a") ? -6 : 6), (Y(par) + Y(s)) / 2, { size: 10, align: s.endsWith("a") ? "right" : "left", base: "middle" }); });
+      all.forEach(s => { const on = r.kept[s.length].has(s); dot(k, X(s), Y(s), s.length === 3 ? 4 : 5, on ? C.accent : alpha(C.muted, 0.6)); if (s.length === 3) { label(k, s, X(s), Y(s) + 18, { size: 11, align: "center", color: s === r.best ? C.accent : C.ink }); label(k, fmt(prob(s), 3), X(s), Y(s) + 32, { size: 10, align: "center" }); } });
+      out.innerHTML = `beam width ${B} keeps the ${B} most probable prefixes at each step (orange) · it returns <b>${r.best}</b> with probability ${fmt(prob(r.best), 3)} · the most probable output (teal path) is <b>${opt}</b> with ${fmt(prob(opt), 3)}` + (r.best === opt ? " · found" : " · missed: its first word looked worse than the alternative");
+    }
+    return { el: root, tick() { draw(); } };
+  });
+
+  // Playground: BLEU and chrF of a hypothesis against a reference, with every count shown.
+  function ngrams(xs, n) { const m = new Map(); for (let i = 0; i + n <= xs.length; i++) { const g = xs.slice(i, i + n).join("\u0001"); m.set(g, (m.get(g) || 0) + 1); } return m; }
+  function bleuParts(hyp, ref) {
+    const h = hyp.trim().split(/\s+/).filter(Boolean), r = ref.trim().split(/\s+/).filter(Boolean), ps = [];
+    for (let n = 1; n <= 4; n++) { const hn = ngrams(h, n), rn = ngrams(r, n); let m = 0, t = 0; hn.forEach((c, g) => { m += Math.min(c, rn.get(g) || 0); t += c; }); ps.push([m, t]); }
+    const bp = h.length ? Math.min(1, Math.exp(1 - r.length / h.length)) : 0;
+    const bleu = ps.every(([m]) => m > 0) ? bp * Math.exp(ps.reduce((s2, [m, t]) => s2 + Math.log(m / t), 0) / 4) : 0;
+    return { h, r, ps, bp, bleu };
+  }
+  function chrF(hyp, ref, beta = 2) {
+    const h = hyp.replace(/\s+/g, ""), r = ref.replace(/\s+/g, ""); let P = 0, R = 0, k = 0;
+    for (let n = 1; n <= 6; n++) { const hn = ngrams([...h], n), rn = ngrams([...r], n); let m = 0, th = 0, tr = 0; hn.forEach((c, g) => { m += Math.min(c, rn.get(g) || 0); th += c; }); rn.forEach(c => { tr += c; }); if (th && tr) { P += m / th; R += m / tr; k++; } }
+    if (!k) return 0; P /= k; R /= k; return P + R ? (1 + beta * beta) * P * R / (beta * beta * P + R) : 0;
+  }
+  L.register("bleu-lab", root => {
+    const hypEl = root.querySelector("[data-role=hyp]"), refEl = root.querySelector("[data-role=ref]"), view = root.querySelector("[data-role=view]"), out = root.querySelector("[data-role=readout]");
+    const S = { preset: "" };
+    const REF = "the cat is sitting on the mat in the sun";
+    const presets = { exact: REF, paraphrase: "the cat sits on the mat in the sun", reorder: "in the sun the cat is sitting on the mat", synonyms: "the feline is resting on the rug in the sunshine", short: "the cat is sitting", repeat: "the the the the the the the the the", wrong: "the dog is sitting on the mat in the sun" };
+    wire(root, S, {}, () => { if (presets[S.preset]) { hypEl.value = presets[S.preset]; refEl.value = REF; run(); } });
+    [hypEl, refEl].forEach(el => el.addEventListener("input", () => { S.preset = ""; root.querySelectorAll("[data-opt=preset] button").forEach(b => b.setAttribute("aria-pressed", "false")); run(); }));
+    function run() {
+      const b = bleuParts(hypEl.value, refEl.value), cf = chrF(hypEl.value, refEl.value), rc = ngrams(b.r, 1);
+      const used = new Map(); view.innerHTML = b.h.map(w => { const u = used.get(w) || 0; used.set(w, u + 1); return u < (rc.get(w) || 0) ? `<mark class="rx-m rx-0">${esc(w)}</mark>` : `<span style="text-decoration: line-through; opacity: .6">${esc(w)}</span>`; }).join(" ");
+      out.innerHTML = b.ps.map(([m, t], i) => `${i + 1}-gram precision ${m}/${t}${t ? ` = ${fmt(m / t, 3)}` : ""}`).join(" · ") + `<br>length ${b.h.length} vs reference ${b.r.length} · brevity penalty ${fmt(b.bp, 3)} · <b>BLEU ${fmt(b.bleu, 3)}</b> (geometric mean of the four precisions × penalty; zero if any precision is zero) · <b>chrF ${fmt(cf, 3)}</b> (character 1–6-grams, recall weighted twice) · highlighted: hypothesis words that count as unigram matches after clipping`;
+    }
+    hypEl.value = presets.paraphrase; refEl.value = REF; S.preset = "paraphrase"; root.querySelectorAll("[data-opt=preset] button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === "paraphrase")));
+    run();
+    return { el: root, tick() {} };
+  });
 })();

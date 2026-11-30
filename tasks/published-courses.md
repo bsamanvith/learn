@@ -3,10 +3,11 @@
 The static reader and the Python authoring and publication tools for courses supplied as data.
 
 ## PUB-1 Integrate the runtime reader and publisher
-- status: in-progress
+- status: done
 - owner: Course reader integration
 - files: site/src/courses/, tools/courses/
-- next: Verify local authoring and browser playback against main and merge the scoped PR.
+- next: none
+- pr: #171
 - updated: 2026-11-30
 
 ## PUB-2 Decide whether to enable live AWS publishing

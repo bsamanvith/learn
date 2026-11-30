@@ -80,7 +80,8 @@ export function parseWorkstream(file: string, text: string): Workstream {
       const row: Record<string, string> = {};
       header.forEach((k, i) => (row[k] = (c[i] ?? "").replace(/`/g, "")));
       if (!hasStatus) row.status = "done";
-      ws.tasks.push({ id: row.id, title: row.title ?? "", fields: { owner: "none", ...row } });
+      const other = header.find((k) => !["id", "status", "next", "updated", "owner", "pr"].includes(k));
+      ws.tasks.push({ id: row.id, title: row.title ?? (other ? row[other] : ""), fields: { owner: "none", ...row } });
       continue;
     }
     header = null;

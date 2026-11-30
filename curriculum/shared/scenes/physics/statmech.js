@@ -367,4 +367,45 @@
   }
   L.register("thermal-ensembles",countingBath);
   L.register("thermal-bath-lab",countingBath);
+
+  function mixingCount(root) {
+    const S={n:32,t:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    let prob=[], equilibrium=[], logW=[];
+    function update(){
+      const n=S.n;
+      logW=[0];
+      for(let j=1;j<=n;j++) logW.push(logW[j-1]+Math.log((n-j+1)/j));
+      equilibrium=logW.map(x=>Math.exp(x-n*Math.log(2)));
+      prob=new Array(n+1).fill(0);prob[0]=1;
+      for(let t=0;t<S.t;t++){
+        const next=prob.map(x=>x/2);
+        for(let j=0;j<=n;j++){
+          if(j<n) next[j+1]+=prob[j]*(n-j)/(2*n);
+          if(j>0) next[j-1]+=prob[j]*j/(2*n);
+        }
+        prob=next;
+      }
+    }
+    knobs(root,S,0);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",update));
+    update();
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), max=Math.max(...prob,...equilibrium);
+      const B=L.box(-0.025,1.025,0,1.25*max,46,28,W-65,H-70);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,max/2,max],fy:v=>fmt(v,2),xl:"fraction on right",yl:"probability"});
+      k.fillStyle=C.data;
+      prob.forEach((p,j)=>{
+        const width=B.width/(S.n+1)*0.7;
+        k.fillRect(B.X(j/S.n)-width/2,B.Y(p),width,B.Y(0)-B.Y(p));
+      });
+      path(k,B,equilibrium.map((p,j)=>[j/S.n,p]),C.accent,2);
+      const mean=prob.reduce((s,p,j)=>s+p*j,0);
+      const entropy=prob.reduce((s,p,j)=>s+p*logW[j],0);
+      out.textContent="Step "+S.t+" · mean right count "+fmt(mean,2)+" · mean Boltzmann entropy / kB "+fmt(entropy,3)+". Orange line joins equilibrium probabilities.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-mixing",mixingCount);
+  L.register("thermal-mixing-lab",mixingCount);
 })();

@@ -71,15 +71,33 @@ export async function finishSignIn(): Promise<string> {
   return pending.back || "/learn/";
 }
 
-async function token(): Promise<string | undefined> {
-  let t = read<Token>(AUTH);
-  if (!t) return undefined;
-  if (Date.now() > t.expires_at) {
-    if (!t.refresh_token) { signOut(); return undefined; }
-    try { t = await tokenRequest({ grant_type: "refresh_token", refresh_token: t.refresh_token }); write(AUTH, t); }
-    catch { signOut(); return undefined; }
+// A slow refresh must not restore a session after sign-out. Share a refresh across
+// concurrent requests so a rotating refresh token is only spent once per tab.
+let refreshing: { accessToken: string; result: Promise<string | undefined> } | undefined;
+
+async function refresh(t: Token, refreshToken: string): Promise<string | undefined> {
+  try {
+    const next = await tokenRequest({ grant_type: "refresh_token", refresh_token: refreshToken });
+    if (read<Token>(AUTH)?.access_token !== t.access_token) return undefined;
+    write(AUTH, next);
+    return next.access_token;
+  } catch {
+    if (read<Token>(AUTH)?.access_token === t.access_token) signOut();
+    return undefined;
+  } finally {
+    if (refreshing?.accessToken === t.access_token) refreshing = undefined;
   }
-  return t.access_token;
+}
+
+async function token(): Promise<string | undefined> {
+  const t = read<Token>(AUTH);
+  if (!t) return undefined;
+  if (Date.now() <= t.expires_at) return t.access_token;
+  if (!t.refresh_token) { signOut(); return undefined; }
+  if (refreshing?.accessToken !== t.access_token) {
+    refreshing = { accessToken: t.access_token, result: refresh(t, t.refresh_token) };
+  }
+  return refreshing.result;
 }
 
 // A call to the site API (<service>/mcp/api/...). Undefined when signed out; throws on a server error.
@@ -91,7 +109,10 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     headers: { Authorization: `Bearer ${t}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
-  if (r.status === 401) { signOut(); return undefined; }
+  if (r.status === 401) {
+    if (read<Token>(AUTH)?.access_token === t) signOut();
+    return undefined;
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `The service answered ${r.status}`);
   return j as T;

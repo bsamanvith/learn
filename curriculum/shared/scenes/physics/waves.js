@@ -267,4 +267,47 @@
   L.register("physics-star-pair",starPair);
   L.register("physics-star-pair-lab",starPair);
 
+
+
+  const filmReflection = experiment({index:1.5, thickness:0.25}, (k,W,H,s,out)=>{
+    const a=(1-s.index)/(1+s.index), b=(s.index-2.25)/(s.index+2.25);
+    function reflect(q) {
+      const cross=2*a*b*Math.cos(4*Math.PI*q);
+      return Math.max(0,(a*a+b*b+cross)/(1+a*a*b*b+cross));
+    }
+    const B=L.box(0,0.5,-0.012,0.22,50,26,W-70,H-70);
+    axes(k,B,{xs:[0,0.25,0.5],ys:[0,0.1,0.2],xl:"film optical thickness / λ",yl:"reflected power fraction"});
+    path(k,B,samples(0,0.5,251,reflect),C.data,2.4);
+    const value=reflect(s.thickness);
+    dot(k,B.X(s.thickness),B.Y(value),5,C.accent);
+    out.textContent="Film index "+fmt(s.index,2)+" · nd/λ "+fmt(s.thickness,3)+
+      " · reflected fraction "+fmt(value,4)+" · transmitted fraction "+fmt(1-value,4);
+  });
+  L.register("physics-film-reflection",filmReflection);
+  L.register("physics-film-reflection-lab",filmReflection);
+
+
+
+  const solitonCollision = experiment({time:0}, (k,W,H,s,out)=>{
+    const k1=0.85,k2=0.5;
+    const rates=[0,2*k1,2*k2,2*(k1+k2)];
+    const coupling=2*Math.log((k1-k2)/(k1+k2));
+    function field(x){
+      const e1=2*k1*(x-4*k1*k1*s.time), e2=2*k2*(x-4*k2*k2*s.time);
+      const logs=[0,e1,e2,e1+e2+coupling];
+      const max=Math.max(...logs), weights=logs.map(y=>Math.exp(y-max));
+      const total=weights.reduce((a,b)=>a+b,0);
+      const avg=rates.reduce((a,v,i)=>a+v*weights[i]/total,0);
+      return 2*rates.reduce((a,v,i)=>a+(v-avg)**2*weights[i]/total,0);
+    }
+    const B=L.box(-17,21,0,1.78,46,26,W-66,H-70);
+    axes(k,B,{xs:[-15,0,15],ys:[0,0.5,1,1.5],xl:"dimensionless position",yl:"KdV field u"});
+    const line=samples(-17,21,481,field);
+    path(k,B,line,C.data,2.4);
+    out.textContent="Time "+fmt(s.time,2)+" · peak in window "+fmt(Math.max(...line.map(p=>p[1])),3)+
+      " · isolated speeds 2.89 and 1.00 · conserved total area 5.40";
+  });
+  L.register("physics-soliton-collision",solitonCollision);
+  L.register("physics-soliton-collision-lab",solitonCollision);
+
 })();

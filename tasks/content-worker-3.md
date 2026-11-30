@@ -16,21 +16,21 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-04 | done | math/discrete/ramsey-and-extremal | none | 2026-11-30 | Content worker 3 | #133 |
 | cw3-05 | done | math/discrete/matchings-and-flows | none | 2026-11-30 | Content worker 3 | #140 |
 | cw3-06 | done | math/discrete/boolean-functions | none | 2026-11-30 | Content worker 3 | #140 |
-| cw3-07 | open | math/functional/banach-spaces | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-08 | open | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-09 | open | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-10 | open | math/functional/optimal-transport | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-07 | done | math/functional/banach-spaces | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-08 | done | math/functional/operators-and-spectra | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-09 | done | math/functional/distributions-and-sobolev | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-10 | done | math/functional/optimal-transport | none | 2026-11-30 | Content worker 3 | #143 |
 | cw3-11 | done | math/optimisation/convex-analysis | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-12 | done | math/optimisation/proximal-methods | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-13 | done | math/optimisation/mirror-descent | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-14 | done | math/optimisation/online-convex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-15 | done | math/optimisation/nonconvex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-16 | done | math/optimisation/minimax-and-games | none | 2026-11-30 | Content worker 3 | #146 |
-| cw3-17 | in-progress | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-18 | in-progress | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-19 | in-progress | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-20 | in-progress | math/optimisation/black-box-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-21 | in-progress | math/optimisation/optimal-control | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-17 | done | math/optimisation/linear-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-18 | done | math/optimisation/integer-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-19 | done | math/optimisation/semidefinite-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-20 | done | math/optimisation/black-box-optimisation | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-21 | done | math/optimisation/optimal-control | none | 2026-11-30 | Content worker 3 | #148 |
 | cw3-22 | open | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-23 | open | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-24 | open | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

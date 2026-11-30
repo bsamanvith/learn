@@ -369,4 +369,68 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // A slider chooses one numerical experiment. Recompute its curves only when it changes.
+  function sliderPlot(root, compute) {
+    const canvas = root.querySelector("canvas"), input = root.querySelector("input");
+    const out = root.querySelector("[data-role=readout]");
+    let plot;
+    function update() {
+      plot = compute(Number(input.value));
+      out.textContent = plot.summary;
+    }
+    input.addEventListener("input", update); update();
+    return {el: root, tick() {
+      const {k,W,H} = L.shape(canvas, 0.46, 0.82);
+      const [xmin,xmax,ymin,ymax] = plot.range;
+      const B = L.box(xmin,xmax,ymin,ymax,46,26,W-64,H-68);
+      axes(k,B,{xs:plot.xs,ys:plot.ys,xl:plot.xTitle,grid:true});
+      label(k,plot.yTitle,B.left,B.top-10,{size:12});
+      path(k,B,plot.reference,C.muted,2,[5,3]); path(k,B,plot.series,C.accent,2.5);
+      if (plot.point) dot(k,B.X(plot.point[0]),B.Y(plot.point[1]),4,C.data);
+    }};
+  }
+  const sampleCurve = (n, fn) => Array.from({length:n+1}, (_,i) => fn(i/n));
+
+  L.register("banach-dual-ball",root => sliderPlot(root,p => {
+    const q=p===1 ? Infinity : p/(p-1);
+    const dual=p===1 ? 2 : (1+2**q)**(1/q);
+    const ball=sampleCurve(240,t => {
+      const x=Math.cos(2*Math.PI*t), y=Math.sin(2*Math.PI*t);
+      const norm=(Math.abs(x)**p+Math.abs(y)**p)**(1/p);
+      return [x/norm,y/norm];
+    });
+    const point=p===1 ? [0,1] : [(1/dual)**(q-1),(2/dual)**(q-1)];
+    return {range:[-1.4,1.4,-1.4,1.8],xs:[-1,0,1],ys:[-1,0,1],xTitle:"x",yTitle:"y",
+      series:ball,reference:[[-0.6,(dual+0.6)/2],[1.3,(dual-1.3)/2]],point,
+      summary:"p = "+p+" · maximum of x + 2y: "+dual.toFixed(5)+" · dashed: supporting line at the maximum"};
+  }));
+
+  L.register("green-kernel-modes",root => sliderPlot(root,rank => {
+    const kernel = x => {
+      let value=0;
+      for(let k=1;k<=rank;k++) value+=2*Math.sin(k*Math.PI*x)*Math.sin(k*Math.PI/2)/(k*Math.PI)**2;
+      return value;
+    };
+    return {range:[0,1,0,0.27],xs:[0,0.5,1],ys:[0,0.1,0.2],xTitle:"position x",yTitle:"Green kernel at y = ½",
+      reference:[[0,0],[0.5,0.25],[1,0]],series:sampleCurve(200,x=>[x,kernel(x)]),
+      summary:"Rank "+rank+" · midpoint value "+kernel(0.5).toFixed(6)+" · operator norm error "+(1/((rank+1)*Math.PI)**2).toFixed(6)+" · dashed: exact kernel"};
+  }));
+
+  L.register("weak-ramp",root => sliderPlot(root,power => {
+    const eps=2**(-power),height=1/(2*eps);
+    return {range:[-1,1,0,height*1.15],xs:[-1,0,1],ys:[0,height/2,height],xTitle:"position x",yTitle:"box derivative and test function",
+      reference:sampleCurve(120,t=>[2*t-1,Math.cos(2*t-1)]),
+      series:[[-1,0],[-eps,0],[-eps,height],[eps,height],[eps,0],[1,0]],
+      summary:"Half-width "+eps+" · area 1 · squared L² norm "+height+" · pairing with cos(x) "+(Math.sin(eps)/eps).toFixed(7)+" · dashed: cos(x)"};
+  }));
+
+  L.register("transport-couplings",root => sliderPlot(root,epsilon => {
+    const entropy = a => a===0 ? 0 : a*Math.log(a);
+    const cost = a => 5-8*a;
+    const objective = a => cost(a)+2*epsilon*(entropy(a)+entropy(0.5-a));
+    const best=0.5/(1+Math.exp(-4/epsilon));
+    return {range:[0,0.5,-5,5.2],xs:[0,0.25,0.5],ys:[-4,0,4],xTitle:"diagonal mass a",yTitle:"objective",
+      reference:[[0,5],[0.5,1]],series:sampleCurve(180,t=>[t/2,objective(t/2)]),point:[best,objective(best)],
+      summary:"ε = "+epsilon.toFixed(1)+" · optimal diagonal entry "+best.toFixed(6)+" · raw cost "+cost(best).toFixed(6)+" · dashed: unregularised cost"};
+  }));
 })();

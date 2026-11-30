@@ -12,7 +12,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-002 | done | `physics/mechanics/rigid-bodies` | none | 2026-11-30 | Physics ledger | [#136](https://github.com/bsamanvith/learn/pull/136) |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
-| PHY-005 | open | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
+| PHY-005 | done | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | none | 2026-11-30 | Physics ledger | [#142](https://github.com/bsamanvith/learn/pull/142) |
 | PHY-006 | open | Thermodynamics and statistical mechanics (part 2): `physics/thermal/information-and-thermodynamics`, `physics/thermal/ising-model`, `physics/thermal/kinetic-theory`, `physics/thermal/laws-of-thermodynamics`, `physics/thermal/mean-field` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-007 | open | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-008 | open | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -55,6 +55,8 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 PHY-001 verification in [#127](https://github.com/bsamanvith/learn/pull/127): ran the NumPy simulation, exercised the four tour figures and standalone lab at 1200px and 390px, and checked all 15 retrieval questions and 14 worked exercises were present.
 
 PHY-002 verification in [#136](https://github.com/bsamanvith/learn/pull/136): the NumPy integration and halved-step run resolve the intermediate-axis flip. The tour and standalone experiment were exercised at 1200px and 390px.
+
+PHY-005 verification: [blackbody radiation, #139](https://github.com/bsamanvith/learn/pull/139) and [four thermal chapters, #142](https://github.com/bsamanvith/learn/pull/142). Ran all five chapter simulations and exercised all ten tour/lab figures at 1200px and 390px.
 
 ## Checklist for one chapter (stub → written)
 

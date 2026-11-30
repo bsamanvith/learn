@@ -411,4 +411,186 @@
     }
     return { el: root, tick: draw };
   });
+  // ======================= Central forces and orbits =======================
+
+  // Leapfrog for one body in a central field, acceleration a(r) = −r̂ F(r).
+  function kepStep(st, h, acc) { let [x, y, vx, vy] = st; let [ax, ay] = acc(x, y); vx += h / 2 * ax; vy += h / 2 * ay; x += h * vx; y += h * vy; [ax, ay] = acc(x, y); vx += h / 2 * ax; vy += h / 2 * ay; return [x, y, vx, vy]; }
+  const inv2 = (x, y) => { const r3 = Math.hypot(x, y) ** 3; return [-x / r3, -y / r3]; };
+  // A square data box centred in a panel.
+  function sqBox(P, x0, x1, y0, y1, pad = 30) { const side = Math.min(P.w - 2 * pad, P.h - 2 * pad); return box(x0, x1, y0, y1, P.x + (P.w - side) / 2, P.y + (P.h - side) / 2, side, side); }
+
+  // ---------- equal areas in equal times ----------
+  L.register("orb-areas", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { ecc: 0.6, paused: false };
+    const N = 1200, NS = 12;
+    let pts, idx, acc;
+    function reset() {
+      const e = S.ecc, h = 2 * Math.PI / N; let st = [1 - e, 0, 0, Math.sqrt((1 + e) / (1 - e))]; pts = [st];
+      for (let i = 0; i < N; i++) { st = kepStep(st, h, inv2); pts.push(st); }
+      idx = 0; acc = 0;
+    }
+    knobs(root, S, 2);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    wire(root, S, { reset, pause: pauser(S) }); reset();
+    const area = (a, b) => { let A = 0; for (let i = a; i < b; i++) A += 0.5 * Math.abs(pts[i][0] * pts[i + 1][1] - pts[i][1] * pts[i + 1][0]); return A; };
+    function draw(dt) {
+      if (!S.paused && !reduced()) { acc += Math.min(dt, 50) / 1000 * N / 6; const n = Math.floor(acc); acc -= n; idx = (idx + n) % N; }
+      const { k, W, H } = shape(cv, 0.5, 0.95), e = S.ecc;
+      const span = 1 + e + 0.15, bw = 2 * span, bh = 2 * Math.sqrt(1 - e * e) + 0.4;
+      const sc = Math.min((W - 40) / bw, (H - 40) / bh), cx = W / 2 + (e) * sc * 0, ox = W / 2 - (-(1 + e) + span) * sc + span * sc - span * sc;
+      const X = x => W / 2 + (x + e) * sc, Y = y => H / 2 - y * sc;
+      const cur = Math.floor(idx / (N / NS));
+      for (let j = 0; j < NS; j++) {
+        const a = j * N / NS, b = (j + 1) * N / NS;
+        k.fillStyle = j === cur ? alpha(C.accent, 0.35) : alpha(j % 2 ? C.data : C.class1 || C.data, j % 2 ? 0.16 : 0.08);
+        k.beginPath(); k.moveTo(X(0), Y(0)); for (let i = a; i <= b; i++) k.lineTo(X(pts[i][0]), Y(pts[i][1])); k.closePath(); k.fill();
+      }
+      k.strokeStyle = alpha(C.ink, 0.6); k.lineWidth = 1.4; k.beginPath(); pts.forEach((p, i) => i ? k.lineTo(X(p[0]), Y(p[1])) : k.moveTo(X(p[0]), Y(p[1]))); k.stroke();
+      dot(k, X(0), Y(0), 7, C.ink);
+      const p = pts[idx]; dot(k, X(p[0]), Y(p[1]), 6, C.accent, C.panel, 1.5);
+      const v = Math.hypot(p[2], p[3]);
+      arrow(k, X(p[0]), Y(p[1]), X(p[0] + 0.18 * p[2]), Y(p[1] + 0.18 * p[3]), C.accent, 1.8);
+      const A0 = area(0, N / NS), A5 = area(5 * N / NS, 6 * N / NS);
+      out.innerHTML = `eccentricity <b>${fmt(e, 2)}</b> · each wedge is one twelfth of the period · area of the wedge at perihelion <b>${fmt(A0, 4)}</b>, at aphelion <b>${fmt(A5, 4)}</b>, πab/12 = ${fmt(Math.PI * Math.sqrt(1 - e * e) / 12, 4)} · speed now <b>${fmt(v, 2)}</b> (from ${fmt(Math.sqrt((1 - e) / (1 + e)), 2)} at aphelion to ${fmt(Math.sqrt((1 + e) / (1 - e)), 2)} at perihelion) · r × v = <b>${fmt(p[0] * p[3] - p[1] * p[2], 4)}</b>, the same everywhere`;
+    }
+    return { el: root, tick: draw };
+  });
+
+  // ---------- the effective potential ----------
+  const LAWS = {
+    kepler: { name: "F = −1/r² (Kepler)", U: r => -1 / r, F: r => 1 / (r * r), E0: -0.3, rmax: 6 },
+    steep: { name: "F = −1/r^2.3", U: r => -Math.pow(r, -1.3) / 1.3, F: r => Math.pow(r, -2.3), E0: -0.35, rmax: 6 },
+    spring: { name: "F = −r (Hooke)", U: r => r * r / 2, F: r => r, E0: 1.4, rmax: 3 },
+  };
+  L.register("orb-effpot", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { law: "kepler", Lm: 1, E: -0.3, paused: false };
+    let st, trail, acc = 0, rmin, rmax, Umin, Eused;
+    const Ueff = r => LAWS[S.law].U(r) + S.Lm * S.Lm / (2 * r * r);
+    function turning() {
+      const g = LAWS[S.law]; let best = 1e9, rb = 1;
+      for (let i = 1; i <= 4000; i++) { const r = 0.02 + g.rmax * i / 4000, u = Ueff(r); if (u < best) { best = u; rb = r; } }
+      Umin = best; Eused = Math.max(S.E, Umin + 1e-3);
+      const bis = (a, b) => { for (let i = 0; i < 80; i++) { const m = (a + b) / 2; (Ueff(a) - Eused) * (Ueff(m) - Eused) <= 0 ? b = m : a = m; } return (a + b) / 2; };
+      rmin = bis(0.005, rb); rmax = Ueff(50) > Eused ? bis(rb, 50) : Infinity;
+    }
+    function reset() { turning(); st = [rmin, 0, 0, S.Lm / rmin]; trail = [[st[0], st[1]]]; acc = 0; }
+    knobs(root, S, 2);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    wire(root, S, { reset, pause: pauser(S) }, key => {
+      if (key === "law") { S.E = LAWS[S.law].E0; const el = root.querySelector('input[data-k="E"]'); if (el) { el.value = S.E; el.dispatchEvent(new Event("input")); } }
+      reset();
+    }); reset();
+    function draw(dt) {
+      const g = LAWS[S.law], h = 0.002;
+      const accf = (x, y) => { const r = Math.hypot(x, y), f = g.F(r) / r; return [-f * x, -f * y]; };
+      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2.5; let n = Math.floor(acc / h); acc -= n * h; if (reduced() && trail.length < 2) n = 20000;
+        for (let i = 0; i < n; i++) { st = kepStep(st, h, accf); if (i % 10 === 0) { trail.push([st[0], st[1]]); if (trail.length > 3000) trail.shift(); } }
+        if (Math.hypot(st[0], st[1]) > g.rmax * 1.3) reset(); }
+      const P = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.6 }), { k } = P;
+      // left: U_eff(r)
+      const lo = Math.min(Umin - 0.15 * Math.abs(Umin) - 0.1, Eused - 0.2), hi = Math.max(Eused + 0.4, Umin + 1);
+      const B = boxIn(P.a, 0, g.rmax, lo, hi, 44, 30, 12, 36);
+      axes(k, B, { xs: [0, g.rmax / 2, g.rmax].map(v => +v.toFixed(1)), ys: [lo, 0, hi].filter((v, i, a) => i === 1 ? v > lo && v < hi : true).map(v => +v.toFixed(2)), xl: "r", yl: "energy" });
+      curve(k, B, g.U, 0.05, g.rmax, alpha(C.muted, 0.8), 1.4, { dash: [4, 3] });
+      curve(k, B, r => S.Lm * S.Lm / (2 * r * r), 0.05, g.rmax, alpha(C.data, 0.5), 1.2, { dash: [2, 3] });
+      curve(k, B, Ueff, 0.05, g.rmax, C.data, 2.4);
+      k.strokeStyle = C.accent; k.lineWidth = 1.6; k.beginPath(); k.moveTo(B.X(rmin), B.Y(Eused)); k.lineTo(B.X(Math.min(rmax, g.rmax)), B.Y(Eused)); k.stroke();
+      const r = Math.hypot(st[0], st[1]); dot(k, B.X(Math.min(r, g.rmax)), B.Y(Ueff(r)), 6, C.accent, C.panel, 1.5);
+      legend(k, [["U_eff", C.data], ["U", alpha(C.muted, 0.8), [4, 3]], ["L²/2r²", alpha(C.data, 0.5), [2, 3]]], B.left + 4, P.a.y + 10);
+      // right: the orbit
+      const A = sqBox(P.b, -g.rmax / 1.6, g.rmax / 1.6, -g.rmax / 1.6, g.rmax / 1.6, 16);
+      k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
+      if (isFinite(rmax)) { k.strokeStyle = alpha(C.line, 0.9); k.setLineDash([3, 4]); k.lineWidth = 1; [rmin, rmax].forEach(rr => { k.beginPath(); k.arc(A.X(0), A.Y(0), rr * (A.X(1) - A.X(0)), 0, 2 * Math.PI); k.stroke(); }); k.setLineDash([]); }
+      path(k, A, trail, alpha(C.accent, 0.8), 1.4);
+      k.restore();
+      dot(k, A.X(0), A.Y(0), 5, C.ink); dot(k, A.X(st[0]), A.Y(st[1]), 5.5, C.accent, C.panel, 1.5);
+      const kind = !isFinite(rmax) ? "unbound: one turning point, the body escapes" : Eused - Umin < 2e-3 ? "circular: E sits at the bottom of U_eff" : `bound between r = ${fmt(rmin, 2)} and ${fmt(rmax, 2)}`;
+      const closed = S.law === "steep" && isFinite(rmax) ? " · the orbit does not close: the radial and angular periods differ, so the ellipse precesses" : S.law !== "steep" && isFinite(rmax) ? " · the orbit closes: Kepler and Hooke are the only power laws where every bound orbit does (Bertrand)" : "";
+      out.innerHTML = `${g.name} · L = <b>${fmt(S.Lm, 2)}</b>, E = <b>${fmt(Eused, 3)}</b>${Eused > S.E + 1e-9 ? " (raised to the minimum of U_eff)" : ""} · ${kind}${closed}`;
+    }
+    return { el: root, tick: draw };
+  });
+
+  // ---------- two bodies about their centre of mass ----------
+  L.register("orb-twobody", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { q: 0.3, paused: false };
+    let st, t, acc = 0, tr1, tr2;
+    function reset() { const e = 0.5; st = [1 - e, 0, 0, Math.sqrt((1 + e) / (1 - e))]; t = 0; tr1 = []; tr2 = []; }
+    knobs(root, S, 2);
+    root.querySelectorAll("input[data-k]").forEach(el => el.addEventListener("input", reset));
+    wire(root, S, { reset, pause: pauser(S) }); reset();
+    function draw(dt) {
+      const h = 0.003, m1 = 1, m2 = S.q, M = m1 + m2;
+      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2; let n = Math.floor(acc / h); acc -= n * h;
+        for (let i = 0; i < n; i++) { st = kepStep(st, h, inv2); t += h; if (i % 4 === 0) { tr1.push([-m2 / M * st[0], -m2 / M * st[1]]); tr2.push([m1 / M * st[0], m1 / M * st[1]]); if (tr1.length > 900) { tr1.shift(); tr2.shift(); } } } }
+      const { k, W, H } = shape(cv, 0.5, 0.9);
+      const A = sqBox({ x: 0, y: 0, w: W, h: H }, -1.75, 1.15, -1.45, 1.45, 18);
+      const rel = []; for (let i = 0; i <= 200; i++) { const th = 2 * Math.PI * i / 200, e = 0.5, rr = 0.75 / (1 + e * Math.cos(th)); rel.push([rr * Math.cos(th), rr * Math.sin(th)]); }
+      path(k, A, rel.map(([x, y]) => [m1 / M * x, m1 / M * y]), alpha(C.data, 0.35), 1.2, [4, 4]);
+      path(k, A, rel.map(([x, y]) => [-m2 / M * x, -m2 / M * y]), alpha(C.ink, 0.3), 1.2, [4, 4]);
+      path(k, A, tr2, alpha(C.data, 0.9), 1.6); path(k, A, tr1, alpha(C.ink, 0.7), 1.6);
+      const p1 = [-m2 / M * st[0], -m2 / M * st[1]], p2 = [m1 / M * st[0], m1 / M * st[1]];
+      k.strokeStyle = alpha(C.muted, 0.6); k.lineWidth = 1; k.beginPath(); k.moveTo(A.X(p1[0]), A.Y(p1[1])); k.lineTo(A.X(p2[0]), A.Y(p2[1])); k.stroke();
+      dot(k, A.X(p1[0]), A.Y(p1[1]), 9, C.ink, C.panel, 1.5); dot(k, A.X(p2[0]), A.Y(p2[1]), 3 + 6 * Math.sqrt(m2), C.data, C.panel, 1.5);
+      k.strokeStyle = C.accent; k.lineWidth = 2; const cx = A.X(0), cy = A.Y(0); k.beginPath(); k.moveTo(cx - 6, cy); k.lineTo(cx + 6, cy); k.moveTo(cx, cy - 6); k.lineTo(cx, cy + 6); k.stroke();
+      label(k, "centre of mass", cx + 8, cy - 8, { size: 11, color: C.accent });
+      const mu = m1 * m2 / M;
+      out.innerHTML = `mass ratio m₂/m₁ = <b>${fmt(m2, 2)}</b> · both bodies trace ellipses of the same shape about the fixed centre of mass, scaled by m₂/M = <b>${fmt(m2 / M, 3)}</b> and m₁/M = <b>${fmt(m1 / M, 3)}</b> · their separation obeys the one-body equation with reduced mass μ = m₁m₂/M = <b>${fmt(mu, 3)}</b> and G M in place of G m₁`;
+    }
+    return { el: root, tick: draw };
+  });
+
+  // ---------- three bodies: a periodic orbit, and chaos ----------
+  const NB = {
+    eight: { name: "figure eight (Chenciner–Montgomery)", m: [1, 1, 1], x: [[0.97000436, -0.24308753], [-0.97000436, 0.24308753], [0, 0]],
+      v: [[0.466203685, 0.43236573], [0.466203685, 0.43236573], [-0.93240737, -0.86473146]], box: 1.4, nudge: 1e-3 },
+    pyth: { name: "Pythagorean: masses 3, 4, 5 from rest", m: [3, 4, 5], x: [[1, 3], [-2, -1], [1, -1]], v: [[0, 0], [0, 0], [0, 0]], box: 4.5, nudge: 1e-6 },
+    lagrange: { name: "Lagrange triangle, slightly disturbed", m: [1, 1, 1], x: [[1, 0], [-0.5, 0.8660254], [-0.5, -0.8660254]],
+      v: [[0, 0.7598357], [-0.6580370, -0.3799178], [0.6580370, -0.3799178]], box: 1.8, nudge: 1e-3 },
+  };
+  function nbScene(root, opts) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = Object.assign({ cfg: "eight", shadow: 1, paused: false }, opts.init);
+    let A, B, t, trA, trB, acc = 0, sepMax;
+    const COL = ["accent", "data", "ink"];
+    const load = nudge => { const c = NB[S.cfg]; const s = []; c.x.forEach(p => s.push(...p)); c.v.forEach(p => s.push(...p)); s[0] += nudge; return s; };
+    function reset() { A = load(0); B = load(NB[S.cfg].nudge); t = 0; trA = [[], [], []]; trB = [[], [], []]; acc = 0; sepMax = 0; }
+    function f(s, m) {
+      const d = new Array(12).fill(0); for (let i = 0; i < 6; i++) d[i] = s[6 + i];
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) if (i !== j) { const dx = s[2 * j] - s[2 * i], dy = s[2 * j + 1] - s[2 * i + 1], r3 = Math.pow(dx * dx + dy * dy + 1e-8, 1.5); d[6 + 2 * i] += m[j] * dx / r3; d[7 + 2 * i] += m[j] * dy / r3; }
+      return d;
+    }
+    function rk(s, h, m) { const k1 = f(s, m), k2 = f(s.map((v, i) => v + h / 2 * k1[i]), m), k3 = f(s.map((v, i) => v + h / 2 * k2[i]), m), k4 = f(s.map((v, i) => v + h * k3[i]), m); return s.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i])); }
+    const dmin = s => Math.min(Math.hypot(s[0] - s[2], s[1] - s[3]), Math.hypot(s[0] - s[4], s[1] - s[5]), Math.hypot(s[2] - s[4], s[3] - s[5]));
+    knobs(root, S, 0);
+    wire(root, S, { reset, pause: pauser(S) }, reset); reset();
+    function advance(T) {
+      const m = NB[S.cfg].m; let done = 0;
+      while (done < T) { const h = Math.min(0.004, 0.004 * Math.pow(Math.min(dmin(A), dmin(B)), 1.5), T - done); A = rk(A, h, m); B = rk(B, h, m); done += h; t += h; }
+      for (let i = 0; i < 3; i++) { trA[i].push([A[2 * i], A[2 * i + 1]]); trB[i].push([B[2 * i], B[2 * i + 1]]); if (trA[i].length > 700) { trA[i].shift(); trB[i].shift(); } }
+      let s = 0; for (let i = 0; i < 6; i++) s = Math.max(s, Math.abs(A[i] - B[i])); sepMax = s;
+    }
+    function draw(dt) {
+      if (!S.paused && t < 80) { acc += Math.min(dt, 50) / 1000 * 1.2; while (acc > 0.02) { acc -= 0.02; advance(0.02); } }
+      const { k, W, H } = shape(cv, 0.6, 1.0), b = NB[S.cfg].box;
+      const Ab = sqBox({ x: 0, y: 0, w: W, h: H }, -b, b, -b, b, 14);
+      k.save(); k.beginPath(); k.rect(0, 0, W, H); k.clip();
+      for (let i = 0; i < 3; i++) {
+        if (S.shadow) path(k, Ab, trB[i], alpha(C[COL[i]], 0.3), 1.2, [3, 3]);
+        path(k, Ab, trA[i], alpha(C[COL[i]], 0.85), 1.6);
+      }
+      for (let i = 0; i < 3; i++) { const mm = NB[S.cfg].m[i]; if (S.shadow) dot(k, Ab.X(B[2 * i]), Ab.Y(B[2 * i + 1]), 3 + 1.6 * Math.sqrt(mm), alpha(C[COL[i]], 0.35)); dot(k, Ab.X(A[2 * i]), Ab.Y(A[2 * i + 1]), 3 + 1.6 * Math.sqrt(mm), C[COL[i]], C.panel, 1.5); }
+      k.restore();
+      label(k, NB[S.cfg].name, 10, 14, { size: 11, color: C.ink });
+      const nud = NB[S.cfg].nudge;
+      out.innerHTML = `t = <b>${fmt(t, 1)}</b> · ${S.shadow ? `the faint copy started with one body moved by ${nud.toExponential(0)}; the copies now differ by <b>${sepMax < 1e-3 ? sepMax.toExponential(1) : fmt(sepMax, 3)}</b>` : "shadow copy hidden"}` +
+        (S.cfg === "eight" ? " · a stable periodic orbit: the nudge stays small, and all three bodies chase each other round one curve" : S.cfg === "pyth" ? " · close encounters amplify the nudge until the two copies tell different stories; eventually one body is flung out" : " · the equilateral solution is unstable for equal masses: the small disturbance grows and the triangle breaks up");
+    }
+    return { el: root, tick: draw };
+  }
+  L.register("orb-threebody", root => nbScene(root, { init: { cfg: "eight" } }));
+  L.register("orb-lab", root => nbScene(root, { init: { cfg: "pyth" } }));
 })();

@@ -188,12 +188,12 @@ also checks Galileo's 25 versus 27.
 
 ## 12. Connections
 
-- **← 0.1:** the fair price of a gamble is the betting view of probability.
-- **→ 1.3 Counting:** Fermat's method grows into combinatorics. Galileo's lesson is "order matters".
-- **→ 2.4 and 7.1:** Pascal's method becomes first-step analysis, and then Markov chains.
-- **→ 3.3 Expectation:** Huygens' fair value.
-- **→ 6.3–6.4:** Bernoulli's and de Moivre's theorems become the LLN and the CLT.
-- **→ 8.2:** Kolmogorov's measure-theoretic foundation.
+- **Before:** the fair price of a gamble is the betting view from <Ref to="math/probability/meanings">the meanings of probability</Ref>.
+- **Counting:** Fermat's method grows into [counting](/math/probability/counting/), and Galileo's lesson ("order matters") is the first rule of [sample spaces](/math/probability/sample-spaces/).
+- **First-step analysis:** Pascal's recursion becomes conditioning on the next step, and then [Markov chains](/math/probability/markov-chains/).
+- **Expected value:** Huygens' fair price returns in [random variables](/math/probability/random-variables/).
+- **Bernoulli and de Moivre:** their theorems are the law of large numbers and the central limit theorem of the [limit theorems](/math/probability/limit-theorems/) chapter.
+- **Kolmogorov:** the 1933 foundation is [measure theory](/math/probability/measure-theory/).
 
 ## Further reading
 

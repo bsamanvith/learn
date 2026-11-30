@@ -110,7 +110,9 @@ Let $M_j$ = "face $j$ never appears". We want $1 - P(M_1 \cup \cdots \cup M_6)$.
 
 1. $P(M_j) = (5/6)^{10}$, because each roll avoids face $j$. More generally, $k$ specified faces all missing has probability $\left(\frac{6 - \underline{\ \ }}{6}\right)^{10}$.
 2. There are $\binom{6}{\underline{\ \ }}$ ways to choose which $k$ faces are missing.
-3. So $P(\text{all faces appear}) = \sum_{k=0}^{6} (-1)^k \binom{6}{k}\left(\frac{6-k}{6}\right)^{10} = \underline{\quad}$.
+3. So
+
+   $$P(\text{all faces appear}) = \sum_{k=0}^{6} (-1)^k \binom{6}{k}\left(\frac{6-k}{6}\right)^{10} = \underline{\quad}.$$
 
 <details><summary>Check</summary>
 
@@ -130,7 +132,7 @@ The counting form, $\sum_j (-1)^j\binom nj (n-j)^k$, counts the functions from a
 
 1. $S_1 - S_2 + S_3 - S_4$, with $\binom41, \binom42, \binom43, \binom44 = 4, 6, 4, 1$ terms (15 in total).
 2. $D_4/4! = 9/24 = 0.375$.
-3. $P(\text{at least one}) = (0.5 + 0.4 + 0.3) - (0.2 + 0.15 + 0.1) + 0.05 = 0.8$, so 20% take none.
+3. At least one: $1.2 - 0.45 + 0.05 = 0.8$ (singles, then pairs, then the triple), so 20% take none.
 </details>
 
 ## 7. Theory
@@ -143,7 +145,10 @@ Take an outcome $\omega$ that lies in exactly $m \ge 1$ of the events. How many 
 - In $S_2$: once for each *pair* of events both containing it, so $\binom m2$ times.
 - In $S_k$: $\binom mk$ times. (That's zero for $k > m$.)
 
-Net count: $\binom m1 - \binom m2 + \binom m3 - \cdots = 1 - \sum_{k=0}^{m}(-1)^k\binom mk = 1 - 0 = 1$,
+Net count:
+
+$$\binom m1 - \binom m2 + \binom m3 - \cdots = 1 - \sum_{k=0}^{m}(-1)^k\binom mk = 1 - 0 = 1,$$
+
 
 using the alternating-sum identity from Chapter 1.4. An outcome in **none** of the events ($m = 0$) is counted zero times.
 So every outcome in the union is counted exactly once and everything else not at all, which is exactly $P(\bigcup A_i)$. ∎
@@ -206,11 +211,11 @@ simulates the match count against Poisson(1), and checks the all-faces-appear pr
 
 ## 12. Connections
 
-- **← 1.2:** the two-event formula and the union bound are the first terms.
-- **← 1.4:** the alternating binomial sum is the proof.
-- **→ 3.2:** the Poisson distribution, via the match count.
-- **→ 3.5:** coupon collecting, and expected numbers of fixed points (exactly 1, by linearity, no inclusion–exclusion needed).
-- **→ 8.5:** Borel–Cantelli also controls unions of many events, but infinitely many.
+- ← The two-event formula $P(A \cup B) = P(A) + P(B) - P(A \cap B)$ and the union bound come from the <Ref to="math/probability/axioms">axioms</Ref>.
+- ← Each term is a count from <Ref to="math/probability/counting">counting</Ref>, and the alternating binomial sum is proved in <Ref to="math/probability/story-proofs">story proofs</Ref>.
+- → The number of matches is nearly Poisson: [Poisson processes](/math/probability/poisson-processes/).
+- → Expected numbers of fixed points by linearity, with no inclusion–exclusion needed: [random variables](/math/probability/random-variables/).
+- → Borel–Cantelli controls unions of infinitely many events: [modes of convergence](/math/probability/modes-of-convergence/).
 
 ## Further reading
 

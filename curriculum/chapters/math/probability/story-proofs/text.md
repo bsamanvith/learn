@@ -22,7 +22,7 @@ Look at the bottom row:
 - It **sums to 64** $= 2^6$.
 - The **alternating sum** $1 - 6 + 15 - 20 + 15 - 6 + 1$ is **0**.
 - Each number is the **sum of the two above it**.
-- The **squares** sum to $1 + 36 + 225 + 400 + 225 + 36 + 1 = 924 = \binom{12}{6}$.
+- The **squares** sum to $1 + 36 + 225 + 400 + 225 + 36 + 1$, which is $924 = \binom{12}{6}$.
 
 Every one of these facts has a one-sentence story. By the end of this chapter you'll know them all.
 
@@ -169,11 +169,11 @@ That's a check, not a proof, but it's very good at catching off-by-one errors in
 
 ## 12. Connections
 
-- **← 1.3:** binomial coefficients as counts.
-- **→ 1.5:** the alternating sum $\sum (-1)^k \binom nk = 0$ makes inclusion–exclusion work.
-- **→ 3.2:** binomial and hypergeometric PMFs, which sum to 1 by the binomial theorem and Vandermonde.
-- **→ 3.3:** team captain is linearity of expectation in disguise.
-- **→ 7.2:** lattice paths are random walks. Reflecting paths solves the ballot problem.
+- ← Binomial coefficients as counts: <Ref to="math/probability/counting">counting</Ref>.
+- → The alternating sum $\sum (-1)^k \binom nk = 0$ makes [inclusion–exclusion](/math/probability/inclusion-exclusion/) work.
+- → Binomial and hypergeometric PMFs sum to 1 by the binomial theorem and Vandermonde: [random variables](/math/probability/random-variables/).
+- → Lattice paths are random walks, and reflecting paths solves the ballot problem: [Markov chains](/math/probability/markov-chains/).
+- ↔ Generating functions turn many of these identities into algebra: [generating functions](/math/discrete/generating-functions/).
 
 ## Further reading
 

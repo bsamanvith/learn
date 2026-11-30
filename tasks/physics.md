@@ -17,7 +17,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-007 | done | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | none | 2026-11-30 | Physics ledger | [#151](https://github.com/bsamanvith/learn/pull/151) |
 | PHY-008 | done | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | none | 2026-11-30 | Physics ledger | [#153](https://github.com/bsamanvith/learn/pull/153) |
 | PHY-009 | done | Waves and optics (part 1): `physics/waves/coherence-and-lasers`, `physics/waves/dispersion-and-group-velocity`, `physics/waves/doppler-and-shocks`, `physics/waves/fourier-analysis-of-waves`, `physics/waves/fourier-optics` | none | 2026-11-30 | Physics ledger | [#155](https://github.com/bsamanvith/learn/pull/155) |
-| PHY-010 | in-progress | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 | Physics ledger | |
+| PHY-010 | done | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | none | 2026-11-30 | Physics ledger | [#157](https://github.com/bsamanvith/learn/pull/157) |
 | PHY-011 | open | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-012 | open | Waves and optics (part 4): `physics/waves/waves-on-a-string` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-013 | open | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -65,6 +65,8 @@ PHY-007 verification: [work and phase transitions, #149](https://github.com/bsam
 PHY-008 verification in [#153](https://github.com/bsamanvith/learn/pull/153): matched the finite perceptron capacity against binomial counts and two Maxwell relations against finite differences. Ran both scripts and checked all four tour and lab figures at 1200px and 390px.
 
 PHY-009 verification in [#155](https://github.com/bsamanvith/learn/pull/155): ran the five NumPy models, exercised ten figures at 1200px and 390px, and checked the tangent construction at Mach two at both widths.
+
+PHY-010 verification in [#157](https://github.com/bsamanvith/learn/pull/157): Ran all five simulations, checked ten tour and standalone figures at 1200px and 390px, and verified the virtual image at object distance 0.6 focal lengths.
 
 ## Checklist for one chapter (stub → written)
 

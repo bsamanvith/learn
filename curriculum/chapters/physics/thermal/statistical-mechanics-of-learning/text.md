@@ -34,7 +34,7 @@ The regression peak occurs near $d/n=1$, whereas random-label perceptron separab
 
 ## 9. Reproduce the three comparisons
 
-At dimension eight the script finds exact separation probabilities $1$, $0.5$, and $0.0465698$ at loads one, two, and three. An independently sampled teacher–student pair with cosine $0.5$ gives empirical disagreement $0.33171$ against the angular prediction $1/3$. The final experiment samples Gaussian regression designs on both sides of interpolation and compares mean excess risk with the finite-dimensional formula. The classifier curves in the lab use the exact binomial recurrence and contain no simulation noise.
+At dimension eight the script finds exact separation probabilities $1$, $0.5$, and $0.0465698$ at loads one, two, and three. A fixed teacher–student pair with cosine $0.5$, evaluated on independent Gaussian test inputs, gives empirical disagreement $0.33171$ against the angular prediction $1/3$. The final experiment samples Gaussian regression designs on both sides of interpolation and compares mean excess risk with the finite-dimensional formula. The classifier curves in the lab use the exact binomial recurrence and contain no simulation noise.
 
 ## 12. Connections
 

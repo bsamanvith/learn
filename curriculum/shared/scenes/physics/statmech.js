@@ -818,7 +818,7 @@
       const p = Math.max(1,Math.round(state.load*dim));
       dot(k,B.X(p/dim),B.Y(probabilities[p]),5,C.accent);
       out.textContent = "Dimension "+dim+" · patterns "+p+" · realised load "+fmt(p/dim,3)+
-        " · probability of separability "+fmt(probabilities[p],5);
+        " · probability of separability "+(probabilities[p]<1e-5 ? probabilities[p].toExponential(2) : fmt(probabilities[p],5));
     }
     return {el:root,tick:draw};
   }

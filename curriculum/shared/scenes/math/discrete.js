@@ -374,4 +374,109 @@
       });
     }};
   });
+  // All lab diagrams use normalised coordinates so the vertex labels fit at phone widths.
+  function networkFrame(canvas, coordinates, edges, nodeLabels, highlighted = []) {
+    const { k, W, H } = L.shape(canvas, 0.42, 0.78);
+    const points = coordinates.map(([x, y]) => [24 + (W-48)*x, 22 + (H-44)*y]);
+    edges.forEach(([u, v], i) => {
+      k.strokeStyle = highlighted.includes(i) ? C.accent : C.muted;
+      k.lineWidth = highlighted.includes(i) ? 4 : 1.5;
+      k.beginPath(); k.moveTo(...points[u]); k.lineTo(...points[v]); k.stroke();
+    });
+    points.forEach(([x,y], i) => {
+      dot(k, x, y, 11, C.panel, C.ink, 1.5);
+      label(k, nodeLabels[i], x, y+4, {align:"center",size:12});
+    });
+  }
+
+  L.register("graph-edge-audit", root => {
+    const edges = [[0,1],[1,2],[2,3],[3,0],[0,2],[1,3]];
+    const coordinates = [[0.18,0.12],[0.82,0.12],[0.82,0.88],[0.18,0.88]];
+    const slider = root.querySelector("input");
+    const readout = root.querySelector("[data-role=readout]");
+    function update() {
+      const m = Number(slider.value);
+      const used = edges.slice(0,m);
+      const odd = [0,1,2,3].filter(v => used.filter(e => e.includes(v)).length % 2);
+      readout.textContent = m + " edges · cycle rank " + (m-3) + " · odd vertices: " +
+        (odd.map(v => v+1).join(", ") || "none") + " · Euler circuit: " + (odd.length ? "no" : "yes");
+    }
+    slider.addEventListener("input", update);
+    update();
+    return {el:root,tick() {
+      networkFrame(root.querySelector("canvas"), coordinates, edges.slice(0,Number(slider.value)), ["1","2","3","4"]);
+    }};
+  });
+
+  L.register("expander-walk", root => {
+    const choice = root.querySelector("select"), slider = root.querySelector("input");
+    const canvas = root.querySelector("canvas"), readout = root.querySelector("[data-role=readout]");
+    let probabilities;
+    function update() {
+      const step = choice.value === "prism" ? 1 : 2;
+      probabilities = [1,0,0,0,0,0,0,0,0,0];
+      for (let t=0; t<Number(slider.value); t++) {
+        probabilities = probabilities.map((mass, v, previous) => {
+          const ring = v < 5 ? 0 : 5, stride = v < 5 ? 1 : step;
+          const a = ring + (v+stride)%5, b = ring + (v+5-stride)%5;
+          return mass/2 + (previous[a]+previous[b]+previous[(v+5)%10])/6;
+        });
+      }
+      const tv = probabilities.reduce((sum,x) => sum + Math.abs(x-0.1), 0)/2;
+      readout.textContent = choice.options[choice.selectedIndex].text + " · step " + slider.value +
+        " · total variation distance " + tv.toFixed(6) + " · dashed line: uniform mass 0.1";
+    }
+    choice.addEventListener("change", update); slider.addEventListener("input", update); update();
+    return {el:root,tick() {
+      const {k,W,H} = L.shape(canvas, 0.4, 0.76);
+      const B = L.box(0,10,0,1,26,14,W-40,H-46);
+      axes(k,B,{xs:[],ys:[0,0.5,1],grid:true});
+      probabilities.forEach((p,i) => {
+        k.fillStyle=C.data; k.fillRect(B.X(i+0.12),B.Y(p),B.width*0.076,B.Y(0)-B.Y(p));
+        label(k,String(i),B.X(i+0.5),B.Y(0)+17,{align:"center",size:11});
+      });
+      path(k,B,[[0,0.1],[10,0.1]],C.accent,2,[5,3]);
+    }};
+  });
+
+  L.register("hall-witness", root => {
+    const scenario = root.querySelector("select");
+    const edges = [[0,3],[1,3],[2,4],[2,5],[1,4]];
+    const coords = [[0.25,0],[0.25,0.5],[0.25,1],[0.75,0],[0.75,0.5],[0.75,1]];
+    const readout = root.querySelector("[data-role=readout]");
+    function update() {
+      readout.textContent = scenario.value === "extra"
+        ? "Maximum matching A–x, B–y, C–z (size 3). Cover: A, B, C."
+        : "Maximum matching A–x, C–y (size 2). Cover: x, C. A and B share only x.";
+    }
+    scenario.addEventListener("change", update); update();
+    return {el:root,tick() {
+      const extra = scenario.value === "extra";
+      networkFrame(root.querySelector("canvas"),coords,edges.slice(0,extra ? 5 : 4),
+        ["A","B","C","x","y","z"],extra ? [0,4,3] : [0,2]);
+    }};
+  });
+
+  L.register("walsh-noise", root => {
+    const choice=root.querySelector("select"), slider=root.querySelector("input");
+    const weights={majority:[0,0.75,0,0.25],parity:[0,0,0,1],dictator:[0,1,0,0]};
+    const readout=root.querySelector("[data-role=readout]");
+    const stability = rho => weights[choice.value].reduce((sum,w,k) => sum+w*rho**k,0);
+    function update() {
+      const rho = Number(slider.value);
+      readout.textContent = "Input correlation " + rho.toFixed(2) + " · output disagreement " +
+        ((1-stability(rho))/2).toFixed(4) + " · Fourier weights (degrees 0–3): " + weights[choice.value].join(", ");
+    }
+    choice.addEventListener("change",update); slider.addEventListener("input",update); update();
+    return {el:root,tick() {
+      const {k,W,H}=L.shape(root.querySelector("canvas"),0.43,0.8);
+      const B=L.box(0,1,0,0.5,43,22,W-61,H-67);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,0.25,0.5],xl:"input correlation",grid:true});
+      label(k,"P(outputs differ)",B.left,15,{size:12});
+      const curve=Array.from({length:101},(_,i)=>[i/100,(1-stability(i/100))/2]);
+      path(k,B,curve,C.data,2);
+      const rho=Number(slider.value);
+      dot(k,B.X(rho),B.Y((1-stability(rho))/2),5,C.accent,C.ink);
+    }};
+  });
 })();

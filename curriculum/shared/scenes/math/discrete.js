@@ -303,15 +303,75 @@
       for (let t = 0; t <= 120; t++) {
         const c = M.cs[0] + (M.cs[1] - M.cs[0]) * t / 120, pp = M.p(c), E = M.E(pp);
         curve.push([c, Math.exp(-E)]);
-        bound.push([c, Math.min(1, M.V(pp) / (E * E))]);
+        bound.push([c, E > 0 ? Math.min(1, M.V(pp) / (E * E)) : 1]);
       }
       path(ctx, B, bound, C.muted, 1.5, [4, 3]);
       path(ctx, B, curve, C.accent, 2);
       for (const [c, f] of monteCarlo(S.mode)) dot(ctx, B.X(c), B.Y(f), 3.5, C.data);
       ctx.strokeStyle = alpha(C.ink, 0.5); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(B.X(S.c), B.top); ctx.lineTo(B.X(S.c), B.top + B.height); ctx.stroke();
       const E = M.E(p), V = M.V(p);
-      out.innerHTML = `${M.name}, n = 60, c = ${fmt(S.c, 2)}, p = ${fmt(p, 4)} · E[X] = <b>${fmt(E, 3)}</b> · this sample: <b>${found.length}</b> · Poisson e<sup>−E[X]</sup> = <b>${fmt(Math.exp(-E), 3)}</b> (orange) · second-moment bound Var X / E[X]² = ${fmt(Math.min(V / (E * E), 99), 3)} (dashed) · dots: 120 random graphs per c`;
+      out.innerHTML = `${M.name}, n = 60, c = ${fmt(S.c, 2)}, p = ${fmt(p, 4)} · E[X] = <b>${fmt(E, 3)}</b> · this sample: <b>${found.length}</b> · Poisson e<sup>−E[X]</sup> = <b>${fmt(Math.exp(-E), 3)}</b> (orange) · second-moment bound Var X / E[X]² = ${E > 0 ? fmt(V / (E * E), 3) : "undefined (zero mean)"} (dashed) · dots: 120 random graphs per c`;
     }
     return { el: root, tick() { draw(); } };
+  });
+  L.register("ramsey-colouring", root => {
+    const canvas = root.querySelector("canvas");
+    const vertices = root.querySelector("[data-n]");
+    const chooser = root.querySelector("[data-edge]");
+    const readout = root.querySelector("[data-role=readout]");
+    let edges = [], red = [], n = 5;
+
+    function countTriangles() {
+      let solid = 0, dashed = 0;
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        for (let k = j + 1; k < n; k++) {
+          const total = Number(red[i][j]) + Number(red[j][k]) + Number(red[i][k]);
+          if (total === 3) solid++;
+          if (total === 0) dashed++;
+        }
+      }
+      readout.textContent = 'Monochromatic triangles: ' + (solid + dashed) +
+        ' (' + solid + ' solid, ' + dashed + ' dashed)';
+    }
+
+    function reset() {
+      n = Number(vertices.value);
+      edges = [];
+      red = Array.from({length: n}, () => Array(n).fill(false));
+      chooser.replaceChildren();
+      for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+        red[i][j] = j < 5 && (j - i === 1 || j - i === 4);
+        chooser.add(new Option((i + 1) + '–' + (j + 1), String(edges.length)));
+        edges.push([i, j]);
+      }
+      countTriangles();
+    }
+    vertices.addEventListener("change", reset);
+    root.querySelector("[data-reset]").addEventListener("click", reset);
+    root.querySelector("[data-flip]").addEventListener("click", () => {
+      const [i, j] = edges[Number(chooser.value)];
+      red[i][j] = !red[i][j];
+      countTriangles();
+    });
+    reset();
+    return {el: root, tick() {
+      const {k, W, H} = L.shape(canvas, 0.44, 0.82);
+      const radius = Math.min(W, H) / 2 - 22;
+      const points = Array.from({length: n}, (_, i) => {
+        const angle = 2 * Math.PI * i / n - Math.PI / 2;
+        return [W / 2 + radius * Math.cos(angle), H / 2 + radius * Math.sin(angle)];
+      });
+      edges.forEach(([i, j], index) => {
+        k.strokeStyle = red[i][j] ? C.accent : C.data;
+        k.lineWidth = index === Number(chooser.value) ? 4 : 2;
+        k.setLineDash(red[i][j] ? [] : [5, 4]);
+        k.beginPath(); k.moveTo(...points[i]); k.lineTo(...points[j]); k.stroke();
+      });
+      k.setLineDash([]);
+      points.forEach(([x, y], i) => {
+        dot(k, x, y, 10, C.panel, C.ink);
+        label(k, String(i + 1), x, y + 4, {align: "center", size: 12});
+      });
+    }};
   });
 })();

@@ -1,0 +1,53 @@
+<header class="lesson-head">
+  <h1>Long context and memory</h1>
+  <p class="lede">A catalogue has grown to four times its training length. You can squeeze all of its position coordinates into the old range. What happens to the distance between neighbouring entries?</p>
+</header>
+<article class="lesson">
+  <section id="windows">
+    <h2>Stretch a window by compressing coordinates</h2>
+    <p>In one rotary position embedding (RoPE) channel pair, a token at position $t$ rotates a two-dimensional vector through angle $t\omega$. Thus $(R_{t\omega}q)^\top R_{s\omega}k=q^\top R_{(s-t)\omega}k$. The relative position changes the score even when the two content vectors stay fixed. See <Ref to="ml/llm/long-context">long-context modelling</Ref> for the full multi-frequency construction.</p>
+    <p>Linear position interpolation uses $t/a$ for an extension factor $a$. At $a=4$ the relative phase at distance 128 equals the old phase at distance 32. It also divides the angle separating positions 0 and 1 by four. The chord between their rotated unit vectors shrinks to $2|\sin(\omega/(2a))|$. YaRN treats frequency bands differently, motivated in part by this local-resolution cost. The scalar calculation below isolates a single channel pair.</p>
+  </section>
+  <section id="retrieval-memory">
+    <h2>Let the address point outside the prompt</h2>
+    <p>For a library catalogue, a <Ref to="ml/llm/retrieval">retriever</Ref> can first select passages using the query. A reader then conditions on those passages. Holding two passages in the prompt can be much cheaper than reading a thousand. A missing passage also constrains what evidence the reader can use.</p>
+    <p>Measure recall of the needed passage separately from the accuracy of answers when it is present. If an answer needs two pieces of evidence, reporting that at least one passage was retrieved can hide a failure to retrieve both. Lewis and colleagues’ RAG paper models generation conditioned on retrieved documents and marginalises over document choices.</p>
+  </section>
+  <section id="compressive">
+    <h2>Choose what the state is allowed to forget</h2>
+    <p>A rolling summary can store a running total exactly if the task asks only for that total and storage is sufficient. The same number loses which catalogue entries contributed. Two histories can share a summary yet require different answers to an item lookup. A finite memory scheme succeeds when histories it merges are equivalent for the intended queries.</p>
+    <p>A hybrid can keep verbatim entries from a recent window and a compressed state for older material. Test the boundary by asking about the same fact before and after it leaves the window. A change in accuracy across that boundary motivates an ablation of the summary pathway. The <a href="/frontier/threads/state-space-and-hybrids/">state-space reading chapter</a> measures interference in one matrix memory.</p>
+  </section>
+  <section id="evaluation">
+    <h2>Move the evidence while holding the question fixed</h2>
+    <p>Liu and colleagues varied the position of relevant documents in multi-document questions and the position of a key in synthetic lookup tasks. On several tested models, placement near an edge worked better than placement in the middle. A longer accepted input length is a format property. Accuracy by position measures use of the evidence.</p>
+    <p>Construct several versions of each prompt. Move the same relevant passage among distractors, preserve its wording and keep the query at the same location. Report paired outcomes by position. A two-hop variant puts two necessary facts in different passages and changes each fact in turn. The rotary calculation tests position geometry only. A position sweep on a trained reader is needed to measure its answers.</p>
+  </section>
+  <section id="code"><h2>Measure a rotary channel before and after stretching</h2>
+<p>Use a deliberately simple frequency that completes one turn every 64 original positions. The input content vector is (1,0). Print its dot product with the vector at the origin for several separations.</p>
+<pre><code>from math import cos, pi, sin
+
+omega = 2 * pi / 64
+for scale in (1, 2, 4):
+    adjacent = 2 * abs(sin(omega / (2 * scale)))
+    scores = [cos(distance * omega / scale) for distance in (0, 16, 32, 64, 128)]
+    print(f"scale={scale}  adjacent chord={adjacent:.4f}  "
+          + "  ".join(f"{score:+.2f}" for score in scores))
+
+# scale=1  adjacent chord=0.0981  +1.00  +0.00  -1.00  +1.00  +1.00
+# scale=2  adjacent chord=0.0491  +1.00  +0.71  +0.00  -1.00  +1.00
+# scale=4  adjacent chord=0.0245  +1.00  +0.92  +0.71  +0.00  -1.00
+</code></pre>
+<p>With no stretch the position 64 steps away already returns to the same rotary vector. With fourfold stretch that return takes 256 steps, but the adjacent chord shrinks from about 0.098 to 0.025. A real model uses multiple frequencies and learned content projections. One channel’s periodic collision establishes neither a collision in the whole model nor an accuracy ceiling.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> At scale two, find the first positive position with the starting phase.</p><details><summary>Solution</summary><p>The period is twice 64, or 128 positions.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the squared distance between two rotated unit vectors with angular separation u.</p><details><summary>Solution</summary><p>Their squared norms are both one and their dot product is cos u. The squared distance is 2−2 cos u = 4 sin²(u/2).</p></details></li>
+      <li><p><span class="tag core">core</span> Two channels have periods 64 and 96. When do both return to their initial phases at integer positions?</p><details><summary>Solution</summary><p>The first simultaneous return is the least common multiple, 192. Rescaling both coordinates by four moves the return to 768.</p></details></li>
+      <li><p><span class="tag code">code</span> Replace the period 64 by 16. Compare the adjacent chords at scale one and four.</p><details><summary>Solution</summary><p>They become 2 sin(π/16) ≈ 0.3902 and 2 sin(π/64) ≈ 0.0981. The ratio is close to four, with a small deviation from the sine nonlinearity.</p></details></li>
+      <li><p><span class="tag core">core</span> The retriever supplies both facts on 70% of questions. A reader with both facts is correct 90% of the time and otherwise abstains. Find overall accuracy.</p><details><summary>Solution</summary><p>0.70 × 0.90 = 0.63, counting abstentions as wrong. With guesses on incomplete evidence there would be a second conditional term.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Design a test that distinguishes copying from combining evidence in a long catalogue.</p><details><summary>Solution</summary><p>Use one passage to map an item to a shelf and another to map the shelf to its delivery day. Ask for the day of the item. Swap either mapping in a paired prompt and require the corresponding changed answer. Sweep each passage’s position while preserving the two-hop dependency.</p></details></li>
+    </ol>
+  </section>
+</article>

@@ -437,4 +437,20 @@
   L.register("physics-field-boost",fieldBoost);
   L.register("physics-field-boost-lab",fieldBoost);
 
+
+  const rectangularModes={TE10:[1,0],TE20:[2,0],TE01:[0,1],TM11:[1,1]};
+  const guideCutoff=experiment({mode:"TE10",freq:1.25},(k,W,H,s,out)=>{
+    const [m,n]=rectangularModes[s.mode], cutoff=Math.hypot(m,n/0.6), diff=s.freq*s.freq-cutoff*cutoff;
+    const wave=Math.PI*Math.sqrt(Math.abs(diff)), B=L.box(0,3,-1.12,1.28,43,26,W-62,H-70);
+    axes(k,B,{xs:[0,1,2,3],ys:[-1,0,1],xl:"axial distance / wide side",yl:"normalized modal field"});
+    const value=diff>=0?z=>Math.cos(wave*z):z=>Math.exp(-wave*z);
+    path(k,B,samples(0,3,361,value),C.data,2.4);
+    const regime=Math.abs(diff)<1e-10?"cutoff · axial wave number zero":diff>0?
+      "propagating · group speed / c = "+fmt(Math.sqrt(diff)/s.freq,3):
+      "evanescent · attenuation × wide side = "+fmt(wave,3);
+    out.textContent=s.mode+" · cutoff / TE10 cutoff = "+fmt(cutoff,3)+" · "+regime;
+  });
+  L.register("physics-guide-cutoff",guideCutoff);
+  L.register("physics-guide-cutoff-lab",guideCutoff);
+
 })();

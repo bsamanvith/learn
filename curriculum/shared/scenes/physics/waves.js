@@ -138,4 +138,57 @@
   L.register("physics-optical-transfer",opticalTransfer);
   L.register("physics-optical-transfer-lab",opticalTransfer);
 
+
+
+  const thinLens = experiment({u:2}, (k,W,H,s,out)=>{
+    const {u}=s, h=0.5;
+    const B=L.box(-3.7,4.2,-2,2,34,20,W-54,H-59);
+    axes(k,B,{xs:[-3,-1,0,1,3],ys:[],xl:"distance / focal length",yl:"ray height"});
+    k.save();
+    k.beginPath(); k.rect(B.left,B.top,B.width,B.height); k.clip();
+    path(k,B,[[-3.7,0],[4.2,0]],C.muted,1);
+    path(k,B,[[0,-1.7],[0,1.7]],C.ink,2.2);
+    path(k,B,[[-u,0],[-u,h]],C.accent,3);
+    dot(k,B.X(-u),B.Y(h),4,C.accent);
+    const parallel = Math.abs(u-1)<1e-8;
+    const v=parallel?Infinity:u/(u-1);
+    for (const [atLens,slope] of [[h,-h],[0,-h/u]]){
+      path(k,B,[[-u,h],[0,atLens],[4.2,atLens+slope*4.2]],C.data,1.8);
+      if(v<0) path(k,B,[[0,atLens],[-3.7,atLens-3.7*slope]],C.muted,1.4,[4,3]);
+    }
+    if(Number.isFinite(v) && v>=-3.7 && v<=4.2){
+      path(k,B,[[v,0],[v,-v*h/u]],C.accent,2.1);
+      dot(k,B.X(v),B.Y(-v*h/u),4,C.accent);
+    }
+    k.restore();
+    out.textContent=parallel?"Object at the front focal plane · emerging rays parallel · image at infinity":
+      (v>0?"Real":"Virtual")+" image at v/f = "+fmt(v,3)+" · magnification "+fmt(-v/u,3)+
+      ((v< -3.7 || v>4.2)?" · image lies beyond plot":"");
+  });
+  L.register("physics-thin-lens",thinLens);
+  L.register("physics-thin-lens-lab",thinLens);
+
+
+
+  const slitArray = experiment({count:4, fraction:0.5}, (k,W,H,s,out)=>{
+    const sinc=x=>Math.abs(x)<1e-8?1:Math.sin(Math.PI*x)/(Math.PI*x);
+    const envelope=q=>sinc(s.fraction*q)**2;
+    const intensity=q=>{
+      let real=0,imag=0;
+      for(let j=0;j<s.count;j++){
+        const phase=2*Math.PI*q*j;
+        real+=Math.cos(phase); imag+=Math.sin(phase);
+      }
+      return envelope(q)*(real*real+imag*imag)/(s.count*s.count);
+    };
+    const B=L.box(-2.5,2.5,0,1.20,46,26,W-66,H-70);
+    axes(k,B,{xs:[-2,-1,0,1,2],ys:[0,0.5,1],xl:"d sin θ / λ",yl:"relative intensity"});
+    path(k,B,samples(-2.5,2.5,701,envelope),C.muted,1.6,[5,3]);
+    path(k,B,samples(-2.5,2.5,701,intensity),C.data,2.2);
+    out.textContent="Slits "+s.count+" · first array null at q = "+fmt(1/s.count,3)+
+      " · first envelope zero at |q| = "+fmt(1/s.fraction,3)+" · solid: array · dashed: one slit";
+  });
+  L.register("physics-slit-array",slitArray);
+  L.register("physics-slit-array-lab",slitArray);
+
 })();

@@ -1,0 +1,222 @@
+<header class="lesson-head">
+  <div class="eyebrow">Frontier · Research threads</div>
+  <h1>State-space and hybrid architectures</h1>
+  <p class="lede">A transformer generating its millionth token looks back at all 999,999 before it, and keeps every one of them in memory to do so. A recurrent network carries a fixed-size state and pays the same for every token, however long the text. Recurrence lost to attention around 2017, mostly because it could not be trained in parallel. Since 2021 a line of papers has brought it back: structured state spaces, linear attention, RWKV and RetNet, Mamba and its selective scan. They train in parallel and generate with constant memory, and they match transformers on many language benchmarks at the same size. They still trail on one kind of task, recalling an exact piece of the context, and the field's answer has been hybrids: many recurrent layers and a few attention layers. This chapter reads that line in order, measures the recall problem directly, and works out what a hybrid saves.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/arch/state-space-models/">State-space models: S4 and Mamba</a></span><span><b>Math pulled in:</b> linear recurrences and their parallel forms, outer-product memories and crosstalk, the delta rule, memory accounting for the key-value cache</span></div>
+</header>
+
+<article class="lesson">
+  <section id="ssm-line">
+    <h2>From S4 to Mamba</h2>
+    <p>The <a href="/ml/arch/state-space-models/">state-space chapter</a> derives these models in detail; here is the line in the order the papers came. A <b>linear state-space layer</b> runs, for each channel, the recurrence $h_t = \bar Ah_{t-1} + \bar Bx_t$, $y_t = Ch_t$, with a state $h_t$ of size $N$. Because it is linear and time-invariant, the whole output is a convolution of the input with the kernel $(C\bar B, C\bar A\bar B, C\bar A^2\bar B, \dots)$, so it trains in parallel like a CNN and generates one step at a time like an RNN.</p>
+    <ul>
+      <li><b>HiPPO</b> (Gu et al., 2020) chose $A$ so that the state stores the coefficients of the best polynomial approximation of the input's history, giving a principled long memory.</li>
+      <li><b>S4</b> (Gu, Goel and Ré, 2022) made that $A$ computable, with a diagonal-plus-low-rank structure and a fast way to compute the kernel, and was the first model to solve the Long Range Arena's 16,000-step Path-X task. S4D and later variants showed a diagonal $A$ is enough.</li>
+      <li><b>Mamba</b> (Gu and Dao, 2023) made $\bar B$, $C$ and the step size $\Delta$ functions of the input. This <b>selectivity</b> lets the layer decide, token by token, what to write into the state and what to ignore, which an input-independent filter cannot do. It breaks the convolution, so Mamba computes the recurrence with a hardware-aware parallel scan. At 1 to 3 billion parameters it matched transformers twice its size on language modelling.</li>
+      <li><b>Mamba-2</b> (Dao and Gu, 2024) restricted $\bar A$ to a scalar times the identity and showed that the layer is then exactly a form of masked linear attention, the <b>state-space duality</b>, which lets it use matrix multiplications and much larger states.</li>
+    </ul>
+  </section>
+
+  <section id="linear-attention">
+    <h2>Linear attention and duality</h2>
+    <p>A second line started from attention. Softmax attention outputs $o_t = \sum_{s\le t}\mathrm{softmax}_s(q_t\cdot k_s)v_s$, which needs every past key and value. Replace the softmax weight with a product of feature maps, $\phi(q_t)\cdot\phi(k_s)$, and the sum factors (Katharopoulos et al., 2020):</p>
+    <div class="eq">$$o_t = \sum_{s\le t}v_s\,\phi(k_s)^\top\phi(q_t) = S_t\,\phi(q_t), \qquad S_t = S_{t-1} + v_t\,\phi(k_t)^\top .$$</div>
+    <p>The past is summarised in a $d_v\times d_k$ matrix $S_t$, updated by adding one outer product per token: a recurrent network whose state is a matrix. Schlag, Irie and Schmidhuber (2021) pointed out that this is a <b>fast-weight</b> memory from the early 1990s: $S$ is a weight matrix that the network programs as it reads. The variants differ in how the state forgets and how it writes.</p>
+    <ul>
+      <li><b>Decay.</b> RetNet (Sun et al., 2023) multiplies the state by a fixed $\gamma &lt; 1$ each step; RWKV (Peng et al., 2023) uses learned per-channel decays; gated linear attention (Yang et al., 2024) and Mamba-2 make the decay depend on the input, which is Mamba's selectivity in attention notation.</li>
+      <li><b>The delta rule.</b> Instead of adding $v_tk_t^\top$, first read what the state currently stores at $k_t$ and write only the correction, $S_t = S_{t-1} + \beta_t(v_t - S_{t-1}k_t)k_t^\top$. With $\beta_t = 1$ and a unit key, $S_tk_t = v_t$ exactly afterwards. DeltaNet (Yang et al., 2024) made this parallel over the sequence, and gated versions combine it with decay.</li>
+    </ul>
+    <p>The <b>duality</b> ties the two lines together. Written out over a whole sequence, linear attention with decays $a_t$ is $o = (M\odot QK^\top)V$ with the causal mask $M_{ts} = a_{s+1}\cdots a_t$ for $s\le t$, a quadratic-time "attention" form; written step by step it is the recurrence above. Both compute the same outputs. Training uses the quadratic form inside chunks and the recurrence between them, and generation uses the recurrence.</p>
+  </section>
+
+  <section id="recall">
+    <h2>The recall problem</h2>
+    <p>A fixed-size state cannot hold an unbounded amount of context exactly, and the tasks where that bites are the ones where a model must copy or look up something it read earlier: a phone number, a variable's value, the answer to "what did Hakuna Matata mean?". Arora et al. (2024) trained 17 attention and attention-free language models and found that 82% of the perplexity gap between them was explained by <b>associative recall</b>, predicting a token from a key–value association that appeared earlier in the context; on that task a 70-million-parameter attention model beat a 1.4-billion-parameter gated-convolution model. Jelassi et al. (2024) proved that a two-layer transformer can copy strings of exponential length while any model with a fixed-size state is limited by that state, and found pretrained transformers far better than pretrained SSMs at copying and retrieval.</p>
+    <p>Part 1 of the code isolates the mechanism. It stores $n$ random key–value pairs, unit vectors in $\mathbb R^d$, and then asks for each value by its key:</p>
+    <table>
+      <thead><tr><th>state size $d$</th><th>model</th><th>$n = 16$</th><th>32</th><th>64</th><th>128</th><th>256</th><th>512</th></tr></thead>
+      <tbody>
+        <tr><td>16</td><td>linear attention</td><td>0.90</td><td>0.65</td><td>0.32</td><td>0.11</td><td>0.02</td><td>0.01</td></tr>
+        <tr><td>64</td><td>linear attention</td><td>1.00</td><td>1.00</td><td>1.00</td><td>0.97</td><td>0.76</td><td>0.32</td></tr>
+        <tr><td>64</td><td>delta rule</td><td>1.00</td><td>0.98</td><td>0.88</td><td>0.56</td><td>0.26</td><td>0.13</td></tr>
+        <tr><td>256</td><td>linear attention</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td></tr>
+        <tr><td>any</td><td>softmax attention</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td><td>1.00</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">Fraction of keys whose value is retrieved, mean of 5 trials. A retrieval counts as right when the output is closer to the stored value than to any other stored value.</p>
+    <p>Softmax attention never fails: it keeps all $n$ pairs and, with a sharp temperature, puts almost all its weight on the matching key. The linear state fails gradually, and the reason is <b>crosstalk</b>. Reading $S = \sum_iv_ik_i^\top$ at key $k_j$ gives</p>
+    <div class="eq">$$Sk_j = v_j + \sum_{i\ne j}(k_i\cdot k_j)\,v_i .$$</div>
+    <p>For random unit vectors in $\mathbb R^d$ each overlap $k_i\cdot k_j$ has mean 0 and variance $1/d$, so the $n - 1$ unwanted terms add up to noise of norm about $\sqrt{(n - 1)/d}$, against a signal of norm 1. Part 2 checks this: at $d = 64$ the measured crosstalk norms are 0.48, 1.02 and 1.97 for $n = 16, 64, 256$, against $\sqrt{(n - 1)/d} = 0.48, 0.99, 2.00$. Recall holds up while the noise is below the margin between the right value and the nearest wrong one, and decays once $n$ is several times $d$. A state of $d^2$ numbers holds on the order of $d$ associations; attention's cache holds all of them, at a cost that grows with the context.</p>
+    <p>The delta rule does worse on average here, but its failures are of a different kind. Split by position (part 1, $d = 64$): at $n = 128$ the additive state retrieves 0.99 of the oldest quarter of the pairs and 0.97 of the newest, while the delta rule retrieves 0.07 of the oldest and all of the newest. Each delta write makes the newest association exact and disturbs older ones, so the state behaves like a memory that is overwritten, with nearly perfect recall of the recent past. Which behaviour is better depends on the task, and gated delta rules learn a mixture.</p>
+    <figure class="plate wide" data-scene="recall-capacity">
+      <div class="stage">
+        <canvas aria-label="Recall accuracy against the number of stored pairs for softmax attention, linear attention and the delta rule at a chosen state size, and accuracy by position of the pair in the sequence"></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="rc-d">state size d <input id="rc-d" type="range" data-k="d" min="8" max="128" step="8"><output data-out="d"></output></label>
+            <label for="rc-n">pairs n <input id="rc-n" type="range" data-k="n" min="8" max="512" step="8"><output data-out="n"></output></label>
+            <button type="button" data-act="resample">New keys</button>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+    <p class="muted"><b>Try it.</b> The left plot shows accuracy against the number of pairs; the dashed line marks $n = d$. Doubling $d$ moves the linear-attention curve one step to the right: capacity grows in proportion to $d$. The right plot splits the recall at the chosen $n$ by position in the sequence. Push $n$ past $d$ and the delta rule's bars fall from the left, oldest first, while linear attention's fall evenly.</p>
+    <p>Real models are not random-key memories: learned keys can be nearly orthogonal for the associations that matter, feature maps raise the effective dimension, and each layer and head has its own state. But the scaling is the point. Waleffe et al. (2024) trained 8-billion-parameter Mamba, Mamba-2 and transformer models on the same 3.5 trillion tokens and found the pure SSMs matched or beat the transformer on many tasks but lagged on those needing copying or in-context learning, such as 5-shot MMLU and a phonebook lookup.</p>
+  </section>
+
+  <section id="hybrids">
+    <h2>Hybrids</h2>
+    <p>If a few layers can do exact lookup and the rest can be cheap, the memory cost is set by the few. That is the hybrid design. <b>Jamba</b> (Lieber et al., 2024) interleaves one attention layer for every seven Mamba layers, adds mixture-of-experts MLPs, and runs 256,000-token contexts on a single 80 GB GPU. <b>Griffin</b> (De et al., 2024) mixes gated linear recurrences with local, sliding-window attention. The 8-billion-parameter <b>Mamba-2-Hybrid</b> of Waleffe et al. has 43% Mamba-2 layers, 7% attention layers and 50% MLP layers; it beat the same-size transformer on all 12 standard tasks they evaluated, by 2.65 points on average, and was predicted to be up to 8 times faster at generating tokens. Arora et al. found that adding attention-like recall to gated convolutions closed 97.4% of their gap to attention.</p>
+    <p>Part 3 of the code does the memory accounting for one sequence in a 32-layer model with grouped-query attention (8 key–value heads of size 128, so $2\times8\times128 = 2{,}048$ cached numbers per token per attention layer) and Mamba-style SSM layers (a fixed state of $16\times8{,}192$ numbers per layer), in 16-bit precision:</p>
+    <table>
+      <thead><tr><th>context length</th><th>all attention</th><th>1 attention layer in 8</th><th>all SSM</th></tr></thead>
+      <tbody>
+        <tr><td>4,096</td><td>0.54 GB</td><td>0.074 GB</td><td>0.008 GB</td></tr>
+        <tr><td>32,768</td><td>4.3 GB</td><td>0.54 GB</td><td>0.008 GB</td></tr>
+        <tr><td>262,144</td><td>34.4 GB</td><td>4.3 GB</td><td>0.008 GB</td></tr>
+        <tr><td>1,048,576</td><td>137 GB</td><td>17.2 GB</td><td>0.008 GB</td></tr>
+      </tbody>
+    </table>
+    <p>The hybrid's cache is the transformer's divided by the ratio of attention layers, here 8, and the SSM states are negligible. The pure SSM's memory does not grow at all, but that is precisely the property that limits its recall. A hybrid keeps a complete record in a few layers and a compressed one everywhere else. Generation speed follows memory, because decoding is limited by reading the cache from memory; cutting the cache by 8 is why the hybrids can serve long contexts with large batches.</p>
+    <p>Open questions remain. Where should the attention layers go, and how few are enough? Can a recurrent state be made large enough, with good enough writing rules, to make attention unnecessary? How should long-context recall be measured, given that simple needle-in-a-haystack tests are easier than real retrieval? The <a href="/frontier/threads/long-context-and-memory/">long-context and memory</a> reading line takes up the last question.</p>
+  </section>
+
+  <section id="reading">
+    <h2>Reading order</h2>
+    <ol>
+      <li><b>Katharopoulos et al. (2020), "Transformers are RNNs"</b>, sections 3.1 to 3.4: the factorisation and the recurrent form. Short, and the cleanest entry point.</li>
+      <li><b>Gu, Goel and Ré (2022), S4</b>, sections 1 to 3: why structured state spaces, read for the ideas rather than the kernel algorithm.</li>
+      <li><b>Gu and Dao (2023), Mamba</b>, sections 3.1 to 3.5: selectivity, the selective-copying and induction-head tasks, and the scan.</li>
+      <li><b>Arora et al. (2024), Zoology</b>, sections 1 to 4: associative recall as the gap, and MQAR.</li>
+      <li><b>Dao and Gu (2024), Mamba-2</b>, sections 1 to 5: the duality.</li>
+      <li><b>Yang et al. (2024), DeltaNet</b>, sections 1 to 3: the delta rule as a better write.</li>
+      <li><b>Lieber et al. (2024), Jamba</b> and <b>Waleffe et al. (2024)</b>: the hybrids, and the large controlled comparison.</li>
+    </ol>
+  </section>
+
+  <section id="code">
+    <h2>Code from scratch</h2>
+    <p>Part 1 measures associative recall for softmax attention, an additive linear-attention state and a delta-rule state, and splits the linear and delta results by position. Part 2 checks the crosstalk estimate. Part 3 computes the inference memory of attention, hybrid and SSM stacks.</p>
+<pre><code># The recall problem, from scratch: how many key-value pairs can a fixed-size state hold, compared with
+# attention, which keeps every pair? And what does a hybrid stack save in memory?
+import numpy as np
+
+# ---- Part 1: associative recall. n pairs (k_i, v_i), keys and values random unit vectors in R^d. Each
+# model reads all pairs, then is queried with every key and must return its value; the answer counts as
+# right when the output is closer (by dot product) to v_i than to any other stored value.
+#   softmax attention: keeps all n pairs, output sum_i softmax(q.k_i / tau) v_i with tau = 0.05
+#   linear attention:  a d x d state S = sum_i v_i k_i^T, output S q (no feature map, no normalisation)
+#   delta rule:        S &lt;- S + (v_i - S k_i) k_i^T, written pair by pair (DeltaNet with beta = 1)
+rng = np.random.default_rng(0)
+def unit(m, d): x = rng.normal(size=(m, d)); return x / np.linalg.norm(x, axis=1, keepdims=True)
+def recall(n, d, model, trials=5):
+    acc = []
+    for _ in range(trials):
+        K, V = unit(n, d), unit(n, d)
+        if model == "softmax":
+            W = np.exp((K @ K.T) / 0.05); W /= W.sum(1, keepdims=True); out = W @ V
+        elif model == "linear":
+            out = K @ (V.T @ K).T                               # row i is S k_i with S = V^T K
+        else:
+            S = np.zeros((d, d))
+            for k, v in zip(K, V): S += np.outer(v - S @ k, k)
+            out = K @ S.T
+        acc.append(np.mean(np.argmax(out @ V.T, axis=1) == np.arange(n)))
+    return np.mean(acc)
+ns = [8, 16, 32, 64, 128, 256, 512]
+print("recall accuracy (fraction of keys whose value is retrieved), mean of 5 trials")
+print("   d  model    " + "".join(f"{n:&gt;7d}" for n in ns))
+for d in [16, 64, 256]:
+    for model in ["softmax", "linear", "delta"]:
+        print(f"{d:4d}  {model:8s} " + "".join(f"{recall(n, d, model):7.2f}" for n in ns))
+
+# Where the errors fall: accuracy on the oldest and the newest quarter of the pairs (d = 64, 20 trials).
+# The additive state is equally noisy everywhere; the delta rule overwrites, so it forgets the oldest.
+for n in [64, 128, 256]:
+    hits = {"linear": np.zeros(n), "delta": np.zeros(n)}
+    for _ in range(20):
+        K, V = unit(n, 64), unit(n, 64)
+        hits["linear"] += np.argmax((K @ (V.T @ K).T) @ V.T, axis=1) == np.arange(n)
+        S = np.zeros((64, 64))
+        for k, v in zip(K, V): S += np.outer(v - S @ k, k)
+        hits["delta"] += np.argmax((K @ S.T) @ V.T, axis=1) == np.arange(n)
+    q = n // 4
+    print(f"  n = {n:3d}: " + "; ".join(f"{m} oldest {h[:q].mean() / 20:.2f}, newest {h[-q:].mean() / 20:.2f}" for m, h in hits.items()))
+
+# ---- Part 2: why the linear state fails gradually. With S = sum_i v_i k_i^T, the readout for key k_j is
+# v_j + sum_{i != j} (k_i . k_j) v_i: the wanted value plus n - 1 crosstalk terms, each of size about
+# 1/sqrt(d). Their total has norm about sqrt((n - 1)/d), so the signal-to-noise ratio is about sqrt(d/n).
+for d in [64, 256]:
+    for n in [16, 64, 256]:
+        K, V = unit(n, d), unit(n, d)
+        noise = (K @ (V.T @ K).T) - V
+        print(f"d = {d:3d}, n = {n:3d}: crosstalk norm {np.linalg.norm(noise, axis=1).mean():.3f}, sqrt((n - 1)/d) = {np.sqrt((n - 1) / d):.3f}")
+
+# ---- Part 3: memory for one sequence at inference. A 32-layer model with model width 4,096, 8 key-value
+# heads of size 128 in attention layers (grouped-query attention), 16-bit numbers. An attention layer
+# caches 2 x 8 x 128 numbers per token; an SSM layer keeps a fixed state, here 16 x 2 x 4,096 numbers
+# (state size 16 per channel, expanded width 8,192, as in Mamba), whatever the length.
+L, kv, ssm_state, bytes_ = 32, 2 * 8 * 128, 16 * 2 * 4096, 2
+print("memory per sequence (GB) for the attention cache plus SSM states")
+for T in [4096, 32768, 262144, 1048576]:
+    row = []
+    for name, n_attn in [("all attention", 32), ("1 in 8 attention", 4), ("all SSM", 0)]:
+        gb = (n_attn * kv * T + (L - n_attn) * ssm_state) * bytes_ / 1e9
+        row.append(f"{name} {gb:7.3f}")
+    print(f"  T = {T:8d}: " + "; ".join(row))
+
+# recall accuracy (fraction of keys whose value is retrieved), mean of 5 trials
+#    d  model          8     16     32     64    128    256    512
+#   16  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#   16  linear      1.00   0.90   0.65   0.32   0.11   0.02   0.01
+#   16  delta       0.90   0.65   0.39   0.20   0.10   0.04   0.02
+#   64  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#   64  linear      1.00   1.00   1.00   1.00   0.97   0.76   0.32
+#   64  delta       1.00   1.00   0.98   0.88   0.56   0.26   0.13
+#  256  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#  256  linear      1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#  256  delta       1.00   1.00   1.00   1.00   1.00   1.00   0.77
+#   n =  64: linear oldest 1.00, newest 1.00; delta oldest 0.68, newest 1.00
+#   n = 128: linear oldest 0.99, newest 0.97; delta oldest 0.07, newest 1.00
+#   n = 256: linear oldest 0.77, newest 0.76; delta oldest 0.00, newest 0.88
+# d =  64, n =  16: crosstalk norm 0.481, sqrt((n - 1)/d) = 0.484
+# d =  64, n =  64: crosstalk norm 1.018, sqrt((n - 1)/d) = 0.992
+# d =  64, n = 256: crosstalk norm 1.972, sqrt((n - 1)/d) = 1.996
+# d = 256, n =  16: crosstalk norm 0.236, sqrt((n - 1)/d) = 0.242
+# d = 256, n =  64: crosstalk norm 0.491, sqrt((n - 1)/d) = 0.496
+# d = 256, n = 256: crosstalk norm 0.996, sqrt((n - 1)/d) = 0.998
+# memory per sequence (GB) for the attention cache plus SSM states
+#   T =     4096: all attention   0.537; 1 in 8 attention   0.074; all SSM   0.008
+#   T =    32768: all attention   4.295; 1 in 8 attention   0.544; all SSM   0.008
+#   T =   262144: all attention  34.360; 1 in 8 attention   4.302; all SSM   0.008
+#   T =  1048576: all attention 137.439; 1 in 8 attention  17.187; all SSM   0.008
+</code></pre>
+    <p><b>Reading the output.</b> Each recall entry is an average over 5 (or 20) random sets of keys, so differences of a few hundredths are noise. The memory figures count only the per-sequence cache and states, not the model's weights.</p>
+  </section>
+
+  <section id="exercises">
+    <h2>Exercises</h2>
+    <p class="muted">★ <b>key</b> problems are the must-do path through the chapter; the rest are tagged <b>warm-up</b>, <b>core</b> or <b>hard</b>, and <b>code</b> problems start from the chapter's code. Try each one on paper before opening its solution.</p>
+    <div class="problems">
+    <ol>
+      <li><p><span class="tag warm-up">warm-up</span> Show that linear attention with feature map $\phi$ can be computed by the recurrence $S_t = S_{t-1} + v_t\phi(k_t)^\top$, $o_t = S_t\phi(q_t)$. How much memory does generating token $t$ need, compared with softmax attention?</p>
+        <details><summary>Solution</summary><div><p>$o_t = \sum_{s\le t}v_s\big(\phi(k_s)^\top\phi(q_t)\big) = \big(\sum_{s\le t}v_s\phi(k_s)^\top\big)\phi(q_t) = S_t\phi(q_t)$ by associativity, and $S_t = S_{t-1} + v_t\phi(k_t)^\top$. Generation keeps the $d_v\times d_\phi$ matrix $S_t$, constant in $t$; softmax attention keeps all $t$ keys and values, $2td$ numbers, growing with the context.</p></div></details></li>
+      <li><p><span class="tag key">key</span> Derive the crosstalk estimate: for independent random unit vectors in $\mathbb R^d$, show that $\mathbb E[(k_i\cdot k_j)^2] = 1/d$, and hence that $\mathbb E\|\sum_{i\ne j}(k_i\cdot k_j)v_i\|^2\approx(n - 1)/d$.</p>
+        <details><summary>Solution</summary><div><p>By symmetry, fix $k_j = e_1$; then $k_i\cdot k_j$ is the first coordinate of a uniform unit vector, and since the $d$ squared coordinates are exchangeable and sum to 1, each has mean $1/d$. For the sum, expand: $\mathbb E\|\sum_ic_iv_i\|^2 = \sum_i\mathbb E[c_i^2] + \sum_{i\ne i'}\mathbb E[c_ic_{i'}]\,\mathbb E[v_i\cdot v_{i'}]$ with $c_i = k_i\cdot k_j$. The values are independent of the keys and $\mathbb E[v_i\cdot v_{i'}] = 0$ for $i\ne i'$, so the total is $(n - 1)/d$. The code's measured norms (0.48, 1.02, 1.97 at $d = 64$) match $\sqrt{(n - 1)/d}$.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Show that if the keys $k_1, \dots, k_n$ are orthonormal ($n\le d$), both the additive state and the delta rule recall every pair exactly. Why do they differ for random keys?</p>
+        <details><summary>Solution</summary><div><p>Additive: $Sk_j = \sum_iv_i(k_i\cdot k_j) = v_j$. Delta rule: by induction, after writing pairs $1..t$, $S_t = \sum_{i\le t}v_ik_i^\top$, because $S_{t-1}k_t = 0$ for an orthogonal new key, so the correction $v_t - S_{t-1}k_t$ is just $v_t$. With random keys the overlaps are nonzero. The additive rule keeps every pair's contribution and adds crosstalk to all reads equally. The delta rule subtracts what the new key currently reads, which partly erases older pairs whose keys overlap it, making the newest pair exact and older ones worse.</p></div></details></li>
+      <li><p><span class="tag key">key</span> A 7B transformer serves contexts of 128,000 tokens with a cache of 2,048 numbers per token per layer, 32 layers and 16-bit numbers. How large is the cache per sequence, and what is it with one attention layer in eight? How many such sequences fit in 40 GB of free memory in each case?</p>
+        <details><summary>Solution</summary><div><p>$2{,}048\times32\times128{,}000\times2$ bytes $= 16.8$ GB, so 2 sequences fit in 40 GB. With 4 attention layers, $2.1$ GB plus negligible SSM state (about 0.008 GB for 28 layers in the code's configuration), so 19 sequences fit. Larger batches mean more tokens per second from the same memory bandwidth.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Explain why a linear time-invariant SSM (S4) cannot solve selective copying, where the model must output the tokens marked as "to remember" from a sequence full of random filler at random positions, while Mamba can.</p>
+        <details><summary>Solution</summary><div><p>An LTI layer applies the same convolution kernel at every position: what it writes into its state from a token does not depend on the token's content, so it cannot write the marked tokens and skip the filler. Since the marked tokens' positions vary, no fixed kernel picks them out. Mamba's input-dependent $\Delta$, $B$ and $C$ let a filler token produce $\Delta\approx0$ (no write, no decay) and a marked token a large write, so the state holds exactly the marked tokens, provided there are few enough for the state.</p></div></details></li>
+      <li><p><span class="tag code">code</span> Add a softmax attention variant that keeps only the last $w$ pairs (sliding-window attention, as in Griffin's local attention). Measure recall by position for $w = 32$, $n = 128$. How does it compare with the delta rule?</p>
+        <details><summary>Solution</summary><div><p>Restrict the softmax to the last 32 keys. Recall is perfect for the newest 32 pairs and zero for the rest (a query for an evicted key returns some other value), an overall accuracy of 0.25. That is the same shape as the delta rule's failure, a recency window, but with a hard edge. Its memory is $2wd$ numbers against the delta state's $d^2$, so at $d = 64$ the two use the same memory when $w = 32$, and the delta rule's soft window kept the newest quarter (32 pairs) perfectly and some older ones too.</p></div></details></li>
+      <li><p><span class="tag hard">hard</span> Write a decaying linear attention, $S_t = a_tS_{t-1} + v_tk_t^\top$, $o_t = S_tq_t$, as a single matrix expression $O = (M\odot QK^\top)V$, giving $M$. Count the FLOPs of the two forms for sequence length $T$ and dimension $d$, and explain why training uses chunks.</p>
+        <details><summary>Solution</summary><div><p>Unrolling, $S_t = \sum_{s\le t}\big(\prod_{r = s+1}^ta_r\big)v_sk_s^\top$, so $o_t = \sum_{s\le t}M_{ts}(q_t\cdot k_s)v_s$ with $M_{ts} = \prod_{r=s+1}^ta_r$ for $s\le t$ and 0 otherwise. The matrix form costs about $2T^2d$ FLOPs and uses fast matrix multiplications; the recurrence costs about $2Td^2$ but is sequential, with little parallelism. Chunking splits the sequence into blocks of length $c$: within a block use the matrix form ($O(Tcd)$), and pass the state between blocks by the recurrence ($O(Td^2/c)$ state updates, done as matrix products). This gets near-linear cost with matrix-multiply efficiency, and is how Mamba-2 and DeltaNet train.</p></div></details></li>
+      <li><p><span class="tag core">core</span> Argue that a model with a state of $m$ bits cannot copy arbitrary strings of more than $m$ bits after reading them once, and explain how a transformer avoids this bound.</p>
+        <details><summary>Solution</summary><div><p>After the string has been read, everything the model will output depends only on its state. If two different strings of length $\ell > m$ bits led to the same state, the model would output the same thing for both, so it would get one of them wrong. There are $2^\ell > 2^m$ strings and only $2^m$ states, so by pigeonhole some two collide. A transformer's "state" at generation time is its key–value cache, which grows with the input, so it is not bound by any fixed $m$. This is the counting argument behind Jelassi et al.'s separation.</p></div></details></li>
+    </ol>
+    </div>
+  </section>
+</article>

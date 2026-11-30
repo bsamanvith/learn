@@ -1,0 +1,57 @@
+<header class="lesson-head">
+  <h1>Follow the slope of a continuous-action critic</h1>
+  <p class="lede">A dial controls the shade of a square. The target is 0.6. A small slope error in a learned critic can move the dial past its best setting.</p>
+</header>
+<article class="lesson">
+  <section id="the-deterministic-policy-gradient-theorem">
+    <h2>Differentiate through the selected action</h2>
+    <p>Under the regularity conditions of the deterministic policy gradient theorem, the gradient averages the actor Jacobian times the critic’s action derivative at the selected action over discounted state visitation. This complements the score-function estimator in <Ref to="rl/policy/policy-gradients">policy gradients</Ref>. For the one-state dial $a=\theta$ and $Q(a)=-(a-0.6)^2$, the gradient is $2(0.6-\theta)$.</p>
+  </section>
+  <section id="ddpg">
+    <h2>Learn the slope off-policy</h2>
+    <p>DDPG learns a critic from replayed transitions and a target $r+\gamma Q_{\rm targ}(s',\mu_{\rm targ}(s'))$ on nonterminal steps. The actor then increases the online critic's value at its current action. Replay and slowly moving target networks also appear in <Ref to="rl/value/dqn">DQN</Ref>. A continuous actor supplies the action that a discrete enumerated max supplied there.</p>
+  </section>
+  <section id="td3">
+    <h2>Limit optimism in the bootstrap</h2>
+    <p>TD3 takes the smaller of two target critics, adds clipped noise to the target action and delays actor and target updates relative to critic updates. If two independent critic errors are equally likely to be $+e$ or $-e$, the minimum is positive only in the both-positive case. Its expected error is $-e/2$. This calculation explains a trade-off: perfect error correlation removes this effect.</p>
+  </section>
+  <section id="exploration-in-continuous-control">
+    <h2>Separate behaviour noise from target smoothing</h2>
+    <p>A deterministic actor chooses the same action at the same observation. During data collection a behaviour policy can perturb it to obtain coverage. Target smoothing instead changes what the bootstrap evaluates. Plot the data distribution near the actor’s choice: a fitted slope at an unvisited shade may be entirely extrapolated. The lab isolates a slope error in a one-step problem without bootstrapping.</p>
+  </section>
+  <section id="code"><h2>Measure the consequence of a wrong slope</h2>
+<p>The actor ascends a differentiable critic and clamps its action to the unit interval. We evaluate the final action against the known reward and separately enumerate twin-critic errors.</p>
+<pre><code>from itertools import product
+
+def reward(action):
+    return -(action - 0.6) ** 2
+
+for bias in (-0.4, 0.0, 0.4):
+    action = 0.1
+    for _ in range(30):
+        slope = -2 * (action - 0.6) + bias
+        action = min(1.0, max(0.0, action + 0.2 * slope))
+    print(f"bias={bias:+.1f} dial={action:.3f} true reward={reward(action):.4f}")
+
+pairs = list(product((-1, 1), repeat=2))
+print("mean minimum error", sum(min(pair) for pair in pairs) / len(pairs))
+
+# bias=-0.4 dial=0.400 true reward=-0.0400
+# bias=+0.0 dial=0.600 true reward=-0.0000
+# bias=+0.4 dial=0.800 true reward=-0.0400
+# mean minimum error -0.5
+</code></pre>
+<p>The two biased critics produce opposite errors in shade and equal losses in actual reward. A high fitted score by itself cannot distinguish either case from a good choice.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute the true reward at a=0.8.</p><details><summary>Solution</summary><p>The error is 0.2, giving −0.04.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> With slope bias b=0.4 compute the predicted optimum.</p><details><summary>Solution</summary><p>Set −2(a−0.6)+0.4=0 to get 0.8.</p></details></li>
+      <li><p><span class="tag key">key</span> Evaluate the true reward at the biased optimum and the true optimum.</p><details><summary>Solution</summary><p>They are −0.04 and 0 respectively. The biased optimum loses 0.04.</p></details></li>
+      <li><p><span class="tag key">key</span> For e=2, list the possible clipped double-critic errors.</p><details><summary>Solution</summary><p>The four minima are −2, −2, −2 and +2. Their mean is −1.</p></details></li>
+      <li><p><span class="tag key">key</span> What if both critics share the same error on every sample?</p><details><summary>Solution</summary><p>Their minimum equals either one. The error mean remains zero in the symmetric example.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Could adding an action-independent offset corrupt a one-step actor gradient?</p><details><summary>Solution</summary><p>Its action derivative is zero. A slope or shape error is needed to change this direct gradient.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Design a fair comparison of exploration noise settings.</p><details><summary>Solution</summary><p>Hold environment steps and initial states fixed, collect replay separately at each noise level, then evaluate deterministic policies on paired held-out starts.</p></details></li>
+    </ol>
+  </section>
+</article>

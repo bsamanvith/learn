@@ -16,16 +16,16 @@ Updated: 2026-11-30
 - **Next step:** none
 
 ### mcp-6: Move lesson search out of D1
-- **Status:** in-progress
+- **Status:** in-progress (deployed; one cleanup step left)
 - **Owner:** Build the learn MCP server
 - **Updated:** 2026-11-30
-- **Files:** `packages/graph/src/search.ts`, `tools/build-graph.ts` (writes `graph/search/meta.json` and
-  `graph/search/t/<xx>.json`), `mcp/src/graph/search.ts`, `mcp/migrations/0004_drop_search_tables.sql`,
-  `mcp/wrangler.jsonc` (cron removed)
-- **Why:** Samanvith chose it on 2026-11-30, so that D1 holds only learner data and no job copies content.
-- **Next step:** after the PR merges and Pages has published `graph/search/`, deploy from the Mac:
-  `npx -y wrangler@latest deploy`, then `npx -y wrangler@latest d1 migrations apply learn --remote`. Check
-  that `search` returns hits and that `d1 insights` shows no content queries.
+- **PR:** #121 (5851abe), deployed 2026-11-30 ~08:10 UTC, Worker e37475de, no cron. Search verified live
+  ("bellman equation" returns rl/foundations/mdps-and-bellman).
+- **Files:** `packages/graph/src/search.ts`, `tools/build-graph.ts`, `mcp/src/graph/search.ts`,
+  `mcp/migrations/0004_drop_search_tables.sql`, `mcp/wrangler.jsonc`
+- **Next step:** migration 0004 (drops the unused content_fts, content_rows, content_meta, graph_sync tables,
+  ~3 MB, no learner data) needs Samanvith's typed OK in the MCP server thread. Then from the Mac:
+  `cd /tmp/learn-mcp-deploy/mcp && npx -y wrangler@latest d1 migrations apply learn --remote`, and mark done.
 
 ### mcp-2: Confirm the first real learner journey
 - **Status:** open

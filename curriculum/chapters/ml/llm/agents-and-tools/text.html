@@ -1,0 +1,67 @@
+<header class="lesson-head">
+  <h1>Let a learner choose the next arithmetic operation</h1>
+  <p class="lede">A local classroom game starts with a counter at 1. The learner may add one, double, or stop. Every state transition and score can be inspected without external services.</p>
+</header>
+<article class="lesson">
+  <section id="tool-calling">
+    <h2>Describe the available actions</h2>
+    <p>A tool call names an operation with structured arguments. The host validates the action, applies it to the classroom state and returns the observed counter. A proposed call in a model's text does not itself change the game. Define bounds, allowed actions and a finite step budget so the state transitions can be evaluated exactly.</p>
+  </section>
+  <section id="react">
+    <h2>Alternate decisions and observations</h2>
+    <p>In ReAct-style interaction the model alternates deliberation, an action and an observation that can change the plan. <Ref to="ml/llm/in-context-learning-and-reasoning">In-context examples</Ref> can demonstrate this structure. Record actions and observable outcomes for evaluation. Here a small deterministic rule stands in for an action proposer, so we can isolate feedback from the language model.</p>
+  </section>
+  <section id="workflows">
+    <h2>Compare a workflow with a feedback policy</h2>
+    <p>A fixed workflow always replays its action list. A feedback policy chooses a new action from the observed counter. Under the <Ref to="rl/foundations/mdps-and-bellman">MDP formulation</Ref> the current counter and remaining budget describe the decision state in this game. Search can find a shortest path in the finite transition graph and serve as an oracle baseline.</p>
+  </section>
+  <section id="evaluation">
+    <h2>Score complete episodes</h2>
+    <p>Measure whether the final counter equals the target, the actions actually used and invalid calls. Evaluate the same reachable starts and targets across policies. A valid call may be unhelpful; success at one target may hide inefficiency at another. Distinguish a budget timeout from a deliberate stop.</p>
+  </section>
+  <section id="training">
+    <h2>Teach tool selection</h2>
+    <p>Training can use demonstrations, examples annotated with useful calls or outcome feedback as in <Ref to="ml/llm/alignment">alignment training</Ref>. Toolformer filters candidate calls by their effect on prediction loss. A classroom analogue retains traces that solve the arithmetic task, then checks generalisation to unseen targets rather than scoring on cached demonstrations.</p>
+  </section>
+  <section id="code"><h2>Benchmark a greedy arithmetic agent</h2>
+<p>Breadth-first search computes shortest paths in the bounded counter game. The greedy agent sees the result of every action and doubles whenever it fits.</p>
+<pre><code>from collections import deque
+
+def shortest(target):
+    queue, seen = deque([(1, 0)]), {1}
+    while queue:
+        x, steps = queue.popleft()
+        if x == target:
+            return steps
+        for nxt in (x+1, 2*x):
+            if nxt &lt;= target and nxt not in seen:
+                seen.add(nxt)
+                queue.append((nxt, steps+1))
+
+for target in (5, 6, 7, 8, 15):
+    x, calls = 1, 0
+    while x &lt; target:
+        x = 2*x if 2*x &lt;= target else x+1
+        calls += 1
+    print(f"target={target:2d} greedy={calls} optimal={shortest(target)}")
+
+# target= 5 greedy=3 optimal=3
+# target= 6 greedy=4 optimal=3
+# target= 7 greedy=5 optimal=4
+# target= 8 greedy=3 optimal=3
+# target=15 greedy=10 optimal=6
+</code></pre>
+<p>The greedy policy solves every listed target with sufficient budget. Comparing with the oracle reveals avoidable calls that a binary success score would hide.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> From counter 2 what follows double then add?</p><details><summary>Solution</summary><p>It becomes 4 then 5.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> From counter 1 give a three-move solution to 6.</p><details><summary>Solution</summary><p>Add to 2, add to 3 and double to 6.</p></details></li>
+      <li><p><span class="tag key">key</span> Why cannot two moves reach 6 from 1?</p><details><summary>Solution</summary><p>The largest value after two moves is 4.</p></details></li>
+      <li><p><span class="tag key">key</span> A policy doubles whenever it does not overshoot. Which path reaches 6?</p><details><summary>Solution</summary><p>1→2→4→5→6, one move longer than the shortest path.</p></details></li>
+      <li><p><span class="tag key">key</span> What does a shortest-path oracle separate?</p><details><summary>Solution</summary><p>It distinguishes impossible budgets from failures of the decision rule.</p></details></li>
+      <li><p><span class="tag deep">deep</span> How would you check the effect of observing results?</p><details><summary>Solution</summary><p>On matched perturbed episodes compare a fixed action list with a policy that observes actual counter values; score success and calls.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Why guard a terminal counter against further actions?</p><details><summary>Solution</summary><p>Otherwise a correctly reached target may be lost, and final-state scoring would mix stopping with planning errors.</p></details></li>
+    </ol>
+  </section>
+</article>

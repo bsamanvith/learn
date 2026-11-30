@@ -1,0 +1,52 @@
+<header class="lesson-head">
+  <h1>Erase a tile, then infer what it could have been</h1>
+  <p class="lede">A tile carries A or B. A forward process can replace it with a permanent mask. Counting the paths to a mask gives an exact reverse transition without treating a letter as a real number.</p>
+</header>
+<article class="lesson">
+  <section id="discrete-corruption-processes">
+    <h2>Specify a corruption matrix</h2>
+    <p>Use row-stochastic matrices $Q_t$ over A, B and mask. At a step a visible tile survives with probability $1-\beta_t$; otherwise it enters the absorbing mask state. After T independent hazards its survival probability is $S_T=\prod_t(1-\beta_t)$. Unlike the Gaussian noise in <Ref to="ml/generative/diffusion">continuous diffusion</Ref>, a discrete kernel can encode exact structural rules.</p>
+  </section>
+  <section id="continuous-time-formulation">
+    <h2>Take a small-time limit</h2>
+    <p>For a constant hazard $\lambda$, survival across time $t$ is $e^{-\lambda t}$. The generator has off-diagonal visible-to-mask rates $\lambda$, diagonal entries $-\lambda$ for visible tiles and a zero mask row. A <Ref to="math/probability/continuous-time-markov-chains">continuous-time Markov chain</Ref> runs on a discrete state space; continuous time does not imply continuous tokens.</p>
+  </section>
+  <section id="masked-diffusion-language-models">
+    <h2>Reverse a single masking event</h2>
+    <p>Conditional on a mask at t, the probability it was visible one step earlier is $(S_{t-1}-S_t)/(1-S_t)$. The numerator counts newly masked paths; the denominator counts all paths masked by t. A network predicts the missing token distribution using visible neighbours. Multiple masked positions can be predicted together, although independently filling them need not preserve their joint constraints.</p>
+  </section>
+  <section id="comparison-with-autoregression">
+    <h2>Choose an order of generation</h2>
+    <p>A left-to-right model chains conditionals in a fixed order. Masked reverse sampling can reveal several positions per step and condition on tokens on either side. Compare equal numbers of forward passes and equal generated lengths, and count any remasking or refinement. A product of arbitrary masked token predictions is not automatically a normalised joint likelihood.</p>
+  </section>
+  <section id="code"><h2>Recover yesterday’s visibility</h2>
+<p>Forward-propagate the mass of A, B and mask. Use the newly masked mass to calculate the exact posterior probability of a reveal.</p>
+<pre><code>prior_a, beta = 0.7, 0.25
+a, b, mask = prior_a, 1-prior_a, 0.0
+for t in range(1, 6):
+    new_mask = beta * (a+b)
+    a, b, mask = (1-beta)*a, (1-beta)*b, mask+new_mask
+    reverse_reveal = new_mask / mask
+    assert abs(a+b+mask-1) &lt; 1e-12
+    print(f"step={t} visible={a+b:.3f} masked={mask:.3f} P(previous visible | mask)={reverse_reveal:.3f}")
+
+# step=1 visible=0.750 masked=0.250 P(previous visible | mask)=1.000
+# step=2 visible=0.562 masked=0.438 P(previous visible | mask)=0.429
+# step=3 visible=0.422 masked=0.578 P(previous visible | mask)=0.243
+# step=4 visible=0.316 masked=0.684 P(previous visible | mask)=0.154
+# step=5 visible=0.237 masked=0.763 P(previous visible | mask)=0.104
+</code></pre>
+<p>As old masks accumulate, fewer current masks were created in the latest transition. The reverse reveal probability therefore falls even with a constant forward hazard.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Start with 100 visible tiles and β=0.2. How many remain visible in expectation after two steps?</p><details><summary>Solution</summary><p>100×0.8²=64.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> With β=0.2, what fraction are first masked on step two?</p><details><summary>Solution</summary><p>0.8×0.2=0.16.</p></details></li>
+      <li><p><span class="tag key">key</span> Given a mask at step two, what is the probability the tile was visible at step one?</p><details><summary>Solution</summary><p>0.16/0.36=4/9.</p></details></li>
+      <li><p><span class="tag key">key</span> If A and B have equal masking rates, does a lone mask change the original A prior?</p><details><summary>Solution</summary><p>No. Its likelihood is the same under either token.</p></details></li>
+      <li><p><span class="tag key">key</span> For two equally likely strings AA and BB, what goes wrong if both positions sample independent fair tokens?</p><details><summary>Solution</summary><p>AB and BA acquire total probability 1/2 despite having zero data mass.</p></details></li>
+      <li><p><span class="tag deep">deep</span> At hazard zero what happens to the reverse conditional given a mask?</p><details><summary>Solution</summary><p>The conditioning event has probability zero. No posterior on that branch is identified.</p></details></li>
+      <li><p><span class="tag deep">deep</span> How could you check a learned reverse sampler on a short alphabet?</p><details><summary>Solution</summary><p>Enumerate clean strings and forward transition masses, derive exact posterior probabilities and compare both token marginals and joint samples.</p></details></li>
+    </ol>
+  </section>
+</article>

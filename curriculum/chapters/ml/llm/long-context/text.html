@@ -1,0 +1,57 @@
+<header class="lesson-head">
+  <h1>Can a distant tile influence the last token?</h1>
+  <p class="lede">Twelve labelled tiles form a sequence. In a local-attention stack each layer can move information only a few places. Counting reachable positions gives a testable architectural bound.</p>
+</header>
+<article class="lesson">
+  <section id="positions">
+    <h2>Rotate queries and keys</h2>
+    <p>RoPE rotates pairs of query and key coordinates by a position-dependent angle. In their dot product the rotations reduce to a relative rotation, while the content vectors still matter. The different frequency bands echo <Ref to="math/fourier/fourier-series">Fourier features</Ref>. A constant shift of both positions preserves the relative rotation in exact arithmetic.</p>
+  </section>
+  <section id="extrapolation">
+    <h2>Distinguish a new index from a familiar pattern</h2>
+    <p>A <Ref to="ml/arch/transformer">transformer</Ref> may accept an unseen position while encountering phase or distance combinations poorly represented during training. Position interpolation compresses a longer interval into a familiar range. This also reduces local angular separation. Frequency-dependent scaling such as YaRN aims to manage that trade-off; quality requires position-stratified testing.</p>
+  </section>
+  <section id="cost">
+    <h2>Count work and stored state separately</h2>
+    <p>Dense causal prefill has $n(n+1)/2$ permitted query-key pairs per head. During decoding a cached new query attends to previous keys. <Ref to="ml/llm/efficiency">KV caching and IO-aware attention</Ref> change different resources: storing past keys avoids recomputation, while tiled exact attention avoids materialising the full score matrix in high-bandwidth memory.</p>
+  </section>
+  <section id="sparse-linear">
+    <h2>Trace the path through a local stack</h2>
+    <p>With a causal window w including self, each layer adds at most w−1 earlier positions to a token's receptive field. L layers reach at most $1+L(w-1)$ positions before clipping at the sequence boundary. Global tokens and dilation change this graph. <Ref to="ml/arch/state-space-models">State-space models</Ref> instead communicate through a recurrent state. Kernelised linear attention compresses statistics of earlier keys and values.</p>
+  </section>
+  <section id="using-context">
+    <h2>Vary where the evidence lives</h2>
+    <p>Keep content and question fixed, move the evidence and fill the other positions with matched distractors. Report accuracy by position and context length; audit truncated prompts separately. A pass on one unique needle does not establish the ability to synthesise multiple relevant passages or separate repeated keys.</p>
+  </section>
+  <section id="code"><h2>Enumerate attention ancestry</h2>
+<p>Start with the last position and add all allowed parents for each layer. Compare the enumerated ancestors with the closed-form bound.</p>
+<pre><code>n, width = 12, 3
+reachable = {n-1}
+for layers in range(7):
+    predicted = min(n, 1 + layers * (width-1))
+    assert len(reachable) == predicted
+    print(f"layers={layers} earliest={min(reachable):2d} reachable={len(reachable):2d}")
+    reachable = {j for i in reachable for j in range(max(0, i-width+1), i+1)}
+
+# layers=0 earliest=11 reachable= 1
+# layers=1 earliest= 9 reachable= 3
+# layers=2 earliest= 7 reachable= 5
+# layers=3 earliest= 5 reachable= 7
+# layers=4 earliest= 3 reachable= 9
+# layers=5 earliest= 1 reachable=11
+# layers=6 earliest= 0 reachable=12
+</code></pre>
+<p>The earliest visible index moves left by two until it reaches zero. Learned attention weights could still ignore every long path.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> For n=8, count the dense causal pairs.</p><details><summary>Solution</summary><p>8×9/2=36.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> For window three and two layers how far back can a signal travel?</p><details><summary>Solution</summary><p>Four offsets, covering five positions including self.</p></details></li>
+      <li><p><span class="tag key">key</span> At n=12 what is the earliest index reachable at output index 11 for that stack?</p><details><summary>Solution</summary><p>Index 7.</p></details></li>
+      <li><p><span class="tag key">key</span> How many layers of width three connect indices 0 and 11?</p><details><summary>Solution</summary><p>The ceiling of 11/2 is six.</p></details></li>
+      <li><p><span class="tag key">key</span> Why does doubling n not double full prefill work?</p><details><summary>Solution</summary><p>The triangular number is approximately n²/2, so the work approaches four times as many pairs.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What if width is one?</p><details><summary>Solution</summary><p>Every layer reads only the same position. Depth never brings in an earlier tile.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Design a stronger test than a single unique needle.</p><details><summary>Solution</summary><p>Use duplicate keys with differing dates and ask for the newest supported value, balancing position and record order.</p></details></li>
+    </ol>
+  </section>
+</article>

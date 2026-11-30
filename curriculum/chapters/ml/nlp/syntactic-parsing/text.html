@@ -1,0 +1,66 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Syntactic parsing</h1>
+  <p class="lede">Parsing recovers sentence structure: constituency trees from grammars, dependency arcs from transition or graph parsers.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Who has the telescope?</h2>
+<p>“I saw the bird with a telescope.” The last phrase can describe the seeing or describe the bird. Both readings use the same tokens and ordinary tags. A parser chooses which groups of words belong together.</p></section>
+
+<section id="constituency-parsing">
+  <h2>Constituency parsing</h2>
+<p>A constituency tree brackets phrases. Attaching the prepositional phrase inside the noun phrase yields [the bird with a telescope]. Attaching it to the verb phrase yields [saw the bird] [with a telescope]. A probabilistic context-free grammar assigns probabilities to expansions of each nonterminal. The probability of a derivation is the product of its rule probabilities.</p>
+<p>A chart shares work across possible trees. Each cell corresponds to a span $[i,j)$ and stores possible categories, or their best log-scores. The entry for “the bird” can be reused wherever a larger constituent requires a noun phrase. Lexicalised grammars can distinguish verbs that prefer different attachments. Neural span scorers instead let the whole sentence inform a span’s label.</p>
+</section>
+
+<section id="dependency-parsing">
+  <h2>Dependency parsing</h2>
+<p>A dependency tree links each word to its head and gives each arc a grammatical relation. In “birds build nests”, build heads birds (subject) and nests (object). A distinguished ROOT heads build. Each real word has one incoming arc and a directed path back to ROOT. Universal Dependencies supplies cross-language annotation guidelines.</p>
+<p>An arc is projective when every intervening word descends from its head. Crossing arcs violate projectivity in the usual rooted word order. Unlabelled attachment score evaluates the head choice, while labelled attachment score requires the relation too. Consistent tokenisation and punctuation rules matter for either score.</p>
+</section>
+
+<section id="transition-based-parsers">
+  <h2>Transition-based parsers</h2>
+<p>Arc-standard parsing starts with ROOT on a stack and all words in a buffer. SHIFT moves the next word onto the stack. LEFT-ARC attaches the second stack item to the top and removes that dependent. RIGHT-ARC attaches the top to the second item and removes the top. A dependent that is popped can acquire no further children.</p>
+<p>Walk through “birds build nests”. After shifting birds and build, the parser can attach birds immediately. It can also shift nests and attach that right dependent before attaching birds. Both histories lead to the same tree. A static oracle resolves such choices when creating training labels. A wrong early reduction can make the remaining gold tree unreachable.</p>
+</section>
+
+<section id="graph-based-parsers">
+  <h2>Graph-based parsers</h2>
+<p>An arc-factored graph parser scores each potential head–dependent pair. Selecting each word’s highest-scoring head independently can create a cycle. Maximising their sum over rooted directed spanning trees forces a connected result. A Chu–Liu/Edmonds decoder can admit nonprojective arcs. Enforce the single-root-child constraint separately if the treebank requires it.</p>
+<p>Eisner’s dynamic program exploits projectivity. A biaffine scorer learns separate representations for a token acting as head and as dependent. Both transition systems and graph decoders can use contextual representations. What distinguishes them here is the space of structures their decoding algorithm searches.</p>
+</section>
+
+<section id="chart-correctness">
+  <h2>Rigour · exact charts and projective derivations</h2>
+<p>Put the grammar in binary Chomsky normal form and handle lexical rules at length one. Any tree over $[i,j)$ with root rule $A\to BC$ divides at some $i\lt k\lt j$. Its children occupy $[i,k)$ and $[k,j)$. By induction, both are in the chart when the parent span is processed. Conversely combining two licensed children with that rule constructs a valid tree. These give completeness and soundness. Taking the maximum of child log-scores plus rule log-probability yields the best tree by the same induction. Empty strings and unary chains require separate handling.</p>
+<p>There are $O(n^2)$ spans and $O(n)$ splits per span. Trying each binary rule gives $O(n^3|G|)$ time and $O(n^2|V|)$ score storage for nonterminal set $V$. Backpointers recover a best tree. Storing every tree explicitly can require exponential space.</p>
+<p>In the ROOT-on-stack convention exactly $n$ shifts consume $n$ tokens and $n$ reductions create their incoming arcs. Reducing adjacent complete stack subtrees preserves contiguous yields, so a successful run is projective. Conversely, in a projective gold tree a bottom-up oracle can reduce completed adjacent dependents when their head is available, shifting until the next such reduction is possible. A canonical priority rule gives one gold derivation. The two histories for “birds build nests” show why arbitrary derivations are many-to-one.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Use a one-category grammar to count all binary bracketings. Changing the chart operation from a maximum to a sum lets one cell represent multiple derivations.</p>
+<pre><code># Count bracketings under S -&gt; S S | word.
+def chart_count(words):
+    chart = {(i, i + 1): 1 for i in range(len(words))}
+    for width in range(2, len(words) + 1):
+        for left in range(len(words) - width + 1):
+            right = left + width
+            chart[left, right] = sum(chart[left, k] * chart[k, right]
+                                     for k in range(left + 1, right))
+    return chart[0, len(words)]
+
+for length in range(1, 7):
+    print(length, chart_count(["word"] * length))
+
+# 1 1
+# 2 1
+# 3 2
+# 4 5
+# 5 14
+# 6 42</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="computing/theory/context-free-grammars">Context-free grammars and pushdown automata</Ref> · <Ref to="ml/nlp/sequence-labelling">Sequence labelling: POS tagging, NER and CRFs</Ref></p>
+</article>

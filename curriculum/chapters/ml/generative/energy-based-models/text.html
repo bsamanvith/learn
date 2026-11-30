@@ -1,0 +1,62 @@
+<header class="lesson-head">
+  <h1>Learn whether two tiles tend to agree</h1>
+  <p class="lede">Give agreeing tiles lower energy than disagreeing tiles. Four possible patterns are small enough to enumerate the normaliser, the learning gradient and the sampler’s equilibrium exactly.</p>
+</header>
+<article class="lesson">
+  <section id="definition">
+    <h2>Turn preference into probability</h2>
+    <p>For two signed tiles $s_i\in\{-1,1\}$ choose $E_J(s)=-J s_1s_2$. Then $p_J(s)=e^{-E_J(s)}/Z_J$. The <Ref to="physics/thermal/partition-functions">partition function</Ref> sums those weights over all four patterns. Adding an equal constant to every energy leaves all probabilities unchanged. Only differences in energy identify a preference.</p>
+  </section>
+  <section id="contrastive">
+    <h2>Compare data and model correlations</h2>
+    <p>Differentiating log likelihood gives a data term and a model-expectation term. Here the derivative per observation is $s_1s_2-\mathbb E_J[s_1s_2]$. A measured mean larger than the model mean calls for increasing the coupling. For a neural energy <Ref to="ml/nn/backpropagation">backpropagation</Ref> evaluates its parameter derivatives, but obtaining representative model samples may dominate the cost.</p>
+  </section>
+  <section id="sampling">
+    <h2>Move between configurations</h2>
+    <p>A Gibbs step samples one tile conditional on the other; the conditional probability of agreement is $1/(1+e^{-2J})$. Local chains may remain correlated for many updates at strong coupling. Contrastive divergence initialises at data and truncates the chain, introducing bias. For continuous states <Ref to="physics/stochastic/langevin">Langevin dynamics</Ref> uses the energy gradient and injected noise.</p>
+  </section>
+  <section id="score-matching">
+    <h2>Remove the normaliser by differentiating in space</h2>
+    <p>For continuous $x$, the data-space score is $\nabla_x\log p=-\nabla_x E$ because $Z$ is independent of $x$. Score matching fits the score field without repeatedly estimating the normaliser. Denoising score matching uses noisy inputs with known corruption scores, a bridge to <Ref to="ml/generative/score-and-guidance">diffusion training</Ref>. Ordinary derivatives in x do not directly apply to our discrete tiles.</p>
+  </section>
+  <section id="hopfield">
+    <h2>Read an energy landscape as memory</h2>
+    <p>In a symmetric Hopfield network without self-couplings, an asynchronous update that aligns one spin with its local field cannot raise the associated quadratic energy. A stored pattern can be a local minimum, with nearby configurations flowing into it. Deterministic descent can retrieve a pattern; stochastic equilibrium sampling instead assigns probability across configurations.</p>
+  </section>
+  <section id="code"><h2>Check the likelihood gradient by enumeration</h2>
+<p>Compare an exact four-state model expectation with a central finite difference for a data set having three agreeing pairs for each disagreeing pair.</p>
+<pre><code>from itertools import product
+from math import exp, log
+
+states = list(product((-1, 1), repeat=2))
+def stats(j):
+    weights = [exp(j * x * y) for x, y in states]
+    z = sum(weights)
+    mean = sum(w * x * y for w, (x, y) in zip(weights, states)) / z
+    return 0.5 * j - log(z), mean
+
+for j in (0.0, 0.3, log(3) / 2):
+    h = 1e-5
+    finite = (stats(j+h)[0] - stats(j-h)[0]) / (2*h)
+    exact = 0.5 - stats(j)[1]
+    assert abs(finite-exact) &lt; 1e-8
+    print(f"J={j:.3f} model product={stats(j)[1]:.3f} gradient={abs(exact):.3f} (magnitude)")
+
+# J=0.000 model product=0.000 gradient=0.500 (magnitude)
+# J=0.300 model product=0.291 gradient=0.209 (magnitude)
+# J=0.549 model product=0.500 gradient=0.000 (magnitude)
+</code></pre>
+<p>As the model correlation approaches 0.5, the gradient vanishes. The correct fit is finite because the data contain both kinds of pair.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> At J=0 what fraction of patterns agree?</p><details><summary>Solution</summary><p>Two of four, giving one half.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> If J is positive which patterns have larger weights?</p><details><summary>Solution</summary><p>The equal-spin patterns have weight exp(J), larger than exp(−J).</p></details></li>
+      <li><p><span class="tag key">key</span> Find the odds of agreement at J=log(2)/2.</p><details><summary>Solution</summary><p>The odds are exp(2J)=2, giving probability 2/3.</p></details></li>
+      <li><p><span class="tag key">key</span> If 75% of training pairs agree, find their average spin product.</p><details><summary>Solution</summary><p>0.75−0.25=0.5.</p></details></li>
+      <li><p><span class="tag key">key</span> At J=0 which way should training move for that data?</p><details><summary>Solution</summary><p>The model mean is zero, so the average likelihood gradient is +0.5.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Solve for the fitted J at 75% agreement.</p><details><summary>Solution</summary><p>Agreement odds are three, hence J=log(3)/2.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What if every observed pair agrees?</p><details><summary>Solution</summary><p>Unregularised likelihood increases towards its supremum as J tends to infinity; finite data alone may favour almost frozen chains.</p></details></li>
+    </ol>
+  </section>
+</article>

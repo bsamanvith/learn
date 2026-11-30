@@ -2,7 +2,7 @@
 
 Take a triangle cut from card. A pin balances it at the average of its three corners. Now draw the circle through those corners. Where, in the same picture, is the intersection of the three altitudes? If the centre of the circle is the origin, **the sum of the corners** gives that intersection. The factor of three between the average and the sum is the Euler line in disguise.
 
-We use the [triangle centres](/math/geometry/triangle-centres/) to identify the points we construct and [Ceva's theorem](/math/geometry/ceva-and-menelaus/) to recognize triples of concurrent lines. Each of the two coordinate systems below makes a different feature of a triangle simple.
+We use the <Ref to="math/geometry/triangle-centres">triangle centres</Ref> to identify the points we construct and <Ref to="math/geometry/ceva-and-menelaus">Ceva's theorem</Ref> to recognize triples of concurrent lines. Each of the two coordinate systems below makes a different feature of a triangle simple.
 
 ## Chords on the unit circle
 

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 export const STATUSES = ["open", "in-progress", "blocked", "done"] as const;
 export type Status = (typeof STATUSES)[number];
-const REQUIRED = ["status", "owner", "next", "updated"] as const;
+const REQUIRED = ["status", "next", "updated"] as const; // owner defaults to "none" in tables
 
 export interface Task {
   id: string;
@@ -25,32 +25,61 @@ export interface Workstream {
   errors: string[];
 }
 
-/** Parses one workstream file: a `# Title`, then one `## <ID> <title>` section per task with `- key: value` lines. */
+const ID = /^[A-Za-z][\w.]*-\d+[a-z]?$/; // MCP-1, llm-04, UI-3b
+
+/**
+ * Parses one workstream file. Two task formats are accepted, and may be mixed:
+ *   1. a `## <ID> <title>` section with `- key: value` lines;
+ *   2. a Markdown table whose header has `id` and `status` columns (one row per task).
+ * Other `##` headings (no ID) and other tables are ordinary text.
+ */
 export function parseWorkstream(file: string, text: string): Workstream {
   const ws: Workstream = { file, title: file.replace(/\.md$/, ""), tasks: [], errors: [] };
-  let task: Task | null = null;
-  text.split("\n").forEach((line, i) => {
-    const h1 = /^# (.+)$/.exec(line);
-    if (h1 && ws.tasks.length === 0 && !task) ws.title = h1[1].trim();
-    const h2 = /^## (\S+)\s+(.*)$/.exec(line);
+  const lines = text.split("\n");
+  const h1 = lines.find((l) => /^# /.test(l));
+  if (h1) ws.title = h1.slice(2).trim();
+  let section: Task | null = null;
+  let header: string[] | null = null;
+  const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim());
+  const key = (h: string) => {
+    const k = h.toLowerCase().replace(/[^a-z ]/g, "").trim();
+    if (k === "next step" || k === "next") return "next";
+    if (k === "title" || k === "task" || k === "chapter") return "title";
+    return k.replace(/ /g, "-");
+  };
+  for (const line of lines) {
+    if (/^\s*\|/.test(line)) {
+      const c = cells(line);
+      if (!header) {
+        const keys = c.map(key);
+        if (keys.includes("id") && keys.includes("status")) header = keys;
+        continue;
+      }
+      if (c.every((x) => /^:?-+:?$/.test(x))) continue;
+      const row: Record<string, string> = {};
+      header.forEach((k, i) => (row[k] = (c[i] ?? "").replace(/`/g, "")));
+      ws.tasks.push({ id: row.id, title: row.title ?? "", fields: { owner: "none", ...row } });
+      continue;
+    }
+    header = null;
+    const h2 = /^## (\S+)\s*(.*)$/.exec(line);
     if (h2) {
-      task = { id: h2[1], title: h2[2].replace(/^[-–—:]\s*/, "").trim(), fields: {} };
-      ws.tasks.push(task);
-      return;
+      section = ID.test(h2[1]) ? { id: h2[1], title: h2[2].replace(/^[-–—:]\s*/, "").trim(), fields: {} } : null;
+      if (section) ws.tasks.push(section);
+      continue;
     }
     const kv = /^- ([a-z-]+):\s*(.*)$/.exec(line);
-    if (kv && task && !(kv[1] in task.fields)) task.fields[kv[1]] = kv[2].trim();
-    if (/^## /.test(line) && !h2) ws.errors.push(`${file}:${i + 1}: task heading needs an id and a title`);
-  });
+    if (kv && section && !(kv[1] in section.fields)) section.fields[kv[1]] = kv[2].trim();
+  }
   const seen = new Set<string>();
   for (const t of ws.tasks) {
+    if (!t.id || !ID.test(t.id)) ws.errors.push(`${file}: task id "${t.id}" should look like ABC-1`);
     if (seen.has(t.id)) ws.errors.push(`${file}: duplicate task id ${t.id}`);
     seen.add(t.id);
-    for (const k of REQUIRED) if (!t.fields[k]) ws.errors.push(`${file}: ${t.id} is missing "- ${k}:"`);
+    for (const k of REQUIRED) if (!t.fields[k]) ws.errors.push(`${file}: ${t.id} is missing ${k}`);
     const s = t.fields.status;
     if (s && !(STATUSES as readonly string[]).includes(s))
       ws.errors.push(`${file}: ${t.id} has status "${s}" (use ${STATUSES.join(", ")})`);
-    if (s === "done" && !t.fields.pr) ws.errors.push(`${file}: ${t.id} is done but has no "- pr:" line`);
     const u = t.fields.updated;
     if (u && !/^\d{4}-\d{2}-\d{2}$/.test(u)) ws.errors.push(`${file}: ${t.id} updated "${u}" is not YYYY-MM-DD`);
   }

@@ -27,11 +27,15 @@ What this workstream is, in a sentence or two. Where the code lives.
 Optional free text: context, links, what was tried.
 ```
 
+A table works too, for short tasks: any Markdown table whose header has `id` and `status` columns
+is read one task per row (`next step` or `next`, `updated`, and optionally `owner`, `title`/`chapter`,
+`files`, `pr`). Other headings and tables in the file are just notes.
+
 | Field | Required | Meaning |
 |---|---|---|
 | `## <ID> <title>` | yes | ID is a short prefix for the workstream plus a number (`MCP-1`, `UI-3`). Never reuse an ID. |
 | `status` | yes | `open`, `in-progress`, `blocked` or `done` |
-| `owner` | yes | `none`, or the thread title / session that's working on it, or `Samanvith` |
+| `owner` | yes (tables: defaults to `none`) | `none`, or the thread title / session that's working on it, or `Samanvith` |
 | `next` | yes | The very next concrete step. For `blocked`, what it's waiting on and who. For `done`, `none`. |
 | `updated` | yes | Date of the last change, `YYYY-MM-DD` |
 | `files` | no | Paths, chapter ids or branch names the task touches |

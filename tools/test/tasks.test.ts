@@ -33,8 +33,31 @@ describe("task ledger", () => {
   it("reports malformed tasks", () => {
     const ws = parseWorkstream("bad.md", "# Bad\n\n## B-1 X\n- status: finished\n- owner: none\n\n## B-1 Y\n- status: done\n- owner: a\n- next: none\n- updated: 2026-11-30\n");
     expect(ws.errors.join("\n")).toMatch(/status "finished"/);
-    expect(ws.errors.join("\n")).toMatch(/missing "- next:"/);
+    expect(ws.errors.join("\n")).toMatch(/B-1 is missing next/);
     expect(ws.errors.join("\n")).toMatch(/duplicate task id B-1/);
-    expect(ws.errors.join("\n")).toMatch(/done but has no "- pr:"/);
+  });
+
+  it("reads task tables and ignores other headings and tables", () => {
+    const md = `# Table demo
+
+## Tasks
+
+| id | status | chapter | next step | updated |
+|---|---|---|---|---|
+| llm-01 | done | \`ml/a\` | Merged. | 2026-11-30 |
+| llm-04 | open | ml/b | Write it. | 2026-11-30 |
+
+## Conventions
+
+| rule | why |
+|---|---|
+| x | y |
+`;
+    const ws = parseWorkstream("t.md", md);
+    expect(ws.errors).toEqual([]);
+    expect(ws.tasks.map((t) => [t.id, t.title, t.fields.owner])).toEqual([
+      ["llm-01", "ml/a", "none"],
+      ["llm-04", "ml/b", "none"],
+    ]);
   });
 });

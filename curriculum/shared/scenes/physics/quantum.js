@@ -156,4 +156,60 @@
   L.register("physics-measurement-record",measurementRecord);
   L.register("physics-measurement-record-lab",measurementRecord);
 
+
+  const degenerateFilter = experiment({weight:0.6,phase:0},(k,W,H,s,out)=>{
+    const p=s.weight, keep=(1+Math.cos(s.phase*Math.PI/180))/2;
+    const B=L.box(0,3,0,1.16,38,24,W-56,H-72);
+    axes(k,B,{xs:[],ys:[0,0.5,1],yl:"probability"});
+    for(const [i,v,name,color] of [[0,p,"first +",C.ink],[1,keep,"coarse → bright",C.data],[2,0.5,"refined → bright",C.accent]]){
+      const x=i+0.5;
+      k.fillStyle=color;
+      k.fillRect(B.X(x-0.26),B.Y(v),B.X(0.52)-B.X(0),Math.max(1,B.Y(0)-B.Y(v)));
+      label(k,name,B.X(x),B.Y(0)+16,{align:"center",size:10,color:C.ink});
+    }
+    out.textContent="P(first +) = "+fmt(p,2)+" · conditional bright probabilities: coarse "+fmt(keep,3)+" · refined "+fmt(0.5,3);
+  });
+  L.register("physics-degenerate-filter",degenerateFilter);
+  L.register("physics-degenerate-filter-lab",degenerateFilter);
+
+
+  const pathSum=experiment({angle:1.57,steps:6,end:"return"},(k,W,H,s,out)=>{
+    const n=Math.round(s.steps),odd=s.end==="switch",c=Math.cos(s.angle/n),b=Math.sin(s.angle/n);
+    let binomial=1;
+    const a=[];
+    for(let j=0;j<=n;j++){
+      if(j%2===Number(odd)) a.push([j,binomial*c**(n-j)*b**j*(odd?-1:1)*(-1)**Math.floor(j/2)]);
+      binomial*= (n-j)/(j+1);
+    }
+    const bound=Math.max(1,...a.map(pair=>Math.abs(pair[1])))*1.12;
+    const B=L.box(-0.65,n+0.65,-bound,bound,48,26,W-67,H-72);
+    axes(k,B,{xs:a.map(pair=>pair[0]),ys:[0],xl:"number of flips",yl:odd?"imaginary amplitude":"real amplitude"});
+    for(const [j,v] of a){
+      k.fillStyle=v>=0?C.data:C.accent;
+      k.fillRect(B.X(j-0.26),Math.min(B.Y(0),B.Y(v)),B.X(0.52)-B.X(0),Math.max(1,Math.abs(B.Y(v)-B.Y(0))));
+    }
+    const total=a.reduce((v,pair)=>v+pair[1],0);
+    out.textContent="Amplitude "+fmt(total,4)+(odd?" i":"")+" · endpoint probability "+fmt(total*total,4)+" · "+n+" time slices";
+  });
+  L.register("physics-path-sum",pathSum);
+  L.register("physics-path-sum-lab",pathSum);
+
+
+  const levelShifts=experiment({gap:1,coupling:0.2},(k,W,H,s,out)=>{
+    const d=s.gap,g=s.coupling, limit=1.15+0.5*d;
+    const B=L.box(-1,1,-limit,limit,44,22,W-65,H-70);
+    axes(k,B,{xs:[-1,0,1],ys:[-1,0,1],xl:"coupling g",yl:"energy"});
+    for(const sign of [-1,1]){
+      path(k,B,samples(-1,1,140,x=>sign*Math.hypot(d/2,x)),C.data,2.6);
+      if(d>0){
+        const extent=Math.min(1,Math.sqrt(d*(limit-d/2)));
+        path(k,B,samples(-extent,extent,100,x=>sign*(d/2+x*x/d)),C.accent,1.6);
+      }
+      dot(k,B.X(g),B.Y(sign*Math.hypot(d/2,g)),4,C.ink);
+    }
+    out.textContent="Exact upper "+fmt(Math.hypot(d/2,g),4)+(d>0?" · second order "+fmt(d/2+g*g/d,4)+" · |g|/gap "+fmt(Math.abs(g)/d,2):" · degenerate subspace splitting = "+fmt(2*Math.abs(g),4));
+  });
+  L.register("physics-level-shifts",levelShifts);
+  L.register("physics-level-shifts-lab",levelShifts);
+
 })();

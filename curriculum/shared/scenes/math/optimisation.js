@@ -542,7 +542,7 @@
       label(k,model.yLabel,B.left,B.top-9,{size:12});
       k.save(); k.beginPath(); k.rect(B.left-1,B.top-1,B.width+2,B.height+2); k.clip();
       model.lines.forEach((line,i)=>path(k,B,line,i===0?C.accent:C.data,2.3,i===0?null:[5,3]));
-      if(model.point) dot(k,B.X(model.point[0]),B.Y(model.point[1]),4,C.ink);
+      for(const [x,y] of model.points ?? (model.point ? [model.point] : [])) dot(k,B.X(x),B.Y(y),4,C.ink);
       k.restore();
     }};
   }
@@ -588,5 +588,44 @@
     return {range:[0,12,-1.5,2.5],xs:[0,6,12],ys:[-1,0,1,2],xLabel:"update",yLabel:"log₁₀ radius",
       lines:[sampled(12,t=>[t,t*Math.log10(e)]),sampled(12,t=>[t,t*Math.log10(g)])],
       summary:"η = "+eta.toFixed(2)+" · extragradient radius at 12: "+(e**12).toFixed(5)+" · dashed: simultaneous radius "+(g**12).toFixed(5)};
+  }));
+  L.register("lp-support-line",root=>methodPlot(root,price=>{
+    const vertices=[[0,0],[2,0],[2,2],[1,3],[0,3],[0,0]];
+    const best=Math.max(...vertices.map(([x,y])=>price*x+y));
+    return {range:[-0.2,3.5,-0.2,4],xs:[0,1,2,3],ys:[0,1,2,3],xLabel:"product x",yLabel:"product y",
+      lines:[vertices,[[0,best],[3.5,best-price*3.5]]],point:price<1?[1,3]:[2,2],
+      summary:"Unit value of x: "+price.toFixed(2)+" · maximum "+best.toFixed(2)+(price===1?" · entire sloping edge optimal":" · one optimal vertex")};
+  }));
+  L.register("odd-cycle-cover",root=>methodPlot(root,index=>{
+    const size=2*index+1;
+    const nodes=sampled(size,i=>[Math.cos(2*Math.PI*i/size),Math.sin(2*Math.PI*i/size)]);
+    const marks=nodes.slice(0,-1).filter((_,i)=>i%2===0);
+    return {range:[-1.4,1.4,-1.4,1.4],xs:[],ys:[],xLabel:"",yLabel:"cycle and selected cover vertices",lines:[nodes],points:marks,
+      summary:size+" vertices · integral cover "+(index+1)+" (marked) · fractional optimum "+(size/2)+" · ratio "+((index+1)/(size/2)).toFixed(4)};
+  }));
+  L.register("sdp-rounding",root=>methodPlot(root,spread=>{
+    const angle=2*Math.PI*spread/3;
+    const lengths=[angle,angle,Math.min(2*angle,2*Math.PI-2*angle)];
+    const sdp=lengths.reduce((s,a)=>s+(1-Math.cos(a))/2,0);
+    const rounded=lengths.reduce((s,a)=>s+a/Math.PI,0);
+    const edge=t=>[t,(1-Math.cos(Math.PI*t))/2];
+    return {range:[0,1,0,1],xs:[0,0.5,1],ys:[0,0.5,1],xLabel:"angle / π",yLabel:"edge contribution",
+      lines:[sampled(120,i=>edge(i/120)),[[0,0],[1,1]]],point:edge(angle/Math.PI),
+      summary:"Spread "+spread.toFixed(2)+" · triangle SDP "+sdp.toFixed(4)+" · expected rounded cut "+rounded.toFixed(4)+" · dashed: separation probability"};
+  }));
+  L.register("zeroth-order-noise",root=>methodPlot(root,logh=>{
+    const mse=s=>{const h=10**s;return h**4+0.0001/(2*h*h);};
+    return {range:[-2,0,-3,0.1],xs:[-2,-1,0],ys:[-3,-2,-1,0],xLabel:"log₁₀ step h",yLabel:"log₁₀ mean square error",
+      lines:[sampled(140,i=>{const x=-2+i/70;return [x,Math.log10(mse(x))];})],
+      point:[logh,Math.log10(mse(logh))],summary:"h = "+(10**logh).toFixed(4)+" · theoretical MSE "+mse(logh).toFixed(6)+" · noise standard deviation 0.01"};
+  }));
+  L.register("scalar-lqr",root=>methodPlot(root,horizon=>{
+    let P=1;
+    const gains=[];
+    for(let k=0;k<horizon;k++){const gain=P/(1+P);gains.push(gain);P=1+gain;}
+    let x=2;const states=[[0,x]];
+    gains.reverse().forEach((gain,t)=>{x*=1-gain;states.push([t+1,x]);});
+    return {range:[0,horizon,0,2.2],xs:[0,horizon],ys:[0,1,2],xLabel:"time step",yLabel:"inventory deviation",
+      lines:[states,[[0,2],[horizon,2]]],summary:"Horizon "+horizon+" · first gain "+gains[0].toFixed(6)+" · optimal cost "+(4*P).toFixed(6)+" · dashed: no control"};
   }));
 })();

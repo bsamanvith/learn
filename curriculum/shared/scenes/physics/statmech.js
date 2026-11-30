@@ -505,4 +505,68 @@
   }
   L.register("thermal-feedback",informationEngine);
   L.register("thermal-demon-lab",informationEngine);
+
+  function isingPatch(root) {
+    const S={temp:2.3,method:"metro",sweeps:30,seed:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    const side=20;
+    let spins, energy, mag;
+    function sample(){
+      const random=rng(S.seed), n=side*side;
+      spins=Array.from({length:n},()=>random()<0.5?-1:1);
+      const at=(x,y)=>spins[((y+side)%side)*side+((x+side)%side)];
+      for(let attempt=0;attempt<S.sweeps*n;attempt++){
+        const i=Math.floor(random()*n),y=Math.floor(i/side),x=i%side;
+        const neighbours=at(x-1,y)+at(x+1,y)+at(x,y-1)+at(x,y+1);
+        if(S.method==="gibbs"){
+          spins[i]=random()<1/(1+Math.exp(-2*neighbours/S.temp))?1:-1;
+        } else {
+          const delta=2*spins[i]*neighbours;
+          if(delta<=0 || random()<Math.exp(-delta/S.temp)) spins[i]*=-1;
+        }
+      }
+      energy=0;
+      mag=spins.reduce((a,b)=>a+b,0)/n;
+      for(let y=0;y<side;y++) for(let x=0;x<side;x++) energy-=at(x,y)*(at(x+1,y)+at(x,y+1))/n;
+    }
+    knobs(root,S,1);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",sample));
+    wire(root,S,{},sample);
+    sample();
+    function draw(){
+      const {k,W,H}=shape(cv,0.5,0.95), size=Math.min(W-40,H-30), cell=size/side;
+      spins.forEach((s,i)=>{
+        k.fillStyle=s>0?C.data:C.soft;
+        k.fillRect((W-size)/2+(i%side)*cell,(H-size)/2+Math.floor(i/side)*cell,cell+0.3,cell+0.3);
+      });
+      out.textContent="20 × 20 torus · "+S.sweeps+" sweeps from seeded random spins · magnetisation per spin "+
+        fmt(mag,3)+" · energy per spin / J "+fmt(energy,3)+". Blue is +1. This is one finite trajectory.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ising",isingPatch);
+  L.register("thermal-spin-lab",isingPatch);
+
+  function collisions(root){
+    const S={horizontal:0.9,time:0};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function state(t){
+      const a=0.25+(S.horizontal/2-0.25)*Math.exp(-t),b=0.5-a;
+      return {a,b,H:2*(a*Math.log(a)+b*Math.log(b))};
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), B=L.box(0,5,-1.46,-0.68,46,26,W-66,H-70);
+      axes(k,B,{xs:[0,2.5,5],ys:[-1.4,-1.1,-0.8],xl:"collision time",yl:"H = Σ f log f"});
+      const pts=Array.from({length:101},(_,j)=>[j/20,state(j/20).H]);
+      path(k,B,pts,C.data,2.2);
+      const cur=state(S.time);
+      dot(k,B.X(S.time),B.Y(cur.H),5,C.accent);
+      out.textContent="East and west fractions "+fmt(cur.a,3)+" each · north and south "+fmt(cur.b,3)+
+        " each · net E+W → N+S rate "+fmt(cur.a*cur.a-cur.b*cur.b,4)+" · H "+fmt(cur.H,4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-collision",collisions);
+  L.register("thermal-collision-lab",collisions);
 })();

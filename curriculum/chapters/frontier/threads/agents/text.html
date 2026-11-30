@@ -1,0 +1,53 @@
+<header class="lesson-head">
+  <h1>Agents</h1>
+  <p class="lede">A classroom counter starts at zero. A controller may send one command, “advance one,” then read the counter. Occasionally the command has no effect. How much does a reliable observation help over a long task?</p>
+</header>
+<article class="lesson">
+  <section id="tool-use">
+    <h2>Separate the intended action from the observed state</h2>
+    <p>A simple tool interaction has three different objects. The controller proposes an action, the environment applies a transition and a tool returns an observation. Planning from the intended transition is brittle when a command can fail silently. The <Ref to="ml/llm/agents-and-tools">agents and tools chapter</Ref> describes schemas and returned values. Here the environment consists entirely of a local counter, with an exact read and a probabilistic one-step advance.</p>
+    <p>ReAct interleaves reasoning and actions with observations. Toolformer studies learning when to insert API calls from examples. Read them with different questions in mind. Did access to a new observation improve the next choice? Did the model learn when a call justified its cost? A fixed retry workflow can answer the counter task without a language model. It is a useful control for attributing any improvement to reasoning.</p>
+  </section>
+  <section id="coding">
+    <h2>Score a task by its observable result</h2>
+    <p>Repository benchmarks such as SWE-bench pair a stated change with tests that check the resulting program. An explanation of a fix is a different outcome from a change that passes the relevant tests. In a classroom analogue, ask a learner to repair a pure function that counts blue tiles in a list. Include empty lists, all-red lists and mixed lists in the evaluation.</p>
+    <p>The literal return value 2 would pass a test consisting only of two blue tiles. It fails when the input changes. A held-out suite with several count values tests more of the specification. Keep scoring the returned counts separately from the number of tool calls or lines of explanation.</p>
+  </section>
+  <section id="computer-use">
+    <h2>A screen is another observation channel</h2>
+    <p>Render the toy counter as a number next to an Advance button. A controller using a screenshot must first read the number and locate the control. A structured observation provides the integer directly. The action’s meaning is identical under either interface, but recognition and actuation can now fail separately.</p>
+    <p>Log the intended count before the click and the observed count afterwards. If an action succeeds but the display still shows the old value, blindly repeating it advances twice. Model stale observations as a separate failure mode. The experiment uses exact, immediate observations so that reissuing an advance after a verified miss is safe within this toy environment.</p>
+  </section>
+  <section id="reliability">
+    <h2>Measure whole-task success under a budget</h2>
+    <p>If every one of $h$ independent stages succeeds with probability $p$, a controller making one attempt per stage succeeds with probability $p^h$. An exact observation plus one retry after a miss raises the per-stage chance to $1-(1-p)^2$, so the whole-task chance is $[1-(1-p)^2]^h$. This assumes a retry can recover the same stage and that the two attempts’ failures are independent.</p>
+    <p>Report horizon, action limit, observation quality and the unit of success. Mean success per call can remain high while whole-task success falls. Group evaluation runs by task as well as random seed. A persistently broken control can defeat every retry, unlike a transient miss.</p>
+  </section>
+  <section id="code"><h2>Compare two controllers in a closed counter environment</h2>
+<p>Each missing advance leaves the counter in place. A stage ends on the first success or after exhausting its attempts. Enumerate the exact stage probabilities; budget figures are maximum action counts, excluding reads.</p>
+<pre><code>p = 0.9
+for h in (1, 4, 8, 16, 32):
+    single = p**h
+    retry = (1 - (1-p)**2)**h
+    print(f"target={h:2d}  single={single:.3f}  verified-retry={retry:.3f}  "
+          f"action caps={h}/{2*h}")
+
+# target= 1  single=0.900  verified-retry=0.990  action caps=1/2
+# target= 4  single=0.656  verified-retry=0.961  action caps=4/8
+# target= 8  single=0.430  verified-retry=0.923  action caps=8/16
+# target=16  single=0.185  verified-retry=0.851  action caps=16/32
+# target=32  single=0.034  verified-retry=0.725  action caps=32/64
+</code></pre>
+<p>With 16 stages, making one attempt per stage succeeds on about 18.5% of tasks. A verified retry after each miss raises this to about 85.1%, while permitting twice as many advance calls in the worst case. A claim that the controller improved must specify whether the extra action and read budget is available.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute the chance of finishing four stages at p = 0.9 with no retries.</p><details><summary>Solution</summary><p>0.9⁴ = 0.6561.</p></details></li>
+      <li><p><span class="tag key">key</span> A stage allows at most k attempts and stops at the first success. Derive its success probability.</p><details><summary>Solution</summary><p>The only losing path has k independent failures. Its complement is 1−(1−p)ᵏ.</p></details></li>
+      <li><p><span class="tag core">core</span> Find the expected number of attempts for one stage with at most one retry and p = 0.9.</p><details><summary>Solution</summary><p>The first action is always needed and the second is needed with probability 0.1. The mean is 1.1.</p></details></li>
+      <li><p><span class="tag code">code</span> For h = 16, how many attempts per stage allow at least 95% whole-task success at p = 0.9?</p><details><summary>Solution</summary><p>Two give 0.99¹⁶ ≈ 0.851. Three give 0.999¹⁶ ≈ 0.984. Three is the smallest integer that works.</p></details></li>
+      <li><p><span class="tag core">core</span> Describe two observations that a screenshot controller might confuse, and propose a controlled test.</p><details><summary>Solution</summary><p>A stale image after a successful click can match a fresh image after a failed click. Use timestamped frames and independently logged counter transitions to separate display lag from failed actions.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Give two populations with the same 90% first-action success but different stage success after one retry.</p><details><summary>Solution</summary><p>Independent 10% misses yield 99% with one retry. If 10% of environments are permanently jammed and all others always succeed, the result stays 90%. Stratification by environment reveals the difference.</p></details></li>
+    </ol>
+  </section>
+</article>

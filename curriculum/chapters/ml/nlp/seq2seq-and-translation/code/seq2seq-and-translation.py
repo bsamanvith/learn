@@ -85,3 +85,22 @@ for L in (4, 8, 16):
     print(f"length {L:2d}: word accuracy, one {d}-dim vector {accA:.3f}   with attention {accB:.3f}")
 print("attention of output positions 0-3 (rows) over input positions 0-3, length 16:")
 print(np.round(A[:, :4, :4].mean(0), 2))
+
+# EM iteration  1: log-likelihood  -25.085   t(haus|house) 0.440   t(das|the) 0.440
+# EM iteration  2: log-likelihood  -19.267   t(haus|house) 0.583   t(das|the) 0.583
+# EM iteration  5: log-likelihood  -16.688   t(haus|house) 0.864   t(das|the) 0.864
+# EM iteration 30: log-likelihood  -15.816   t(haus|house) 1.000   t(das|the) 1.000
+# best alignment of 'das kleine haus': das->the, kleine->small, haus->house
+# BLEU 1.000   the cat is sitting on the mat in the sun
+# BLEU 0.591   the cat sits on the mat in the sun
+# BLEU 0.786   in the sun the cat is sitting on the mat
+# BLEU 0.000   the the the the the the the the the
+# BLEU 0.223   the cat is sitting
+# length  4: word accuracy, one 16-dim vector 1.000   with attention 1.000
+# length  8: word accuracy, one 16-dim vector 0.958   with attention 1.000
+# length 16: word accuracy, one 16-dim vector 0.205   with attention 1.000
+# attention of output positions 0-3 (rows) over input positions 0-3, length 16:
+# [[0.   0.98 0.   0.  ]
+#  [0.98 0.   0.   0.  ]
+#  [0.   0.   0.   0.98]
+#  [0.   0.   0.98 0.  ]]

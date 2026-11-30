@@ -300,4 +300,38 @@
     }
     return { el: root, tick: draw };
   });
+
+  function blackbody(root) {
+    const {knobs, wire, shape, box, axes, path, dot, C, fmt} = window.Learn;
+    const S = {temp: 3000, domain: "wavelength"};
+    knobs(root, S, 0);
+    wire(root, S);
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    const h=6.62607015e-34, c=299792458, k=1.380649e-23;
+    function draw() {
+      const wave=S.domain==="wavelength", {k:ctx,W,H}=shape(cv,0.46,0.85);
+      // Keep a common vertical scale for the chosen spectral variable.
+      const order=wave?5:3, peakX=wave?4.9651142317:2.8214393721;
+      const unitPeak=wave?h*c*1e6/(k*peakX):k*peakX/(h*1e12);
+      const peakAt=T=>wave?unitPeak/T:unitPeak*T;
+      const maxT=6000, maxX=wave?4:800;
+      const B=box(0,maxX,0,1.08,46,26,W-62,H-68);
+      axes(ctx,B,{xs:[0,maxX/2,maxX],ys:[0,0.5,1],xl:wave?"wavelength (µm)":"frequency (THz)",yl:"relative radiance"});
+      const prof=(x,T)=>{
+        if(x===0) return 0;
+        const u=peakX*(wave?peakAt(T)/x:x/peakAt(T));
+        return u>700?0:Math.pow((T/maxT)*(u/peakX),order)*Math.expm1(peakX)/Math.expm1(u);
+      };
+      for(const [T,color] of [[maxT,C.muted],[S.temp,C.accent]]){
+        const pts=Array.from({length:401},(_,i)=>[i*maxX/400,prof(i*maxX/400,T)]);
+        path(ctx,B,pts,color,T===S.temp?2.4:1.4);
+      }
+      const peak=peakAt(S.temp);
+      dot(ctx,B.X(peak),B.Y(prof(peak,S.temp)),5,C.accent);
+      out.textContent="Temperature "+S.temp+" K · peak "+fmt(peak,wave?3:1)+(wave?" µm":" THz")+" · total flux relative to 6000 K: "+fmt((S.temp/maxT)**4,4)+". Grey curve: 6000 K reference.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-planck",blackbody);
+  L.register("thermal-spectrum-lab",blackbody);
 })();

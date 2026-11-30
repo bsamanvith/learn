@@ -323,7 +323,7 @@ export function start() {
     // the first step that still has unread chapters, so a subject of hundreds of chapters is a short list.
     const phone = matchMedia("(max-width: 720px)").matches;
     const firstOpen = sh.select ? steps.find((r) => r.ids.includes(sh.select!))?.i : steps.find((r) => r.ids.some((id) => read[id] !== "read"))?.i;
-    let html = `<div class="index" style="--c:${x.c}">`;
+    let html = `<div class="index${onlyArea ? " filtered-area" : ""}" style="--c:${x.c}">`;
     for (const r of steps) {
       const by = new Map<string, string[]>();
       for (const id of r.ids) { const a = ch.get(id)!.a; (by.get(a) ?? by.set(a, []).get(a)!).push(id); }
@@ -338,7 +338,7 @@ export function start() {
         html += `<details class="ix-fold" id="ix-step-${r.i + 1}"${r.i === firstOpen ? " open" : ""}><summary><b>Step ${r.i + 1}</b> <span class="mono muted">${r.ids.length} chapter${r.ids.length === 1 ? "" : "s"}${(() => { const k = r.ids.filter((id) => read[id] === "read").length; return k ? ` · ${k} read` : ""; })()}</span><span class="ix-fold-areas">${names.slice(0, 2).join(", ")}${names.length > 2 ? ` +${names.length - 2}` : ""}</span></summary>${body}</details>`;
       } else html += `<section class="ix-row" id="ix-step-${r.i + 1}"><h3 class="ix-step"><b>${r.i + 1}</b><span class="mono muted">${r.ids.length}</span></h3>${body}</section>`;
     }
-    sheetEl.innerHTML = chips + filter + `<div class="ix-sub"><h3 class="ix-title" style="--c:${x.c}">${esc(x.t)} <span class="mono muted">${steps.reduce((n, r) => n + r.ids.length, 0)} chapters in ${steps.length} steps</span></h3>${jump}</div>` + html + `</div>`;
+    sheetEl.innerHTML = chips + filter + `<div class="ix-sub"><h3 class="ix-title" style="--c:${x.c}">${esc(onlyArea ? area.get(onlyArea)!.t : x.t)} <span class="mono muted">${steps.reduce((n, r) => n + r.ids.length, 0)} chapters in ${steps.length} steps</span></h3>${jump}</div>` + html + `</div>`;
     sheetEl.querySelectorAll<HTMLButtonElement>("[data-only]").forEach((b) => b.addEventListener("click", () => {
       onlySubject = b.dataset.only;
       onlyArea = "";
@@ -529,7 +529,9 @@ export function start() {
   // ---------- routing: ?area=, ?goal=, ?view=all, ?focus= ----------
   type Route = { area?: string; goal?: string; view?: string; focus?: string };
   const intro = { title: $("[data-title]").textContent!, sub: $("[data-sub]").innerHTML };
+  let displayedSearch: string;
   function show(r: Route) {
+    displayedSearch = location.search;
     updateStep = undefined;
     // Old links: ?focus=<area> or ?focus=<chapter> with nothing else.
     if (r.focus && !r.area && !r.goal && r.view !== "all") {
@@ -594,7 +596,11 @@ export function start() {
     root.scrollIntoView({ block: "start" });
   }
   const go = goTo;
-  addEventListener("popstate", () => show(routeOf()));
+  addEventListener("popstate", () => {
+    if (location.search !== displayedSearch) show(routeOf());
+    const target = document.getElementById(location.hash.slice(1));
+    if (target instanceof HTMLDetailsElement && target.classList.contains("ix-fold")) target.open = true;
+  });
   root.querySelectorAll<HTMLAnchorElement>("[data-nav]").forEach((a) => a.addEventListener("click", (e) => {
     if (e.metaKey || e.ctrlKey) return;
     e.preventDefault();

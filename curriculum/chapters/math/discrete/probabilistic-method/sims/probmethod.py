@@ -17,7 +17,7 @@ def lll(k):        # symmetric LLL: e p (d + 1) <= 1 with d = C(k,2) C(n, k-2)
 for k in (4, 5, 6, 8, 10, 15, 20):
     print(f"1. k = {k}: Erdős R(k,k) > {erdos(k)}; deletion > {int(deletion(k)) if k <= 10 else '-'}; local lemma > {lll(k)}; "
           f"2^(k/2) = {2 ** (k / 2):.1f}; k 2^(k/2)/(e sqrt2) = {k * 2 ** (k / 2) / (e * sqrt(2)):.1f}; sqrt2/e k 2^(k/2) = {sqrt(2) / e * k * 2 ** (k / 2):.1f}")
-print("   known: R(4,4) = 18, 43 <= R(5,5) <= 46")
+print(f"   expected monochromatic ten-sets at n = 100: {comb(100, 10) * 2 ** -44:.2f}")
 
 # 2. Paley graph P17 (quadratic residues mod 17): no K4 in it or its complement, so R(4,4) > 17.
 q = 17; res = {(x * x) % q for x in range(1, q)}
@@ -28,7 +28,7 @@ def has_clique(A, k):
     return any(all(A[a, b] for a, b in combinations(S, 2)) for S in combinations(range(n), k))
 print(f"2. Paley(17): K4 in graph? {has_clique(A, 4)}; K4 in complement? {has_clique(1 - A - np.eye(q, dtype=int), 4)}; "
       f"expected monochromatic K4 in a random colouring of K17: {comb(17, 4) * 2 ** (1 - 6):.2f}")
-trials = 20000; good = 0
+trials = 2000; good = 0
 for _ in range(trials):
     U = np.triu(rng.random((17, 17)) < 0.5, 1); B = (U | U.T).astype(int)
     # quick check: any monochromatic K4?
@@ -37,7 +37,6 @@ for _ in range(trials):
         s = [B[a, b] for a, b in combinations(S, 2)]
         if all(s) or not any(s): found = True; break
     good += not found
-    if _ >= 1999: trials = _ + 1; break
 print(f"   random colourings of K17 with no monochromatic K4: {good} of {trials}")
 
 # 3. Existence by expectation: a random cut has m/2 edges; Caro-Wei independent sets.

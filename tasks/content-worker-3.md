@@ -16,10 +16,10 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-04 | done | math/discrete/ramsey-and-extremal | none | 2026-11-30 | Content worker 3 | #133 |
 | cw3-05 | open | math/discrete/matchings-and-flows | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-06 | open | math/discrete/boolean-functions | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-07 | in-progress | math/functional/banach-spaces | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-08 | in-progress | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-09 | in-progress | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-10 | in-progress | math/functional/optimal-transport | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-07 | done | math/functional/banach-spaces | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-08 | done | math/functional/operators-and-spectra | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-09 | done | math/functional/distributions-and-sobolev | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-10 | done | math/functional/optimal-transport | none | 2026-11-30 | Content worker 3 | #143 |
 | cw3-11 | open | math/optimisation/convex-analysis | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-12 | open | math/optimisation/proximal-methods | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-13 | open | math/optimisation/mirror-descent | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

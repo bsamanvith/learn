@@ -18,7 +18,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-008 | done | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | none | 2026-11-30 | Physics ledger | [#153](https://github.com/bsamanvith/learn/pull/153) |
 | PHY-009 | done | Waves and optics (part 1): `physics/waves/coherence-and-lasers`, `physics/waves/dispersion-and-group-velocity`, `physics/waves/doppler-and-shocks`, `physics/waves/fourier-analysis-of-waves`, `physics/waves/fourier-optics` | none | 2026-11-30 | Physics ledger | [#155](https://github.com/bsamanvith/learn/pull/155) |
 | PHY-010 | done | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | none | 2026-11-30 | Physics ledger | [#157](https://github.com/bsamanvith/learn/pull/157) |
-| PHY-011 | in-progress | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 | Physics ledger | |
+| PHY-011 | done | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | none | 2026-11-30 | Physics ledger | [#160](https://github.com/bsamanvith/learn/pull/160) |
 | PHY-012 | open | Waves and optics (part 4): `physics/waves/waves-on-a-string` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-013 | open | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-014 | open | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -67,6 +67,8 @@ PHY-008 verification in [#153](https://github.com/bsamanvith/learn/pull/153): ma
 PHY-009 verification in [#155](https://github.com/bsamanvith/learn/pull/155): ran the five NumPy models, exercised ten figures at 1200px and 390px, and checked the tangent construction at Mach two at both widths.
 
 PHY-010 verification in [#157](https://github.com/bsamanvith/learn/pull/157): Ran all five simulations, checked ten tour and standalone figures at 1200px and 390px, and verified the virtual image at object distance 0.6 focal lengths.
+
+PHY-011 verification in [#160](https://github.com/bsamanvith/learn/pull/160): Executed all five NumPy models and exercised ten figures at 1200px and 390px. Checked KdV conservation, pressure-node boundary conditions, drum-mode orthogonality, and speckle contrast against independent calculations.
 
 ## Checklist for one chapter (stub → written)
 

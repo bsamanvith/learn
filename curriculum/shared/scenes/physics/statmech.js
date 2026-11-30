@@ -334,4 +334,146 @@
   }
   L.register("thermal-planck",blackbody);
   L.register("thermal-spectrum-lab",blackbody);
+
+  function countingBath(root) {
+    const S = {sites:32, mode:"isolated", bias:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function draw() {
+      const N=S.sites, logCount=[0];
+      for(let n=1;n<=N;n++) logCount.push(logCount[n-1]+Math.log((N-n+1)/n));
+      const finite=S.mode==="isolated";
+      // The isolated pair has N excitations among 2N sites; the complementary
+      // block contributes another binomial multiplicity C(N,N-n)=C(N,n).
+      const weights=logCount.map((v,n)=>finite?2*v:v+n*(S.mode==="open"?S.bias:0));
+      const largest=Math.max(...weights), shifted=weights.map(v=>Math.exp(v-largest));
+      const total=shifted.reduce((a,b)=>a+b,0), p=shifted.map(v=>v/total);
+      const mean=p.reduce((s,v,n)=>s+n*v,0);
+      const sd=Math.sqrt(p.reduce((s,v,n)=>s+v*(n-mean)**2,0));
+      const peak=Math.max(...p), {k,W,H}=shape(cv,0.45,0.85);
+      const B=L.box(-0.025,1.025,0,1.2*peak,48,30,W-68,H-74);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,peak/2,peak],fy:v=>fmt(v,2),xl:"fraction of sites",yl:"probability"});
+      k.fillStyle=C.data;
+      p.forEach((v,n)=>{
+        const width=Math.max(1,B.width/(N+1)*0.8);
+        k.fillRect(B.X(n/N)-width/2,B.Y(v),width,B.Y(0)-B.Y(v));
+      });
+      out.textContent=(finite?"Finite isolated pair":S.mode==="open"?"Particle reservoir":"Canonical, equal site weights")+
+        " · mean count "+fmt(mean,2)+" · standard deviation "+fmt(sd,3)+" · relative width "+fmt(sd/mean,3)+
+        (S.mode==="open"?" · bias is chemical potential in thermal units.":" · reservoir bias applies only in the particle-exchange view.");
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ensembles",countingBath);
+  L.register("thermal-bath-lab",countingBath);
+
+  function mixingCount(root) {
+    const S={n:32,t:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    let prob=[], equilibrium=[], logW=[];
+    function update(){
+      const n=S.n;
+      logW=[0];
+      for(let j=1;j<=n;j++) logW.push(logW[j-1]+Math.log((n-j+1)/j));
+      equilibrium=logW.map(x=>Math.exp(x-n*Math.log(2)));
+      prob=new Array(n+1).fill(0);prob[0]=1;
+      for(let t=0;t<S.t;t++){
+        const next=prob.map(x=>x/2);
+        for(let j=0;j<=n;j++){
+          if(j<n) next[j+1]+=prob[j]*(n-j)/(2*n);
+          if(j>0) next[j-1]+=prob[j]*j/(2*n);
+        }
+        prob=next;
+      }
+    }
+    knobs(root,S,0);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",update));
+    update();
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), max=Math.max(...prob,...equilibrium);
+      const B=L.box(-0.025,1.025,0,1.25*max,46,28,W-65,H-70);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,max/2,max],fy:v=>fmt(v,2),xl:"fraction on right",yl:"probability"});
+      k.fillStyle=C.data;
+      prob.forEach((p,j)=>{
+        const width=B.width/(S.n+1)*0.7;
+        k.fillRect(B.X(j/S.n)-width/2,B.Y(p),width,B.Y(0)-B.Y(p));
+      });
+      path(k,B,equilibrium.map((p,j)=>[j/S.n,p]),C.accent,2);
+      const mean=prob.reduce((s,p,j)=>s+p*j,0);
+      const entropy=prob.reduce((s,p,j)=>s+p*logW[j],0);
+      out.textContent="Step "+S.t+" · mean right count "+fmt(mean,2)+" · mean Boltzmann entropy / kB "+fmt(entropy,3)+". Orange line joins equilibrium probabilities.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-mixing",mixingCount);
+  L.register("thermal-mixing-lab",mixingCount);
+
+  function engineCycle(root) {
+    const S={hot:500,cold:300,leak:0,mode:"engine"};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function draw(){
+      const engine=S.mode==="engine", work=S.hot-S.cold, leak=S.leak*S.cold;
+      const cold=S.cold+(engine?leak:-leak), hot=S.hot+(engine?leak:-leak);
+      const {k,W,H}=shape(cv,0.48,0.95);
+      const B=L.box(-0.2,1.3,180,750,48,25,W-68,H-68);
+      axes(k,B,{xs:[0,1],ys:[200,400,600],xl:"entropy (J/K)",yl:"temperature (K)"});
+      // Rectangle area is the work of the reversible core in both directions.
+      k.fillStyle=alpha(C.data,0.13);
+      k.fillRect(B.X(0),B.Y(S.hot),B.X(1)-B.X(0),B.Y(S.cold)-B.Y(S.hot));
+      path(k,B,[[0,S.hot],[1,S.hot],[1,S.cold],[0,S.cold],[0,S.hot]],C.data,2);
+      for(const [T,dir] of [[S.hot,engine?1:-1],[S.cold,engine?-1:1]]){
+        const x=B.X(0.5), y=B.Y(T);
+        k.strokeStyle=C.accent;k.lineWidth=2;k.beginPath();
+        k.moveTo(x-dir*6,y-5);k.lineTo(x,y);k.lineTo(x-dir*6,y+5);k.stroke();
+      }
+      const ratio=engine?work/hot:cold/work;
+      out.textContent="Core rectangle: "+work+" J of work "+(engine?"out":"in")+
+        " · heat leak "+fmt(leak,1)+" J · net hot transfer "+fmt(hot,1)+" J"+
+        " · net cold transfer "+fmt(cold,1)+" J · "+(engine?"efficiency ":"refrigerator COP ")+fmt(ratio,3)+
+        " · entropy produced "+fmt(leak*(1/S.cold-1/S.hot),3)+" J/K per cycle";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-carnot",engineCycle);
+  L.register("thermal-cycle-lab",engineCycle);
+
+  function gasModes(root) {
+    const S={logT:2, species:"diatomic"};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function modes(T) {
+      let Z=0,sumE=0,sumE2=0;
+      for(let j=0;j<300;j++){
+        const E=2*j*(j+1), weight=(2*j+1)*Math.exp(-E/T);
+        Z+=weight;sumE+=weight*E;sumE2+=weight*E*E;
+        if(j>1 && E/T>48) break;
+      }
+      const x=3000/T;
+      return [(sumE2/Z-(sumE/Z)**2)/(T*T),x*x*Math.exp(-x)/Math.expm1(-x)**2];
+    }
+    // Model curves depend on temperature only; build them once for the log axis.
+    const points=Array.from({length:201},(_,i)=>{
+      const logT=-1+5*i/200, [rot,vib]=modes(10**logT);
+      return [logT,1.5+rot+vib];
+    });
+    function draw(){
+      const diatomic=S.species==="diatomic", T=10**S.logT;
+      const [rot,vib]=diatomic?modes(T):[0,0];
+      const {k,W,H}=shape(cv,0.45,0.85), B=L.box(-1,4,0,4.25,44,25,W-62,H-68);
+      axes(k,B,{xs:[-1,0,1,2,3,4],ys:[0,1,2,3,4],xl:"log₁₀(T / K)",yl:"Cᵥ / (N kB)"});
+      path(k,B,[[-1,1.5],[4,1.5]],C.muted,1.5,[4,3]);
+      if(diatomic) path(k,B,points,C.data,2);
+      dot(k,B.X(S.logT),B.Y(1.5+rot+vib),5,C.accent);
+      out.textContent="Temperature "+fmt(T,2)+" K · Cᵥ / (N kB): translation 1.5, rotation "+
+        fmt(rot,3)+", vibration "+fmt(vib,3)+", total "+fmt(1.5+rot+vib,3)+
+        ". Ideal dilute gas model; the dashed line is the translational contribution.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-gas-modes",gasModes);
+  L.register("thermal-gas-lab",gasModes);
 })();

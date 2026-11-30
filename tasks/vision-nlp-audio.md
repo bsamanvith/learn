@@ -74,7 +74,9 @@ Distant supervision, retrieval, linking and extractive QA. The bounded-span lab 
 Five written chapters, five verified Python outputs, zero curriculum errors or warnings and a successful Astro/Pagefind build. Captured 60 local screenshots covering text, interactive tour and standalone playground on desktop and phone in both themes.
 
 ### vna-7: Batch 5: NLP evaluation, documents and OCR, audio
-- **Status:** open
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapters:** `ml/nlp/nlp-evaluation`, `ml/vision/documents-and-ocr`, `ml/audio/audio-representations`, `ml/audio/speech-recognition`, `ml/audio/audio-generation`
 - **Next step:** add references, write each chapter in full, and create `curriculum/shared/scenes/ml/audio.js` for the audio scenes. Suggested ideas:
   - Audio representations: STFT and mel spectrogram, with the Nyquist and Gabor uncertainty bound.

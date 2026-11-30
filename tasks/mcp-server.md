@@ -33,7 +33,8 @@ Updated: 2026-11-30
   free plan offers one. Decide whether to stay on the free plan.
 
 ### mcp-4: Keep the tool list stable
-- **Status:** ongoing rule
+- **Status:** open (ongoing rule)
+- **Next step:** follow it on every change to the tool list.
 - **Notes:** the server is stateless, so it can't tell Claude that its tools changed. A new tool needs a
   new chat or a connector reconnect. Prefer adding options to existing tools, and batch new tools into rare releases.
 

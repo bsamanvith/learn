@@ -15,7 +15,7 @@ Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvi
 ## Tasks
 
 ### vna-1: Seq2seq and machine translation chapter
-- **Status:** in-progress (about 40% done)
+- **Status:** open (paused 2026-11-30, about 40% done, partial work on main)
 - **Chapter:** `ml/nlp/seq2seq-and-translation` (still `status: stub`)
 - **Done so far:**
   - Draft code, `code/seq2seq-and-translation.py`. It runs IBM Model 1 EM, BLEU from scratch, and a fixed-vector vs attention toy translator. At length 16, word accuracy is 0.205 for the fixed vector and 1.000 with attention. Its output is printed as the trailing comment block, ready to paste.

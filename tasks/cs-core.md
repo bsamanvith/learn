@@ -17,7 +17,7 @@ Status: 20 of 37 chapters written (batches 1–4, PRs #46, #55, #62, #82). Pause
 
 | id | status | chapters / files | next step | updated |
 |---|---|---|---|---|
-| cs-core-b5-scenes | in-progress | `curriculum/shared/scenes/cs/batch5.js` (scenes `cs-bloom`, `cs-sketch`, `cs-suffix`, `cs-scan`) | Code drafted and passes `node --check`, but not yet tested in a browser or used by any chapter. Embed in the four batch 5 chapters below, then screenshot desktop/phone, light/dark. | 2026-11-30 |
+| cs-core-b5-scenes | open (paused, partial work on main) | `curriculum/shared/scenes/cs/batch5.js` (scenes `cs-bloom`, `cs-sketch`, `cs-suffix`, `cs-scan`) | Code drafted and passes `node --check`, but not yet tested in a browser or used by any chapter. Embed in the four batch 5 chapters below, then screenshot desktop/phone, light/dark. | 2026-11-30 |
 | cs-core-b5-probabilistic | open | `computing/data-structures/probabilistic-data-structures` | Write the chapter (Bloom filters, count–min, HyperLogLog, MinHash/LSH). Needs `<Ref>` to `computing/databases/vector-databases`. Uses `cs-bloom`. Do this first: streaming requires it. | 2026-11-30 |
 | cs-core-b5-streaming | open | `computing/algorithms/streaming-algorithms` | Write the chapter (streaming model, reservoir sampling, heavy hitters, sublinear algorithms). Uses `cs-sketch`. | 2026-11-30 |
 | cs-core-b5-strings | open | `computing/data-structures/strings-and-tries` | Write the chapter (tries, suffix arrays, suffix trees/automata, applications). Needs `<Ref>` to `ml/llm/language-modelling`. Uses `cs-suffix`. | 2026-11-30 |

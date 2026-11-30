@@ -60,7 +60,9 @@ Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvi
   - Audio generation: WaveNet, neural codecs (EnCodec, SoundStream) with residual vector quantisation, and AudioLM.
 
 ### vna-8: Known issue in `references.yaml` (not from this workstream)
-- **Status:** open
+- **Status:** in-progress
+- **Owner:** Ledger integration
+- **Updated:** 2026-11-30
 - **Problem:** PyYAML rejects `curriculum/references.yaml`. Around line 2033, unquoted titles containing `?` sit inside flow mappings, for example `muller2019-label-smoothing`. The repo's JS validator accepts the file, so the site is fine.
 - **Next step:** quote those titles so standard YAML parsers also load the file.
 

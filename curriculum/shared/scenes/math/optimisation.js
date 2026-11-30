@@ -524,4 +524,108 @@
     }
     return { el: root, tick() { draw(); } };
   });
+  // Each one-parameter experiment supplies curves in data coordinates and its own units.
+  function methodPlot(root, experiment) {
+    const canvas=root.querySelector("canvas"), slider=root.querySelector("input");
+    const readout=root.querySelector("[data-role=readout]");
+    let model;
+    function update() {
+      model=experiment(Number(slider.value));
+      readout.textContent=model.summary;
+    }
+    slider.addEventListener("input",update); update();
+    return {el:root,tick() {
+      const {k,W,H}=L.shape(canvas,0.46,0.83);
+      const [x0,x1,y0,y1]=model.range;
+      const B=L.box(x0,x1,y0,y1,49,24,W-65,H-68);
+      axes(k,B,{xs:model.xs,ys:model.ys,xl:model.xLabel,grid:true});
+      label(k,model.yLabel,B.left,B.top-9,{size:12});
+      k.save(); k.beginPath(); k.rect(B.left-1,B.top-1,B.width+2,B.height+2); k.clip();
+      model.lines.forEach((line,i)=>path(k,B,line,i===0?C.accent:C.data,2.3,i===0?null:[5,3]));
+      for(const [x,y] of model.points ?? (model.point ? [model.point] : [])) dot(k,B.X(x),B.Y(y),4,C.ink);
+      k.restore();
+    }};
+  }
+  const sampled = (n,fn) => Array.from({length:n+1},(_,i)=>fn(i));
+  L.register("fenchel-contact",root=>methodPlot(root,y=>{
+    const f=x=>x*x/2+Math.abs(x), x=Math.sign(y)*Math.max(0,Math.abs(y)-1), conjugate=x*y-f(x);
+    return {range:[-2.5,2.5,-2,6],xs:[-2,0,2],ys:[0,2,4,6],xLabel:"x",yLabel:"function and affine support",
+      lines:[sampled(160,i=>{const u=i/32-2.5;return [u,f(u)];}),[[-2.5,-2.5*y-conjugate],[2.5,2.5*y-conjugate]]],
+      point:[x,f(x)],summary:"Slope "+y.toFixed(2)+" · contact x = "+x.toFixed(2)+" · conjugate "+conjugate.toFixed(4)+" · dashed: supporting line"};
+  }));
+  L.register("prox-threshold",root=>methodPlot(root,threshold=>{
+    const soft=x=>Math.sign(x)*Math.max(0,Math.abs(x)-threshold);
+    return {range:[-3,3,-3,3],xs:[-3,0,3],ys:[-3,0,3],xLabel:"input v",yLabel:"proximal output",
+      lines:[sampled(120,i=>{const x=i/20-3;return [x,soft(x)];}),[[-3,-3],[3,3]]],
+      point:[1.5,soft(1.5)],summary:"Threshold "+threshold.toFixed(2)+" · prox(1.5) = "+soft(1.5).toFixed(2)+" · dashed: unchanged input"};
+  }));
+  L.register("mirror-simplex",root=>methodPlot(root,eta=>{
+    function weights(t) {const z=Math.exp(-eta*t), sum=1+z+z*z;return [1/sum,z/sum,z*z/sum];}
+    const last=weights(8);
+    return {range:[0,8,0,1],xs:[0,4,8],ys:[0,0.5,1],xLabel:"update",yLabel:"probability",
+      lines:[sampled(8,t=>[t,weights(t)[0]]),sampled(8,t=>[t,weights(t)[2]])],
+      summary:"η = "+eta.toFixed(2)+" · after 8 steps p(best) = "+last[0].toFixed(6)+" · dashed: most costly action"};
+  }));
+  L.register("online-regret-path",root=>methodPlot(root,power=>{
+    const T=2**power;
+    const regret=(t,eta)=>Math.floor(t/2)*eta;
+    return {range:[0,T,0,T/2],xs:[0,T/2,T],ys:[0,T/4,T/2],xLabel:"completed rounds (even)",yLabel:"static regret",
+      lines:[sampled(T/2,i=>[2*i,regret(2*i,1/Math.sqrt(T))]),sampled(T/2,i=>[2*i,regret(2*i,1)])],
+      summary:"T = "+T+" · tuned regret "+regret(T,1/Math.sqrt(T)).toFixed(3)+" · dashed: unit-step regret "+regret(T,1)};
+  }));
+  L.register("strict-saddle-path",root=>methodPlot(root,initial=>{
+    let x=initial, y=1, exit=null;
+    const states=sampled(120,t=>{
+      if(exit===null && Math.abs(x)>=0.5) exit=t;
+      const state=[t,x,y];x-=0.1*x*(x*x-1);y*=0.9;return state;
+    });
+    return {range:[0,120,0,1.05],xs:[0,60,120],ys:[0,0.5,1],xLabel:"gradient step",yLabel:"coordinate",
+      lines:[states.map(([t,x])=>[t,x]),states.map(([t,x,y])=>[t,y])],
+      summary:"Initial x = "+initial.toFixed(3)+" · first x ≥ 0.5: "+(exit===null?"never within horizon":exit)+" · dashed: stable y coordinate"};
+  }));
+  L.register("game-step-radius",root=>methodPlot(root,eta=>{
+    const g=Math.sqrt(1+eta*eta), e=Math.sqrt(1-eta*eta+eta**4);
+    return {range:[0,12,-1.5,2.5],xs:[0,6,12],ys:[-1,0,1,2],xLabel:"update",yLabel:"log₁₀ radius",
+      lines:[sampled(12,t=>[t,t*Math.log10(e)]),sampled(12,t=>[t,t*Math.log10(g)])],
+      summary:"η = "+eta.toFixed(2)+" · extragradient radius at 12: "+(e**12).toFixed(5)+" · dashed: simultaneous radius "+(g**12).toFixed(5)};
+  }));
+  L.register("lp-support-line",root=>methodPlot(root,price=>{
+    const vertices=[[0,0],[2,0],[2,2],[1,3],[0,3],[0,0]];
+    const best=Math.max(...vertices.map(([x,y])=>price*x+y));
+    return {range:[-0.2,3.5,-0.2,4],xs:[0,1,2,3],ys:[0,1,2,3],xLabel:"product x",yLabel:"product y",
+      lines:[vertices,[[0,best],[3.5,best-price*3.5]]],point:price<1?[1,3]:[2,2],
+      summary:"Unit value of x: "+price.toFixed(2)+" · maximum "+best.toFixed(2)+(price===1?" · entire sloping edge optimal":" · one optimal vertex")};
+  }));
+  L.register("odd-cycle-cover",root=>methodPlot(root,index=>{
+    const size=2*index+1;
+    const nodes=sampled(size,i=>[Math.cos(2*Math.PI*i/size),Math.sin(2*Math.PI*i/size)]);
+    const marks=nodes.slice(0,-1).filter((_,i)=>i%2===0);
+    return {range:[-1.4,1.4,-1.4,1.4],xs:[],ys:[],xLabel:"",yLabel:"cycle and selected cover vertices",lines:[nodes],points:marks,
+      summary:size+" vertices · integral cover "+(index+1)+" (marked) · fractional optimum "+(size/2)+" · ratio "+((index+1)/(size/2)).toFixed(4)};
+  }));
+  L.register("sdp-rounding",root=>methodPlot(root,spread=>{
+    const angle=2*Math.PI*spread/3;
+    const lengths=[angle,angle,Math.min(2*angle,2*Math.PI-2*angle)];
+    const sdp=lengths.reduce((s,a)=>s+(1-Math.cos(a))/2,0);
+    const rounded=lengths.reduce((s,a)=>s+a/Math.PI,0);
+    const edge=t=>[t,(1-Math.cos(Math.PI*t))/2];
+    return {range:[0,1,0,1],xs:[0,0.5,1],ys:[0,0.5,1],xLabel:"angle / π",yLabel:"edge contribution",
+      lines:[sampled(120,i=>edge(i/120)),[[0,0],[1,1]]],point:edge(angle/Math.PI),
+      summary:"Spread "+spread.toFixed(2)+" · triangle SDP "+sdp.toFixed(4)+" · expected rounded cut "+rounded.toFixed(4)+" · dashed: separation probability"};
+  }));
+  L.register("zeroth-order-noise",root=>methodPlot(root,logh=>{
+    const mse=s=>{const h=10**s;return h**4+0.0001/(2*h*h);};
+    return {range:[-2,0,-3,0.1],xs:[-2,-1,0],ys:[-3,-2,-1,0],xLabel:"log₁₀ step h",yLabel:"log₁₀ mean square error",
+      lines:[sampled(140,i=>{const x=-2+i/70;return [x,Math.log10(mse(x))];})],
+      point:[logh,Math.log10(mse(logh))],summary:"h = "+(10**logh).toFixed(4)+" · theoretical MSE "+mse(logh).toFixed(6)+" · noise standard deviation 0.01"};
+  }));
+  L.register("scalar-lqr",root=>methodPlot(root,horizon=>{
+    let P=1;
+    const gains=[];
+    for(let k=0;k<horizon;k++){const gain=P/(1+P);gains.push(gain);P=1+gain;}
+    let x=2;const states=[[0,x]];
+    gains.reverse().forEach((gain,t)=>{x*=1-gain;states.push([t+1,x]);});
+    return {range:[0,horizon,0,2.2],xs:[0,horizon],ys:[0,1,2],xLabel:"time step",yLabel:"inventory deviation",
+      lines:[states,[[0,2],[horizon,2]]],summary:"Horizon "+horizon+" · first gain "+gains[0].toFixed(6)+" · optimal cost "+(4*P).toFixed(6)+" · dashed: no control"};
+  }));
 })();

@@ -1,0 +1,57 @@
+<header class="lesson-head">
+  <h1>Function approximation and the deadly triad</h1>
+  <p class="lede">Every reward in a two-state world is zero. Start a linear value predictor slightly above zero. Can a noiseless update that uses the correct target dynamics make its predictions grow?</p>
+</header>
+<article class="lesson">
+  <section id="linear-value-approximation">
+    <h2>One parameter ties two predictions together</h2>
+    <p>Give state A feature 1 and state B feature 2. Let $v_w(s)=\phi(s)w$. Every update to A also changes B. Under the target policy both states move to B, rewards are zero, and $\gamma=0.9$. The true value is zero, which the approximator can represent exactly.</p>
+    <p>The <Ref to="rl/value/monte-carlo-and-td">TD update</Ref> changes $w$ by $\alpha\delta\phi(s)$, where $\delta=\gamma\phi(s')w-\phi(s)w$. This semi-gradient treats the bootstrap target as fixed during differentiation. At A the increment before multiplying by the step size is $0.8w$; at B it is $-0.4w$. A positive TD residual need not indicate any real reward.</p>
+  </section>
+  <section id="convergence-of-linear-td">
+    <h2>Identify the measure behind the projection</h2>
+    <p>With sampling weights $D$, feature matrix $\Phi$ and transition matrix $P$, expected linear TD has drift $b-Aw$, where $A=\Phi^\top D(I-\gamma P)\Phi$. Its fixed point solves a projected Bellman equation under appropriate rank conditions. The <Ref to="math/linalg/least-squares-projection">least-squares projection</Ref> weights state errors by their sampling frequency.</p>
+    <p>For a fixed policy sampled from its stationary distribution, standard linear on-policy TD convergence requires feature coverage, suitable steps and regularity assumptions. In this particular chain the target stationary distribution puts all mass on B. The expected update pulls a positive w down. Changing which states supply updates changes the operator even when the target next states are known exactly.</p>
+  </section>
+  <section id="the-deadly-triad">
+    <h2>Change just the distribution of starting states</h2>
+    <p>Draw A with probability $q$ and B otherwise, while evaluating the target transition to B. This is an expected off-policy prediction update, achievable with a generative sampler that can reset the starting state. Its drift is $(1.2q-0.4)w$. For $q>1/3$ every positive step size multiplies the nonzero error by a factor larger than one. Reducing the step size only slows the growth.</p>
+    <p>Approximation links predictions between states. Bootstrapping makes the next prediction part of the target. Off-policy weighting emphasises the transitions that amplify the error. Baird’s seven-state counterexample gives a richer construction. Experience replay and slow target networks can help empirical stability but they do not prove convergence of arbitrary nonlinear off-policy updates.</p>
+  </section>
+  <section id="gradient-td-methods">
+    <h2>Differentiate an explicit objective</h2>
+    <p>Let $C=E[\phi^2]>0$ and $e(w)=b-Aw$. The scalar mean squared projected Bellman error is $e(w)^2/C$. The negative gradient of half this objective is $Ae(w)/C$. In our zero-reward example it equals $-A^2w/C$, which points towards zero for either sign of nonzero A. At $A=0$ the moment is uninformative and the objective is flat.</p>
+    <p>Gradient-TD algorithms estimate related quantities using an auxiliary vector, avoiding a direct matrix inverse in large problems. Minimising a projected residual and minimising mean-squared error to the true value are distinct objectives. Here they share a minimiser for $A\ne0$ because zero is representable and identifiable.</p>
+  </section>
+  <section id="code"><h2>Iterate the exact expected updates</h2>
+<p>Use a constant step of 0.2 for fifty deterministic expected updates. Compare ordinary semi-gradient TD with descent on half the scalar projected-error objective.</p>
+<pre><code>for q in (0, 0.25, 1/3, 0.5, 0.8):
+    moment = q*(1-0.9*2) + (1-q)*2*(2-0.9*2)
+    covariance = q + (1-q)*4
+    td = projected = 1.
+    for _ in range(50):
+        td -= 0.2 * moment * td
+        projected -= 0.2 * moment**2 * projected / covariance
+    print(f"P(A)={q:.3f}  A={moment:+.3f}  "
+          f"TD={td:.4f}  projected={projected:.4f}")
+
+# P(A)=0.000  A=+0.400  TD=0.0155  projected=0.6692
+# P(A)=0.250  A=+0.100  TD=0.3642  projected=0.9697
+# P(A)=0.333  A=+0.000  TD=1.0000  projected=1.0000
+# P(A)=0.500  A=-0.200  TD=7.1067  projected=0.8519
+# P(A)=0.800  A=-0.560  TD=201.9479  projected=0.1354
+</code></pre>
+<p>At q = 0.5 ordinary TD multiplies the error by 1.04 per update, while the explicit gradient shrinks it. At q = 1/3 both update rules stand still even though the initial predictions are wrong. Noise is unnecessary for either failure.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Evaluate both residuals at w = 2.</p><details><summary>Solution</summary><p>At A the residual is 3.6−2 = 1.6. At B it is 3.6−4 = −0.4.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the expected update multiplier.</p><details><summary>Solution</summary><p>Average the two feature-weighted drifts to get (1.2q−0.4)w. The next parameter is [1+α(1.2q−0.4)]w.</p></details></li>
+      <li><p><span class="tag core">core</span> At q = 0 and step 0.2 what is the w multiplier?</p><details><summary>Solution</summary><p>1−0.2×0.4 = 0.92, a contraction.</p></details></li>
+      <li><p><span class="tag core">core</span> Can the sampling distribution q = 0.8 be the target chain’s stationary distribution?</p><details><summary>Solution</summary><p>No. Every target transition ends at B. This mixture samples different starting states from the target stationary measure.</p></details></li>
+      <li><p><span class="tag code">code</span> Remove bootstrapping by using the exact zero return as the target. Recalculate the drift.</p><details><summary>Solution</summary><p>It is −E[φ²]w. For small enough positive steps it shrinks w for every q.</p></details></li>
+      <li><p><span class="tag core">core</span> What does taking a negative initial w change?</p><details><summary>Solution</summary><p>The drift also changes sign. In the divergent regime its magnitude grows while its sign stays negative.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Find the range of positive step sizes giving strict contraction for the explicit scalar objective when A is nonzero.</p><details><summary>Solution</summary><p>The multiplier is 1−αA²/C. Its magnitude is below one when 0 < α < 2C/A².</p></details></li>
+    </ol>
+  </section>
+</article>

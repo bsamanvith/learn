@@ -1,0 +1,63 @@
+<header class="lesson-head">
+  <div class="eyebrow">Audio</div>
+  <h1>Speech synthesis and audio generation</h1>
+  <p class="lede">Text-to-speech and music models generate waveforms or codec tokens, autoregressively or by diffusion.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>From a score to a sound</h2>
+<p>A score says that a bell should play A for one second. It says little about how sharply the bell starts, how its overtones fade, or the value of the pressure wave at sample 12,347. A generator must decide which information to condition on and which details to synthesise.</p></section>
+
+<section id="vocoders">
+  <h2>Vocoders</h2>
+<p>In a text-to-speech pipeline, a front end can convert text into phonemes and predict durations, pitch or a mel spectrogram. A vocoder renders the acoustic representation into waveform samples. Two recordings can have similar band energies but different phases. A vocoder learns a distribution over plausible waveforms consistent with its conditioning.</p>
+<p>To locate a failure, synthesise once from reference acoustic features and once from predicted features. If only the second version mispronounces a word, inspect the text and acoustic predictor. If both contain the same buzzing artifact, inspect vocoding or the features passed to it. Keep pronunciation, timing and reconstruction fidelity as separate evaluation questions.</p>
+</section>
+
+<section id="autoregressive-audio">
+  <h2>Autoregressive audio</h2>
+<p>WaveNet factors waveform probability into one conditional per sample. A stack of causal convolutions with increasing dilation can use distant samples without a dense filter spanning the entire history. A width-two stack with dilations 1, 2, 4 and 8 sees the current input plus 15 earlier positions. Shift training targets one position so a sample cannot predict itself. Training evaluates known prefixes in parallel, while generating new samples requires successive predictions.</p>
+<p>AudioLM models slower discrete representations. Semantic tokens carry longer-range structure. Coarse and fine acoustic codec tokens supply local sound detail, then a codec decoder produces samples. A token model can continue the rhythm of a short instrumental phrase with fewer time positions than a sample model. Quantisation and multiple codebooks change the number of prediction decisions per second.</p>
+</section>
+
+<section id="diffusion-for-audio">
+  <h2>Diffusion for audio</h2>
+<p>A diffusion vocoder trains with a clean waveform and a random noise level. Form $x_t=\sqrt{\bar\alpha_t}x_0+\sqrt{1-\bar\alpha_t}\epsilon$ for Gaussian noise $\epsilon$. A network predicts the noise from the noisy waveform, the level and conditioning features. At synthesis it starts with noise and iterates a learned reverse process.</p>
+<p>A denoising pass can update many waveform positions in parallel. Latency still depends on the number and cost of passes. Compare methods at the same sample rate, hardware, clip duration and conditioning quality. A plausible bell reconstructed from a mel spectrogram might have a different instantaneous phase from the recorded bell.</p>
+</section>
+
+<section id="voice-cloning-and-risks">
+  <h2>Voice cloning and risks</h2>
+<p>Speech synthesis can preserve a recognisable vocal identity. Permission for recording, model training, publication of generated clips and later reuse are separate decisions for the speaker. For a class demonstration, use synthetic tones to study codecs or use recordings whose agreed scope explicitly covers the demonstration.</p>
+<p>A detector score is evidence about a recording under its test conditions. Compression, background noise, language and unseen generators can change its error rates. Track provenance and label generated clips at distribution time. When attribution matters, evaluate false accusations as well as undetected synthetic speech.</p>
+</section>
+
+<section id="residual-quantisation">
+  <h2>Rigour · rate and residual error</h2>
+<p>Residual vector quantisation starts with a latent $r_0=z$. At stage $b$ pick the nearest codeword $c_b$ to $r_{b-1}$ in squared distance and transmit its index. Set $r_b=r_{b-1}-c_b$. Telescoping gives $z=\sum_{b=1}^B c_b+r_B$, so the latent reconstruction error is exactly the final residual norm. If each book contains zero, the chosen update cannot increase squared error since doing nothing is feasible. A learned book without that option lacks this guarantee.</p>
+<p>In the lab, the latent is 0.73 and stage sizes are 0.50, 0.25 and 0.125 with choices of positive, negative or zero. After the first stage the residual is 0.23. After the second it is −0.02. The third stage can choose zero. This is greedy quantisation. It need not minimise the final error across all possible multi-book index sequences.</p>
+<p>With $F$ frames/s and $K$ entries in each of $B$ books, fixed-width coding uses $FB\lceil\log_2 K\rceil$ bits/s before headers. SoundStream and EnCodec apply residual quantisation to learned vector latents and train a decoder for perceptual quality. Lower latent error and better listener judgements are different claims and require different evaluations.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Inspect the exact reconstruction after each scalar codeword. Three choices require two bits per fixed-width index, leaving one binary pattern unused.</p>
+<pre><code>def quantise(value, steps):
+    residual = value
+    reconstruction = 0
+    for size in steps:
+        book = [0, -size, size]
+        choice = min(book, key=lambda x: abs(residual - x))
+        residual -= choice
+        reconstruction += choice
+        print(f"step {size:.3f}: index {book.index(choice)}, "
+              f"sum {reconstruction:.3f}, residual {residual:.3f}")
+
+quantise(0.73, [0.50, 0.25, 0.125])
+
+# step 0.500: index 2, sum 0.500, residual 0.230
+# step 0.250: index 2, sum 0.750, residual -0.020
+# step 0.125: index 0, sum 0.750, residual -0.020</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/audio/audio-representations">Audio signals and spectrograms</Ref> · <Ref to="ml/generative/autoregressive-models">Autoregressive generative models</Ref></p>
+</article>

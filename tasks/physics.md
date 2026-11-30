@@ -9,7 +9,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | id | status | what (chapter ids / files) | next step | updated | owner | pr |
 | --- | --- | --- | --- | --- | --- | --- |
 | PHY-001 | done | `physics/mechanics/orbits` | none | 2026-11-30 | Physics ledger | [#127](https://github.com/bsamanvith/learn/pull/127) |
-| PHY-002 | open | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 |
+| PHY-002 | done | `physics/mechanics/rigid-bodies` | none | 2026-11-30 | Physics ledger | [#136](https://github.com/bsamanvith/learn/pull/136) |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
 | PHY-005 | in-progress | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | Blackbody radiation, ensembles, and entropy and the arrow of time written and checked at 1200px and 390px. Write heat engines and the ideal gas. | 2026-11-30 | Physics ledger | [#139](https://github.com/bsamanvith/learn/pull/139) |
@@ -53,6 +53,8 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-043 | open | Applied physics and physics for ML (part 2): `physics/applied/physics-informed-ml`, `physics/applied/physics-of-computation`, `physics/applied/plasma-physics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 
 PHY-001 verification in [#127](https://github.com/bsamanvith/learn/pull/127): ran the NumPy simulation, exercised the four tour figures and standalone lab at 1200px and 390px, and checked all 15 retrieval questions and 14 worked exercises were present.
+
+PHY-002 verification in [#136](https://github.com/bsamanvith/learn/pull/136): the NumPy integration and halved-step run resolve the intermediate-axis flip. The tour and standalone experiment were exercised at 1200px and 390px.
 
 ## Checklist for one chapter (stub → written)
 

@@ -33,7 +33,7 @@ The areas are `math/statistics` (new stubs only), `math/causal` and `computing/d
 
 | id | chapter | status | next step | date | owner | pr |
 |---|---|---|---|---|---|---|
-| SCD-01 | math/statistics/probabilistic-programming | in-progress | `sims/ppl.py` is written and runs (see results below); write chapter.yaml (refs: gelman-bda3, Stan/PyMC papers, Betancourt HMC), text.md, tour.html with two scenes (e.g. funnel + HMC trajectory; prior predictive), checks.yaml, exercises | 2026-11-30 | Statistics and causal inference | — |
+| SCD-01 | math/statistics/probabilistic-programming | done | none | 2026-11-30 | Statistics and causal inference | #132 |
 | SCD-02 | math/statistics/statistics-and-ml | open | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 | none | — |
 | SCD-03 | math/causal/causal-graphs | open | write the whole chapter | 2026-11-30 | none | — |
 | SCD-04 | math/causal/experimental-design | open | write the whole chapter | 2026-11-30 | none | — |
@@ -72,3 +72,5 @@ Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five
 | non-centred | 0 | 2,064 | 0.98 |
 
 **Logistic-regression prior predictive check** (5 predictors): the share of prior predictive probabilities below 0.01 or above 0.99 is 0.84 with prior sd 10, 0.41 with sd 2.5 and 0.05 with sd 1.
+
+SCD-01 verification ([PR #132](https://github.com/bsamanvith/learn/pull/132), [chapter commit](https://github.com/bsamanvith/learn/commit/51bc784)). The simulation, validator, unit tests, type checks and build passed. All seven slides were rendered at 390 and 1440 pixels in both themes and both figure controls changed their readouts. The centred school fit on this Mac produced 62 divergences and approximate log-scale ESS 128. The earlier run above used the same model and yielded different numerical trajectories.

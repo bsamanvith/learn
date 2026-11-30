@@ -1,0 +1,63 @@
+<header class="lesson-head">
+  <div class="eyebrow">Tour · LLM training lifecycle</div>
+  <h1>Fine-tuning with one per cent of the parameters</h1>
+  <p class="lede">Full fine-tuning of an 8B model needs about 120 GB of GPU memory before a single activation is stored. LoRA trains a small low-rank correction instead and fits on one consumer GPU; QLoRA shrinks it further. This tour shows why a low-rank update is enough surprisingly often, and what it gives up.</p>
+  <div class="meta"><span><b>Use:</b> → and ← keys, or the bar at the bottom.</span><span><b>Builds on:</b> <Ref to="ml/llm/training/supervised-fine-tuning">supervised fine-tuning</Ref>, <Ref to="math/linalg/low-rank-approximation">low-rank approximation</Ref></span></div>
+</header>
+
+<article class="lesson deck">
+
+  <section id="tour-hook" class="slide">
+    <h2>Ten thousand times fewer</h2>
+    <p class="say">The LoRA paper fine-tuned GPT-3 175B while training 10,000 times fewer parameters than full fine-tuning, and matched or beat it on its benchmarks. On some tasks a rank of 1 or 2 per matrix was enough.</p>
+    <p class="q" data-step>How can a rank-1 change to a 12,288 × 12,288 matrix be enough?</p>
+    <p class="say" data-step>Because adapting a pretrained model to a task needs only a few directions of change. Aghajanyan et al. found that fine-tuning RoBERTa within a random subspace of just 200 parameters reached 90% of full fine-tuning's accuracy on a paraphrase task.</p>
+  </section>
+
+  <section id="tour-lora" class="slide">
+    <h2>The update as a product</h2>
+    <p class="say">LoRA freezes the weight $W$ and learns $\Delta W = \frac{\alpha}{r}BA$, with $A$ of size $r \times k$ and $B$ of size $d \times r$. $B$ starts at zero, so training starts exactly at the pretrained model.</p>
+    <p class="q" data-step>What does it cost at inference?</p>
+    <p class="say" data-step>Nothing: after training, $W + \frac{\alpha}{r}BA$ is merged into one matrix. Or the small adapters are kept separate, so one server can switch between hundreds of fine-tunes of the same base.</p>
+  </section>
+
+  <section id="tour-spectrum" class="slide">
+    <h2>What rank r keeps</h2>
+    <p class="say">By the Eckart–Young theorem, the best rank-$r$ approximation of a full update keeps its top $r$ singular directions. How much that captures depends on how fast the singular values fall. Move the rank and the decay.</p>
+    <figure class="plate" data-scene="lora-spectrum">
+      <div class="stage">
+        <canvas aria-label="Bars of the singular values of a full fine-tuning update, falling with index; the first r bars are highlighted as the part a rank-r update keeps."></canvas>
+        <div class="toolbar">
+          <div class="sliders">
+            <label for="ls-r">rank r <input id="ls-r" type="range" data-k="r" min="1" max="128" step="1"><output data-out="r"></output></label>
+            <label for="ls-p">decay exponent <input id="ls-p" type="range" data-k="p" min="0.2" max="2" step="0.05"><output data-out="p"></output></label>
+          </div>
+          <div class="readout" data-role="readout"></div>
+        </div>
+      </div>
+    </figure>
+  </section>
+
+  <section id="tour-qlora" class="slide">
+    <h2>QLoRA</h2>
+    <p class="say">With the base frozen, its weights need no gradients or optimiser state, so they can be stored in 4 bits. QLoRA uses a 4-bit format matched to normally distributed weights (NF4), and even quantises the quantisation scales.</p>
+    <p class="q" data-step>How big a model fits on one 48 GB GPU?</p>
+    <p class="say" data-step>65B parameters: about 34 GB for the 4-bit base plus the adapters and their Adam state, leaving room for activations. The resulting Guanaco models reached 99.3% of ChatGPT's score on the Vicuna benchmark after 24 hours on one GPU.</p>
+  </section>
+
+  <section id="tour-forget" class="slide">
+    <h2>Learns less, forgets less</h2>
+    <p class="say">On hard targets such as code and maths, Biderman et al. found LoRA clearly behind full fine-tuning: full fine-tuning's weight changes had ranks 10 to 100 times higher than typical LoRA settings.</p>
+    <p class="q" data-step>What does LoRA get in return?</p>
+    <p class="say" data-step>It forgets less of what the base model could do, because its changes are confined to a few directions. Whether that trade is good depends on how far the target is from the base model.</p>
+  </section>
+
+  <section id="tour-check" class="slide">
+    <h2>Check yourself</h2>
+    <details><summary>Why is $B$ initialised to zero?</summary><p>So that $\Delta W = 0$ and training starts exactly at the pretrained model.</p></details>
+    <details><summary>Why can QLoRA store the base in 4 bits but not the adapters?</summary><p>The base is frozen, so only a forward pass and gradients flowing through it are needed; the adapters are updated by small steps that 4 bits could not represent.</p></details>
+    <details><summary>What is the best a rank-r update can do?</summary><p>Capture the top $r$ singular directions of the full update, leaving error $\sum_{i>r}\sigma_i^2$.</p></details>
+    <p class="say"><b>Next:</b> the text derives these, accounts for memory byte by byte, and explains DoRA, LoRA+ and rsLoRA.</p>
+  </section>
+
+</article>

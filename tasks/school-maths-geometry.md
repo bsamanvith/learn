@@ -19,11 +19,11 @@ Scenes: `curriculum/shared/scenes/math/precalculus.js` (prefix `pc-`) and `curri
 
 ## Open and in progress
 
-| id | status | task | files / chapter ids | next step | date |
-|----|--------|------|---------------------|-----------|------|
-| SMG-6 | done | Get the batch 5 work back on main. #94 was merged from a stale branch and deleted it. | `math/geometry/inversion/**`, `math/geometry/projective-techniques/**`, `shared/scenes/math/geometry.js` (geo-inversion, geo-projective), `courses/olympiad-geometry.yaml` (last two milestones), `math/geometry/triangle-centres/tour.html` (inversion link) | Merged in #98 on 2026-11-30. Check: `git diff 75fc6ec origin/main` on those paths is empty. | 2026-11-30 |
-| SMG-7 | open | Add the six olympiad chapters to the CI visual check. | `site/visual/pages.json` | Add the six `/math/geometry/<id>/` pages, run the visual check locally, and fix anything it flags. This can only start after SMG-6. | 2026-11-30 |
-| SMG-8 | open | Small figure polish in geo-projective. | `shared/scenes/math/geometry.js` (geo-projective) | Pascal mode: the fill of a crossed hexagon looks odd, so drop the fill when the sides cross. Polar mode: the readout says "the blue line" in lower case mid-sentence. Cosmetic only. | 2026-11-30 |
-| SMG-9 | open | Possible next olympiad chapter: complex numbers and barycentric coordinates in geometry. | new id under `math/geometry/` (needs a map entry first) | Propose the id and edges to the "Design the full learning platform" thread before writing. Requires triangle-centres and ceva-and-menelaus. | 2026-11-30 |
+| id | status | task | files / chapter ids | next step | date | owner |
+|----|--------|------|---------------------|-----------|------|-------|
+| SMG-6 | done | Get the batch 5 work back on main. #94 was merged from a stale branch and deleted it. | `math/geometry/inversion/**`, `math/geometry/projective-techniques/**`, `shared/scenes/math/geometry.js` (geo-inversion, geo-projective), `courses/olympiad-geometry.yaml` (last two milestones), `math/geometry/triangle-centres/tour.html` (inversion link) | Merged in #98 on 2026-11-30. Check: `git diff 75fc6ec origin/main` on those paths is empty. | 2026-11-30 | none |
+| SMG-7 | in-progress | Add the six olympiad chapters to the CI visual check. | `site/visual/pages.json` | Add the six `/math/geometry/<id>/` pages, run the visual check locally, and fix anything it flags. This can only start after SMG-6. | 2026-11-30 | Geometry ledger |
+| SMG-8 | in-progress | Small figure polish in geo-projective. | `shared/scenes/math/geometry.js` (geo-projective) | Pascal mode: the fill of a crossed hexagon looks odd, so drop the fill when the sides cross. Polar mode: the readout says "the blue line" in lower case mid-sentence. Cosmetic only. | 2026-11-30 | Geometry ledger |
+| SMG-9 | in-progress | Possible next olympiad chapter: complex numbers and barycentric coordinates in geometry. | new id under `math/geometry/` (needs a map entry first) | Proposed `math/geometry/complex-and-barycentric-coordinates` to the coordinating thread. The triangle centres supply the geometric objects and Ceva supplies the side-ratio criterion. Add both as prerequisites and build the chapter. | 2026-11-30 | Geometry ledger |
 
 No uncommitted or partial chapter work exists for this workstream. Everything written is in the merged PRs above or in PR #98.

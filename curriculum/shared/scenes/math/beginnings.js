@@ -114,7 +114,7 @@
       axes(k, A, { xs: [3, 6, 9, 10, 14, 18], ys: [0, 0.05, 0.1, 0.15], fx: v => fmt(v, 0), fy: v => fmt(v, 2), xl: "sum of three dice", grid: true });
       const xs = Array.from({ length: 16 }, (_, t) => t + 3);
       bars(k, A, xs, xs.map(s => cnt[s] / 216), 0.7, t => (xs[t] === 9 ? C.data : xs[t] === 10 ? C.accent : alpha(C.muted, 0.4)));
-      label(k, "9: 25/216 (blue) · 10: 27/216 (orange)", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "9: 25 ways (blue) · 10: 27 (orange)", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       // Right: running estimate of P(10) − P(9) from simulated throws, with ±2 standard errors.
       const g = rng(st.seed * 977), pts = []; let n9 = 0, n10 = 0;
       for (let n = 1; n <= N; n++) { const s = 3 + Math.floor(g() * 6) + Math.floor(g() * 6) + Math.floor(g() * 6); n9 += s === 9; n10 += s === 10; if (n >= 10 && (n % Math.max(1, Math.round(N / 300)) === 0 || n === N)) pts.push([Math.log10(n), (n10 - n9) / n]); }
@@ -151,7 +151,7 @@
       const xt = []; for (let v = 0; v <= Math.floor(lx); v++) xt.push(v);
       axes(k, A, { xs: xt, ys: [0, 1 / 3, 0.5, 2 / 3, 1], fx: pow10, fy: v => fmt(v, 2), xl: "games (log scale)", grid: true });
       path(k, A, sw, C.accent, 2.2); path(k, A, rnd, C.data, 2);
-      label(k, "switch wins · knowing / random host", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "knowing host orange · random blue", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       const B = boxIn(b, -0.5, 1.5, 0, 1, 40, 18, 12, 38);
       axes(k, B, { xs: [], ys: [0, 1 / 3, 0.5, 2 / 3, 1], fy: v => fmt(v, 2), grid: true });
       bars(k, B, [0, 1], [w1 / N, n2 ? w2 / n2 : 0], 0.5, i => (i ? C.data : C.accent));

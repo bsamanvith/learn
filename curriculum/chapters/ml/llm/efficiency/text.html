@@ -1,14 +1,14 @@
 <header class="lesson-head">
-  <div class="eyebrow">Lesson 29 · Stage 7: large language models</div>
+  <div class="eyebrow">Large language models</div>
   <h1>Making LLMs efficient</h1>
   <p class="lede">A 70-billion-parameter model needs over a terabyte of memory to train and 140 GB just to hold in 16-bit precision, and generating text with it is limited less by arithmetic than by how fast the weights can be read from memory. This lesson does the memory and bandwidth arithmetic, then derives the main techniques that make LLMs affordable. Some save memory or time without changing the answer: the KV cache, FlashAttention's online softmax, and speculative decoding, which is provably exact. Others trade a little accuracy for a lot of memory: quantisation, and LoRA, which fine-tunes a low-rank update instead of every weight. Mixture-of-experts layers decouple parameter count from compute. Each exact method is checked against the direct computation in code.</p>
-  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/llm/pretraining-and-scaling/">lesson 27</a>, <a href="/ml/arch/transformer/">lesson 20</a>, <a href="/math/linalg/eigen-svd-pca/">M1</a></span><span><b>Math pulled in:</b> memory and bandwidth arithmetic, the log-sum-exp trick in streaming form, low-rank matrices and the Eckart–Young theorem, rounding error, rejection sampling</span></div>
+  <div class="meta"><span><b>Prerequisites:</b> <a href="/ml/llm/pretraining-and-scaling/">pretraining and scaling</a>, <a href="/ml/arch/transformer/">the transformer</a>, <a href="/math/linalg/eigen-svd-pca/">eigenvalues, SVD and PCA</a></span><span><b>Math pulled in:</b> memory and bandwidth arithmetic, the log-sum-exp trick in streaming form, low-rank matrices and the Eckart–Young theorem, rounding error, rejection sampling</span></div>
 </header>
 
 <article class="lesson">
   <section id="idea">
     <h2>The idea</h2>
-    <p>Lesson 27 counted FLOPs. On real hardware, FLOPs are often not the bottleneck. A GPU has a fixed amount of fast memory (80 GB on an A100 or H100), and moving data between that memory and the arithmetic units has a fixed bandwidth (about 2 TB/s on an A100), which is much slower than the arithmetic (312 TFLOP/s in bfloat16). Most of this lesson is about one of two things: fitting into memory, or doing more arithmetic per byte moved.</p>
+    <p>The <a href="/ml/llm/pretraining-and-scaling/">pretraining and scaling chapter</a> counted FLOPs. On real hardware, FLOPs are often not the bottleneck. A GPU has a fixed amount of fast memory (80 GB on an A100 or H100), and moving data between that memory and the arithmetic units has a fixed bandwidth (about 2 TB/s on an A100), which is much slower than the arithmetic (312 TFLOP/s in bfloat16). Most of this lesson is about one of two things: fitting into memory, or doing more arithmetic per byte moved.</p>
   </section>
 
   <section id="memory">
@@ -61,7 +61,7 @@
       <p>$$\mathbf{h} = W_0\mathbf{x} + \frac{\alpha}{r}BA\mathbf{x},\qquad B\in\mathbb{R}^{d\times r},\ A\in\mathbb{R}^{r\times k},\ r\ll\min(d, k).$$</p>
     </div>
     <p>Only $A$ and $B$ are trained: $r(d + k)$ numbers instead of $dk$. With $d = k = 4096$ and $r = 8$ that is 65,536 instead of 16.8 million, 256 times fewer, and the optimiser states shrink with them. $A$ starts random and $B$ starts at zero, so $BA = 0$ and the model starts exactly at $W_0$, while gradients can still flow (exercise 5). After training, $BA$ can be added into $W_0$, so inference costs nothing extra; or many small adapters can be kept for one shared base model. QLoRA (Dettmers et al., 2023) stores the frozen $W_0$ in 4 bits and trains 16-bit adapters on top, which fine-tuned a 65B model on a single 48 GB GPU.</p>
-    <p>By the Eckart–Young theorem (M1), the best rank-$r$ approximation of a matrix keeps its top $r$ singular values. If the change a task needs, $\Delta$, has rank above $r$, LoRA can at best capture its top $r$ singular directions, and the rest is lost. The code shows both sides.</p>
+    <p>By the <a href="/math/linalg/eigen-svd-pca/">Eckart–Young theorem</a>, the best rank-$r$ approximation of a matrix keeps its top $r$ singular values. If the change a task needs, $\Delta$, has rank above $r$, LoRA can at best capture its top $r$ singular directions, and the rest is lost. The code shows both sides.</p>
   </section>
 
   <section id="moe">

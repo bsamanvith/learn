@@ -1,0 +1,63 @@
+<header class="lesson-head">
+  <div class="eyebrow">Audio</div>
+  <h1>Speech recognition</h1>
+  <p class="lede">From HMMs to CTC to attention: modern recognisers like Whisper map audio to text end to end, trained on huge weakly labelled data.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>How long is a letter?</h2>
+<p>Two readers can say “book” at different speeds. A transcript specifies neither the frame at which the vowel starts nor how long the final consonant lasts. How can both recordings train the same recogniser?</p></section>
+
+<section id="the-classical-pipeline">
+  <h2>The classical pipeline</h2>
+<p>A classical recogniser separates the acoustic model, a pronunciation lexicon and a word language model. For a candidate word sequence the lexicon supplies possible phone sequences. HMM states can stay put for another frame or advance, representing variable durations. A decoder combines acoustic evidence, pronunciation and language-model scores.</p>
+<p>“Write” and “right” can have identical pronunciations. More acoustic frames need not distinguish them, while “turn right” supplies useful linguistic context. A language model can also bias an unfamiliar name toward a common word. Preserve a vocabulary and pronunciation test set when assessing rare-word errors.</p>
+</section>
+
+<section id="ctc">
+  <h2>CTC</h2>
+<p>A CTC encoder emits per-frame probabilities for letters or subwords and blank. For a frame path, merge adjacent repeats first and remove blanks second. Summing frame-product probabilities over paths with the desired collapse gives the transcript probability. The alignment is hidden, yet the target order stays monotone.</p>
+<p>Take two frames with $p(a)=0.4$ and $p(\mathrm{blank})=0.6$ independently. The best individual path is blank–blank with probability 0.36. The paths a–a, blank–a and a–blank all spell “a”, with total probability 0.64. Greedy best-path decoding therefore returns the less likely transcript. Prefix beam search can accumulate multiple paths into a prefix.</p>
+</section>
+
+<section id="attention-encoders-decoders">
+  <h2>Attention encoders–decoders</h2>
+<p>An attention encoder–decoder predicts each next text token from earlier text tokens and audio features. Cross-attention permits flexible alignment between decoder steps and encoder frames. Whisper uses log-mel inputs and a transformer trained on weakly labelled multilingual audio. Its task and language tokens tell the decoder how to interpret the clip.</p>
+<p>Autoregressive language context helps resolve acoustically ambiguous words. It can also encourage plausible words during silence or noise. Evaluate quiet intervals, rare names, accents and recording devices separately. A streaming recogniser has another constraint: outputs must use only audio available before a latency deadline. An offline encoder can use future context unavailable to it.</p>
+</section>
+
+<section id="evaluation">
+  <h2>Evaluation</h2>
+<p>Word error rate is $(S+D+I)/N$, where the numerator is the minimum edit cost in word substitutions, deletions and insertions relative to $N$ reference words. For “read the book” versus “read a blue book”, one substitution and one insertion suffice, giving $2/3$. Insertions can push WER above one. Normalisation of numbers, case and punctuation must be specified.</p>
+<p>Aggregate edit counts before division to obtain a word-weighted corpus WER. A simple mean over utterances gives a one-word clip the same weight as a paragraph. For an empty reference, a per-utterance rate is undefined, but false insertions during silence still matter. Count them explicitly or include them in corpus totals with nonempty reference data.</p>
+</section>
+
+<section id="ctc-forward-backward">
+  <h2>Rigour · CTC forward–backward</h2>
+<p>Interleave blanks with a target to obtain states $z=(\epsilon,y_1,\epsilon,\ldots,y_U,\epsilon)$. At frame one initialise the leading blank and first label with their emission probabilities. Each later state may stay, advance one step, or skip over a blank to a different nonblank label. For state $s$, let $P(s)$ be these permitted predecessors. Then $\alpha_t(s)=p_t(z_s)\sum_{u\in P(s)}\alpha_{t-1}(u)$. The last blank and last label both accept. Their sum gives the transcript probability. For an empty target only the all-blank path is legal.</p>
+<p>For the backward pass define $\beta_t(s)$ as the probability of an accepting suffix after occupying state $s$ at frame $t$. Give both accepting states terminal value one. Sum $p_{t+1}(z_v)\beta_{t+1}(v)$ over legal successor states $v$. Splitting a complete path at a frame gives posterior occupancy $\alpha_t(s)\beta_t(s)/p(y\mid x)$. Sum occupancies for the same emitted symbol to obtain its soft target in the gradient of the negative log-likelihood. Disjoint predecessors count every path exactly once. Time is $O(TU)$; log-sum-exp or scaling prevents underflow.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Enumerate all four frame paths. Compare their collapsed probabilities with the forward recursion for the extended label sequence blank–a–blank.</p>
+<pre><code>from itertools import product
+from collections import defaultdict
+from itertools import groupby
+
+for blank in (0.4, 0.6, 0.8):
+    totals = defaultdict(float)
+    for path in product("_a", repeat=2):
+        p = 1
+        for token in path:
+            p *= blank if token == "_" else 1 - blank
+        text = "".join(t for t, _ in groupby(path) if t != "_")
+        totals[text] += p
+    print(f"blank {blank:.1f}: empty {totals['']:.2f}, a {totals['a']:.2f}")
+
+# blank 0.4: empty 0.16, a 0.84
+# blank 0.6: empty 0.36, a 0.64
+# blank 0.8: empty 0.64, a 0.36</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/audio/audio-representations">Audio signals and spectrograms</Ref> · <Ref to="ml/probabilistic/hidden-markov-models">Hidden Markov models</Ref></p>
+</article>

@@ -1,0 +1,60 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Pretrained encoders: ELMo, BERT and fine-tuning</h1>
+  <p class="lede">Pretrain a bidirectional transformer by filling in masked words, then fine-tune it on each task: the BERT recipe that ruled NLP from 2018 until LLMs.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Two banks in one sentence</h2>
+<p>“The bank approved a loan near the river bank.” A static dictionary returns the same vector twice. A tagger or search engine needs a representation of each occurrence. The training signal that creates such representations also determines how they can be used.</p></section>
+
+<section id="contextual-embeddings">
+  <h2>Contextual embeddings</h2>
+<p>ELMo learns a forward language model and a backward language model. For each token it concatenates the two states at a layer, then learns a task-specific mixture of layers. The forward predictor for the first “bank” has seen little context. The backward state carries evidence from “approved a loan”. A downstream model can use both without retraining the original language models.</p>
+<p>BERT instead permits left and right context to interact inside each encoder layer. Giving that encoder the visible answer at the position where it must predict a word would make copying trivial. The pretraining task therefore changes the input.</p>
+</section>
+
+<section id="masked-language-modelling">
+  <h2>Masked language modelling</h2>
+<p>BERT samples 15% of token positions as prediction targets. Of those selected, approximately 80% become [MASK], 10% receive a random vocabulary item and 10% stay unchanged. On average 120 of 1,000 tokens become explicit masks, while all 150 selected positions contribute a cross-entropy term. Dynamic masking, used by RoBERTa, changes which positions a sentence exposes over repeated visits.</p>
+<p>ELECTRA trains a small generator on selected positions and uses its samples to corrupt the sequence. At every position a discriminator predicts whether the observed token equals the original. A sampled token that happens to be correct counts as original. This provides many more labelled positions per sequence, though binary discrimination and full vocabulary prediction have different costs and difficulty.</p>
+</section>
+
+<section id="fine-tuning-for-tasks">
+  <h2>Fine-tuning for tasks</h2>
+<p>For sentiment classification, attach a linear softmax head to a pooled sentence representation. For tagging, apply a shared head at each token and align subword pieces with word-level labels. For extractive QA, separate heads score candidate span starts and ends. The target dictates what must be pooled or preserved.</p>
+<p>Fine-tuning propagates task gradients into the encoder. A frozen encoder with a trained head is a useful comparison when labelled data are scarce. Fit the vocabulary and choose checkpoints without access to test labels. When several chunks come from one document, split by document before training to avoid memorising repeated passages.</p>
+</section>
+
+<section id="sentence-embeddings">
+  <h2>Sentence embeddings</h2>
+<p>A cross-encoder can attend across a query and one candidate together. A bi-encoder maps each side independently, so candidate vectors can be stored in advance and compared with cosine similarity. That saving matters when searching a collection. It removes direct token-to-token interaction until a later reranking stage.</p>
+<p>Contextual vectors can share a dominant direction, making unrelated sentences surprisingly similar. SimCSE makes two passes over the same sentence with independent dropout masks and treats the resulting views as a positive pair. Other batch members supply negatives. Temperature controls how sharply a close competitor is penalised. A genuine paraphrase used as a negative gives a misleading gradient.</p>
+</section>
+
+<section id="conditional-objectives">
+  <h2>Rigour · what each objective estimates</h2>
+<p>Fix a corrupted input $c$ and selected position $i$. The expected prediction loss is $H(P_c)+D_{\rm KL}(P_c\Vert q_c)$, where $P_c$ is the distribution of the original token conditional on observing $c$ at a selected position. Gibbs’ inequality minimises this at $q_c=P_c$. In a single-mask experiment with the other words intact, that distribution is $p(x_i\mid x_{-i})$. Simultaneous masks and unchanged tokens condition on the actual corruption process.</p>
+<p>With one positive and $N-1$ negatives, let $z_j$ be similarity divided by temperature. The contrastive loss is $\log\sum_j e^{z_j}-z_+$. Equal logits give $\log N$. If the positive is the highest-scoring item the loss is at most $\log N$, since each $e^{z_j-z_+}\le1$. A negative that outranks the positive breaks that bound. With two logits $(0,4)$ and the first item positive the loss is about 4.018, far above $\log 2$. It is the information estimate $\log N-L$, under the usual independent-negative sampling assumptions, that is capped by $\log N$.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Compute the normaliser after subtracting the largest score, then recover the probability assigned to the matching sentence.</p>
+<pre><code>from math import exp, log
+
+def contrastive(scores, positive):
+    peak = max(scores)
+    log_partition = peak + log(sum(exp(x - peak) for x in scores))
+    return log_partition - scores[positive]
+
+for score in (-4, 0, 4):
+    loss = contrastive([score, 0, 0, 0], 0)
+    print(f"positive {score:+d}: probability {exp(-loss):.3f}, loss {loss:.3f}")
+
+# positive -4: probability 0.006, loss 5.105
+# positive +0: probability 0.250, loss 1.386
+# positive +4: probability 0.948, loss 0.053</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/arch/transformer">The Transformer</Ref> · <Ref to="ml/arch/embeddings">Word embeddings</Ref> · <Ref to="ml/llm/retrieval">Retrieval-augmented generation</Ref></p>
+</article>

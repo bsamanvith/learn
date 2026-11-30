@@ -19,7 +19,7 @@ for it in range(1, 31):
                 count[fw][ew] += t[fw][ew] / z; total[ew] += t[fw][ew] / z
     t = {f: {e: count[f][e] / total[e] if total[e] else 0 for e in E} for f in F}
     if it in (1, 2, 5, 30):
-        print(f"EM iteration {it:2d}: log-likelihood {ll:8.3f}   t(haus|house) {t['haus']['house']:.3f}   t(das|the) {t['das']['the']:.3f}")
+        print(f"EM iteration {it:2d}: pre-update log-likelihood {ll:8.3f}   t(haus|house) {t['haus']['house']:.3f}   t(das|the) {t['das']['the']:.3f}")
 f, e = pairs[4]
 print("best alignment of 'das kleine haus':", ", ".join(f"{fw}->{max(e, key=lambda ew: t[fw][ew])}" for fw in f))
 
@@ -28,7 +28,10 @@ def bleu(hyp, ref, N=4):
     hyp, ref = hyp.split(), ref.split(); logp = 0
     for n in range(1, N + 1):
         h = Counter(tuple(hyp[i:i + n]) for i in range(len(hyp) - n + 1)); r = Counter(tuple(ref[i:i + n]) for i in range(len(ref) - n + 1))
-        match = sum(min(c, r[g]) for g, c in h.items()); logp += math.log(max(match, 1e-9) / max(sum(h.values()), 1)) / N
+        match = sum(min(c, r[g]) for g, c in h.items())
+        if not match:
+            return 0.0
+        logp += math.log(match / sum(h.values())) / N
     bp = min(1.0, math.exp(1 - len(ref) / len(hyp)))
     return bp * math.exp(logp)
 ref = "the cat is sitting on the mat in the sun"
@@ -85,3 +88,22 @@ for L in (4, 8, 16):
     print(f"length {L:2d}: word accuracy, one {d}-dim vector {accA:.3f}   with attention {accB:.3f}")
 print("attention of output positions 0-3 (rows) over input positions 0-3, length 16:")
 print(np.round(A[:, :4, :4].mean(0), 2))
+
+# EM iteration  1: pre-update log-likelihood  -25.085   t(haus|house) 0.440   t(das|the) 0.440
+# EM iteration  2: pre-update log-likelihood  -19.267   t(haus|house) 0.583   t(das|the) 0.583
+# EM iteration  5: pre-update log-likelihood  -16.688   t(haus|house) 0.864   t(das|the) 0.864
+# EM iteration 30: pre-update log-likelihood  -15.816   t(haus|house) 1.000   t(das|the) 1.000
+# best alignment of 'das kleine haus': das->the, kleine->small, haus->house
+# BLEU 1.000   the cat is sitting on the mat in the sun
+# BLEU 0.591   the cat sits on the mat in the sun
+# BLEU 0.786   in the sun the cat is sitting on the mat
+# BLEU 0.000   the the the the the the the the the
+# BLEU 0.223   the cat is sitting
+# length  4: word accuracy, one 16-dim vector 1.000   with attention 1.000
+# length  8: word accuracy, one 16-dim vector 0.958   with attention 1.000
+# length 16: word accuracy, one 16-dim vector 0.205   with attention 1.000
+# attention of output positions 0-3 (rows) over input positions 0-3, length 16:
+# [[0.   0.98 0.   0.  ]
+#  [0.98 0.   0.   0.  ]
+#  [0.   0.   0.   0.98]
+#  [0.   0.   0.98 0.  ]]

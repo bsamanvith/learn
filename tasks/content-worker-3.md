@@ -2,44 +2,55 @@
 
 Workstream owned by the thread "Write math: optimisation and beyond". It covers the chapters under `curriculum/chapters/math/{optimisation,ode,functional,discrete}`.
 
-**Status:** paused on 2026-11-30 at Samanvith's request. Any agent may pick up a task: set it to `in-progress` with your thread and the date, and set it to `done` (with the PR number) once merged.
+All 28 tasks in this ledger are complete. The publication table links each batch to its chapter content and pull request.
 
-**Done so far (merged):** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
+**Earlier work:** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
 
 ## Tasks
 
-| id | status | chapter | next step | updated |
-|---|---|---|---|---|
-| cw3-01 | open (paused, partial work on main) | math/discrete/probabilistic-method | Done: `sims/probmethod.py`, `tour.html`, `chapter.yaml` (status `draft`), `threshold-lab` scene in `curriculum/shared/scenes/math/discrete.js`. Next: write `text.md` from the sim output, `checks.yaml` (12+ items), `problems/exercises.md` (14 items, at least 2 proofs and 1 code exercise), then set status `written` and screenshot the lab. | 2026-11-30 |
-| cw3-02 | open | math/discrete/expanders | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-03 | open | math/discrete/graph-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-04 | open | math/discrete/ramsey-and-extremal | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-05 | open | math/discrete/matchings-and-flows | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-06 | open | math/discrete/boolean-functions | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-07 | open | math/functional/banach-spaces | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-08 | open | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-09 | open | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-10 | open | math/functional/optimal-transport | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-11 | open | math/optimisation/convex-analysis | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-12 | open | math/optimisation/proximal-methods | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-13 | open | math/optimisation/mirror-descent | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-14 | open | math/optimisation/online-convex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-15 | open | math/optimisation/nonconvex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-16 | open | math/optimisation/minimax-and-games | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-17 | open | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-18 | open | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-19 | open | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-20 | open | math/optimisation/black-box-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-21 | open | math/optimisation/optimal-control | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-22 | open | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-23 | open | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-24 | open | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-25 | open | math/ode/characteristics-and-conservation-laws | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-26 | open | math/ode/elliptic-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-27 | open | math/ode/nonlinear-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
-| cw3-28 | open | math/ode/ergodic-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 |
+| id | status | chapter | next step | updated | owner | pr |
+|---|---|---|---|---|---|---|
+| cw3-01 | done | math/discrete/probabilistic-method | none | 2026-11-30 | Content worker 3 | #133 |
+| cw3-02 | done | math/discrete/expanders | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-03 | done | math/discrete/graph-theory | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-04 | done | math/discrete/ramsey-and-extremal | none | 2026-11-30 | Content worker 3 | #133 |
+| cw3-05 | done | math/discrete/matchings-and-flows | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-06 | done | math/discrete/boolean-functions | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-07 | done | math/functional/banach-spaces | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-08 | done | math/functional/operators-and-spectra | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-09 | done | math/functional/distributions-and-sobolev | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-10 | done | math/functional/optimal-transport | none | 2026-11-30 | Content worker 3 | #143 |
+| cw3-11 | done | math/optimisation/convex-analysis | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-12 | done | math/optimisation/proximal-methods | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-13 | done | math/optimisation/mirror-descent | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-14 | done | math/optimisation/online-convex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-15 | done | math/optimisation/nonconvex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-16 | done | math/optimisation/minimax-and-games | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-17 | done | math/optimisation/linear-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-18 | done | math/optimisation/integer-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-19 | done | math/optimisation/semidefinite-programming | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-20 | done | math/optimisation/black-box-optimisation | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-21 | done | math/optimisation/optimal-control | none | 2026-11-30 | Content worker 3 | #148 |
+| cw3-22 | done | math/ode/linear-odes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-23 | done | math/ode/bifurcations-and-chaos | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-24 | done | math/ode/sturm-liouville | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-25 | done | math/ode/characteristics-and-conservation-laws | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-26 | done | math/ode/elliptic-pdes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-27 | done | math/ode/nonlinear-pdes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-28 | done | math/ode/ergodic-theory | none | 2026-11-30 | Content worker 3 | #152 |
 
-Suggested order: finish cw3-01, then the rest of math/discrete (cw3-02 to cw3-06), then math/functional, then optimisation and ODEs. Do ramsey-and-extremal before or with the probabilistic method's final pass, because the probabilistic method requires it.
+## Publication and verification
+
+Each batch ran its Python experiments and the curriculum validator. The labs were exercised in Chromium at 390 px and 1,200 px in light and dark themes.
+
+| Ledger IDs | Chapter content commit | Pull request |
+|---|---|---|
+| cw3-01, cw3-04 | [20e9654](https://github.com/bsamanvith/learn/commit/20e9654) | [#133](https://github.com/bsamanvith/learn/pull/133) |
+| cw3-02, cw3-03, cw3-05, cw3-06 | [96afa5a](https://github.com/bsamanvith/learn/commit/96afa5a) | [#140](https://github.com/bsamanvith/learn/pull/140) |
+| cw3-07–cw3-10 | [7e4e91a](https://github.com/bsamanvith/learn/commit/7e4e91a) | [#143](https://github.com/bsamanvith/learn/pull/143) |
+| cw3-11–cw3-16 | [4052e87](https://github.com/bsamanvith/learn/commit/4052e87) | [#146](https://github.com/bsamanvith/learn/pull/146) |
+| cw3-17–cw3-21 | [8f4251a](https://github.com/bsamanvith/learn/commit/8f4251a) | [#148](https://github.com/bsamanvith/learn/pull/148) |
+| cw3-22–cw3-28 | [d8e5960](https://github.com/bsamanvith/learn/commit/d8e5960) | [#152](https://github.com/bsamanvith/learn/pull/152) |
 
 ## What "written" means for a chapter here
 

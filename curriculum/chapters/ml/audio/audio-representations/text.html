@@ -1,0 +1,61 @@
+<header class="lesson-head">
+  <div class="eyebrow">Audio</div>
+  <h1>Audio signals and spectrograms</h1>
+  <p class="lede">Sound is a pressure wave sampled thousands of times a second; spectrograms and mel features turn it into images networks can read.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>A note that changes pitch after sampling</h2>
+<p>Imagine sampling the motion of a tuning fork 8,000 times per second. A pure 5,000 Hz cosine and a 3,000 Hz cosine can give exactly the same sequence of readings. Once those readings are stored, increasing the file’s sample rate cannot reveal which fork was present.</p></section>
+
+<section id="sampling-audio">
+  <h2>Sampling audio</h2>
+<p>The sample rate specifies time spacing, while bit depth determines the number of quantisation levels for each amplitude. At 16 kHz one sample spans 62.5 microseconds. Mono 16-bit PCM at that rate uses 256,000 bits per second before headers or compression. Clipping flattens amplitudes outside the recording range and introduces new frequency components.</p>
+<p>Sampling replicates the continuous spectrum at multiples of the sample rate. For a baseband signal supported strictly below half the sample rate, these replicas do not overlap and ideal reconstruction is possible. Real recorders low-pass filter before sampling or downsampling, leaving a transition band below Nyquist. Filtering after aliasing has already mixed frequencies cannot separate them.</p>
+</section>
+
+<section id="the-stft-and-spectrograms">
+  <h2>The STFT and spectrograms</h2>
+<p>Take a short window around a time of interest, taper its ends, and Fourier transform that frame. Repeat after a hop of $H$ samples. Each complex coefficient has both a magnitude and a phase. A spectrogram typically displays power or its logarithm against time and frequency. A Hann taper reduces distant leakage from the window edges but broadens the main lobe.</p>
+<p>At 16 kHz, 400 samples span 25 ms. A 160-sample hop advances 10 ms. A 400-point transform places bins 40 Hz apart. Zero padding to 800 points samples the same window spectrum at 20 Hz spacing. It cannot supply the resolving power of observing a longer signal. Short windows better localise a drum onset. Longer windows better distinguish nearby sustained notes.</p>
+</section>
+
+<section id="mel-scale-and-mfccs">
+  <h2>Mel scale and MFCCs</h2>
+<p>A mel filterbank pools spectral power in overlapping frequency bands, with finer spacing at lower frequencies. Take the log after flooring tiny energies to avoid logarithms of zero. A common speech frontend uses these log-mel values as a time-by-band image. Filtering discards within-band detail and the original phase.</p>
+<p>Mel-frequency cepstral coefficients apply a discrete cosine transform to log-mel energies. Keeping only low-order coefficients describes the broad spectral envelope and discards rapid variation across bands. The choice of sample rate, window, hop, log base and normalisation belongs to the definition of a feature pipeline. Substituting a different frontend changes what a trained recogniser sees.</p>
+</section>
+
+<section id="neural-audio-codecs">
+  <h2>Neural audio codecs</h2>
+<p>A neural codec learns an encoder that downsamples a waveform to latent frames. A quantiser replaces each frame with one or more codebook indices. A decoder synthesises a waveform from those choices. Training trades reconstruction fidelity against the number of bits sent. Good sounding reconstruction can still discard details needed for a measurement task.</p>
+<p>With 50 frames per second, four 1,024-entry codebooks and fixed-width indices, the raw rate is $50\times4\times10=2{,}000$ bits per second. Further entropy coding may change the transmitted rate. Codec tokens preserve acoustic detail demanded by reconstruction. A representation trained to predict linguistic content can group recordings that differ greatly in pitch or microphone response.</p>
+</section>
+
+<section id="sampling-and-localisation">
+  <h2>Rigour · aliasing and time–frequency localisation</h2>
+<p>At sample $n$, adding an integer multiple of the sampling rate to a cosine’s frequency adds an integer multiple of $2\pi$ to its phase. Cosine symmetry also identifies $f$ with $f_s-f$. This proves the 5 kHz and 3 kHz example and explains the folding in the playground.</p>
+<p>For the time–frequency trade-off use a smooth decaying unit-energy window $g(t)$ centred in time and frequency. Let $\sigma_t^2=\int t^2|g|^2dt$ and $\sigma_f^2=\int f^2|\hat g|^2df$ with Fourier kernel $e^{-2\pi i f t}$. Integrating the derivative of $t|g|^2$ gives $1=-2\,\mathrm{Re}\int t\bar g g'\,dt$. Cauchy–Schwarz bounds the absolute right side by $2\sigma_t\|g'\|_2$. Parseval gives $\|g'\|_2=2\pi\sigma_f$, hence $\sigma_t\sigma_f\ge1/(4\pi)$. A Gaussian achieves equality. This spread bound concerns window energy, distinct from FFT bin spacing.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Compute the alias frequency, then compare eight discrete samples directly. Equality at the sample times leaves the original continuous frequency ambiguous.</p>
+<pre><code>from math import cos, pi
+
+rate = 8000
+for frequency in (1000, 3000, 5000, 8000):
+    folded = abs((frequency + rate / 2) % rate - rate / 2)
+    def samples(hz):
+        return [cos(2 * pi * hz * n / rate) for n in range(8)]
+    error = max(abs(a - b) for a, b in zip(samples(frequency), samples(folded)))
+    assert error &lt; 1e-12
+    print(f"{frequency} Hz -&gt; {folded:.0f} Hz; first two {samples(frequency)[0]:.1f}, {samples(frequency)[1]:.3f}")
+
+# 1000 Hz -&gt; 1000 Hz; first two 1.0, 0.707
+# 3000 Hz -&gt; 3000 Hz; first two 1.0, -0.707
+# 5000 Hz -&gt; 3000 Hz; first two 1.0, -0.707
+# 8000 Hz -&gt; 0 Hz; first two 1.0, 1.000</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="math/fourier/dft-and-fft">The discrete Fourier transform and the FFT</Ref></p>
+</article>

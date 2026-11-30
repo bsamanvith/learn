@@ -1,0 +1,62 @@
+<header class="lesson-head">
+  <h1>Rainbow and distributional RL</h1>
+  <p class="lede">One game pays two points every time. Another pays zero or four with equal probability. Both have value two. What would your value network need to predict to tell the games apart?</p>
+</header>
+<article class="lesson">
+  <section id="double-q-learning">
+    <h2>Separate action selection from evaluation</h2>
+    <p>A <Ref to="rl/value/dqn">DQN</Ref> bootstraps from a maximum over estimated action values. Even unbiased per-action noise can bias the maximum upward. If two actions truly pay zero and each estimate independently equals ±1 with equal probability, the maximum is −1 only a quarter of the time. Its mean is 0.5.</p>
+    <p>Double DQN uses the online network to choose the next action and the target network to evaluate that choice. With an independent zero-mean evaluation error the selection bias in the toy expectation disappears. Real online and target networks share training history, so independence is an idealisation.</p>
+  </section>
+  <section id="prioritised-replay-and-duelling-networks">
+    <h2>Change the sample distribution or the parameterisation</h2>
+    <p>Prioritised replay samples transitions with probabilities related to their TD error. With $N$ buffer items and sampling probability $P(i)>0$, the weight $1/[NP(i)]$ restores the uniform-buffer expectation for a fixed per-item quantity. Fractional exponents trade full correction for lower variance. Large error can identify noise as well as useful learning.</p>
+    <p>A duelling network represents $Q(s,a)=V(s)+A(s,a)-\mathrm{mean}_{a'}A(s,a')$. Mean-centering makes the state baseline the average action value. Without centering, adding a constant to V and subtracting it from every advantage changes neither prediction nor loss. Neither replay priorities nor the duelling split turns a scalar output into a return distribution.</p>
+  </section>
+  <section id="distributional-rl">
+    <h2>Project a Bellman target onto atoms</h2>
+    <p>Distributional RL predicts the law of $Z(s,a)$, the random discounted return. For a fixed policy the distributional Bellman target has the law of $R+\gamma Z(S',A')$. Taking expectations recovers the ordinary Bellman equation. C51 fixes a support and learns its masses. An off-grid target atom $y$ between neighbouring atoms $l,u$ gives the upper atom mass $(y-l)/(u-l)$ and the lower atom the complement. This preserves mass and, within the support, mean.</p>
+    <p>With atoms 0, 2 and 4, a certain target of 1 is represented as half its mass at 0 and half at 2. The projected variance is larger than the original: discretisation can manufacture apparent spread. Quantile approaches instead learn support positions at fixed cumulative levels using <Ref to="math/statistics/quantile-regression">quantile losses</Ref>.</p>
+  </section>
+  <section id="rainbow">
+    <h2>Read the ablations component by component</h2>
+    <p>Rainbow combines Double DQN, prioritised replay, duelling networks, multi-step returns, a categorical distributional head and noisy networks for exploration. They affect different parts of one update: which examples arrive, how targets are computed, how values are parameterised and how actions are explored. Compare a component removal at matched environment steps and report variability across games or seeds.</p>
+    <p>The lab holds all those choices fixed except projection. A target outside the allowed support is clipped to the edge. The clipped probability still sums correctly but its expected value changes. Inspect edge mass before interpreting differences between return distributions.</p>
+  </section>
+  <section id="code"><h2>Inspect a categorical projection</h2>
+<p>Project a point return onto the three-atom support. Print both the projected mean and the variance introduced by the projection.</p>
+<pre><code>from math import floor
+
+support = (0, 2, 4)
+for target in (-1, 0, 1, 2.5, 4, 5):
+    pos = min(4, max(0, target)) / 2
+    low = floor(pos)
+    frac = pos-low
+    mass = [0., 0., 0.]
+    mass[low] += 1-frac
+    mass[min(2,low+1)] += frac
+    mean = sum(p*x for p,x in zip(mass,support))
+    var = sum(p*(x-mean)**2 for p,x in zip(mass,support))
+    print(f"target={target:4.1f}  mass={mass}  mean={mean:.2f}  var={var:.2f}")
+
+# target=-1.0  mass=[1.0, 0.0, 0.0]  mean=0.00  var=0.00
+# target= 0.0  mass=[1.0, 0.0, 0.0]  mean=0.00  var=0.00
+# target= 1.0  mass=[0.5, 0.5, 0.0]  mean=1.00  var=1.00
+# target= 2.5  mass=[0.0, 0.75, 0.25]  mean=2.50  var=0.75
+# target= 4.0  mass=[0.0, 0.0, 1.0]  mean=4.00  var=0.00
+# target= 5.0  mass=[0.0, 0.0, 1.0]  mean=4.00  var=0.00
+</code></pre>
+<p>A point at 2.5 becomes 0.75 mass at 2 and 0.25 at 4, preserving mean 2.5 with variance 0.75. Targets −1 and 5 lose their original means at the boundaries.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Compute the variance of a fair zero-or-four payout.</p><details><summary>Solution</summary><p>The mean is two, and both squared deviations are four.</p></details></li>
+      <li><p><span class="tag key">key</span> Project a target of 3.5 to 2 and 4.</p><details><summary>Solution</summary><p>Mass 0.25 at 2 and 0.75 at 4 gives mean 3.5.</p></details></li>
+      <li><p><span class="tag core">core</span> Project equal target masses at −1 and 3 onto 0,2,4. Find the mean shift.</p><details><summary>Solution</summary><p>The distribution becomes (0.5,0.25,0.25) with mean 1.5. The original mean was 1, so clipping added 0.5.</p></details></li>
+      <li><p><span class="tag core">core</span> Express the projected variance between l and u for a point y.</p><details><summary>Solution</summary><p>With upper mass (y−l)/(u−l), the weighted squared deviations simplify to (y−l)(u−y).</p></details></li>
+      <li><p><span class="tag code">code</span> Add atom 1 to the grid and repeat the target-one projection. What disappears?</p><details><summary>Solution</summary><p>The projection now puts unit mass at 1 and its artificial variance is zero. Use the actual neighbouring gaps on this nonuniform grid.</p></details></li>
+      <li><p><span class="tag core">core</span> What replay weight gives an unbiased uniform average for an item sampled at probability 0.1 in a ten-item buffer?</p><details><summary>Solution</summary><p>1/(10×0.1) = 1. Items sampled more often than uniform get smaller weights.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Replace two fair estimates with m estimates. Derive the expected maximum.</p><details><summary>Solution</summary><p>The maximum is −1 only if all m are −1, probability 2⁻ᵐ. Its expectation is 1−2·2⁻ᵐ.</p></details></li>
+    </ol>
+  </section>
+</article>

@@ -1,0 +1,55 @@
+<header class="lesson-head">
+  <h1>Embodied AI and robot foundation models</h1>
+  <p class="lede">Two simulated cursors share a screen. One moves right when given +1 and the other moves left. Pool their successful demonstrations without recording which cursor acted. What command does least squares learn for a target on the right?</p>
+</header>
+<article class="lesson">
+  <section id="vla-models">
+    <h2>Ground an instruction in a coordinate system</h2>
+    <p>A vision–language–action model conditions an action on an observation and an instruction. RT-2 casts actions into a token representation so a model can train jointly on robotic and vision–language data. A token still needs a decoding convention: frame, units, action interval and supported range. The <Ref to="ml/llm/multimodal">multimodal models chapter</Ref> describes how observations and instructions can enter the same network.</p>
+    <p>In our simulated task the image encodes a one-dimensional target displacement $x\in\{-1,+1\}$. The instruction is “place the cursor on the target.” Device A implements physical displacement $a$ for command $a$. Device B implements $-a$. Thus successful demonstrations assign opposite commands to the same target. The source of disagreement is observable if the device identity or its action convention is retained.</p>
+  </section>
+  <section id="cross-embodiment-data">
+    <h2>Align the meaning of a label before combining datasets</h2>
+    <p>Open X-Embodiment assembles demonstrations from many robot setups. Cross-embodiment learning raises questions about shared skills and inconsistent action descriptions. In the toy task a dataset with fraction $w$ from A and $1-w$ from B gives a least-squares slope $k=2w-1$ for a command model $a=kx$. At a balanced mixture $k=0$, so a controller trained on successful demonstrations can learn to stand still.</p>
+    <p>Map each command to a common physical displacement first: multiply by the known device sign. Every label then equals $x$. Learn a displacement policy and use the device’s inverse interface when executing it. This exact conversion works here because the devices differ only by an invertible sign. Different reachable sets, sensing delays or gripper capabilities can require a richer representation.</p>
+  </section>
+  <section id="world-models-for-robotics">
+    <h2>Check the result of an action</h2>
+    <p>Predicting a plausible next observation is insufficient when two actions can lead to different target errors. Branch a simulator from the same observation, try +1 and −1 on each cursor, and log the displacement. This one-step counterfactual test identifies the orientation mapping in the example. The <Ref to="rl/frontier/robot-learning">robot learning chapter</Ref> discusses the wider challenge of grounding a policy in dynamics.</p>
+    <p>A model that omits device identity may predict zero displacement for either command under balanced data. It could also correctly represent the two possible outcomes as a distribution. Both outcomes are still ambiguous for a particular cursor unless context identifies the device. Evaluate the closed-loop policy on a fixed device for an entire episode.</p>
+  </section>
+  <section id="open-problems">
+    <h2>Hold out changes that matter to the task</h2>
+    <p>Split evaluation by device, viewpoint, coordinate convention and instruction. Holding out only randomly sampled frames can place adjacent moments of one demonstration in training and test. A policy may then appear to generalise while relying on background cues correlated with identity.</p>
+    <p>In the cursor task compare four settings: familiar sign, reversed sign with known mapping, reversed sign with no identity, and noisy observations. Measure final squared target error and whether the controller reaches the target within a tolerance. These statements concern the simulator. Physical validation and decisions about real equipment require evidence beyond a toy closed-loop test.</p>
+  </section>
+  <section id="code"><h2>Fit and execute two coordinate conventions</h2>
+<p>Construct successful paired demonstrations with x = −1 and +1 for each device. The shared scalar fit uses exact least squares. Test equally on both devices even when the training mixture is unbalanced.</p>
+<pre><code>for count_a in (1, 2, 3):
+    signs = [1]*count_a + [-1]*(4-count_a)
+    demos = [(x, sign*x) for sign in signs for x in (-1,1)]
+    slope = sum(x*a for x,a in demos) / sum(x*x for x,a in demos)
+    common = [(x, sign*(sign*x)) for sign in signs for x in (-1,1)]
+    gain = sum(x*delta for x,delta in common) / sum(x*x for x,delta in common)
+    aligned_mse = sum((sign*(sign*gain)-1)**2 for sign in (1,-1)) / 2
+    errors = [(sign*slope - 1)**2 for sign in (1,-1)]
+    print(f"A fraction={count_a/4:.2f}  slope={slope:+.2f}  "
+          f"MSE A={errors[0]:.2f}  B={errors[1]:.2f}  aligned MSE={aligned_mse:.2f}")
+
+# A fraction=0.25  slope=-0.50  MSE A=2.25  B=0.25  aligned MSE=0.00
+# A fraction=0.50  slope=+0.00  MSE A=1.00  B=1.00  aligned MSE=0.00
+# A fraction=0.75  slope=+0.50  MSE A=0.25  B=2.25  aligned MSE=0.00
+</code></pre>
+<p>At a 75% A mixture, A’s squared error is 0.25 but B’s is 2.25. After alignment both use the common displacement target, and converting it back to each device’s command produces zero error in this noiseless setting.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> A target has x = −1 on device B. Find the command and physical displacement.</p><details><summary>Solution</summary><p>The successful command is +1 and produces physical displacement −1.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the fitted slope in terms of the A fraction w.</p><details><summary>Solution</summary><p>The least-squares slope is E[xa]/E[x²]. Since a=sx and x²=1, the slope is E[s]=2w−1.</p></details></li>
+      <li><p><span class="tag core">core</span> At w = 1/4 compute the squared errors on A and B.</p><details><summary>Solution</summary><p>The slope is −0.5. On A the physical gain is −0.5, giving (−1.5)² = 2.25. On B the gain is +0.5, giving 0.25.</p></details></li>
+      <li><p><span class="tag code">code</span> Add the balanced-test mean error to the printed table and simplify its formula.</p><details><summary>Solution</summary><p>Average (k−1)² and (−k−1)² to obtain 1+k². At k=0 it is 1; at k=±0.5 it is 1.25.</p></details></li>
+      <li><p><span class="tag core">core</span> Would adding more balanced demonstrations remove the cancellation?</p><details><summary>Solution</summary><p>No. Without the relevant conditioning variable or transformed labels the population target is already zero.</p></details></li>
+      <li><p><span class="tag hard">hard</span> A new device realises physical displacement 2a. How should canonicalisation and decoding change?</p><details><summary>Solution</summary><p>Multiply its demonstrations by 2 when converting to displacement. Divide desired displacement by 2 at execution, provided the resulting action is allowed.</p></details></li>
+    </ol>
+  </section>
+</article>

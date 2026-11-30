@@ -300,4 +300,553 @@
     }
     return { el: root, tick: draw };
   });
+
+  function blackbody(root) {
+    const {knobs, wire, shape, box, axes, path, dot, C, fmt} = window.Learn;
+    const S = {temp: 3000, domain: "wavelength"};
+    knobs(root, S, 0);
+    wire(root, S);
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    const h=6.62607015e-34, c=299792458, k=1.380649e-23;
+    function draw() {
+      const wave=S.domain==="wavelength", {k:ctx,W,H}=shape(cv,0.46,0.85);
+      // Keep a common vertical scale for the chosen spectral variable.
+      const order=wave?5:3, peakX=wave?4.9651142317:2.8214393721;
+      const unitPeak=wave?h*c*1e6/(k*peakX):k*peakX/(h*1e12);
+      const peakAt=T=>wave?unitPeak/T:unitPeak*T;
+      const maxT=6000, maxX=wave?4:800;
+      const B=box(0,maxX,0,1.08,46,26,W-62,H-68);
+      axes(ctx,B,{xs:[0,maxX/2,maxX],ys:[0,0.5,1],xl:wave?"wavelength (µm)":"frequency (THz)",yl:"relative radiance"});
+      const prof=(x,T)=>{
+        if(x===0) return 0;
+        const u=peakX*(wave?peakAt(T)/x:x/peakAt(T));
+        return u>700?0:Math.pow((T/maxT)*(u/peakX),order)*Math.expm1(peakX)/Math.expm1(u);
+      };
+      for(const [T,color] of [[maxT,C.muted],[S.temp,C.accent]]){
+        const pts=Array.from({length:401},(_,i)=>[i*maxX/400,prof(i*maxX/400,T)]);
+        path(ctx,B,pts,color,T===S.temp?2.4:1.4);
+      }
+      const peak=peakAt(S.temp);
+      dot(ctx,B.X(peak),B.Y(prof(peak,S.temp)),5,C.accent);
+      out.textContent="Temperature "+S.temp+" K · peak "+fmt(peak,wave?3:1)+(wave?" µm":" THz")+" · total flux relative to 6000 K: "+fmt((S.temp/maxT)**4,4)+". Grey curve: 6000 K reference.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-planck",blackbody);
+  L.register("thermal-spectrum-lab",blackbody);
+
+  function countingBath(root) {
+    const S = {sites:32, mode:"isolated", bias:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function draw() {
+      const N=S.sites, logCount=[0];
+      for(let n=1;n<=N;n++) logCount.push(logCount[n-1]+Math.log((N-n+1)/n));
+      const finite=S.mode==="isolated";
+      // The isolated pair has N excitations among 2N sites; the complementary
+      // block contributes another binomial multiplicity C(N,N-n)=C(N,n).
+      const weights=logCount.map((v,n)=>finite?2*v:v+n*(S.mode==="open"?S.bias:0));
+      const largest=Math.max(...weights), shifted=weights.map(v=>Math.exp(v-largest));
+      const total=shifted.reduce((a,b)=>a+b,0), p=shifted.map(v=>v/total);
+      const mean=p.reduce((s,v,n)=>s+n*v,0);
+      const sd=Math.sqrt(p.reduce((s,v,n)=>s+v*(n-mean)**2,0));
+      const peak=Math.max(...p), {k,W,H}=shape(cv,0.45,0.85);
+      const B=L.box(-0.025,1.025,0,1.2*peak,48,30,W-68,H-74);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,peak/2,peak],fy:v=>fmt(v,2),xl:"fraction of sites",yl:"probability"});
+      k.fillStyle=C.data;
+      p.forEach((v,n)=>{
+        const width=Math.max(1,B.width/(N+1)*0.8);
+        k.fillRect(B.X(n/N)-width/2,B.Y(v),width,B.Y(0)-B.Y(v));
+      });
+      out.textContent=(finite?"Finite isolated pair":S.mode==="open"?"Particle reservoir":"Canonical, equal site weights")+
+        " · mean count "+fmt(mean,2)+" · standard deviation "+fmt(sd,3)+" · relative width "+fmt(sd/mean,3)+
+        (S.mode==="open"?" · bias is chemical potential in thermal units.":" · reservoir bias applies only in the particle-exchange view.");
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ensembles",countingBath);
+  L.register("thermal-bath-lab",countingBath);
+
+  function mixingCount(root) {
+    const S={n:32,t:0};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    let prob=[], equilibrium=[], logW=[];
+    function update(){
+      const n=S.n;
+      logW=[0];
+      for(let j=1;j<=n;j++) logW.push(logW[j-1]+Math.log((n-j+1)/j));
+      equilibrium=logW.map(x=>Math.exp(x-n*Math.log(2)));
+      prob=new Array(n+1).fill(0);prob[0]=1;
+      for(let t=0;t<S.t;t++){
+        const next=prob.map(x=>x/2);
+        for(let j=0;j<=n;j++){
+          if(j<n) next[j+1]+=prob[j]*(n-j)/(2*n);
+          if(j>0) next[j-1]+=prob[j]*j/(2*n);
+        }
+        prob=next;
+      }
+    }
+    knobs(root,S,0);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",update));
+    update();
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), max=Math.max(...prob,...equilibrium);
+      const B=L.box(-0.025,1.025,0,1.25*max,46,28,W-65,H-70);
+      axes(k,B,{xs:[0,0.5,1],ys:[0,max/2,max],fy:v=>fmt(v,2),xl:"fraction on right",yl:"probability"});
+      k.fillStyle=C.data;
+      prob.forEach((p,j)=>{
+        const width=B.width/(S.n+1)*0.7;
+        k.fillRect(B.X(j/S.n)-width/2,B.Y(p),width,B.Y(0)-B.Y(p));
+      });
+      path(k,B,equilibrium.map((p,j)=>[j/S.n,p]),C.accent,2);
+      const mean=prob.reduce((s,p,j)=>s+p*j,0);
+      const entropy=prob.reduce((s,p,j)=>s+p*logW[j],0);
+      out.textContent="Step "+S.t+" · mean right count "+fmt(mean,2)+" · mean Boltzmann entropy / kB "+fmt(entropy,3)+". Orange line joins equilibrium probabilities.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-mixing",mixingCount);
+  L.register("thermal-mixing-lab",mixingCount);
+
+  function engineCycle(root) {
+    const S={hot:500,cold:300,leak:0,mode:"engine"};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function draw(){
+      const engine=S.mode==="engine", work=S.hot-S.cold, leak=S.leak*S.cold;
+      const cold=S.cold+(engine?leak:-leak), hot=S.hot+(engine?leak:-leak);
+      const {k,W,H}=shape(cv,0.48,0.95);
+      const B=L.box(-0.2,1.3,180,750,48,25,W-68,H-68);
+      axes(k,B,{xs:[0,1],ys:[200,400,600],xl:"entropy (J/K)",yl:"temperature (K)"});
+      // Rectangle area is the work of the reversible core in both directions.
+      k.fillStyle=alpha(C.data,0.13);
+      k.fillRect(B.X(0),B.Y(S.hot),B.X(1)-B.X(0),B.Y(S.cold)-B.Y(S.hot));
+      path(k,B,[[0,S.hot],[1,S.hot],[1,S.cold],[0,S.cold],[0,S.hot]],C.data,2);
+      for(const [T,dir] of [[S.hot,engine?1:-1],[S.cold,engine?-1:1]]){
+        const x=B.X(0.5), y=B.Y(T);
+        k.strokeStyle=C.accent;k.lineWidth=2;k.beginPath();
+        k.moveTo(x-dir*6,y-5);k.lineTo(x,y);k.lineTo(x-dir*6,y+5);k.stroke();
+      }
+      const ratio=engine?work/hot:cold/work;
+      out.textContent="Core rectangle: "+work+" J of work "+(engine?"out":"in")+
+        " · heat leak "+fmt(leak,1)+" J · net hot transfer "+fmt(hot,1)+" J"+
+        " · net cold transfer "+fmt(cold,1)+" J · "+(engine?"efficiency ":"refrigerator COP ")+fmt(ratio,3)+
+        " · entropy produced "+fmt(leak*(1/S.cold-1/S.hot),3)+" J/K per cycle";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-carnot",engineCycle);
+  L.register("thermal-cycle-lab",engineCycle);
+
+  function gasModes(root) {
+    const S={logT:2, species:"diatomic"};
+    const cv=root.querySelector("canvas"), out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    wire(root,S);
+    function modes(T) {
+      let Z=0,sumE=0,sumE2=0;
+      for(let j=0;j<300;j++){
+        const E=2*j*(j+1), weight=(2*j+1)*Math.exp(-E/T);
+        Z+=weight;sumE+=weight*E;sumE2+=weight*E*E;
+        if(j>1 && E/T>48) break;
+      }
+      const x=3000/T;
+      return [(sumE2/Z-(sumE/Z)**2)/(T*T),x*x*Math.exp(-x)/Math.expm1(-x)**2];
+    }
+    // Model curves depend on temperature only; build them once for the log axis.
+    const points=Array.from({length:201},(_,i)=>{
+      const logT=-1+5*i/200, [rot,vib]=modes(10**logT);
+      return [logT,1.5+rot+vib];
+    });
+    function draw(){
+      const diatomic=S.species==="diatomic", T=10**S.logT;
+      const [rot,vib]=diatomic?modes(T):[0,0];
+      const {k,W,H}=shape(cv,0.45,0.85), B=L.box(-1,4,0,4.25,44,25,W-62,H-68);
+      axes(k,B,{xs:[-1,0,1,2,3,4],ys:[0,1,2,3,4],xl:"log₁₀(T / K)",yl:"Cᵥ / (N kB)"});
+      path(k,B,[[-1,1.5],[4,1.5]],C.muted,1.5,[4,3]);
+      if(diatomic) path(k,B,points,C.data,2);
+      dot(k,B.X(S.logT),B.Y(1.5+rot+vib),5,C.accent);
+      out.textContent="Temperature "+fmt(T,2)+" K · Cᵥ / (N kB): translation 1.5, rotation "+
+        fmt(rot,3)+", vibration "+fmt(vib,3)+", total "+fmt(1.5+rot+vib,3)+
+        ". Ideal dilute gas model; the dashed line is the translational contribution.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-gas-modes",gasModes);
+  L.register("thermal-gas-lab",gasModes);
+
+  function informationEngine(root) {
+    const S={left:0.5,error:0.1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    const entropy=p=>p<=0 || p>=1?0:-p*Math.log(p)-(1-p)*Math.log1p(-p);
+    function values(p,e){
+      const record=p*(1-e)+(1-p)*e;
+      return [entropy(record)-entropy(e),entropy(record),record];
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.46,0.85);
+      const B=L.box(0,0.5,0,0.84,42,28,W-62,H-68);
+      axes(k,B,{xs:[0,0.25,0.5],ys:[0,0.35,0.7],xl:"readout error",yl:"energy / (kB T)"});
+      const gain=[],cost=[];
+      for(let i=0;i<=100;i++){
+        const e=i/200,[work,reset]=values(S.left,e);
+        gain.push([e,work]);cost.push([e,reset]);
+      }
+      path(k,B,cost,C.muted,1.5,[5,3]);path(k,B,gain,C.data,2.3);
+      const [work,reset,record]=values(S.left,S.error);
+      dot(k,B.X(S.error),B.Y(work),5,C.accent);
+      out.textContent="Feedback work / (kB T) "+fmt(work,4)+" · independent reset bound "+fmt(reset,4)+
+        " (dashed) · record reports left with probability "+fmt(record,3)+". Work is averaged over both sides and both reports.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-feedback",informationEngine);
+  L.register("thermal-demon-lab",informationEngine);
+
+  function isingPatch(root) {
+    const S={temp:2.3,method:"metro",sweeps:30,seed:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    const side=20;
+    let spins, energy, mag;
+    function sample(){
+      const random=rng(S.seed), n=side*side;
+      spins=Array.from({length:n},()=>random()<0.5?-1:1);
+      const at=(x,y)=>spins[((y+side)%side)*side+((x+side)%side)];
+      for(let attempt=0;attempt<S.sweeps*n;attempt++){
+        const i=Math.floor(random()*n),y=Math.floor(i/side),x=i%side;
+        const neighbours=at(x-1,y)+at(x+1,y)+at(x,y-1)+at(x,y+1);
+        if(S.method==="gibbs"){
+          spins[i]=random()<1/(1+Math.exp(-2*neighbours/S.temp))?1:-1;
+        } else {
+          const delta=2*spins[i]*neighbours;
+          if(delta<=0 || random()<Math.exp(-delta/S.temp)) spins[i]*=-1;
+        }
+      }
+      energy=0;
+      mag=spins.reduce((a,b)=>a+b,0)/n;
+      for(let y=0;y<side;y++) for(let x=0;x<side;x++) energy-=at(x,y)*(at(x+1,y)+at(x,y+1))/n;
+    }
+    knobs(root,S,1);
+    root.querySelectorAll("input").forEach(el=>el.addEventListener("input",sample));
+    wire(root,S,{},sample);
+    sample();
+    function draw(){
+      const {k,W,H}=shape(cv,0.5,0.95), size=Math.min(W-40,H-30), cell=size/side;
+      spins.forEach((s,i)=>{
+        k.fillStyle=s>0?C.data:C.panel;
+        k.fillRect((W-size)/2+(i%side)*cell,(H-size)/2+Math.floor(i/side)*cell,cell+0.3,cell+0.3);
+      });
+      out.textContent="20 × 20 torus · "+S.sweeps+" sweeps from seeded random spins · magnetisation per spin "+
+        fmt(mag,3)+" · energy per spin / J "+fmt(energy,3)+". Blue is +1. This is one finite trajectory.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-ising",isingPatch);
+  L.register("thermal-spin-lab",isingPatch);
+
+  function collisions(root){
+    const S={horizontal:0.9,time:0};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function state(t){
+      const a=0.25+(S.horizontal/2-0.25)*Math.exp(-t),b=0.5-a;
+      return {a,b,H:2*(a*Math.log(a)+b*Math.log(b))};
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.45,0.85), B=L.box(0,5,-1.46,-0.68,46,26,W-66,H-70);
+      axes(k,B,{xs:[0,2.5,5],ys:[-1.4,-1.1,-0.8],xl:"collision time",yl:"H = Σ f log f"});
+      const pts=Array.from({length:101},(_,j)=>[j/20,state(j/20).H]);
+      path(k,B,pts,C.data,2.2);
+      const cur=state(S.time);
+      dot(k,B.X(S.time),B.Y(cur.H),5,C.accent);
+      out.textContent="East and west fractions "+fmt(cur.a,3)+" each · north and south "+fmt(cur.b,3)+
+        " each · net E+W → N+S rate "+fmt(cur.a*cur.a-cur.b*cur.b,4)+" · H "+fmt(cur.H,4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-collision",collisions);
+  L.register("thermal-collision-lab",collisions);
+
+  function thermalContact(root){
+    const S={ratio:2,time:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function draw(){
+      const hot=400,cold=280,Ch=100*S.ratio,Cc=100,Tf=(Ch*hot+Cc*cold)/(Ch+Cc);
+      const pair=t=>[Tf+Cc/(Ch+Cc)*(hot-cold)*Math.exp(-t),Tf-Ch/(Ch+Cc)*(hot-cold)*Math.exp(-t)];
+      const {k,W,H}=shape(cv,0.45,0.85),B=L.box(0,5,260,440,46,24,W-66,H-66);
+      axes(k,B,{xs:[0,2.5,5],ys:[280,340,400],xl:"time / τ",yl:"temperature (K)"});
+      const warm=[],cool=[];
+      for(let n=0;n<=100;n++){
+        const t=n/20,[a,b]=pair(t); warm.push([t,a]);cool.push([t,b]);
+      }
+      path(k,B,warm,C.accent,2);path(k,B,cool,C.data,2);
+      const [a,b]=pair(S.time);
+      dot(k,B.X(S.time),B.Y(a),4.5,C.accent);dot(k,B.X(S.time),B.Y(b),4.5,C.data);
+      out.textContent="Hot block "+fmt(a,2)+" K · cold block "+fmt(b,2)+" K · common final temperature "+
+        fmt(Tf,2)+" K · entropy gain "+fmt(Ch*Math.log(a/hot)+Cc*Math.log(b/cold),3)+" J/K";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-contact",thermalContact);
+  L.register("thermal-contact-lab",thermalContact);
+
+  function meanField(root){
+    const S={temp:0.7,field:0,view:"energy"};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);wire(root,S);
+    const xlog=x=>x>0?x*Math.log(x):0;
+    function draw(){
+      const energy=m=>-m*m/2-S.field*m+S.temp*(xlog((1+m)/2)+xlog((1-m)/2));
+      const points=Array.from({length:501},(_,i)=>{const m=-1+i/250;return [m,energy(m)];});
+      let best=points[0];
+      for(const p of points) if(p[1]<best[1]-1e-12) best=p;
+      const energyView=S.view==="energy";
+      const {k,W,H}=shape(cv,0.45,0.85);
+      const lo=energyView?best[1]-0.05:-1.2,hi=energyView?Math.max(...points.map(p=>p[1]))+0.15:1.25;
+      const B=L.box(-1,1,lo,hi,48,25,W-68,H-68);
+      axes(k,B,{xs:[-1,0,1],ys:energyView?[best[1],hi-0.1]:[-1,0,1],fy:v=>fmt(v,2),xl:"magnetisation m",yl:energyView?"trial free energy":"updated m"});
+      if(energyView){
+        path(k,B,points,C.data,2);dot(k,B.X(best[0]),B.Y(best[1]),5,C.accent);
+      }else{
+        path(k,B,[[-1,-1],[1,1]],C.muted,1.4,[4,3]);
+        path(k,B,points.map(([m])=>[m,Math.tanh((m+S.field)/S.temp)]),C.data,2);
+      }
+      const symmetric=S.field===0 && S.temp<1;
+      out.textContent="kB T / (zJ) "+fmt(S.temp,2)+" · h / (zJ) "+fmt(S.field,2)+" · "+
+        (symmetric?"two equal minima at m ≈ ±"+fmt(Math.abs(best[0]),3):"minimum near m = "+fmt(best[0],3))+
+        " · trial free energy per spin / (zJ) "+fmt(best[1],4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-meanfield",meanField);
+  L.register("thermal-meanfield-lab",meanField);
+
+
+  function trapQuench(root) {
+    const state = {shift: 2, offset: 0.5};
+    const canvas = root.querySelector("canvas");
+    const readout = root.querySelector("[data-role=readout]");
+    knobs(root, state, 2);
+    function draw() {
+      const {k, W, H} = shape(canvas, 0.44, 0.84);
+      const {shift, offset} = state;
+      const dissipation = shift * shift / 2;
+      const extent = dissipation + 3 * shift;
+      const peak = 1 / (Math.sqrt(2 * Math.PI) * shift);
+      const left = offset - extent, right = offset + extent;
+      const plot = L.box(left, right, 0, 1.25 * peak, 54, 26, W-74, H-72);
+      axes(k, plot, {xs:[offset-dissipation, offset, offset+dissipation].filter((x,i)=>W>600 || i===1),
+        ys:[0, peak], fx:x=>fmt(x,1), fy:y=>fmt(y,2), xl:"work / kB T", yl:"density"});
+      function gaussian(mean) {
+        return Array.from({length:241}, (_,i)=>{
+          const x = left + (right-left)*i/240;
+          return [x, peak*Math.exp(-0.5*((x-mean)/shift)**2)];
+        });
+      }
+      path(k,plot,gaussian(offset+dissipation),C.data,2.4);
+      path(k,plot,gaussian(offset-dissipation),C.accent,2.4,[5,3]);
+      dot(k,plot.X(offset),plot.Y(peak*Math.exp(-shift*shift/8)),4,C.ink);
+      readout.textContent = "Solid: forward work · dashed: reflected reverse work · crossing ΔF / kB T = "+
+        fmt(offset,2)+" · mean dissipated work / kB T = "+fmt(dissipation,2);
+    }
+    return {el:root, tick:draw};
+  }
+  L.register("thermal-work-quench",trapQuench);
+  L.register("thermal-work-quench-lab",trapQuench);
+
+
+  function landauBranches(root) {
+    const state = {r:0.1875, quartic:"negative"};
+    const canvas = root.querySelector("canvas");
+    const readout = root.querySelector("[data-role=readout]");
+    knobs(root,state,4);
+    wire(root,state);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.84);
+      const b = state.quartic === "negative" ? -1 : 1;
+      const f = m => state.r*m*m/2 + b*m**4/4 + m**6/6;
+      const extrema = [0];
+      const disc = b*b-4*state.r;
+      if (disc >= 0) {
+        for (const y of new Set([(-b+Math.sqrt(disc))/2,(-b-Math.sqrt(disc))/2])) {
+          if (y>0) extrema.push(-Math.sqrt(y),Math.sqrt(y));
+        }
+      }
+      extrema.sort((a,c)=>a-c);
+      const best = Math.min(...extrema.map(f));
+      const winners = extrema.filter(m=>Math.abs(f(m)-best)<1e-10);
+      const span = Math.max(0.65, ...extrema.map(m=>Math.abs(m)+0.18));
+      const height = Math.max(0.012,f(span),...extrema.map(f))-best;
+      const plot = L.box(-span,span,best-0.12*height,best+1.22*height,60,26,W-82,H-72);
+      axes(k,plot,{xs:[-span/1.2,0,span/1.2],ys:[best,best+height],fx:v=>fmt(v,2),fy:v=>fmt(v,3),xl:"order parameter m",yl:"free energy"});
+      path(k,plot,Array.from({length:301},(_,i)=>{const m=span*(i/150-1);return [m,f(m)];}),C.data,2.4);
+      for (const m of winners) dot(k,plot.X(m),plot.Y(f(m)),5,C.accent);
+      readout.textContent = "r = "+fmt(state.r,4)+" · b = "+b+" · equilibrium m = "+winners.map(v=>fmt(v,3)).join(", ")+" · dots mark equal lowest energies";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-landau",landauBranches);
+  L.register("thermal-landau-lab",landauBranches);
+
+
+  function quantumShells(root) {
+    const state = {temp:1.5, statistics:"bose"};
+    const cv = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    const levels = Array.from({length:37},(_,n)=>n);
+    let previousKey, counts, mu;
+    function draw() {
+      const key = state.temp + "/" + state.statistics;
+      if (key !== previousKey) {
+        const bose = state.statistics==="bose";
+        function populations(mu) {
+          return levels.map(n=>{
+            const x = (n-mu)/state.temp;
+            const degeneracy = (n+1)*(n+2)/2;
+            return degeneracy/(bose ? Math.expm1(x) : Math.exp(x)+1);
+          });
+        }
+        let lo = -100, hi = bose ? -1e-12 : 36;
+        for (let i=0;i<64;i++) {
+          const mid = (lo+hi)/2;
+          if (populations(mid).reduce((a,b)=>a+b,0)<50) lo=mid;
+          else hi=mid;
+        }
+        mu = (lo+hi)/2;
+        counts = populations(mu);
+        previousKey = key;
+      }
+      const {k,W,H} = shape(cv,0.44,0.84);
+      const peak = Math.max(...counts);
+      const B = L.box(-0.8,36.8,0,1.18*peak,50,25,W-70,H-70);
+      axes(k,B,{xs:[0,12,24,36],ys:[0,peak],fy:v=>fmt(v,1),xl:"energy shell n",yl:"particles per shell"});
+      bars(k,B,levels,counts,0.88,C.data);
+      out.textContent = "Mean total 50 · temperature "+fmt(state.temp,2)+" · chemical potential "+fmt(mu,3)+
+        " · ground population "+fmt(counts[0],2)+" · most populated shell "+counts.indexOf(peak);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-quantum-shells",quantumShells);
+  L.register("thermal-quantum-shells-lab",quantumShells);
+
+
+  function isingDecimation(root) {
+    const state = {coupling:1, step:1};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.83);
+      const spacing = 2**state.step;
+      const t = Math.tanh(state.coupling);
+      const corr = x=>Math.exp(x*Math.log(t));
+      const B = L.box(0,32,0,1.16,48,26,W-70,H-70);
+      axes(k,B,{xs:[0,8,16,24,32],ys:[0,0.5,1],xl:"distance in original sites",yl:"spin correlation"});
+      path(k,B,Array.from({length:129},(_,i)=>[i/4,corr(i/4)]),C.data,2);
+      for(let x=0;x<=32;x+=spacing) dot(k,B.X(x),B.Y(corr(x)),4.5,C.accent);
+      const effective = Math.atanh(corr(spacing));
+      out.textContent = "Spacing "+spacing+" · effective K "+fmt(effective,5)+
+        " · ξ in original sites "+fmt(-1/Math.log(t),3)+" · ξ in retained sites "+fmt(-1/(spacing*Math.log(t)),3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-decimation",isingDecimation);
+  L.register("thermal-decimation-lab",isingDecimation);
+
+
+  function frustratedLoop(root) {
+    const state = {temp:1, flux:"negative"};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    function draw() {
+      const third = state.flux === "negative" ? -1 : 1;
+      const counts = [0,0,0,0], levels = [-3,-1,1,3];
+      for (const a of [-1,1]) for (const b of [-1,1]) for (const c of [-1,1]) {
+        const energy = -a*b-b*c-third*c*a;
+        counts[(energy+3)/2]++;
+      }
+      const weights = levels.map((e,i)=>counts[i]*Math.exp(-e/state.temp));
+      const z = weights.reduce((a,b)=>a+b,0);
+      const probs = weights.map(w=>w/z);
+      const {k,W,H} = shape(canvas,0.44,0.83);
+      const B = L.box(-4.3,4.3,0,1.39,46,26,W-66,H-72);
+      axes(k,B,{xs:levels,ys:[0,0.5,1],xl:"energy / J",yl:"probability"});
+      bars(k,B,levels,probs,0.72,C.data);
+      for(let i=0;i<levels.length;i++){
+        if(counts[i]) label(k,counts[i]+" states",B.X(levels[i]),B.Y(probs[i])-9,{align:"center",size:11});
+      }
+      out.textContent = "Bond product "+(third<0?"−1":"+1")+" · lowest energy "+levels[counts.findIndex(n=>n>0)]+
+        " J · mean energy "+fmt(probs.reduce((sum,p,i)=>sum+p*levels[i],0),3)+" J · Z = "+fmt(z,3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-frustrated-loop",frustratedLoop);
+  L.register("thermal-frustrated-loop-lab",frustratedLoop);
+
+
+  function capacityCrossover(root) {
+    const state = {dim:"32", load:2};
+    const cv = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    wire(root,state);
+    let cachedDim, probabilities;
+    function draw() {
+      const dim = Number(state.dim);
+      if (dim!==cachedDim) {
+        // At p=1 the binomial has zero trials. Grow its distribution one trial at a time.
+        let masses = [1];
+        probabilities = [1];
+        for(let p=1;p<=4*dim;p++) {
+          probabilities.push(Math.min(1,masses.slice(0,dim).reduce((a,b)=>a+b,0)));
+          masses = Array.from({length:p+1},(_,j)=>((masses[j]||0)+(masses[j-1]||0))/2);
+        }
+        cachedDim = dim;
+      }
+      const {k,W,H} = shape(cv,0.45,0.84);
+      const B = L.box(0,4,0,1.15,48,24,W-70,H-72);
+      axes(k,B,{xs:[0,1,2,3,4],ys:[0,0.5,1],xl:"patterns / dimension",yl:"separation probability"});
+      path(k,B,probabilities.slice(1).map((v,i)=>[(i+1)/dim,v]),C.data,2.4);
+      const p = Math.max(1,Math.round(state.load*dim));
+      dot(k,B.X(p/dim),B.Y(probabilities[p]),5,C.accent);
+      out.textContent = "Dimension "+dim+" · patterns "+p+" · realised load "+fmt(p/dim,3)+
+        " · probability of separability "+(probabilities[p]<1e-5 ? probabilities[p].toExponential(2) : fmt(probabilities[p],5));
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-capacity",capacityCrossover);
+  L.register("thermal-capacity-lab",capacityCrossover);
+
+
+  function gibbsPiston(root) {
+    const state = {temp:1.5, pressure:1.25};
+    const canvas = root.querySelector("canvas");
+    const out = root.querySelector("[data-role=readout]");
+    knobs(root,state,2);
+    function draw() {
+      const {k,W,H} = shape(canvas,0.44,0.84);
+      const volume = state.temp/state.pressure;
+      const lo = Math.max(0.05,volume/4), hi = volume*2.2;
+      // Subtract the equilibrium value so the physically relevant work penalty is visible.
+      const excess = v => state.pressure*(v-volume)-state.temp*Math.log(v/volume);
+      const height = Math.max(excess(lo),excess(hi));
+      const B = L.box(lo,hi,-0.09*height,1.23*height,51,26,W-72,H-72);
+      axes(k,B,{xs:[lo,volume,hi],ys:[0,height],fx:v=>fmt(v,2),fy:v=>fmt(v,2),xl:"trial volume",yl:"excess F + pV"});
+      path(k,B,Array.from({length:201},(_,i)=>{const v=lo+(hi-lo)*i/200;return [v,excess(v)];}),C.data,2.4);
+      dot(k,B.X(volume),B.Y(0),5,C.accent);
+      out.textContent = "Equilibrium V = "+fmt(volume,3)+" · internal p = "+fmt(state.temp/volume,2)+
+        " · curvature T/V² = "+fmt(state.temp/volume**2,3)+" · isothermal compressibility = "+fmt(1/state.pressure,3);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-gibbs-piston",gibbsPiston);
+  L.register("thermal-gibbs-piston-lab",gibbsPiston);
 })();

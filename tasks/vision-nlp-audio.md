@@ -59,12 +59,14 @@ Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvi
   - Speech recognition: CTC loss with forward–backward, and Whisper.
   - Audio generation: WaveNet, neural codecs (EnCodec, SoundStream) with residual vector quantisation, and AudioLM.
 
-### vna-8: Known issue in `references.yaml` (not from this workstream)
-- **Status:** in-progress
+### vna-8: Make the bibliography readable by PyYAML
+- **Status:** done
 - **Owner:** Ledger integration
 - **Updated:** 2026-11-30
-- **Problem:** PyYAML rejects `curriculum/references.yaml`. Around line 2033, unquoted titles containing `?` sit inside flow mappings, for example `muller2019-label-smoothing`. The repo's JS validator accepts the file, so the site is fine.
-- **Next step:** quote those titles so standard YAML parsers also load the file.
+- **PR:** #123
+- **Next step:** none
+
+Quoted four paper titles in flow mappings. PyYAML 6.0.3 loads all 1,835 references, and the site's YAML parser gives the same records before and after the edit.
 
 ## Done
 - PR #48: CNNs, ResNets, ViT and CLIP, image classification, object detection.

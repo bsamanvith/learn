@@ -143,9 +143,11 @@
     // At each height the potential decreases monotonically with radius.
     return [0.15,0.3,0.6,1.2,2.4].map(level=>{
       const left=[],right=[];
-      for(let j=1;j<=180;j++) {
-        const z=3*j/180;
-        if(imagePotential(0,z,h)<level) continue;
+      const lower=level*h*h/(1+Math.hypot(1,level*h));
+      const upper=Math.min(3,Math.sqrt(h*h+2*h/level));
+      for(let j=0;j<=160;j++) {
+        const step=(1-Math.cos(Math.PI*j/160))/2;
+        const z=lower+(upper-lower)*step;
         let lo=0,hi=12;
         for(let m=0;m<26;m++) {
           const mid=(lo+hi)/2;

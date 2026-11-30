@@ -183,4 +183,53 @@
   L.register("physics-grounded-plane",groundedPlane);
   L.register("physics-grounded-plane-lab",groundedPlane);
 
+
+  const waveFlux=experiment({back:0.5,phase:0,view:"fields"},(k,W,H,s,out)=>{
+    const angle=2*Math.PI*s.phase, b=s.back, fields=s.view==="fields";
+    function amplitudes(x) {
+      const a=Math.cos(2*Math.PI*x-angle), r=b*Math.cos(2*Math.PI*x+angle);
+      return [a+r,a-r];
+    }
+    const B=L.box(0,1,fields?-2.25:-1.12,fields?2.35:2.15,43,26,W-64,H-70);
+    axes(k,B,{xs:[0,0.5,1],ys:fields?[-2,0,2]:[-1,0,1,2],xl:"position / wavelength",yl:fields?"normalized fields":"normalized energy and flux"});
+    path(k,B,samples(0,1,251,x=>{const [e,bm]=amplitudes(x);return fields?e:(e*e+bm*bm)/2;}),C.data,2.5);
+    path(k,B,samples(0,1,251,x=>{const [e,bm]=amplitudes(x);return fields?bm:e*bm;}),C.accent,2,[4,3]);
+    out.textContent=(fields?"Solid: E · dashed: cB":"Solid: energy density · dashed: signed flux")+
+      " · period-mean flux = "+fmt((1-b*b)/2,3)+" · period-mean energy = "+fmt((1+b*b)/2,3);
+  });
+  L.register("physics-wave-flux",waveFlux);
+  L.register("physics-wave-flux-lab",waveFlux);
+
+
+  function gaussianNormal(mu,d) {
+    return (1-d*mu)/Math.pow(1+d*d-2*d*mu,1.5);
+  }
+  const gaussianSphere=experiment({where:"inside",offset:0.5},(k,W,H,s,out)=>{
+    const d=s.where==="inside"?s.offset:2-s.offset;
+    const cx=W*0.45, cy=H/2, rad=Math.min(W/4.65,H*0.38);
+    const n=128;
+    for(let i=0;i<n;i++) {
+      const a=2*Math.PI*i/n, b=2*Math.PI*(i+1)/n;
+      const value=gaussianNormal(Math.cos((a+b)/2),d);
+      k.beginPath(); k.arc(cx,cy,rad,a,b+0.006);
+      k.strokeStyle=value>=0?C.data:C.accent;
+      k.lineWidth=1.3+6*Math.abs(value)/(1+Math.abs(value)); k.stroke();
+    }
+    dot(k,cx,cy,2.5,C.muted);
+    dot(k,cx+d*rad,cy,6,C.accent);
+    label(k,"+q",cx+d*rad,cy-12,{align:"center",color:C.ink});
+    const steps=300;
+    let flux=0;
+    for(let i=0;i<=steps;i++) {
+      const angle=Math.PI*i/steps;
+      const weight=i===0||i===steps?1:(i%2?4:2);
+      flux+=weight*Math.sin(angle)*gaussianNormal(Math.cos(angle),d);
+    }
+    flux*=Math.PI/(6*steps);
+    out.textContent="Charge offset / radius = "+fmt(d,2)+" · integrated flux / (q/ε₀) = "+fmt(Math.abs(flux)<0.0005?0:flux,3)+
+      " · thicker rim: larger |normal field| · orange rim: inward";
+  });
+  L.register("physics-gaussian-sphere",gaussianSphere);
+  L.register("physics-gaussian-sphere-lab",gaussianSphere);
+
 })();

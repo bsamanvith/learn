@@ -435,7 +435,7 @@
     wire(root, S, { reset, pause: pauser(S) }); reset();
     const area = (a, b) => { let A = 0; for (let i = a; i < b; i++) A += 0.5 * Math.abs(pts[i][0] * pts[i + 1][1] - pts[i][1] * pts[i + 1][0]); return A; };
     function draw(dt) {
-      if (!S.paused && !reduced()) { acc += Math.min(dt, 50) / 1000 * N / 6; const n = Math.floor(acc); acc -= n; idx = (idx + n) % N; }
+      if (!S.paused && !reduced()) { acc += clamp(dt, 0, 50) / 1000 * N / 6; const n = Math.floor(acc); acc -= n; idx = (idx + n) % N; }
       const { k, W, H } = shape(cv, 0.5, 0.95), e = S.ecc;
       const span = 1 + e + 0.15, bw = 2 * span, bh = 2 * Math.sqrt(1 - e * e) + 0.4;
       const sc = Math.min((W - 40) / bw, (H - 40) / bh);
@@ -501,7 +501,7 @@
     function draw(dt) {
       const g = LAWS[S.law], h = 0.002;
       const accf = (x, y) => { const r = Math.hypot(x, y), f = g.F(r) / r; return [-f * x, -f * y]; };
-      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2.5; let n = Math.floor(acc / h); acc -= n * h; if (reduced() && trail.length < 2) n = 20000;
+      if (!S.paused) { acc += clamp(dt, 0, 50) / 1000 * 2.5; let n = Math.floor(acc / h); acc -= n * h; if (reduced() && trail.length < 2) n = 20000;
         for (let i = 0; i < n; i++) { st = kepStep(st, h, accf); if (i % 10 === 0) { trail.push([st[0], st[1]]); if (trail.length > 3000) trail.shift(); } }
         if (!Number.isFinite(rmax) && Math.hypot(st[0], st[1]) > g.rmax * 1.3) reset(); }
       const P = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.6 }), { k } = P;
@@ -541,7 +541,7 @@
     wire(root, S, { reset, pause: pauser(S) }); reset();
     function draw(dt) {
       const h = 0.003, m1 = 1, m2 = S.q, M = m1 + m2;
-      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2; let n = Math.floor(acc / h); acc -= n * h;
+      if (!S.paused) { acc += clamp(dt, 0, 50) / 1000 * 2; let n = Math.floor(acc / h); acc -= n * h;
         for (let i = 0; i < n; i++) { st = kepStep(st, h, inv2); t += h; if (i % 4 === 0) { tr1.push([-m2 / M * st[0], -m2 / M * st[1]]); tr2.push([m1 / M * st[0], m1 / M * st[1]]); if (tr1.length > 900) { tr1.shift(); tr2.shift(); } } } }
       const { k, W, H } = shape(cv, 0.5, 0.9);
       const A = sqBox({ x: 0, y: 0, w: W, h: H }, -1.75, 1.15, -1.45, 1.45, 18);
@@ -591,7 +591,7 @@
       let s = 0; for (let i = 0; i < 6; i++) s = Math.max(s, Math.abs(A[i] - B[i])); sepMax = s;
     }
     function draw(dt) {
-      if (!S.paused && t < 80) { acc += Math.min(dt, 50) / 1000 * 1.2; while (acc > 0.02) { acc -= 0.02; advance(0.02); } }
+      if (!S.paused && t < 80) { acc += clamp(dt, 0, 50) / 1000 * 1.2; while (acc > 0.02) { acc -= 0.02; advance(0.02); } }
       const { k, W, H } = shape(cv, 0.6, 1.0), b = NB[S.cfg].box;
       const Ab = sqBox({ x: 0, y: 0, w: W, h: H }, -b, b, -b, b, 14);
       k.save(); k.beginPath(); k.rect(0, 0, W, H); k.clip();

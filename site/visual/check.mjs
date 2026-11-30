@@ -120,6 +120,34 @@ function inspect() {
     if (seen.has(k)) continue; seen.add(k);
     problems.push({ kind: "overlapping-text", detail: `"${A.text}" overlaps "${B.text}"` });
   }
+  // Maths. Display equations must fit their column on wide screens (the page shrinks a slightly wide one to
+  // fit) and, where they can't on a phone, say they scroll. Inline formulas must not break across lines on
+  // phones, a paragraph that is only one formula is display maths rendered inline, and no raw TeX may show.
+  for (const d of document.querySelectorAll(".katex-display")) {
+    if (!visible(d) || !d.clientWidth) continue;
+    const over = d.scrollWidth - d.clientWidth;
+    if (over > 2 && (vw > 1000 || !d.classList.contains("scrolls"))) problems.push({ kind: "math-overflow", detail: `"${(d.querySelector("annotation")?.textContent ?? "").slice(0, 40)}" is ${d.scrollWidth}px in ${d.clientWidth}px` });
+  }
+  for (const k of document.querySelectorAll(".katex")) {
+    if (k.closest(".katex-display") || !visible(k)) continue;
+    const html = k.querySelector(".katex-html");
+    const tex = (k.querySelector("annotation")?.textContent ?? "").slice(0, 40);
+    // A break is only a fault when the whole formula would have fitted on one line.
+    const rects = html ? [...html.getClientRects()].filter((r) => r.width > 1) : [];
+    const natural = rects.reduce((w, r) => w + r.width, 0), line = (k.parentElement?.closest("p, li, td, th, dd, div, summary, figcaption, blockquote") ?? k.parentElement)?.getBoundingClientRect().width ?? 0;
+    if (vw < 800 && new Set(rects.map((r) => Math.round(r.bottom / 4))).size > 1 && natural < line * 0.8) problems.push({ kind: "math-broken", detail: `"${tex}" breaks across lines` });
+    const p = k.parentElement;
+    if (p?.tagName === "P" && p.textContent.trim() === k.textContent.trim() && !p.closest("td, li, .tile, summary")) problems.push({ kind: "math-squeezed", detail: `"${tex}" is a display equation set inline` });
+  }
+  {
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (!/\$\$|\\(frac|sum|int|mathbb|begin)\b/.test(n.textContent)) continue;
+      const el = n.parentElement;
+      if (!el || el.closest("pre, code, script, style, textarea, .katex, template, [data-visual-ignore]") || !visible(el)) continue;
+      problems.push({ kind: "raw-tex", detail: `"${n.textContent.trim().slice(0, 50)}"` });
+    }
+  }
   // Sticky bars: the header stays one line on wide screens, and nothing sticky starts underneath it.
   const head = document.querySelector(".site-header");
   if (head && getComputedStyle(head).position === "sticky") {

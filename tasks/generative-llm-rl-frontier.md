@@ -25,13 +25,13 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-007 | done | `frontier/threads/agents` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
 | gen6-008 | done | `frontier/threads/alignment-and-safety` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
 | gen6-009 | done | `frontier/threads/scaling-and-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
-| gen6-010 | open | `frontier/threads/ai-for-science` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-011 | open | `frontier/threads/ai-for-mathematics` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-012 | open | `frontier/threads/diffusion-beyond-images` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-013 | open | `frontier/threads/embodied-ai` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-014 | open | `frontier/threads/multimodal-foundation-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-015 | open | `frontier/threads/interpretability` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-016 | open | `frontier/reading/how-to-read-a-paper` | Write the full chapter from the stub. | 2026-11-30 | none |  |
+| gen6-010 | done | `frontier/threads/ai-for-science` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-011 | done | `frontier/threads/ai-for-mathematics` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-012 | done | `frontier/threads/diffusion-beyond-images` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-013 | done | `frontier/threads/embodied-ai` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-014 | done | `frontier/threads/multimodal-foundation-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-015 | done | `frontier/threads/interpretability` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-016 | done | `frontier/reading/how-to-read-a-paper` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
 | gen6-017 | in-progress | `rl/value/rainbow-and-distributional` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
 | gen6-018 | in-progress | `rl/value/eligibility-traces` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
 | gen6-019 | in-progress | `rl/value/function-approximation-theory` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
@@ -58,5 +58,5 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-040 | open | `ml/interp/attribution-methods` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-041 | open | `ml/interp/causal-interventions` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-042 | open | `ml/interp/steering` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-043 | open | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | Migrated texts still say 'Lesson NN' / 'M4' in places. Replace those mentions with links to the matching chapters (skip <pre> blocks). There was a helper script, delesson.py, but it lived in scratch space and is gone, so redo it. | 2026-11-30 | none |  |
+| gen6-043 | done | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #144 |
 | gen6-044 | open | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | Not started; follow principles/problem-books.md. | 2026-11-30 | none |  |

@@ -1,0 +1,59 @@
+<header class="lesson-head">
+  <h1>Interpretability research</h1>
+  <p class="lede">Two paths can independently turn a lamp on. Disconnect either one and the lamp stays on. Patch either one into a dark circuit and the lamp lights up. Are both paths important, or is neither important?</p>
+</header>
+<article class="lesson">
+  <section id="circuits-line">
+    <h2>Write down the behaviour to explain</h2>
+    <p>A circuit hypothesis specifies components, their computation and a set of inputs on which that computation accounts for an output. Olah and colleagues advocate studying how features and connections combine into mechanisms. A <Ref to="ml/interp/circuits">transformer circuit</Ref> is often evaluated on a narrowly defined behaviour and a metric, such as a logit difference between two possible answers.</p>
+    <p>Take the exact function $y=\min(1,a+b)$ on two nonnegative pathways. On our clean input both equal one. On a corrupted input both equal zero. A third recorded feature $m$ tracks whether the clean or corrupted input was used but has no outgoing edge to $y$. A probe can decode the label perfectly from $m$. Reading that label is a different claim from showing that the circuit uses it.</p>
+  </section>
+  <section id="features-line">
+    <h2>Distinguish a direction from its label</h2>
+    <p>A neuron can participate in several features. A sparse autoencoder tries to represent an activation as a sum of a small number of learned feature directions. The <Ref to="ml/interp/superposition-and-saes">superposition chapter</Ref> explains the trade-off between sparse activations and reconstruction quality. Templeton and colleagues analyse learned features at model scale.</p>
+    <p>After proposing a human-readable feature label, look for high activations that contradict it, inputs that should activate it but do not, and reconstruction error on uncommon inputs. A feature that predicts a topic can be a silent marker like $m$. An intervention adds evidence about use, with the estimated effect still dependent on intervention size and context.</p>
+  </section>
+  <section id="tracing">
+    <h2>Read ablation and restoration as different experiments</h2>
+    <p>Ablating $a$ on the clean input tests whether the remaining computation suffices in that context: $y(1,1)-y(0,1)=0$. Restoring $a$ on the corrupted input tests whether it can recover the output there: $y(1,0)-y(0,0)=1$. These effects use different baselines. They can coexist without contradiction.</p>
+    <p>Patch both paths and compare the joint restoration with the sum of individual restorations. Here the joint effect is one, while the sum is two. The nonadditivity comes from saturation. Activation patching in a language model additionally requires matched positions, a specified corruption and a metric with enough dynamic range. A mismatched combination can create activations rarely seen in normal use.</p>
+  </section>
+  <section id="uses">
+    <h2>Stress-test the proposed explanation</h2>
+    <p>A useful hypothesis makes a new prediction. If the backup path has gain $g<1$, ablation of the primary path at $(1,g)$ should now lower the output by $1-g$. Patch the silent marker alone and predict no change. Run both experiments on held-out pairs that break the usual correlation between the marker and the pathways.</p>
+    <p>Wang and colleagues analyse a particular indirect-object identification behaviour in GPT-2 small. Read a claim about a discovered circuit together with the task distribution and ablation design. Recovery on one template family establishes a local model of behaviour. To extend it, test new templates, inputs with competing cues and a different output measure.</p>
+  </section>
+  <section id="code"><h2>Measure necessity and sufficiency on two baselines</h2>
+<p>The output reads only the two paths. Retain a marker argument so it can be patched independently. Sweep the backup gain and calculate differences in the same output units.</p>
+<pre><code>def lamp(a, b, marker):
+    return min(1, a+b)
+
+for backup in (0, 0.25, 0.5, 1):
+    clean = lamp(1, backup, 1)
+    corrupt = lamp(0, 0, 0)
+    loss = clean-lamp(0,backup,1)
+    restore_a = lamp(1,0,0)-corrupt
+    restore_b = lamp(0,backup,0)-corrupt
+    restore_both = lamp(1,backup,0)-corrupt
+    marker_effect = lamp(0,0,1)-corrupt
+    print(f"backup={backup:.2f}  ablate A={loss:.2f}  restore A={restore_a:.2f}  "
+          f"sum={restore_a+restore_b:.2f}  joint={restore_both:.2f}  marker={marker_effect:.2f}")
+
+# backup=0.00  ablate A=1.00  restore A=1.00  sum=1.00  joint=1.00  marker=0.00
+# backup=0.25  ablate A=0.75  restore A=1.00  sum=1.25  joint=1.00  marker=0.00
+# backup=0.50  ablate A=0.50  restore A=1.00  sum=1.50  joint=1.00  marker=0.00
+# backup=1.00  ablate A=0.00  restore A=1.00  sum=2.00  joint=1.00  marker=0.00
+</code></pre>
+<p>The marker has zero restoration effect throughout. With a full backup, A has zero clean ablation loss and full corrupted restoration gain. Adding restoration scores would double-count the two ways of reaching the same saturated output.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Evaluate the clean and corrupted outputs at backup gain 0.5.</p><details><summary>Solution</summary><p>The clean output is one. The corrupted output is zero.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the primary path’s clean ablation loss for g between zero and one.</p><details><summary>Solution</summary><p>The clean value is one and the post-ablation value is g. The loss is 1−g.</p></details></li>
+      <li><p><span class="tag core">core</span> Compute the interaction term joint minus the sum of individual restorations at g = 0.5.</p><details><summary>Solution</summary><p>One minus (one plus 0.5) equals −0.5.</p></details></li>
+      <li><p><span class="tag code">code</span> Replace the cap with y = a+b. Which discrepancy disappears?</p><details><summary>Solution</summary><p>The joint restoration equals the sum of individual restorations and primary clean ablation loss is always one.</p></details></li>
+      <li><p><span class="tag core">core</span> Why can a perfect linear probe of the marker be compatible with zero patch effect?</p><details><summary>Solution</summary><p>The marker tracks the data label but the output has no dependence on it in this circuit.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Design an intervention that separates pure redundancy from a conjunction requiring both paths.</p><details><summary>Solution</summary><p>Start at zero and restore one path at a time, then both. Redundancy restores with either path; a conjunction restores only when both are active. Repeat across matched clean and corrupted examples.</p></details></li>
+    </ol>
+  </section>
+</article>

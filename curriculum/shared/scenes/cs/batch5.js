@@ -160,13 +160,13 @@
       const nr = narrowOf(cv), n = T.length, { k, W, H } = fit(cv, nr ? 1.15 : 0.5);
       const fr = S.i ? frames[S.i - 1] : null, rh = Math.min(26, (H - 30) / n), cw = Math.min(nr ? 20 : 24, (W - 150) / n);
       const x0 = nr ? 86 : 104, y0 = 22;
-      label(k, "i", 14, 14, { size: 10 }); label(k, "SA[i]", 32, 14, { size: 10 }); label(k, "LCP", x0 - 34, 14, { size: 10 }); label(k, "suffix", x0, 14, { size: 10 });
+      label(k, "i", 12, 14, { size: 10, align: "center" }); label(k, "SA[i]", 39, 14, { size: 10, align: "center" }); label(k, "LCP", x0 - 18, 14, { size: 10, align: "center" }); label(k, "suffix", x0, 14, { size: 10 });
       for (let i = 0; i < n; i++) {
         const y = y0 + i * rh, inRange = fr && !fr.done && i >= fr.lo && i < fr.hi, isMid = fr && !fr.done && i === fr.mid, hit = fr && fr.done && i >= fr.first && i < fr.last;
         if (hit || inRange) { k.fillStyle = hit ? alpha(C.accent, 0.18) : alpha(C.data, 0.08); k.fillRect(0, y, W, rh - 1); }
-        label(k, String(i), 18, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
-        label(k, String(sa[i]), 44, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
-        label(k, String(lcp[i]), x0 - 24, y + rh / 2 + 1, { base: "middle", size: 10, align: "center", color: C.muted });
+        label(k, String(i), 12, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
+        label(k, String(sa[i]), 39, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
+        label(k, String(lcp[i]), x0 - 18, y + rh / 2 + 1, { base: "middle", size: 10, align: "center", color: C.muted });
         const suf = T.slice(sa[i]);
         for (let j = 0; j < suf.length; j++) {
           const match = (hit || isMid) && j < P.length && suf[j] === P[j];

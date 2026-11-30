@@ -2,9 +2,9 @@
 
 Workstream owned by the thread "Write math: optimisation and beyond". It covers the chapters under `curriculum/chapters/math/{optimisation,ode,functional,discrete}`.
 
-**Status:** work resumed on 2026-11-30. Claims and completion records appear below.
+All 28 tasks in this ledger are complete. The publication table links each batch to its chapter content and pull request.
 
-**Done so far (merged):** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
+**Earlier work:** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
 
 ## Tasks
 

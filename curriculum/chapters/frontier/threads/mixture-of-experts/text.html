@@ -1,0 +1,64 @@
+<header class="lesson-head">
+  <h1>Mixture of experts</h1>
+  <p class="lede">Four devices each have space for sixteen tokens. A batch of sixty-four arrives. Why might sixteen tokens miss their expert even though the arithmetic fits exactly?</p>
+</header>
+<article class="lesson">
+  <section id="sparse-moe">
+    <h2>Count assignments before multiplying</h2>
+    <p>Shazeer and colleagues replace a dense feed-forward layer with a router and several experts. For input $x$, the router selects a set $I(x)$ and the layer computes a weighted sum $\sum_{e\in I(x)}g_e(x)F_e(x)$. Each $F_e$ has its own weights. With fixed expert shapes, the expert multiplications per token scale with the number selected. Use the <Ref to="ml/llm/efficiency">memory and bandwidth accounting from LLM efficiency</Ref> to include the router, shared layers and activation movement.</p>
+    <p>Read Switch and Mixtral side by side. Switch selects one expert per token. Mixtral selects two of eight. A batch of $T$ tokens therefore requests $T$ or $2T$ expert assignments respectively. With two choices, rejecting one assignment can leave a token with a contribution from the other expert. The experiment below uses Switch-style top-one routing.</p>
+  </section>
+  <section id="balancing">
+    <h2>Averages hide queues</h2>
+    <p>Suppose the expert loads are 32, 16, 8 and 8. An average of 16 says little about the maximum of 32. For capacity factor $f$ the experiment reserves $C=\lceil fT/E\rceil$ slots at each of $E$ experts. The total overflow is $\sum_e\max(0,L_e-C)$ for requested loads $L_e$. At $f=1$ the busiest expert loses half its work while 16 slots elsewhere sit idle.</p>
+    <p>Switch uses an auxiliary training loss coupling the fraction of tokens routed to each expert and the batch mean router probability for that expert. It rewards spreading demand. A balanced training average can still conceal a burst within one serving batch. Raising capacity can absorb bursts at the cost of reserving space. In the Playground, move the limit to 24 and compare unused slots with recovered assignments.</p>
+  </section>
+  <section id="fine-grained">
+    <h2>Split an expert budget</h2>
+    <p>DeepSeekMoE divides routed experts into narrower networks and activates several per token. If two experts have half the original intermediate width, applying both takes roughly the feed-forward matrix multiplications of one full-width expert, assuming fixed input and output widths. The router can now assemble more combinations. This arithmetic says nothing by itself about whether training gives those combinations distinct functions.</p>
+    <p>The architecture also includes shared experts that every token uses. They can learn common transformations while routed experts specialise. Count both paths in the active width. DeepSeek-V3 gives a further systems question for the reading sequence. What happens to communication when routing can choose many experts but only a bounded number of destination nodes?</p>
+  </section>
+  <section id="systems">
+    <h2>Count the crossings</h2>
+    <p>Place expert $e$ on rank $e$. Dispatch sends each accepted remote assignment’s vector to its expert. Combine sends the result back to the source. At width $h$ and $b$ bytes per coordinate, $R$ remote assignments move $2Rhb$ logical bytes. The measure counts one direction at a time, with a single round trip per assignment.</p>
+    <p>The experiment filters by capacity before dispatch and sends compact buffers. A padded collective can send empty slots. A system that admits tokens after communication can send vectors that the expert later drops. Time also depends on the slowest link and the overlap with useful work. Read the <a href="/computing/systems/parallelism/">parallelism chapter</a> for the collective, and the <a href="/ml/arch/mixture-of-experts/">architecture chapter</a> for training the router.</p>
+  </section>
+  <section id="code"><h2>Account for one distributed batch</h2>
+<p>Each row below is a source device and each column is a destination expert. Admission proceeds in source order within each expert. Predict which assignments disappear first.</p>
+<pre><code>from math import ceil
+
+requests = [[8, 4, 2, 2] for _ in range(4)]
+tokens = sum(map(sum, requests))
+for factor in (1.0, 1.25, 1.5, 2.0):
+    capacity = ceil(factor * tokens / 4)
+    used = [0] * 4
+    remote = 0
+    for source, row in enumerate(requests):
+        for expert, requested in enumerate(row):
+            accepted = min(requested, capacity - used[expert])
+            used[expert] += accepted
+            if source != expert:
+                remote += accepted
+    dropped = tokens - sum(used)
+    payload = 2 * remote * 256 * 2
+    print(f"slots={capacity:2d}  dropped={dropped:2d}  "
+          f"remote={remote:2d}  traffic={payload // 1024} KiB")
+
+# slots=16  dropped=16  remote=32  traffic=32 KiB
+# slots=20  dropped=12  remote=36  traffic=36 KiB
+# slots=24  dropped= 8  remote=40  traffic=40 KiB
+# slots=32  dropped= 0  remote=48  traffic=48 KiB
+</code></pre>
+<p>At 16 slots, 48 tokens receive an expert update and 32 make a round trip across devices. At 32 slots all 64 receive updates and 48 make a round trip. Changing which source gets priority can change the byte count even when every expert keeps the same total load.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Double the hidden width to 512. Which table entries change?</p><details><summary>Solution</summary><p>Each remote round trip now costs 2 KiB. The routing counts stay the same.</p></details></li>
+      <li><p><span class="tag key">key</span> Find the threshold capacity factor for zero drops, including the ceiling.</p><details><summary>Solution</summary><p>The busiest expert needs 32 slots. With C = ceil(16f), every f greater than 31/16 suffices. Exactly 31/16 leaves one drop.</p></details></li>
+      <li><p><span class="tag core">core</span> Which source ranks reach expert zero at capacity 16?</p><details><summary>Solution</summary><p>Ranks zero and one each place eight tokens there. Ranks two and three lose all eight requests each. Reversing admission order changes who misses service.</p></details></li>
+      <li><p><span class="tag key">key</span> Construct two demand matrices with all row and column sums equal to 16. Make one fully local and one entirely remote.</p><details><summary>Solution</summary><p>Place 16 on each diagonal for the local case. Shift the entry in each row one column cyclically for the remote case. With sufficient capacity their traffic totals are 0 and 64 KiB.</p></details></li>
+      <li><p><span class="tag code">code</span> Reverse the order of source admission. Predict the remote count at capacity 16 and verify it.</p><details><summary>Solution</summary><p>Expert zero admits ranks three and two. Its previously local eight requests become remote. Other experts still accept all requests, so the remote count rises from 32 to 40.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Prove that balanced integer loads minimise overflow when total demand and per-expert capacity are fixed.</p><details><summary>Solution</summary><p>Move one request from an overflowing expert to an expert with a free slot. The reassignment reduces overflow by one. Balanced loads achieve the lower bound max(0, T − EC) because, at balance, all loads are at most C or all loads are at least C.</p></details></li>
+    </ol>
+  </section>
+</article>

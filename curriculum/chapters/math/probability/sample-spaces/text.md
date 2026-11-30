@@ -71,7 +71,7 @@ exactly one of them happens. Example: "the die shows 1 or 2", "3 or 4", "5 or 6"
 $\Omega = \{(i, j) : i, j \in \{1, \dots, 6\}\}$, 36 equally likely ordered pairs.
 Let $A$ = "sum is 7" and $B$ = "first die is even".
 
-- $A = \{(1,6),(2,5),(3,4),(4,3),(5,2),(6,1)\}$, 6 outcomes.
+- $A = \{(1,6),(2,5),(3,4),$ $(4,3),(5,2),(6,1)\}$, 6 outcomes.
 - $B$ = all pairs with $i \in \{2,4,6\}$, 18 outcomes.
 - $A \cap B = \{(2,5),(4,3),(6,1)\}$, 3 outcomes.
 - $A \cup B$: $6 + 18 - 3 = 21$ outcomes. *(Why subtract 3? Those outcomes are in both lists. We'd count them twice.)*
@@ -107,7 +107,7 @@ $\Omega$ = the 8 sequences from the hook. Let $H_1$ = "first flip is heads", $E$
 
 1. No. 4 and 6 are in both.
 2. $(A \cup B)^c = A^c \cap B^c$.
-3. For example $\{\text{at least two heads}, \text{at most one head}\}$. It's a valid sample space, but it can't answer "exactly two heads?" Coarse sample spaces answer fewer questions.
+3. For example the two outcomes "at least two heads" and "at most one head". It's a valid sample space, but it can't answer "exactly two heads?" Coarse sample spaces answer fewer questions.
 </details>
 
 ## 7. Theory
@@ -198,11 +198,11 @@ subsets, checks De Morgan's and the distributive laws by brute force, and compar
 
 ## 12. Connections
 
-- **← 0.2–0.3:** equally likely outcomes. Write the sample space first.
-- **→ 1.2:** probability as a function on events.
-- **→ 1.3:** counting the sizes of events.
-- **→ 2.1–2.2:** conditioning "zooms in" to a smaller sample space. Partitions give the law of total probability.
-- **→ 8.2:** which subsets are allowed to be events? (Not all of them, for uncountable Ω. A real surprise.)
+- ← The puzzles of <Ref to="math/probability/intuition">probability intuition</Ref> go wrong where the sample space is left vague. Write it first.
+- → Probability as a function on events: [the axioms](/math/probability/axioms/).
+- → Counting the sizes of events: [counting](/math/probability/counting/).
+- → Conditioning zooms in to a smaller sample space, and partitions give the law of total probability: [conditional probability](/math/probability/conditional-probability/).
+- → Which subsets may be events when $\Omega$ is uncountable: [measure theory](/math/probability/measure-theory/).
 
 ## Further reading
 

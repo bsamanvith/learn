@@ -183,11 +183,11 @@ runs birthday rooms for several $n$, and compares exact, approximate and simulat
 
 ## 12. Connections
 
-- **← 1.2:** naive probability $|A|/|\Omega|$ is the equally likely case of the axioms.
-- **→ 1.4:** binomial coefficients satisfy beautiful identities, which we prove by counting the same thing two ways.
-- **→ 1.5:** inclusion–exclusion counts the "at least one" cases that the complement trick can't reach.
-- **→ 3.2:** the binomial and hypergeometric distributions are these counts, normalised.
-- **→ 6.4:** Stirling's formula via the CLT.
+- ← Equally likely outcomes on a <Ref to="math/probability/sample-spaces">sample space</Ref>, and $|A|/|\Omega|$ as the <Ref to="math/probability/axioms">axioms</Ref> applied to them.
+- → Binomial coefficients satisfy identities proved by counting the same thing two ways: [story proofs](/math/probability/story-proofs/).
+- → [Inclusion–exclusion](/math/probability/inclusion-exclusion/) counts the "at least one" cases that the complement trick cannot reach.
+- → The binomial and hypergeometric distributions are these counts, normalised: [random variables](/math/probability/random-variables/).
+- → Stirling's formula via the CLT: [limit theorems](/math/probability/limit-theorems/).
 
 ## Further reading
 

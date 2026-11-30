@@ -43,8 +43,7 @@ symmetric outcomes ("chance of rain").
 event is the fraction of times it happens **in the long run**.
 
 > 🎛 **Play:** [coin convergence widget](/curriculum/chapters/math/probability/meanings/scenes/coin-convergence.html) — flip thousands of
-> coins and watch the running fraction of heads settle. (Run `python3 -m http.server` from the
-> repo root and open `http://localhost:8000/subjects/probability/widgets/coin-convergence.html`.)
+> coins and watch the running fraction of heads settle.
 
 This is the view behind every simulation in this book. When in doubt, we run the experiment
 10,000 times on a computer and count.
@@ -222,16 +221,14 @@ compared with a million.
 [`sims/coin_convergence.py`](/math/probability/meanings/sims/coin_convergence/) flips coins, prints how the
 error shrinks with $n$, and checks the $1/\sqrt n$ rate.
 
-```bash
-.venv/bin/python subjects/probability/sims/coin_convergence.py   # after the setup in tools/README.md
-```
 
 ## 12. Connections
 
-- **→ 1.2 The axioms:** the three frequency rules become Kolmogorov's axioms.
-- **→ 2.2 Bayes' rule:** the subjective view's update machine.
-- **→ 6.3–6.4 LLN and CLT:** proving that frequencies settle, and at what rate.
-- **→ 9.2 Statistics:** frequentist vs Bayesian statistics is this chapter's split, grown up.
+- **Next:** the three frequency rules become Kolmogorov's [axioms](/math/probability/axioms/), and the equally likely cases of the classical view become [sample spaces](/math/probability/sample-spaces/) and [counting](/math/probability/counting/).
+- **Belief, updated:** [Bayes' rule](/math/statistics/bayes-and-map/) is the subjective view's machine for learning from evidence.
+- **Frequencies settle:** the [limit theorems](/math/probability/limit-theorems/) prove the square-root rule: the law of large numbers says $f_n \to p$, and the central limit theorem gives the $1/\sqrt n$ rate.
+- **Simulation:** [Monte Carlo](/math/statistics/monte-carlo/) turns the frequentist view into a method.
+- **History:** [a short history of chance](/math/probability/history/) shows the frequency and belief views arguing from the very first letters.
 
 ## Further reading
 

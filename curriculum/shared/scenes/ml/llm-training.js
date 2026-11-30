@@ -497,4 +497,29 @@
       output.textContent = 'Overall pass rate ' + fmt(rate(state.prior), 3) + ' · Counting among survivors ' + fmt(share(state.prior), 3);
     } };
   });
+
+  L.register("pass-subsets", root => {
+    const canvas = root.querySelector("canvas");
+    const output = root.querySelector("[data-role=readout]");
+    const state = { c: 2, k: 2 };
+    knobs(root, state, 0);
+    function success(size) {
+      let fail = 1;
+      for (let i = 0; i < size; i++) fail *= Math.max(0, 5-state.c-i)/(5-i);
+      return 1 - fail;
+    }
+    return { el: root, tick() {
+      const { k, W, H } = shape(canvas, 0.48, 0.85);
+      const frame = box(0.5, 5.5, 0, 1, 40, 32, W - 57, H - 76);
+      axes(k, frame, { xs: [1,2,3,4,5], ys: [0,0.5,1], grid: true });
+      for (let i = 1; i <= 5; i++) {
+        const y = frame.Y(success(i));
+        k.fillStyle = i === state.k ? C.accent : C.data;
+        k.fillRect(frame.X(i-0.24), y, frame.width*0.48/5, frame.Y(0)-y);
+      }
+      label(k, "Chance of including a success", 6, 16, { size: 12 });
+      label(k, "Subset size", frame.left + frame.width/2, H-8, { align: "center", size: 12 });
+      output.textContent = state.c + ' of 5 pass · ' + state.k + ' selected · pass estimate ' + fmt(success(state.k), 3);
+    } };
+  });
 })();

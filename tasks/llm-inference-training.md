@@ -19,7 +19,7 @@ Workstream owned by the thread "Build out LLM inference, efficiency and training
 | llm-04 | done | ml/llm/preference-optimisation | none | 2026-11-30 | LLM training and frontier | #134 |
 | llm-05 | done | ml/llm/training/rl-with-verifiable-rewards | none | 2026-11-30 | LLM training and frontier | #134 |
 | llm-06 | done | ml/llm/training/reasoning-training | none | 2026-11-30 | LLM training and frontier | #134 |
-| llm-07 | open | ml/llm/evaluation | Write the full chapter from its stub: benchmark error bars (binomial and clustered SEs), paired comparisons, contamination, LLM-as-judge biases, Elo/Bradley–Terry arenas, pass@k unbiased estimator. `reward-models` already has a helps edge here. | 2026-11-30 | none | |
+| llm-07 | in-progress | ml/llm/evaluation | Write the full chapter from its stub: benchmark error bars (binomial and clustered SEs), paired comparisons, contamination, LLM-as-judge biases, Elo/Bradley–Terry arenas, pass@k unbiased estimator. `reward-models` already has a helps edge here. | 2026-11-30 | LLM training and frontier | |
 | llm-08 | open | courses/llm-training-lifecycle | After llm-04 to llm-07 land, check the course order and that every chapter in it is `written`. | 2026-11-30 | none | |
 
 Suggested order: llm-04, llm-05, llm-06, llm-07, then llm-08 (one batch of three, then one).

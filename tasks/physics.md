@@ -20,7 +20,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-010 | done | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | none | 2026-11-30 | Physics ledger | [#157](https://github.com/bsamanvith/learn/pull/157) |
 | PHY-011 | done | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | none | 2026-11-30 | Physics ledger | [#160](https://github.com/bsamanvith/learn/pull/160) |
 | PHY-012 | done | Waves and optics (part 4): `physics/waves/waves-on-a-string` | none | 2026-11-30 | Physics ledger | [#161](https://github.com/bsamanvith/learn/pull/161) |
-| PHY-013 | open | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
+| PHY-013 | done | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | none | 2026-11-30 | Physics ledger | [#162](https://github.com/bsamanvith/learn/pull/162) |
 | PHY-014 | open | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-015 | open | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-016 | open | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -71,6 +71,8 @@ PHY-010 verification in [#157](https://github.com/bsamanvith/learn/pull/157): Ra
 PHY-011 verification in [#160](https://github.com/bsamanvith/learn/pull/160): Executed all five NumPy models and exercised ten figures at 1200px and 390px. Checked KdV conservation, pressure-node boundary conditions, drum-mode orthogonality, and speckle contrast against independent calculations.
 
 PHY-012 verification in [#161](https://github.com/bsamanvith/learn/pull/161): Ran the finite-difference and Fourier-coefficient checks, exercised both figures at 1200px and 390px, and inspected the inverted reflected pluck after one crossing time.
+
+PHY-013 verification in [#162](https://github.com/bsamanvith/learn/pull/162): Executed all five NumPy models and exercised all ten figures at 1200px and 390px. Verified bridge power balance, dipole asymptotics, current continuity, both dielectric constraints and the integral of induced charge on a grounded plane.
 
 ## Checklist for one chapter (stub → written)
 

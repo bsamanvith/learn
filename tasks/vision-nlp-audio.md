@@ -15,7 +15,9 @@ Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvi
 ## Tasks
 
 ### vna-1: Seq2seq and machine translation chapter
-- **Status:** open (paused 2026-11-30, about 40% done, partial work on main)
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapter:** `ml/nlp/seq2seq-and-translation` (still `status: stub`)
 - **Done so far:**
   - Draft code, `code/seq2seq-and-translation.py`. It runs IBM Model 1 EM, BLEU from scratch, and a fixed-vector vs attention toy translator. At length 16, word accuracy is 0.205 for the fixed vector and 1.000 with attention. Its output is printed as the trailing comment block, ready to paste.
@@ -28,22 +30,30 @@ Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvi
   - Find a video and verify its id with oEmbed.
 
 ### vna-2: Pretrained encoders (ELMo, BERT, fine-tuning)
-- **Status:** open. References added (devlin2019-bert, peters2018-elmo, liu2019-roberta, clark2020-electra, he2021-deberta, reimers2019-sbert, gao2021-simcse, …).
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapter:** `ml/nlp/pretrained-encoders`
 - **Next step:** write the full chapter. Ideas: MLM 80/10/10 masking; an ELECTRA sample-efficiency argument; anisotropy of contextual embeddings; SimCSE's contrastive loss. For the rigour section, show that MLM pretraining estimates the conditionals p(x_i | x_-i), and that the InfoNCE loss is bounded by log N.
 
 ### vna-3: Sequence labelling (POS, NER, CRFs)
-- **Status:** open. References added (lafferty2001-crf, sutton-mccallum2012-crf, huang2015-bilstm-crf, lample2016-ner, tjongkimsang2003-conll, marcus1993-ptb, rabiner1989-hmm, brants2000-tnt, collins2002-perceptron).
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapter:** `ml/nlp/sequence-labelling`
 - **Next step:** write the full chapter. For the rigour section (D3): the CRF log-likelihood is concave, and its gradient is empirical minus expected feature counts, computed by forward–backward. Also prove that Viterbi is exact.
 
 ### vna-4: Syntactic parsing
-- **Status:** open. References added (collins2003-parsing, klein2003-unlexicalized, kitaev2018-self-attentive, eisner1996-dependency, mcdonald2005-mst, nivre2008-transition, chen2014-neural-parser, kiperwasser2016-bilstm-parser, dozat2017-biaffine, nivre2016-ud, hewitt2019-structural-probe).
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapter:** `ml/nlp/syntactic-parsing`
 - **Next step:** write the full chapter. For the rigour section: CKY is correct and runs in O(n³|G|), and arc-standard derivations correspond one-to-one with projective trees (2n transitions).
 
 ### vna-5: Information extraction and question answering
-- **Status:** open. References added (hearst1992-hyponyms, mintz2009-distant, zhang2017-tacred, rajpurkar2016-squad, rajpurkar2018-squad2, seo2017-bidaf, chen2017-drqa, lee2019-orqa, kwiatkowski2019-nq, wu2020-blink; karpukhin2020-dpr and lewis2020-rag already existed).
+- status: in-progress
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
 - **Chapter:** `ml/nlp/information-extraction-and-qa`
 - **Next step:** write the full chapter. For the rigour section: the best answer span (max over i ≤ j ≤ i+L of s_i + e_j) can be found in O(nL) or O(n). Also cover the distant-supervision noise argument.
 

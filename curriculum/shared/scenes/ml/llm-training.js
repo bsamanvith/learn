@@ -254,4 +254,190 @@
     }
     return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
   });
+  // ---- supervised fine-tuning: padding against packing ----
+  function packScene(root, full) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { mode: "pad", lm: Math.log2(350), sg: 0.9, lb: 3, lmFmt: v => String(Math.round(2 ** v)), sgFmt: v => fmt(v, 2), lbFmt: v => String(2 ** Math.round(v)) };
+    const show = full ? ints(root, S, ["lm", "sg", "lb"], 2) : () => {};
+    wire(root, S);
+    const CTX = 4096, N = 400;
+    let cache = "", data = null;
+    function build() {
+      const key = `${S.lm.toFixed(2)}|${S.sg.toFixed(2)}|${Math.round(S.lb)}|${S.mode}`; if (key === cache) return data; cache = key;
+      const r = L.rng(5), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const lens = Array.from({ length: N }, () => clamp(Math.round(2 ** S.lm * Math.exp(S.sg * g())), 8, CTX));
+      const B = 2 ** Math.round(S.lb), rows = [];
+      let real = 0, slots = 0;
+      if (S.mode === "pad" || S.mode === "group") {
+        const order = S.mode === "group" ? [...lens].sort((a, b) => a - b) : lens;
+        for (let i = 0; i + B <= N; i += B) {
+          const bt = order.slice(i, i + B), mx = Math.max(...bt);
+          for (const l of bt) { rows.push({ segs: [l], width: mx }); real += l; slots += mx; }
+        }
+        if (S.mode === "group") { const k = Math.floor(rows.length / 2); rows.splice(0, k - 8); }
+      } else {
+        const sorted = [...lens].sort((a, b) => b - a), fill = [];
+        for (const l of sorted) { let j = fill.findIndex(f => f.used + l <= CTX); if (j < 0) { fill.push({ used: 0, segs: [] }); j = fill.length - 1; } fill[j].used += l; fill[j].segs.push(l); }
+        for (const f of fill) rows.push({ segs: f.segs, width: CTX });
+        real = lens.reduce((a, b) => a + b, 0); slots = fill.length * CTX;
+      }
+      return (data = { rows, util: real / slots, lens, B });
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, full ? 0.42 : 0.38, full ? 0.95 : 0.85), d = build(), narrow = W < 560;
+      const show = Math.min(d.rows.length, 16), top = 26, rh = (H - top - 30) / 16, left = 8, w = W - 16;
+      label(k, `first ${show} rows of a 4,096-token context${S.mode === "pack" ? "" : " (padding in grey)"}`, left, 14, { size: 11 });
+      const cols = [C.data, C.accent, C.class1, C.good];
+      for (let i = 0; i < show; i++) {
+        const row = d.rows[i], y = top + i * rh;
+        k.fillStyle = alpha(C.muted, 0.08); k.fillRect(left, y, w, rh - 3);
+        let x = left;
+        row.segs.forEach((l, j) => { const ww = w * l / CTX; k.fillStyle = alpha(cols[j % 4], 0.75); k.fillRect(x, y, Math.max(1, ww - 1), rh - 3); x += ww; });
+        if (row.width > row.segs[0] && S.mode !== "pack") { k.fillStyle = alpha(C.muted, 0.35); k.fillRect(x, y, w * (row.width - row.segs[0]) / CTX, rh - 3); }
+      }
+      const names = { pad: "pad to the longest in each batch", group: "pad, with batches grouped by length", pack: "pack into full rows" };
+      const med = [...d.lens].sort((a, b) => a - b)[N >> 1];
+      out.innerHTML = `${names[S.mode]}${S.mode === "pack" ? "" : `, batches of ${d.B}`} · ${N} examples, median length ${med} tokens · <b>${fmt(100 * d.util, 1)}%</b> of the computed tokens are real${S.mode === "pack" ? " · a block-diagonal attention mask keeps packed examples from seeing each other" : S.mode === "group" ? " · efficient, but each batch now holds only one length range" : ""}`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  }
+  L.register("pack-rows", root => packScene(root, false));
+  L.register("packing-lab", root => packScene(root, true));
+  // ---- LoRA: what a rank-r update keeps, and fine-tuning memory ----
+  L.register("lora-spectrum", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { r: 16, p: 1, rFmt: v => String(Math.round(v)), pFmt: v => fmt(v, 2) };
+    const show = ints(root, S, ["r", "p"], 2);
+    wire(root, S);
+    const N = 128;
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 0.85), narrow = W < 560, r = Math.round(S.r);
+      const sv = Array.from({ length: N }, (_, i) => (i + 1) ** -S.p), tot = sv.reduce((a, v) => a + v * v, 0);
+      let kept = 0; for (let i = 0; i < r; i++) kept += sv[i] * sv[i];
+      const B = box(0, N, 0, 1.05, 46, 34, W - 62, H - 84);
+      axes(k, B, { xs: [0, 32, 64, 96, 128], ys: [0, 0.5, 1], grid: true });
+      label(k, narrow ? "singular value σᵢ / σ₁" : "singular values of the full fine-tuning update, σᵢ / σ₁", 4, 14, { size: 11 });
+      label(k, "index i", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      const bw = B.width / N;
+      sv.forEach((v, i) => { k.fillStyle = i < r ? alpha(C.accent, 0.85) : alpha(C.muted, 0.35); k.fillRect(B.X(i) + 0.5, B.Y(v), Math.max(1, bw - 1), B.Y(0) - B.Y(v)); });
+      const dd = 4096, params = r * 2 * dd;
+      out.innerHTML = `rank ${r} of ${N} · decay σᵢ ∝ i<sup>−${fmt(S.p, 2)}</sup> · the best rank-${r} update keeps <b>${fmt(100 * kept / tot, 1)}%</b> of the squared Frobenius norm (Eckart–Young) · for a 4,096 × 4,096 matrix LoRA trains ${params.toLocaleString()} numbers, ${fmt(100 * params / (dd * dd), 2)}% of the ${(dd * dd).toLocaleString()} in the matrix`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  L.register("ft-memory", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { ln: Math.log10(8e9), r: 16, meth: "lora", lnFmt: v => { const n = 10 ** v; return n >= 1e9 ? `${fmt(n / 1e9, n < 1e10 ? 1 : 0)}B` : `${Math.round(n / 1e6)}M`; }, rFmt: v => String(Math.round(v)) };
+    const show = ints(root, S, ["ln", "r"], 2);
+    wire(root, S);
+    const GiB = 2 ** 30;
+    function parts(meth) {
+      const N = 10 ** S.ln, d = Math.cbrt(128 * N / 12), Ly = N / (12 * d * d), lp = Math.round(S.r) * Ly * 23 * d;
+      if (meth === "full") return { N, lp: N, items: [["weights (bf16)", 2 * N], ["gradients (bf16)", 2 * N], ["fp32 master weights", 4 * N], ["Adam m and v (fp32)", 8 * N]] };
+      const base = meth === "qlora" ? N * 4.127 / 8 : 2 * N;
+      return { N, lp, items: [[meth === "qlora" ? "base weights (NF4)" : "base weights (bf16)", base], ["adapter weights and gradients", 4 * lp], ["adapter master weights and Adam", 12 * lp]] };
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, 0.42, 0.95), narrow = W < 560;
+      const all = ["full", "lora", "qlora"].map(m => [m, parts(m)]), tot = all.map(([, p]) => p.items.reduce((a, [, v]) => a + v, 0) / GiB);
+      const ymax = Math.max(100, ...tot) * 1.08, lg = v => Math.log10(Math.max(v, 0.5));
+      const B = box(-0.5, 2.5, lg(0.5), lg(ymax), 52, 34, W - 70, H - 84);
+      axes(k, B, { xs: [], ys: [0, 1, 2, 3, 4].filter(v => v <= lg(ymax)), fy: v => `${10 ** v}`, grid: true });
+      label(k, "GiB (log scale), excluding activations", 4, 14, { size: 11 });
+      for (const [gpu, gb] of [["24 GB", 24 * 1e9 / GiB], ["48 GB", 48 * 1e9 / GiB], ["80 GB", 80 * 1e9 / GiB]]) {
+        if (lg(gb) > lg(ymax)) continue;
+        k.strokeStyle = alpha(C.bad, 0.5); k.setLineDash([4, 4]); k.beginPath(); k.moveTo(B.left, B.Y(lg(gb))); k.lineTo(B.left + B.width, B.Y(lg(gb))); k.stroke(); k.setLineDash([]);
+        label(k, `one ${gpu} GPU`, B.left + B.width - 4, B.Y(lg(gb)) - 4, { align: "right", size: 10, color: C.bad });
+      }
+      const names = { full: "full", lora: "LoRA", qlora: "QLoRA" }, bw = B.width / 3 * 0.5;
+      all.forEach(([m, p], i) => {
+        const x = B.X(i), t = tot[i];
+        k.fillStyle = m === S.meth ? alpha(C.accent, 0.85) : alpha(C.data, 0.45);
+        k.fillRect(x - bw / 2, B.Y(lg(t)), bw, B.Y(lg(0.5)) - B.Y(lg(t)));
+        label(k, names[m], x, B.top + B.height + 18, { align: "center", size: 12, color: C.ink });
+        label(k, `${t < 10 ? fmt(t, 1) : Math.round(t).toLocaleString()} GiB`, x, B.Y(lg(t)) - 6, { align: "center", size: 11, color: C.ink });
+      });
+      const p = parts(S.meth), detail = p.items.map(([n, v]) => `${n} ${fmt(v / GiB, v / GiB < 10 ? 1 : 0)}`).join(" + ");
+      out.innerHTML = `${S.lnFmt(S.ln)} parameters, ${names[S.meth]}${S.meth === "full" ? "" : `, rank ${Math.round(S.r)} on every linear layer (${fmt(p.lp / 1e6, 0)}M trainable, ${fmt(100 * p.lp / p.N, 2)}% of the model)`} · ${detail} GiB · activations add more, growing with batch and sequence length · layer shapes are estimated from the parameter count`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+  // ---- reward models ----
+  const sg = z => 1 / (1 + Math.exp(-z));
+  // Best-of-n against a proxy reward that likes length; the true reward penalises excess length.
+  L.register("goodhart", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { b: 0.6, bFmt: v => fmt(v, 2) };
+    const show = ints(root, S, ["b"], 2);
+    wire(root, S);
+    const NS = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024], c = 0.25, noise = 0.7, memo = {};
+    function sim(b) {
+      const key = b.toFixed(2); if (memo[key]) return memo[key];
+      const r = L.rng(9), g = () => { let u = 0; for (let i = 0; i < 6; i++) u += r(); return (u - 3) * Math.SQRT2; };
+      const res = NS.map(n => {
+        const reps = Math.max(300, Math.round(60000 / n)); let tt = 0, pp = 0;
+        for (let k = 0; k < reps; k++) {
+          let best = -1e9, bt = 0;
+          for (let j = 0; j < n; j++) { const q = (r() * 2 - 1) * Math.sqrt(3), l = g(), p = q + b * l + noise * g(); if (p > best) { best = p; bt = q - c * l * l; } }
+          tt += bt; pp += best;
+        }
+        return [Math.log(n) - (n - 1) / n, tt / reps, pp / reps];
+      });
+      return (memo[key] = res);
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, 0.46, 0.9), narrow = W < 560, res = sim(Math.round(S.b * 20) / 20);
+      const B = box(0, 6.2, -0.5, 4.5, 46, 50, W - 62, H - 100);
+      axes(k, B, { xs: [0, 1, 2, 3, 4, 5, 6], ys: [0, 1, 2, 3, 4], grid: true });
+      label(k, narrow ? "reward of the chosen response" : "average reward of the response best-of-n picks", 4, 14, { size: 11 });
+      label(k, narrow ? "KL from the base (nats)" : "KL divergence from the base policy, log n − (n−1)/n (nats)", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      path(k, B, res.map(([x, , p]) => [x, p]), C.data, 2.5, [6, 4]);
+      path(k, B, res.map(([x, t]) => [x, t]), C.accent, 3);
+      res.forEach(([x, t]) => dot(k, B.X(x), B.Y(t), 3, C.accent));
+      const pk = res.reduce((a, z) => z[1] > a[1] ? z : a), pn = NS[res.indexOf(pk)];
+      dot(k, B.X(pk[0]), B.Y(pk[1]), 6, null, C.good, 2.5);
+      legend(k, [["proxy reward (what is optimised)", C.data, [6, 4]], ["true reward", C.accent]], B.left + 4, 30);
+      out.innerHTML = `reward model's length bias ${fmt(S.b, 2)} · the true reward peaks at n = <b>${pn}</b> (KL ${fmt(pk[0], 2)} nats) at ${fmt(pk[1], 2)}, then falls to ${fmt(res[res.length - 1][1], 2)} at n = 1,024 while the proxy keeps rising to ${fmt(res[res.length - 1][2], 2)} · the harder the proxy is pushed, the more the choice is driven by what the reward model gets wrong`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
+
+  // Fitting Bradley-Terry rewards from pairwise labels.
+  L.register("bt-lab", root => {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { lp: Math.log10(1000), sp: 1.5, seed: 1, lpFmt: v => Math.round(10 ** v).toLocaleString(), spFmt: v => fmt(v, 2) };
+    const show = ints(root, S, ["lp", "sp"], 2);
+    wire(root, S, { restart: () => { S.seed++; } });
+    const K = 30; let key = "", res = null;
+    function compute() {
+      const kk = `${S.lp.toFixed(2)}|${S.sp.toFixed(2)}|${S.seed}`; if (kk === key) return res; key = kk;
+      const r0 = L.rng(3), g0 = () => { let u = 0; for (let i = 0; i < 6; i++) u += r0(); return (u - 3) * Math.SQRT2; };
+      const rt = Array.from({ length: K }, () => S.sp * g0());
+      const r = L.rng(100 + S.seed), n = Math.round(10 ** S.lp);
+      const mk = m => Array.from({ length: m }, () => { const i = Math.floor(r() * K); let j = Math.floor(r() * (K - 1)); if (j >= i) j++; return [i, j, r() < sg(rt[i] - rt[j]) ? 1 : 0]; });
+      const tr = mk(n), te = mk(4000), w = new Float64Array(K);
+      for (let it = 0; it < 400; it++) {
+        const gr = new Float64Array(K);
+        for (const [i, j, y] of tr) { const e = y - sg(w[i] - w[j]); gr[i] += e; gr[j] -= e; }
+        for (let a = 0; a < K; a++) w[a] += (K / 2) * gr[a] / tr.length - 2e-3 * w[a];
+      }
+      const m = w.reduce((a, v) => a + v, 0) / K, mt = rt.reduce((a, v) => a + v, 0) / K;
+      let sxy = 0, sxx = 0, syy = 0; for (let a = 0; a < K; a++) { sxy += (w[a] - m) * (rt[a] - mt); sxx += (w[a] - m) ** 2; syy += (rt[a] - mt) ** 2; }
+      const acc = te.reduce((a, [i, j, y]) => a + ((w[i] > w[j]) === (y === 1) ? 1 : 0), 0) / te.length;
+      const ceil = te.reduce((a, [i, j, y]) => a + ((rt[i] > rt[j]) === (y === 1) ? 1 : 0), 0) / te.length;
+      return (res = { rt, w: Array.from(w, v => v - m + mt), corr: sxy / Math.sqrt(sxx * syy), acc, ceil, n });
+    }
+    function draw() {
+      const { k, W, H } = shape(cv, 0.5, 0.95), narrow = W < 560, d = compute(), lim = Math.max(3, 3 * S.sp);
+      const side = Math.min(W - 70, H - 90), B = box(-lim, lim, -lim, lim, (W - side) / 2 + 10, 40, side, side);
+      axes(k, B, { xs: [-lim, 0, lim].map(v => Math.round(v)), ys: [-lim, 0, lim].map(v => Math.round(v)), grid: true });
+      label(k, "fitted reward", B.left - 36, 14, { size: 11 });
+      label(k, "true reward", B.left + B.width / 2, B.top + B.height + 32, { align: "center", size: 11 });
+      path(k, B, [[-lim, -lim], [lim, lim]], alpha(C.muted, 0.6), 1.5, [4, 4]);
+      d.rt.forEach((t, a) => dot(k, B.X(t), B.Y(clamp(d.w[a], -lim, lim)), 4.5, C.data));
+      out.innerHTML = `${d.n.toLocaleString()} labelled pairs among ${K} responses, labels drawn from Bradley–Terry · correlation of fitted with true rewards <b>${fmt(d.corr, 3)}</b> · held-out accuracy <b>${fmt(d.acc, 3)}</b>, against ${fmt(d.ceil, 3)} for the true rewards themselves: the labels are noisy, so even a perfect reward model is often "wrong" · fitted rewards are shifted to the true mean, since Bradley–Terry cannot identify a constant`;
+    }
+    return { el: root, tick(dt) { stepTween(S, dt, show); draw(); } };
+  });
 })();

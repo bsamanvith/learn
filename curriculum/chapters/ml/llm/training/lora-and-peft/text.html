@@ -1,0 +1,118 @@
+<header class="lesson-head">
+  <div class="eyebrow">Machine learning · LLM training lifecycle</div>
+  <h1>LoRA and parameter-efficient fine-tuning</h1>
+  <p class="lede">Parameter-efficient fine-tuning (PEFT) adapts a large model by training a small number of new or selected parameters while the rest stay frozen. LoRA, which learns a low-rank correction to each weight matrix, has become the default. This chapter derives what a low-rank update can and cannot capture, how LoRA's gradients behave, how much memory full fine-tuning, LoRA and QLoRA need, what DoRA, LoRA+ and rsLoRA change, and why LoRA learns less but also forgets less.</p>
+  <div class="meta"><span><b>Prerequisites:</b> <Ref to="ml/llm/training/supervised-fine-tuning">supervised fine-tuning</Ref>, <Ref to="math/linalg/low-rank-approximation">low-rank approximation</Ref>, <Ref to="ml/llm/efficiency">efficiency</Ref></span></div>
+</header>
+
+<article class="lesson">
+
+  <section id="hook">
+    <h2>The puzzle</h2>
+    <p>A weight matrix of GPT-3 has $12{,}288^2 \approx 151$ million entries. Hu et al. (2022) fine-tuned GPT-3 by learning, for some of these matrices, a correction of rank 1 to 8, about $10^4$ times fewer trainable parameters in all, and matched full fine-tuning on their benchmarks. Why is a change of such low rank enough, when is it not, and what does it save?</p>
+  </section>
+
+  <section id="intuition">
+    <h2>The picture: a few knobs on a large machine</h2>
+    <p>A pretrained model is a large machine already tuned to do many things. Adapting it to one task rarely needs every dial moved: a few coordinated adjustments, like changing the balance between a handful of features, are often enough. LoRA gives the fine-tuning process exactly a few such coordinated adjustments per matrix. When the task needs only that, nothing is lost. When the task needs the machine to learn something genuinely new, a few knobs are not enough.</p>
+  </section>
+
+  <section id="low-rank-updates">
+    <h2>Low-rank updates</h2>
+    <p>For a frozen weight $W \in \mathbb R^{d\times k}$, LoRA learns</p>
+    <div class="eq">$$W' = W + \frac{\alpha}{r}BA,\qquad B \in \mathbb R^{d\times r},\ A \in \mathbb R^{r\times k},$$</div>
+    <p>with $A$ initialised randomly and $B = 0$, so training starts at the pretrained model. It stores $r(d + k)$ numbers instead of $dk$: for a $4{,}096\times4{,}096$ projection at $r = 16$, 131,072 instead of 16.8 million, 0.78%. LoRA is usually applied to every linear layer of attention and the MLP. After training the product can be merged into $W$, so inference costs nothing extra. Alternatively adapters are kept separate, and systems such as S-LoRA serve thousands of adapters on one base model, batching requests that use different ones.</p>
+    <div class="result"><span class="label">Proposition 1 (LoRA's gradients)</span>
+      <p>Let $G = \partial\mathcal L/\partial W'$ be the gradient with respect to the full weight and $c = \alpha/r$. Then</p>
+      <div class="eq">$$\frac{\partial\mathcal L}{\partial B} = c\,GA^\top,\qquad \frac{\partial\mathcal L}{\partial A} = c\,B^\top G.$$</div>
+      <p>At initialisation $\partial\mathcal L/\partial A = 0$, and one gradient step on $B$ with rate $\eta$ changes the weight by $-\eta c^2\,GA^\top A$: the full gradient projected onto the row space of the random matrix $A$.</p>
+    </div>
+    <p><b>Proof.</b> $\mathcal L$ depends on $B$ and $A$ only through $W' = W + cBA$, so for a perturbation $\delta B$, $\delta\mathcal L$ $= \langle G, c\,\delta B\,A\rangle$ $= \langle cGA^\top, \delta B\rangle$, and similarly $\delta\mathcal L$ $= \langle G, cB\,\delta A\rangle$ $= \langle cB^\top G, \delta A\rangle$. At $B = 0$ the second gradient vanishes. The step $\delta B = -\eta cGA^\top$ changes $W'$ by $c\,\delta B\,A = -\eta c^2GA^\top A$, and $A^\top A$ maps onto the row space of $A$. $\blacksquare$</p>
+    <p>So LoRA begins as gradient descent restricted to a random $r$-dimensional subspace of the input space, and then $A$ rotates that subspace towards useful directions. This is close in spirit to the observation of Aghajanyan et al. (2021) that fine-tuning has low <i>intrinsic dimension</i>: optimising RoBERTa in a random subspace of only 200 dimensions reached 90% of full fine-tuning's accuracy on a paraphrase task.</p>
+  </section>
+
+  <section id="why-low-rank-works">
+    <h2>Why low rank works, and its limit</h2>
+    <p>Whatever LoRA learns, it can do no better than the best rank-$r$ matrix.</p>
+    <div class="result"><span class="label">Proposition 2 (the best rank-r update)</span>
+      <p>Let the ideal update be $\Delta^\star$ and the inputs to the layer have covariance $\Sigma$, so the expected squared output error of an update $M$ is $\mathbb E\lVert(M - \Delta^\star)x\rVert^2$ $= \lVert(M - \Delta^\star)\Sigma^{1/2}\rVert_F^2$. Over matrices $M$ of rank at most $r$, the minimum is</p>
+      <div class="eq">$$\sum_{i>r}\sigma_i\big(\Delta^\star\Sigma^{1/2}\big)^2,$$</div>
+      <p>attained by $M$ $= [\Delta^\star\Sigma^{1/2}]_r\Sigma^{-1/2}$, where $[\cdot]_r$ is the truncated SVD (for invertible $\Sigma$).</p>
+    </div>
+    <p><b>Proof.</b> $\mathbb E\lVert Ex\rVert^2$ $= \mathrm{tr}(E\Sigma E^\top)$ $= \lVert E\Sigma^{1/2}\rVert_F^2$ for $E = M - \Delta^\star$. As $M$ ranges over rank-$\le r$ matrices, so does $N = M\Sigma^{1/2}$, so the problem is $\min_{\mathrm{rank}\,N \le r}\lVert N - \Delta^\star\Sigma^{1/2}\rVert_F^2$, which by the Eckart–Young theorem (see <Ref to="math/linalg/low-rank-approximation">low-rank approximation</Ref>) is attained by the truncated SVD, with the stated error. $\blacksquare$</p>
+    <p>How much a rank-$r$ update captures therefore depends on how fast the singular values of the (input-weighted) ideal update decay. In the code, with $\sigma_i \propto i^{-1}$ and 256 dimensions, rank 4 keeps 87% of the squared norm, rank 16 keeps 97%; with $\sigma_i \propto i^{-1/2}$, rank 16 keeps only 55%. Training LoRA with Adam on a linear task, rank 1, 4 and 16 reach losses 3.296, 1.787 and 0.456, essentially the Eckart–Young bounds of 3.293, 1.780 and 0.452, while rank 64 and full fine-tuning reach zero. LoRA finds the best low-rank update; whether the best low-rank update is good enough depends on the task.</p>
+  </section>
+
+  <section id="memory-accounting">
+    <h2>Memory accounting and QLoRA</h2>
+    <p>Full fine-tuning with mixed-precision Adam keeps, per parameter, bf16 weights and gradients (2 + 2 bytes), an fp32 master copy (4), and Adam's two moments in fp32 (4 + 4): 16 bytes. Activations come on top, growing with batch and sequence length.</p>
+    <div class="result"><span class="label">Proposition 3 (memory, excluding activations)</span>
+      <p>For $N$ base parameters and $N_a$ adapter parameters, the memory for weights, gradients and optimiser state is about</p>
+      <div class="eq">$$16N\ \text{(full)},\qquad 2N + 16N_a\ \text{(LoRA, bf16 base)},\qquad \tfrac{b}{8}N + 16N_a\ \text{(QLoRA, } b \text{ bits per base weight)}.$$</div>
+    </div>
+    <p><b>Proof.</b> A frozen parameter needs no gradient storage (gradients flow through it to earlier layers but are not kept for it) and no optimiser state, only its stored value; a trained parameter needs the 16 bytes above. Sum over both kinds. $\blacksquare$</p>
+    <p>For an 8B model with rank-16 LoRA on every linear layer (42M trainable parameters, 0.5%): 119 GiB for full fine-tuning, 15.5 GiB for LoRA, 4.5 GiB for QLoRA. For LLaMA 65B: 972 GiB, 124 GiB and 34 GiB.</p>
+    <p>QLoRA (Dettmers et al., 2023) makes the base model 4-bit with three ideas. <b>NF4</b>: pretrained weights are roughly normal, so the 16 levels are placed at quantiles of a normal distribution, scaled per block of 64 weights by the block's absolute maximum (see <Ref to="ml/llm/inference/number-formats">number formats</Ref>). <b>Double quantisation</b>: one fp32 scale per 64 weights costs $32/64 = 0.5$ bits per weight; quantising the scales to 8 bits, with one fp32 scale per 256 of them, costs $8/64 + 32/(64\times256) = 0.127$ bits, so the base takes 4.127 bits per weight. <b>Paged optimisers</b> move optimiser state to CPU memory during memory spikes. The base is dequantised to bf16 on the fly for each matrix multiplication, and gradients flow through it to the adapters. QLoRA fine-tuned a 65B model on one 48 GB GPU and matched 16-bit LoRA quality on its benchmarks.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/lora-and-peft/scenes/ft-memory-lab.html">Fine-tuning memory lab: full, LoRA and QLoRA</a></p></blockquote>
+  </section>
+
+  <section id="checks">
+    <h2>Quick checks</h2>
+    <details><summary>How many numbers does rank-8 LoRA train for a $4{,}096\times11{,}008$ matrix?</summary><p>$8\times(4{,}096 + 11{,}008) = 120{,}832$.</p></details>
+    <details><summary>What is $\partial\mathcal L/\partial A$ at initialisation, and why?</summary><p>Zero, because it is $cB^\top G$ and $B = 0$.</p></details>
+    <details><summary>Where do QLoRA's 4.127 bits per weight come from?</summary><p>4 bits for the NF4 value, 8/64 for an 8-bit block scale per 64 weights, and 32/(64 × 256) for one fp32 scale per 256 block scales.</p></details>
+  </section>
+
+  <section id="variants">
+    <h2>Variants: DoRA, LoRA+ and rsLoRA</h2>
+    <p><b>DoRA</b> (Liu et al., 2024) separates each weight matrix into a magnitude per output column and a direction: $W' = m\odot\frac{V}{\lVert V\rVert_c}$, where $\lVert\cdot\rVert_c$ is the norm of each column. It trains $m$ directly and applies LoRA to $V$. Full fine-tuning tends to change magnitude and direction independently, while plain LoRA couples them; DoRA reproduces full fine-tuning's pattern more closely and improves results at the same rank, at some extra compute.</p>
+    <p><b>LoRA+</b> (Hayou et al., 2024) uses different learning rates for the two factors. An infinite-width analysis shows that with one shared rate, either $B$ learns too slowly or $A$ becomes unstable as the width grows. The fix is $\eta_B = \lambda\eta_A$ with $\lambda$ around 16, which gave up to twice the training speed and small accuracy gains. This is the same reasoning as μP (see <a href="/ml/llm/training/pretraining-recipe/">the pretraining recipe</a>): learning rates should scale with the shapes they act on.</p>
+    <p><b>rsLoRA</b> (Kalajdzievski, 2023) changes the scale $\alpha/r$ to $\alpha/\sqrt r$. With $\alpha/r$, the analysis shows the update's size shrinking as the rank grows, so high ranks learn slowly and bring no gain; with $\alpha/\sqrt r$, larger ranks keep learning at the same pace and do help. In practice the effect depends on the optimiser and learning rate, and many recipes simply tune $\alpha$ together with $r$.</p>
+    <p><b>Other PEFT methods.</b> Adapters (Houlsby et al., 2019) insert small bottleneck MLPs between layers, adding inference cost. Prefix tuning and prompt tuning (Lester et al., 2021) learn a few virtual tokens prepended to the input; prompt tuning approaches full fine-tuning only for very large models. IA³ learns per-channel scaling vectors. LoRA won because it adds no inference latency, works on any linear layer and is easy to merge and swap.</p>
+  </section>
+
+  <section id="learns-less-forgets-less">
+    <h2>LoRA learns less and forgets less</h2>
+    <p>Biderman et al. (2024) compared LoRA with full fine-tuning on code and mathematics, both as continued pretraining on billions of tokens and as instruction tuning. Full fine-tuning was clearly better on the target domains, especially in continued pretraining, and its weight changes had ranks 10 to 100 times higher than typical LoRA settings. But LoRA kept more of the base model's other abilities, and acted as a stronger regulariser than weight decay or dropout.</p>
+    <p>The code shows the same trade in miniature. A linear model is fine-tuned on a task whose inputs lie mostly in 32 of 64 directions; then its outputs are measured on the broader input distribution of the original task. Full fine-tuning changes those outputs by 16.6% (relative squared size), LoRA of rank 16 by 14.1%, rank 4 by 10.6% and rank 1 by 6.3%, while their losses on the new task rise from 0 to 0.46, 1.79 and 3.30. Fewer directions changed means less learned and less disturbed.</p>
+    <p>A rule of thumb follows. When the target is close to what the base model can already do (style, format, a narrow task), LoRA at modest rank matches full fine-tuning at a fraction of the cost. When the target requires much new capability (a new language, a new programming language, deep domain knowledge), use full fine-tuning or high-rank LoRA, and mix in general data to limit forgetting (see <a href="/ml/llm/training/mid-training/">mid-training</a>).</p>
+  </section>
+
+  <section id="pitfalls">
+    <h2>Pitfalls</h2>
+    <ul>
+      <li><b>Adapting only some matrices.</b> The original paper adapted only $W_q$ and $W_v$; adapting all linear layers, including the MLP, usually works better at the same parameter budget.</li>
+      <li><b>Changing $r$ without retuning.</b> With the $\alpha/r$ scale, the effective learning rate changes with rank; retune $\alpha$ or the learning rate, or use $\alpha/\sqrt r$.</li>
+      <li><b>Merging into a quantised base.</b> Merging a LoRA trained on a 4-bit base into the 16-bit original is not the same model; evaluate what you deploy.</li>
+      <li><b>Expecting new knowledge.</b> Low rank limits how much can be learned; for large domain shifts, LoRA underperforms.</li>
+    </ul>
+  </section>
+
+  <section id="code">
+    <h2>Simulation</h2>
+    <p><code>code/lora-and-peft.py</code> computes the energy captured by rank-$r$ approximations for several spectra and checks the Eckart–Young error, trains full fine-tuning and LoRA of several ranks with Adam on a linear task and compares them with the bound of Proposition 2 and with how much each changes outputs on a broader input distribution, and tabulates memory for 8B and 65B models.</p>
+    <blockquote><p>🎛 <a href="/curriculum/chapters/ml/llm/training/lora-and-peft/scenes/ft-memory-lab.html">Fine-tuning memory lab</a></p></blockquote>
+  </section>
+
+  <section id="connections">
+    <h2>Connections</h2>
+    <ul>
+      <li>← <Ref to="ml/llm/training/supervised-fine-tuning">Supervised fine-tuning</Ref>: what LoRA makes cheaper.</li>
+      <li>← <Ref to="math/linalg/low-rank-approximation">Low-rank approximation</Ref>: Eckart–Young bounds what a rank-$r$ update can do.</li>
+      <li>← <Ref to="ml/llm/efficiency">Efficiency</Ref>: the overview of efficient training and inference.</li>
+      <li>→ <Ref to="ml/llm/inference/number-formats">Number formats</Ref>: NF4 and block scaling.</li>
+    </ul>
+  </section>
+
+  <section id="reading">
+    <h2>Further reading</h2>
+    <ul>
+      <li>Hu et al., <i>LoRA: Low-Rank Adaptation of Large Language Models</i> (2022).</li>
+      <li>Dettmers et al., <i>QLoRA: Efficient Finetuning of Quantized LLMs</i> (2023).</li>
+      <li>Aghajanyan et al., <i>Intrinsic Dimensionality Explains the Effectiveness of Language Model Fine-Tuning</i> (2021).</li>
+      <li>Liu et al., <i>DoRA: Weight-Decomposed Low-Rank Adaptation</i> (2024).</li>
+      <li>Biderman et al., <i>LoRA Learns Less and Forgets Less</i> (2024).</li>
+    </ul>
+  </section>
+
+</article>

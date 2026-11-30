@@ -536,7 +536,7 @@
     function draw(){
       const {k,W,H}=shape(cv,0.5,0.95), size=Math.min(W-40,H-30), cell=size/side;
       spins.forEach((s,i)=>{
-        k.fillStyle=s>0?C.data:C.soft;
+        k.fillStyle=s>0?C.data:C.panel;
         k.fillRect((W-size)/2+(i%side)*cell,(H-size)/2+Math.floor(i/side)*cell,cell+0.3,cell+0.3);
       });
       out.textContent="20 × 20 torus · "+S.sweeps+" sweeps from seeded random spins · magnetisation per spin "+
@@ -569,4 +569,59 @@
   }
   L.register("thermal-collision",collisions);
   L.register("thermal-collision-lab",collisions);
+
+  function thermalContact(root){
+    const S={ratio:2,time:1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    function draw(){
+      const hot=400,cold=280,Ch=100*S.ratio,Cc=100,Tf=(Ch*hot+Cc*cold)/(Ch+Cc);
+      const pair=t=>[Tf+Cc/(Ch+Cc)*(hot-cold)*Math.exp(-t),Tf-Ch/(Ch+Cc)*(hot-cold)*Math.exp(-t)];
+      const {k,W,H}=shape(cv,0.45,0.85),B=L.box(0,5,260,440,46,24,W-66,H-66);
+      axes(k,B,{xs:[0,2.5,5],ys:[280,340,400],xl:"time / τ",yl:"temperature (K)"});
+      const warm=[],cool=[];
+      for(let n=0;n<=100;n++){
+        const t=n/20,[a,b]=pair(t); warm.push([t,a]);cool.push([t,b]);
+      }
+      path(k,B,warm,C.accent,2);path(k,B,cool,C.data,2);
+      const [a,b]=pair(S.time);
+      dot(k,B.X(S.time),B.Y(a),4.5,C.accent);dot(k,B.X(S.time),B.Y(b),4.5,C.data);
+      out.textContent="Hot block "+fmt(a,2)+" K · cold block "+fmt(b,2)+" K · common final temperature "+
+        fmt(Tf,2)+" K · entropy gain "+fmt(Ch*Math.log(a/hot)+Cc*Math.log(b/cold),3)+" J/K";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-contact",thermalContact);
+  L.register("thermal-contact-lab",thermalContact);
+
+  function meanField(root){
+    const S={temp:0.7,field:0,view:"energy"};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);wire(root,S);
+    const xlog=x=>x>0?x*Math.log(x):0;
+    function draw(){
+      const energy=m=>-m*m/2-S.field*m+S.temp*(xlog((1+m)/2)+xlog((1-m)/2));
+      const points=Array.from({length:501},(_,i)=>{const m=-1+i/250;return [m,energy(m)];});
+      let best=points[0];
+      for(const p of points) if(p[1]<best[1]-1e-12) best=p;
+      const energyView=S.view==="energy";
+      const {k,W,H}=shape(cv,0.45,0.85);
+      const lo=energyView?best[1]-0.05:-1.2,hi=energyView?Math.max(...points.map(p=>p[1]))+0.15:1.25;
+      const B=L.box(-1,1,lo,hi,48,25,W-68,H-68);
+      axes(k,B,{xs:[-1,0,1],ys:energyView?[best[1],hi-0.1]:[-1,0,1],fy:v=>fmt(v,2),xl:"magnetisation m",yl:energyView?"trial free energy":"updated m"});
+      if(energyView){
+        path(k,B,points,C.data,2);dot(k,B.X(best[0]),B.Y(best[1]),5,C.accent);
+      }else{
+        path(k,B,[[-1,-1],[1,1]],C.muted,1.4,[4,3]);
+        path(k,B,points.map(([m])=>[m,Math.tanh((m+S.field)/S.temp)]),C.data,2);
+      }
+      const symmetric=S.field===0 && S.temp<1;
+      out.textContent="kB T / (zJ) "+fmt(S.temp,2)+" · h / (zJ) "+fmt(S.field,2)+" · "+
+        (symmetric?"two equal minima at m ≈ ±"+fmt(Math.abs(best[0]),3):"minimum near m = "+fmt(best[0],3))+
+        " · trial free energy per spin / (zJ) "+fmt(best[1],4);
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-meanfield",meanField);
+  L.register("thermal-meanfield-lab",meanField);
 })();

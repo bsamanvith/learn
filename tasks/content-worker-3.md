@@ -31,13 +31,13 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-19 | open | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-20 | open | math/optimisation/black-box-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-21 | open | math/optimisation/optimal-control | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-22 | open | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-23 | open | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-24 | open | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-25 | open | math/ode/characteristics-and-conservation-laws | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-26 | open | math/ode/elliptic-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-27 | open | math/ode/nonlinear-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-28 | open | math/ode/ergodic-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-22 | in-progress | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-23 | in-progress | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-24 | in-progress | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-25 | in-progress | math/ode/characteristics-and-conservation-laws | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-26 | in-progress | math/ode/elliptic-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-27 | in-progress | math/ode/nonlinear-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-28 | in-progress | math/ode/ergodic-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
 
 Suggested order: finish cw3-01, then the rest of math/discrete (cw3-02 to cw3-06), then math/functional, then optimisation and ODEs. Do ramsey-and-extremal before or with the probabilistic method's final pass, because the probabilistic method requires it.
 

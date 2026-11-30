@@ -40,7 +40,9 @@ Updated: 2026-11-30
   new chat or a connector reconnect. Prefer adding options to existing tools, and batch new tools into rare releases.
 
 ### mcp-5: Site pages for profile and projects
-- **Status:** open (site work, owned by the site/curriculum threads)
+- **Status:** in-progress
+- **Owner:** Learner profile and projects
+- **Updated:** 2026-11-30
 - **Files:** read API already live: `GET /mcp/api/profile`, `/mcp/api/projects`, `/mcp/api/projects/:id`
 - **Next step:** a `/me/` page that shows the profile and projects. Edits stay in MCP tools unless a
   `PATCH /mcp/api/profile` is added.

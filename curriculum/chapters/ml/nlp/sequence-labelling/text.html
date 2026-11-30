@@ -1,0 +1,65 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Sequence labelling: POS tagging, NER and CRFs</h1>
+  <p class="lede">Tag every token (part of speech, named entity), with HMMs, then conditional random fields, then neural taggers.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Where does a name end?</h2>
+<p>“New York Times reporters met in New York.” The first three tokens name an organisation. The last two name a place. Each label describes a word, yet boundaries and entity types must agree across adjacent decisions.</p></section>
+
+<section id="tagging-tasks">
+  <h2>Tagging tasks</h2>
+<p>Part-of-speech tagging assigns a grammatical category to every token. “Book” can be a noun in “my book” or a verb in “book a seat”. Named-entity recognition also locates spans. In BIO encoding, write B-ORG at “New”, I-ORG at “York” and “Times”, then O at “reporters”. A subsequent place starts with B-LOC even when it immediately follows another entity.</p>
+<p>Evaluate named entities by matching both type and exact boundaries. Predicting “New York” for “New York Times” misses the organisation, even though two word labels may be correct. Word-level accuracy also rewards the many easy O labels.</p>
+</section>
+
+<section id="hmm-taggers">
+  <h2>HMM taggers</h2>
+<p>A hidden Markov model multiplies a transition probability for each tag change by the emission probability of the observed word given its tag. It can learn, for example, that a determiner often precedes a noun. Unknown words need a smoothing or backoff rule, otherwise one zero emission can erase every plausible path.</p>
+<p>Take logs to turn products into sums. For each final tag, keep the highest-scoring prefix reaching it. A backpointer records the previous tag that attained the maximum. The final traceback yields a complete best path. Independently choosing the most probable tag marginal at every time can produce a different sequence.</p>
+</section>
+
+<section id="conditional-random-fields">
+  <h2>Conditional random fields</h2>
+<p>A linear-chain conditional random field assigns a path score $s(x,y)=\sum_t w^\top f_t(x,y_{t-1},y_t)$, then normalises across all legal paths for the observed sentence. Features may inspect suffixes, case and both neighbouring words. A hard BIO constraint removes invalid transitions from the set of paths.</p>
+<p>Consider the two tags noun and verb. In the playground “fish swim” has a mild noun preference at both positions. A reward for noun followed by verb can overturn the second local choice. Increase the reward and follow both the winning sequence and its share of the probability mass.</p>
+</section>
+
+<section id="neural-taggers">
+  <h2>Neural taggers</h2>
+<p>A BiLSTM or transformer can replace handcrafted emission features with contextual scores. Adding a transition matrix yields a neural CRF. At training time the partition sums over complete sequences. At decoding time the same chain structure admits exact Viterbi search.</p>
+<p>For a word split into several subwords, choose a consistent supervision rule, such as using the first piece only and decoding over words. Cutting an example mid-entity or evaluating each piece as a separate entity changes the task. Check boundaries after reconstructing the original token offsets.</p>
+</section>
+
+<section id="chain-inference">
+  <h2>Rigour · learning and decoding a chain</h2>
+<p>Let $F(y)$ sum the feature vectors on a path for a fixed input. One example contributes $\ell=w^\top F(y^*)-\log Z$, with $Z=\sum_y\exp(w^\top F(y))$. Differentiating gives the empirical counts minus $\mathbb E_p F$. Differentiating once more gives $-\operatorname{Cov}_p(F)$, negative semidefinite because the variance of every projection is nonnegative. Thus the log-likelihood is concave in linear weights with fixed features. Jointly learning the neural encoder changes this condition.</p>
+<p>For a transition potential $\psi_t(a,b)=\exp(w^\top f_t(x,a,b))$, propagate $\alpha_t(b)=\sum_a\alpha_{t-1}(a)\psi_t(a,b)$ from a unit start state. Backward messages sum suffix weights using the reverse recurrence with terminal value one. The edge marginal is $\alpha_{t-1}(a)\psi_t(a,b)\beta_t(b)/Z$. Weight each edge’s features by this probability and sum to obtain the expected counts in $O(TK^2)$ for $K$ tags.</p>
+<p>Replace sum by max in the forward recurrence. Any best path ending at $b$ must use a best prefix ending at its predecessor $a$, because replacing an inferior prefix leaves the suffix score unchanged. Induction from the start state proves Viterbi exact. Traceback stores one winning predecessor per time and tag.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Enumerate this tiny chain to check the winning paths and the expected count of its only noun-to-verb edge.</p>
+<pre><code>from itertools import product
+from math import exp
+
+def score(path, bonus):
+    first, second = path
+    return (first == "N") + (second == "N") + bonus * (path == ("N", "V"))
+
+for bonus in (0, 1, 2):
+    paths = list(product("NV", repeat=2))
+    scores = [score(p, bonus) for p in paths]
+    z = sum(exp(s) for s in scores)
+    winners = [p for p, s in zip(paths, scores) if s == max(scores)]
+    expected_nv = exp(score(("N", "V"), bonus)) / z
+    print(bonus, ["".join(p) for p in winners], f"E[count NV] = {expected_nv:.3f}")
+
+# 0 ['NN'] E[count NV] = 0.197
+# 1 ['NN', 'NV'] E[count NV] = 0.399
+# 2 ['NV'] E[count NV] = 0.644</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/probabilistic/hidden-markov-models">Hidden Markov models</Ref> · <Ref to="ml/nlp/text-classification">Text classification and sentiment</Ref></p>
+</article>

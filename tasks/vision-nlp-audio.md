@@ -10,46 +10,68 @@ and the audio chapters would go in a new `audio.js`. Check every YouTube id with
 `https://www.youtube.com/oembed?url=…`, and never invent one. Before shipping a batch, run
 `pnpm validate`, `pnpm -C site build`, and screenshot each page on desktop and phone in both themes.
 
-Updated: 2026-11-30. All work in this workstream is committed. Paused by Samanvith on 2026-11-29.
+Updated: 2026-11-30. Batch 4 is recorded below.
 
 ## Tasks
 
 ### vna-1: Seq2seq and machine translation chapter
-- **Status:** open (paused 2026-11-30, about 40% done, partial work on main)
-- **Chapter:** `ml/nlp/seq2seq-and-translation` (still `status: stub`)
-- **Done so far:**
-  - Draft code, `code/seq2seq-and-translation.py`. It runs IBM Model 1 EM, BLEU from scratch, and a fixed-vector vs attention toy translator. At length 16, word accuracy is 0.205 for the fixed vector and 1.000 with attention. Its output is printed as the trailing comment block, ready to paste.
-  - Scenes registered in `nlp.js`: `align-heat` (tour), `ibm-em` and `beam-search` (text), and `bleu-lab` (playground, with text inputs; copy the regex-lab shell).
-  - All references for this chapter are in `references.yaml`. They are listed under `# NLP batch 4`.
-- **Next step:**
-  - Write `text.html`. Sections: hook, statistical-machine-translation (noisy channel, IBM 1, phrase-based), encoder-decoder-rnns (teacher forcing, beam search with the `beam-search` figure), attention-for-translation (Bahdanau, Luong, BPE, back-translation), evaluation (BLEU, chrF, COMET), and a rigour section `ibm-model-1`. The rigour section should prove that the sum over alignments factorises, Σ_a Π_j t(f_j|e_{a_j}) = Π_j Σ_i t(f_j|e_i), and that the log-likelihood is concave, so EM reaches a global optimum.
-  - Also write `tour.html`, `checks.yaml`, the playground html and `index.yaml`.
-  - Add `requires`: `ml/arch/rnns`, `ml/arch/attention`. Add the D3 topic anchor `ibm-model-1`.
-  - Find a video and verify its id with oEmbed.
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+- files: ml/nlp/seq2seq-and-translation
+
+IBM Model 1 likelihood and EM, attention, beam search and a BLEU/chrF playground. The 18-line experiment includes the learned pair swap at lengths 4, 8 and 16. The linked attention video was verified through YouTube oEmbed.
 
 ### vna-2: Pretrained encoders (ELMo, BERT, fine-tuning)
-- **Status:** open. References added (devlin2019-bert, peters2018-elmo, liu2019-roberta, clark2020-electra, he2021-deberta, reimers2019-sbert, gao2021-simcse, …).
-- **Chapter:** `ml/nlp/pretrained-encoders`
-- **Next step:** write the full chapter. Ideas: MLM 80/10/10 masking; an ELECTRA sample-efficiency argument; anisotropy of contextual embeddings; SimCSE's contrastive loss. For the rigour section, show that MLM pretraining estimates the conditionals p(x_i | x_-i), and that the InfoNCE loss is bounded by log N.
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+- files: ml/nlp/pretrained-encoders
+
+Masked-token corruption, fine-tuning and sentence retrieval. The lab and proof distinguish equal-score InfoNCE loss from an upper bound.
 
 ### vna-3: Sequence labelling (POS, NER, CRFs)
-- **Status:** open. References added (lafferty2001-crf, sutton-mccallum2012-crf, huang2015-bilstm-crf, lample2016-ner, tjongkimsang2003-conll, marcus1993-ptb, rabiner1989-hmm, brants2000-tnt, collins2002-perceptron).
-- **Chapter:** `ml/nlp/sequence-labelling`
-- **Next step:** write the full chapter. For the rigour section (D3): the CRF log-likelihood is concave, and its gradient is empirical minus expected feature counts, computed by forward–backward. Also prove that Viterbi is exact.
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+- files: ml/nlp/sequence-labelling
+
+BIO tags, HMMs and neural CRFs. The proof derives expected feature counts and Viterbi optimality.
 
 ### vna-4: Syntactic parsing
-- **Status:** open. References added (collins2003-parsing, klein2003-unlexicalized, kitaev2018-self-attentive, eisner1996-dependency, mcdonald2005-mst, nivre2008-transition, chen2014-neural-parser, kiperwasser2016-bilstm-parser, dozat2017-biaffine, nivre2016-ud, hewitt2019-structural-probe).
-- **Chapter:** `ml/nlp/syntactic-parsing`
-- **Next step:** write the full chapter. For the rigour section: CKY is correct and runs in O(n³|G|), and arc-standard derivations correspond one-to-one with projective trees (2n transitions).
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+- files: ml/nlp/syntactic-parsing
+
+Constituency and dependency parsing. The replay exposes two valid arc-standard histories for one projective tree.
 
 ### vna-5: Information extraction and question answering
-- **Status:** open. References added (hearst1992-hyponyms, mintz2009-distant, zhang2017-tacred, rajpurkar2016-squad, rajpurkar2018-squad2, seo2017-bidaf, chen2017-drqa, lee2019-orqa, kwiatkowski2019-nq, wu2020-blink; karpukhin2020-dpr and lewis2020-rag already existed).
-- **Chapter:** `ml/nlp/information-extraction-and-qa`
-- **Next step:** write the full chapter. For the rigour section: the best answer span (max over i ≤ j ≤ i+L of s_i + e_j) can be found in O(nL) or O(n). Also cover the distant-supervision noise argument.
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+- files: ml/nlp/information-extraction-and-qa
+
+Distant supervision, retrieval, linking and extractive QA. The bounded-span lab and deque implementation agree.
 
 ### vna-6: Ship batch 4
-- **Status:** open, blocked on vna-1 to vna-5.
-- **Next step:** set `status: written` in each chapter.yaml. Run `lesson_code`, `validate`, the build and screenshots. Open the PR from `claude/project-thread-7mx1b6`, merging main first, and merge when green.
+- status: done
+- owner: Vision, NLP and audio chapters
+- updated: 2026-11-30
+- next: none
+- pr: #131
+
+Five written chapters, five verified Python outputs, zero curriculum errors or warnings and a successful Astro/Pagefind build. Captured 60 local screenshots covering text, interactive tour and standalone playground on desktop and phone in both themes.
 
 ### vna-7: Batch 5: NLP evaluation, documents and OCR, audio
 - **Status:** open
@@ -72,4 +94,4 @@ Quoted four paper titles in flow mappings. PyYAML 6.0.3 loads all 1,835 referenc
 - PR #48: CNNs, ResNets, ViT and CLIP, image classification, object detection.
 - PR #63: text processing, n-gram LMs, text classification; embeddings and RNNs upgraded.
 - PR #70: segmentation, efficient CNNs, self-supervised vision, video understanding, 3D vision (NeRFs, Gaussian splatting).
-- This PR: batch 4 work in progress (seq2seq scenes, draft code and references for five NLP chapters) and this ledger.
+- PR #131: five NLP chapters. [Chapter content commit](https://github.com/bsamanvith/learn/commit/bf362d3).

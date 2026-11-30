@@ -11,11 +11,11 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | id | status | chapter | next step | updated | owner | pr |
 |---|---|---|---|---|---|---|
 | cw3-01 | done | math/discrete/probabilistic-method | none | 2026-11-30 | Content worker 3 | #133 |
-| cw3-02 | in-progress | math/discrete/expanders | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-03 | in-progress | math/discrete/graph-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-02 | done | math/discrete/expanders | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-03 | done | math/discrete/graph-theory | none | 2026-11-30 | Content worker 3 | #140 |
 | cw3-04 | done | math/discrete/ramsey-and-extremal | none | 2026-11-30 | Content worker 3 | #133 |
-| cw3-05 | in-progress | math/discrete/matchings-and-flows | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-06 | in-progress | math/discrete/boolean-functions | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-05 | done | math/discrete/matchings-and-flows | none | 2026-11-30 | Content worker 3 | #140 |
+| cw3-06 | done | math/discrete/boolean-functions | none | 2026-11-30 | Content worker 3 | #140 |
 | cw3-07 | open | math/functional/banach-spaces | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-08 | open | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-09 | open | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

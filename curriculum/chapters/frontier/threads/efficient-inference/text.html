@@ -1,0 +1,57 @@
+<header class="lesson-head">
+  <h1>Efficient inference</h1>
+  <p class="lede">A server can halve its weight storage or halve its key–value cache. At what context length do the two choices save the same amount of memory?</p>
+</header>
+<article class="lesson">
+  <section id="quantisation">
+    <h2>Separate static weights from per-request state</h2>
+    <p>Let a decoder have $P$ parameters and use $b_w$ bytes per weight. Packed weights occupy about $Pb_w$ bytes, before scales, padding and unquantised parameters. The <Ref to="ml/llm/efficiency">efficiency chapter</Ref> explains why repeatedly reading weights is expensive during small-batch decoding. GPTQ uses calibration data and approximate second-order information to limit changes in layer outputs as weights are quantised. AWQ uses activation statistics to identify important weight channels.</p>
+    <p>Read the <a href="/ml/llm/inference/weight-quantisation/">weight quantisation chapter</a> alongside these papers. A comparison should include calibration distribution, held-out quality, actual memory use and a kernel capable of exploiting the packed format. The calculation below measures capacity only. A smaller representation can require extra unpacking work.</p>
+  </section>
+  <section id="kv-compression">
+    <h2>Find the memory crossover</h2>
+    <p>Consider $B$ live sequences of length $T$, $L$ layers, $H$ KV heads, head dimension $d$ and $b$ bytes per stored coordinate. Keys and values together occupy $2BTLHdb$ bytes in a dense, unshared cache. At fixed context length the weights can serve many sequences while cache demand grows with each additional sequence. Grouped-query attention reuses one KV head for several query heads. Latent attention instead caches a compact representation from which needed quantities can be derived.</p>
+    <p>The <a href="/ml/llm/inference/kv-cache/">KV cache chapter</a> counts tensor dimensions and the <a href="/ml/llm/inference/paged-attention/">paged attention chapter</a> explains storage allocation. A page allocator can reduce waste without reducing the number of key and value coordinates that the model logically needs. In the Playground the plotted total excludes unused pages, model activations and runtime workspaces.</p>
+  </section>
+  <section id="speculative">
+    <h2>Buy several output tokens with one target call</h2>
+    <p>A draft distribution $q$ proposes tokens and the target $p$ scores a proposed prefix in parallel. At a given shared prefix, accept proposed symbol $x$ with probability $\min(1,p(x)/q(x))$. Its accepted mass is $\min(p(x),q(x))$. On rejection, draw from the normalised positive part of $p-q$ and discard the unused draft suffix. The correction gives each symbol the target mass that acceptance did not supply.</p>
+    <p>For two symbols with $q=(0.8,0.2)$ and $p=(0.5,0.5)$, acceptance contributes $(0.5,0.2)$. The remaining mass 0.3 all goes to the second symbol. This preserves the target distribution at this prefix. Speed depends on the draft cost, acceptance across the proposed prefix and verification cost. The <a href="/ml/llm/inference/speculative-decoding/">speculative decoding chapter</a> develops the algorithm.</p>
+  </section>
+  <section id="distillation">
+    <h2>Decide what must remain accurate</h2>
+    <p>Distillation trains a student using a teacher’s probabilities, examples or generated solutions. A smaller student can lower both parameter traffic and per-token computation. Its distribution can differ from the teacher’s on prompts that training did not cover. Evaluate held-out task quality and disagreement, with enough rare cases to test the intended use.</p>
+    <p>A student may serve directly or act as a speculative draft. In the latter role disagreement typically costs accepted prefix length, while the full target and exact correction determine the output law. Use the <Ref to="computing/systems/serving">serving chapter</Ref> to distinguish memory capacity, time to first token and steady-state throughput when comparing designs.</p>
+  </section>
+  <section id="code"><h2>Solve the cache–weights crossover</h2>
+<p>Use exactly 2³² weights stored at two bytes each. Each of eight sequences has 32 layers, eight KV heads per layer, 128 coordinates per head and two bytes per coordinate. Measure gibibytes using 2³⁰ bytes per GiB.</p>
+<pre><code>gib = 2**30
+weights = 2**32 * 2
+batch, layers, heads, width, bytes_per_value = 8, 32, 8, 128, 2
+per_position = 2 * batch * layers * heads * width * bytes_per_value
+for length in (1024, 4096, 8192, 16384):
+    cache = length * per_position
+    print(f"T={length:5d}  total={(weights+cache)/gib:4.1f} GiB  "
+          f"halve weights={(weights/2+cache)/gib:4.1f} GiB  "
+          f"halve cache={(weights+cache/2)/gib:4.1f} GiB")
+print(f"equal savings at T={weights // per_position}")
+
+# T= 1024  total= 9.0 GiB  halve weights= 5.0 GiB  halve cache= 8.5 GiB
+# T= 4096  total=12.0 GiB  halve weights= 8.0 GiB  halve cache=10.0 GiB
+# T= 8192  total=16.0 GiB  halve weights=12.0 GiB  halve cache=12.0 GiB
+# T=16384  total=24.0 GiB  halve weights=20.0 GiB  halve cache=16.0 GiB
+# equal savings at T=8192
+</code></pre>
+<p>The batch adds 1 MiB of cache per position. At 8,192 positions the cache and weights each occupy 8 GiB. Halving either saves 4 GiB. Beyond that point more bytes can be saved by halving the cache. Lower precision for weights and cache can affect different behaviours, so this equality alone cannot choose the deployment format.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Find the cache of a single 4,096-token sequence with the chapter’s head configuration.</p><details><summary>Solution</summary><p>One sequence costs 1/8 MiB per position. At 4,096 positions it occupies 512 MiB.</p></details></li>
+      <li><p><span class="tag key">key</span> Double batch size from 8 to 16 and halve KV heads from 8 to 4. Predict the crossover length.</p><details><summary>Solution</summary><p>The product B×H is unchanged, so the per-position cache cost and crossover remain 1 MiB and 8,192 positions.</p></details></li>
+      <li><p><span class="tag core">core</span> At T = 16,384 and the original batch size, what does a factor-of-two cache reduction save?</p><details><summary>Solution</summary><p>The cache is 16 GiB, so it saves 8 GiB. Halving the weights saves 4 GiB.</p></details></li>
+      <li><p><span class="tag code">code</span> Modify the experiment so that sequences have lengths 1,024, 2,048 and 8,192. Compare a packed logical cache with padding all three to the maximum.</p><details><summary>Solution</summary><p>Sum the lengths to get 11,264 positions at 1/8 MiB each, or 1,408 MiB. Padding uses 24,576 positions, or 3,072 MiB. The difference is unused capacity.</p></details></li>
+      <li><p><span class="tag key">key</span> For p = (0.1, 0.9) and q = (0.6, 0.4), compute acceptance and the correction.</p><details><summary>Solution</summary><p>Accepted mass is (0.1, 0.4). Total acceptance is 0.5. All residual mass goes to the second symbol, restoring (0.1, 0.9).</p></details></li>
+      <li><p><span class="tag hard">hard</span> Suppose weight compression saves a fraction u and cache compression saves a fraction v. Derive the equal-savings length for a cache costing m bytes per position across the batch.</p><details><summary>Solution</summary><p>Equal savings means uW = vTm, so T = uW/(vm), for positive v and m. Multiplicative overhead changes must be included in the realised u and v.</p></details></li>
+    </ol>
+  </section>
+</article>

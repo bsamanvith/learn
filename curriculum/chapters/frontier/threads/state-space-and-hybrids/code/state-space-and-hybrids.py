@@ -65,3 +65,29 @@ for T in [4096, 32768, 262144, 1048576]:
         gb = (n_attn * kv * T + (L - n_attn) * ssm_state) * bytes_ / 1e9
         row.append(f"{name} {gb:7.3f}")
     print(f"  T = {T:8d}: " + "; ".join(row))
+
+# recall accuracy (fraction of keys whose value is retrieved), mean of 5 trials
+#    d  model          8     16     32     64    128    256    512
+#   16  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#   16  linear      1.00   0.90   0.65   0.32   0.11   0.02   0.01
+#   16  delta       0.90   0.65   0.39   0.20   0.10   0.04   0.02
+#   64  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#   64  linear      1.00   1.00   1.00   1.00   0.97   0.76   0.32
+#   64  delta       1.00   1.00   0.98   0.88   0.56   0.26   0.13
+#  256  softmax     1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#  256  linear      1.00   1.00   1.00   1.00   1.00   1.00   1.00
+#  256  delta       1.00   1.00   1.00   1.00   1.00   1.00   0.77
+#   n =  64: linear oldest 1.00, newest 1.00; delta oldest 0.68, newest 1.00
+#   n = 128: linear oldest 0.99, newest 0.97; delta oldest 0.07, newest 1.00
+#   n = 256: linear oldest 0.77, newest 0.76; delta oldest 0.00, newest 0.88
+# d =  64, n =  16: crosstalk norm 0.481, sqrt((n - 1)/d) = 0.484
+# d =  64, n =  64: crosstalk norm 1.018, sqrt((n - 1)/d) = 0.992
+# d =  64, n = 256: crosstalk norm 1.972, sqrt((n - 1)/d) = 1.996
+# d = 256, n =  16: crosstalk norm 0.236, sqrt((n - 1)/d) = 0.242
+# d = 256, n =  64: crosstalk norm 0.491, sqrt((n - 1)/d) = 0.496
+# d = 256, n = 256: crosstalk norm 0.996, sqrt((n - 1)/d) = 0.998
+# memory per sequence (GB) for the attention cache plus SSM states
+#   T =     4096: all attention   0.537; 1 in 8 attention   0.074; all SSM   0.008
+#   T =    32768: all attention   4.295; 1 in 8 attention   0.544; all SSM   0.008
+#   T =   262144: all attention  34.360; 1 in 8 attention   4.302; all SSM   0.008
+#   T =  1048576: all attention 137.439; 1 in 8 attention  17.187; all SSM   0.008

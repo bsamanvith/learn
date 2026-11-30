@@ -22,7 +22,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-012 | done | Waves and optics (part 4): `physics/waves/waves-on-a-string` | none | 2026-11-30 | Physics ledger | [#161](https://github.com/bsamanvith/learn/pull/161) |
 | PHY-013 | done | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | none | 2026-11-30 | Physics ledger | [#162](https://github.com/bsamanvith/learn/pull/162) |
 | PHY-014 | done | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | none | 2026-11-30 | Physics ledger | [#163](https://github.com/bsamanvith/learn/pull/163) |
-| PHY-015 | in-progress | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 | Physics ledger | |
+| PHY-015 | done | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | none | 2026-11-30 | Physics ledger | [#164](https://github.com/bsamanvith/learn/pull/164) |
 | PHY-016 | open | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-017 | open | Quantum mechanics (part 1): `physics/quantum/angular-momentum`, `physics/quantum/decoherence`, `physics/quantum/density-matrices`, `physics/quantum/entanglement`, `physics/quantum/hydrogen-atom` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-018 | open | Quantum mechanics (part 2): `physics/quantum/identical-particles`, `physics/quantum/interpretations`, `physics/quantum/operators-and-measurement`, `physics/quantum/path-integrals`, `physics/quantum/perturbation-theory` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -75,6 +75,8 @@ PHY-012 verification in [#161](https://github.com/bsamanvith/learn/pull/161): Ra
 PHY-013 verification in [#162](https://github.com/bsamanvith/learn/pull/162): Executed all five NumPy models and exercised all ten figures at 1200px and 390px. Verified bridge power balance, dipole asymptotics, current continuity, both dielectric constraints and the integral of induced charge on a grounded plane.
 
 PHY-014 verification in [#163](https://github.com/bsamanvith/learn/pull/163): Ran all five NumPy models and inspected ten tour and standalone figures at 1200px and 390px. Verified Gaussian flux, gauge cancellation, induction by finite differences, field energy flow and polarization-analyser transmission.
+
+PHY-015 verification in [#164](https://github.com/bsamanvith/learn/pull/164): Executed five NumPy models and checked all ten tour and playground figures at 1200px and 390px. Verified the loop field, hysteresis area, charge and energy flux in a capacitor, coaxial-shell energy and both dipole angular integrals.
 
 ## Checklist for one chapter (stub → written)
 

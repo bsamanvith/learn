@@ -1,0 +1,73 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Information extraction and question answering</h1>
+  <p class="lede">Pull structured facts out of text (entities, relations, events) and answer questions by reading, from extractive QA to open-domain retrieval.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Read a noticeboard</h2>
+<p>“The astronomy club meets in Cedar Hall on Friday. The chess club meets in Maple Hall on Tuesday.” Which hall hosts chess? The words “Cedar Hall” make a perfectly plausible answer in isolation. Answering requires connecting a place to the correct event and its participants.</p></section>
+
+<section id="relation-and-event-extraction">
+  <h2>Relation and event extraction</h2>
+<p>Information extraction identifies mentions and records typed relations or events. A meeting event can have an organiser, place and time. A simple pattern such as “X meets in Y” is precise for a narrow construction and misses “Y hosts X”. A learned extractor must handle paraphrase, negation and references to events that have only been proposed.</p>
+<p>Distant supervision aligns known database facts with sentences mentioning their arguments. Suppose 100 mentions of a true club–venue pair include 30 sentences actually stating the relation. Labelling all 100 as sentence-level positives gives 70 false positives among those labels. A multiple-instance model can instead ask whether at least one mention in a bag expresses the relation. An incomplete database also makes unlisted pairs unreliable negatives.</p>
+</section>
+
+<section id="extractive-question-answering">
+  <h2>Extractive question answering</h2>
+<p>An extractive reader receives the question and a passage and scores start and end positions. The output must copy a contiguous span. With independent logits $s_i$ and $e_j$, the score of a legal pair is $s_i+e_j$. Independent unconstrained argmax decisions can place the end before the start. The span decoder below protects order and length.</p>
+<p>An unanswerable question needs another outcome. Train a null score and compare it with the best span on held-out answerable and unanswerable examples. A reader forced to copy a span will confidently name a hall even when asked for an absent street address. Token F1 measures partial overlap and exact match requires the whole normalised answer.</p>
+</section>
+
+<section id="open-domain-qa">
+  <h2>Open-domain QA</h2>
+<p>An open-domain system first retrieves candidate passages, then runs the reader. Lexical retrieval is strong for exact names. A dense retriever computes a question vector and compares it with indexed passage vectors, trained to rank evidence above distractors. A reader can inspect the question and one retrieved passage jointly.</p>
+<p>Separate retrieval recall at $k$ from reader accuracy given supporting evidence. In a pipeline that must extract from supporting passages, 80% evidence recall and 75% conditional success imply 60% end-to-end success if unsupported cases always fail. A frequent answer guessed from unrelated material can violate that assumption. Save the passage and character offsets to audit what supported the answer.</p>
+</section>
+
+<section id="knowledge-graphs-from-text">
+  <h2>Knowledge graphs from text</h2>
+<p>Entity linking resolves a mention to a stable identifier. “Cedar Hall” could name buildings at two campuses. Candidate generation looks up aliases or retrieves descriptions, and a reranker compares each description with the mention in context. Permit a missing entity when the catalogue contains no matching building.</p>
+<p>When promoting a relation to a graph edge, store the source passage, date, mention offsets and extraction confidence. Temporal qualification matters if a club moves. A false merge between two buildings can contaminate many otherwise correct edges, so evaluate link resolution separately from relation extraction.</p>
+</section>
+
+<section id="bounded-spans">
+  <h2>Rigour · the best bounded span in linear time</h2>
+<p>Let the maximum number of tokens be $M\ge1$. For each end $j$, eligible starts range from $\max(0,j-M+1)$ through $j$. Enumerating them yields $O(nM)$ time. For a fixed end, its own score is constant, so only the largest eligible start score matters.</p>
+<p>Maintain a deque of start indices with decreasing scores. Expire indices left of the window. Before appending $j$, discard older tail indices with scores no greater than $s_j$. The newer index scores at least as well and expires later, so any future window that permits the old index also permits the new one until the old one expires. The front then maximises start score in the window. Add $e_j$ and compare with the global best. Every index is inserted once and removed at most once, giving $O(n)$ time and $O(M)$ space.</p>
+<p>This proof assumes additive endpoint scores. A model with a pair-specific term $h(i,j)$ can change the ranking of starts for every new end. In that case the deque dominance argument no longer applies.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Track eligible starts while moving the right endpoint. Increasing the maximum length admits additional spans. Compare each answer and score with the playground.</p>
+<pre><code>from collections import deque
+
+def best_span(start, end, limit):
+    candidates = deque()
+    best = (float("-inf"), 0, 0)
+    for j, score in enumerate(end):
+        while candidates and candidates[0] &lt;= j - limit:
+            candidates.popleft()
+        while candidates and start[candidates[-1]] &lt;= start[j]:
+            candidates.pop()
+        candidates.append(j)
+        i = candidates[0]
+        if start[i] + score &gt; best[0]:
+            best = (start[i] + score, i, j)
+    return best
+
+words = "meet in old Cedar Hall".split()
+for limit in range(1, 6):
+    value, i, j = best_span([0, 0, 5, 3, 1], [0, 0, 0, 1, 6], limit)
+    print(limit, " ".join(words[i:j + 1]), value)
+
+# 1 Hall 7
+# 2 Cedar Hall 9
+# 3 old Cedar Hall 11
+# 4 old Cedar Hall 11
+# 5 old Cedar Hall 11</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/nlp/pretrained-encoders">Pretrained encoders: ELMo, BERT and fine-tuning</Ref> · <Ref to="ml/nlp/sequence-labelling">Sequence labelling: POS tagging, NER and CRFs</Ref></p>
+</article>

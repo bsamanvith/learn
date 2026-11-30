@@ -6,26 +6,26 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 
 ## Tasks
 
-| id | status | what (chapter ids / files) | next step | updated |
-| --- | --- | --- | --- | --- |
-| PHY-001 | open (paused, partial work on main) | `physics/mechanics/orbits`. Done: `sims/orbits.py` (equal areas, Kepler III, apsidal angles, barycentres, precession and Mercury's 43″, figure eight, Pythagorean chaos), and the scenes `orb-areas`, `orb-effpot`, `orb-twobody`, `orb-threebody`, `orb-lab` in `curriculum/shared/scenes/physics/mechanics.js`. | Write `tour.html` (slides angular-momentum, effective-potential, kepler, two-body, three-body, using the four tour scenes), `text.md`, `checks.yaml`, `problems/exercises.md` (prefix OR), the playground `scenes/orbit-lab.html` (scene `orb-lab`) and `scenes/index.yaml`. Then set `status: written` and add `<Ref>`s for both `requires` edges. Do a visual pass of every figure; none has been screenshotted yet. | 2026-11-30 |
-| PHY-002 | open | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 |
+| id | status | what (chapter ids / files) | next step | updated | owner | pr |
+| --- | --- | --- | --- | --- | --- | --- |
+| PHY-001 | done | `physics/mechanics/orbits` | none | 2026-11-30 | Physics ledger | [#127](https://github.com/bsamanvith/learn/pull/127) |
+| PHY-002 | done | `physics/mechanics/rigid-bodies` | none | 2026-11-30 | Physics ledger | [#136](https://github.com/bsamanvith/learn/pull/136) |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
-| PHY-005 | open | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-006 | open | Thermodynamics and statistical mechanics (part 2): `physics/thermal/information-and-thermodynamics`, `physics/thermal/ising-model`, `physics/thermal/kinetic-theory`, `physics/thermal/laws-of-thermodynamics`, `physics/thermal/mean-field` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-007 | open | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-008 | open | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-009 | open | Waves and optics (part 1): `physics/waves/coherence-and-lasers`, `physics/waves/dispersion-and-group-velocity`, `physics/waves/doppler-and-shocks`, `physics/waves/fourier-analysis-of-waves`, `physics/waves/fourier-optics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-010 | open | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-011 | open | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-012 | open | Waves and optics (part 4): `physics/waves/waves-on-a-string` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-013 | open | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-014 | open | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-015 | open | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-016 | open | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-017 | open | Quantum mechanics (part 1): `physics/quantum/angular-momentum`, `physics/quantum/decoherence`, `physics/quantum/density-matrices`, `physics/quantum/entanglement`, `physics/quantum/hydrogen-atom` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
-| PHY-018 | open | Quantum mechanics (part 2): `physics/quantum/identical-particles`, `physics/quantum/interpretations`, `physics/quantum/operators-and-measurement`, `physics/quantum/path-integrals`, `physics/quantum/perturbation-theory` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
+| PHY-005 | done | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | none | 2026-11-30 | Physics ledger | [#142](https://github.com/bsamanvith/learn/pull/142) |
+| PHY-006 | done | Thermodynamics and statistical mechanics (part 2): `physics/thermal/information-and-thermodynamics`, `physics/thermal/ising-model`, `physics/thermal/kinetic-theory`, `physics/thermal/laws-of-thermodynamics`, `physics/thermal/mean-field` | none | 2026-11-30 | Physics ledger | [#147](https://github.com/bsamanvith/learn/pull/147) |
+| PHY-007 | done | Thermodynamics and statistical mechanics (part 3): `physics/thermal/non-equilibrium-thermodynamics`, `physics/thermal/phase-transitions`, `physics/thermal/quantum-statistics`, `physics/thermal/renormalisation-group`, `physics/thermal/spin-glasses` | none | 2026-11-30 | Physics ledger | [#151](https://github.com/bsamanvith/learn/pull/151) |
+| PHY-008 | done | Thermodynamics and statistical mechanics (part 4): `physics/thermal/statistical-mechanics-of-learning`, `physics/thermal/thermodynamic-potentials` | none | 2026-11-30 | Physics ledger | [#153](https://github.com/bsamanvith/learn/pull/153) |
+| PHY-009 | done | Waves and optics (part 1): `physics/waves/coherence-and-lasers`, `physics/waves/dispersion-and-group-velocity`, `physics/waves/doppler-and-shocks`, `physics/waves/fourier-analysis-of-waves`, `physics/waves/fourier-optics` | none | 2026-11-30 | Physics ledger | [#155](https://github.com/bsamanvith/learn/pull/155) |
+| PHY-010 | done | Waves and optics (part 2): `physics/waves/geometric-optics`, `physics/waves/interference-and-diffraction`, `physics/waves/metamaterials`, `physics/waves/nonlinear-and-quantum-optics`, `physics/waves/optical-instruments` | none | 2026-11-30 | Physics ledger | [#157](https://github.com/bsamanvith/learn/pull/157) |
+| PHY-011 | done | Waves and optics (part 3): `physics/waves/reflection-and-impedance`, `physics/waves/solitons`, `physics/waves/sound-and-acoustics`, `physics/waves/waves-in-2d-and-3d`, `physics/waves/waves-in-random-media` | none | 2026-11-30 | Physics ledger | [#160](https://github.com/bsamanvith/learn/pull/160) |
+| PHY-012 | done | Waves and optics (part 4): `physics/waves/waves-on-a-string` | none | 2026-11-30 | Physics ledger | [#161](https://github.com/bsamanvith/learn/pull/161) |
+| PHY-013 | done | Electromagnetism (part 1): `physics/em/circuits`, `physics/em/coulombs-law`, `physics/em/current-and-resistance`, `physics/em/dielectrics`, `physics/em/electrostatics-with-boundaries` | none | 2026-11-30 | Physics ledger | [#162](https://github.com/bsamanvith/learn/pull/162) |
+| PHY-014 | done | Electromagnetism (part 2): `physics/em/em-waves`, `physics/em/fields-and-gauss`, `physics/em/gauge-invariance`, `physics/em/induction`, `physics/em/light` | none | 2026-11-30 | Physics ledger | [#163](https://github.com/bsamanvith/learn/pull/163) |
+| PHY-015 | done | Electromagnetism (part 3): `physics/em/magnetic-fields`, `physics/em/magnetic-materials`, `physics/em/maxwell`, `physics/em/potential-and-capacitance`, `physics/em/radiation-and-antennas` | none | 2026-11-30 | Physics ledger | [#164](https://github.com/bsamanvith/learn/pull/164) |
+| PHY-016 | done | Electromagnetism (part 4): `physics/em/relativistic-electrodynamics`, `physics/em/waveguides-and-cavities` | none | 2026-11-30 | Physics ledger | [#165](https://github.com/bsamanvith/learn/pull/165) |
+| PHY-017 | done | Quantum mechanics (part 1): `physics/quantum/angular-momentum`, `physics/quantum/decoherence`, `physics/quantum/density-matrices`, `physics/quantum/entanglement`, `physics/quantum/hydrogen-atom` | none | 2026-11-30 | Physics ledger | [#166](https://github.com/bsamanvith/learn/pull/166) |
+| PHY-018 | done | Quantum mechanics (part 2): `physics/quantum/identical-particles`, `physics/quantum/interpretations`, `physics/quantum/operators-and-measurement`, `physics/quantum/path-integrals`, `physics/quantum/perturbation-theory` | none | 2026-11-30 | Physics ledger | [#167](https://github.com/bsamanvith/learn/pull/167) |
 | PHY-019 | open | Quantum mechanics (part 3): `physics/quantum/quantum-computing`, `physics/quantum/quantum-error-correction`, `physics/quantum/quantum-harmonic-oscillator`, `physics/quantum/quantum-information`, `physics/quantum/quantum-machine-learning` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-020 | open | Quantum mechanics (part 4): `physics/quantum/quantum-revolution`, `physics/quantum/relativistic-quantum-mechanics`, `physics/quantum/scattering-theory`, `physics/quantum/schrodinger`, `physics/quantum/spin-and-qubits` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-021 | open | Quantum mechanics (part 5): `physics/quantum/states-as-vectors`, `physics/quantum/symmetry-in-quantum-mechanics`, `physics/quantum/time-dependent-perturbation`, `physics/quantum/variational-and-wkb`, `physics/quantum/wave-mechanics-in-1d` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
@@ -51,6 +51,39 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | PHY-041 | open | Field theory (part 2): `physics/fields/renormalisation`, `physics/fields/symmetry-breaking` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-042 | open | Applied physics and physics for ML (part 1): `physics/applied/biophysics`, `physics/applied/climate-physics`, `physics/applied/fusion-energy`, `physics/applied/geophysics`, `physics/applied/neural-dynamics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
 | PHY-043 | open | Applied physics and physics for ML (part 2): `physics/applied/physics-informed-ml`, `physics/applied/physics-of-computation`, `physics/applied/plasma-physics` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |
+
+PHY-001 verification in [#127](https://github.com/bsamanvith/learn/pull/127): ran the NumPy simulation, exercised the four tour figures and standalone lab at 1200px and 390px, and checked all 15 retrieval questions and 14 worked exercises were present.
+
+PHY-002 verification in [#136](https://github.com/bsamanvith/learn/pull/136): the NumPy integration and halved-step run resolve the intermediate-axis flip. The tour and standalone experiment were exercised at 1200px and 390px.
+
+PHY-005 verification: [blackbody radiation, #139](https://github.com/bsamanvith/learn/pull/139) and [four thermal chapters, #142](https://github.com/bsamanvith/learn/pull/142). Ran all five chapter simulations and exercised all ten tour/lab figures at 1200px and 390px.
+
+PHY-006 verification in [#147](https://github.com/bsamanvith/learn/pull/147): ran all five simulations and checked ten tour and standalone figures at 1200px and 390px, including the relative colours of the two Ising spin states.
+
+PHY-007 verification: [work and phase transitions, #149](https://github.com/bsamanvith/learn/pull/149) and [quantum statistics, renormalisation and spin glasses, #151](https://github.com/bsamanvith/learn/pull/151). Ran all five NumPy scripts and exercised the ten tour and standalone figures at 1200px and 390px.
+
+PHY-008 verification in [#153](https://github.com/bsamanvith/learn/pull/153): matched the finite perceptron capacity against binomial counts and two Maxwell relations against finite differences. Ran both scripts and checked all four tour and lab figures at 1200px and 390px.
+
+PHY-009 verification in [#155](https://github.com/bsamanvith/learn/pull/155): ran the five NumPy models, exercised ten figures at 1200px and 390px, and checked the tangent construction at Mach two at both widths.
+
+PHY-010 verification in [#157](https://github.com/bsamanvith/learn/pull/157): Ran all five simulations, checked ten tour and standalone figures at 1200px and 390px, and verified the virtual image at object distance 0.6 focal lengths.
+
+PHY-011 verification in [#160](https://github.com/bsamanvith/learn/pull/160): Executed all five NumPy models and exercised ten figures at 1200px and 390px. Checked KdV conservation, pressure-node boundary conditions, drum-mode orthogonality, and speckle contrast against independent calculations.
+
+PHY-012 verification in [#161](https://github.com/bsamanvith/learn/pull/161): Ran the finite-difference and Fourier-coefficient checks, exercised both figures at 1200px and 390px, and inspected the inverted reflected pluck after one crossing time.
+
+PHY-013 verification in [#162](https://github.com/bsamanvith/learn/pull/162): Executed all five NumPy models and exercised all ten figures at 1200px and 390px. Verified bridge power balance, dipole asymptotics, current continuity, both dielectric constraints and the integral of induced charge on a grounded plane.
+
+PHY-014 verification in [#163](https://github.com/bsamanvith/learn/pull/163): Ran all five NumPy models and inspected ten tour and standalone figures at 1200px and 390px. Verified Gaussian flux, gauge cancellation, induction by finite differences, field energy flow and polarization-analyser transmission.
+
+PHY-015 verification in [#164](https://github.com/bsamanvith/learn/pull/164): Executed five NumPy models and checked all ten tour and playground figures at 1200px and 390px. Verified the loop field, hysteresis area, charge and energy flux in a capacitor, coaxial-shell energy and both dipole angular integrals.
+
+PHY-016 verification in [#165](https://github.com/bsamanvith/learn/pull/165): Ran the tensor-boost and guide-cutoff NumPy models and inspected all four tour and lab figures at 1200px and 390px. Checked both Lorentz invariants, disappearance of a crossed field, the transverse TM eigenvalue, group speed and cavity energy lifetime.
+
+PHY-017 verification in [#166](https://github.com/bsamanvith/learn/pull/166): Executed five NumPy models and checked ten tour and lab figures at 1200px and 390px. Verified spin-coupling probabilities, channel and environment reductions, mixed-state spectra, CHSH correlations and the radial Coulomb finite-difference energies.
+
+PHY-018 verification in [#167](https://github.com/bsamanvith/learn/pull/167): Five NumPy models checked exchange correlations, local and joint records, degenerate measurement, two-site path sums and perturbative energies. All ten tour and playground figures passed at 1200 and 390 pixels. Curriculum validation, task index, typechecks and tests passed.
+
 ## Checklist for one chapter (stub → written)
 
 Copy the shape of a finished chapter, for example `curriculum/chapters/physics/analytical/noether/`.

@@ -1,0 +1,51 @@
+<header class="lesson-head">
+  <h1>Find the right card before answering</h1>
+  <p class="lede">A catalogue contains near-duplicate cards about square and triangular tiles. Retrieval is successful only if the evidence for the requested property survives every selection step.</p>
+</header>
+<article class="lesson">
+  <section id="dense-retrieval">
+    <h2>Score a query against the catalogue</h2>
+    <p>A dual encoder produces separate query and document <Ref to="ml/arch/embeddings">embeddings</Ref>. Dot products rank candidates; unit normalisation turns the score into cosine similarity. Contrastive training separates labelled evidence from negative cards. A high score measures compatibility under this encoder, not factual entailment of a proposed answer.</p>
+  </section>
+  <section id="ann">
+    <h2>Trade search effort for candidate recall</h2>
+    <p>An exact <Ref to="ml/classical/knn-and-kernels">nearest-neighbour</Ref> scan establishes a small-corpus baseline. Approximate indices narrow search using partitions or graphs; tune their search budget against exact neighbours and labelled evidence. Index recall and evidence recall differ when the encoder ranks an irrelevant card first.</p>
+  </section>
+  <section id="rag">
+    <h2>Ground the answer in a passage</h2>
+    <p>A retrieval-augmented <Ref to="ml/llm/language-modelling">language model</Ref> conditions its answer on selected passages. Split and label passages so the answer and its qualifiers remain together. Track three outcomes separately: a relevant passage was retrieved, the reader used it, and the cited span entails the answer. A system may guess the right answer without retrieving support.</p>
+  </section>
+  <section id="rerank">
+    <h2>Rerank within the shortlist</h2>
+    <p>A cross encoder can jointly inspect query and candidate text, often at greater per-pair cost. It can reorder only candidates it receives. In the toy catalogue a coarse colour score defines the shortlist, then an exact shape match resolves an ambiguity. Compare candidate recall to final top-one accuracy while varying shortlist size.</p>
+  </section>
+  <section id="code"><h2>Increase the candidate budget</h2>
+<p>The coarse ranker sees only colour similarity. The second stage reads shape; stable ordering breaks ties. The correct evidence gives the number of sides of the red square.</p>
+<pre><code>cards = [("A", .99, "triangle", 3), ("B", .95, "circle", 0),
+         ("C", .91, "square", 4), ("D", .80, "pentagon", 5)]
+ranked = sorted(cards, key=lambda c: -c[1])
+for k in range(1, 5):
+    shortlist = ranked[:k]
+    best = max(shortlist, key=lambda c: (c[2] == "square", c[1]))
+    recall = any(c[0] == "C" for c in shortlist)
+    print(f"k={k} evidence={recall} selected={best[0]} reported sides={best[3]}")
+
+# k=1 evidence=False selected=A reported sides=3
+# k=2 evidence=False selected=A reported sides=3
+# k=3 evidence=True selected=C reported sides=4
+# k=4 evidence=True selected=C reported sides=4
+</code></pre>
+<p>The reranker first obtains the correct card at k=3. Prior wrong answers arise upstream even though the shape rule works whenever the evidence reaches it.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> A relevant card is at rank three. Is recall@2 one or zero for this single query?</p><details><summary>Solution</summary><p>Zero, since the evidence is excluded.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> For unit vectors (1,0) and (0.6,0.8), compute their cosine.</p><details><summary>Solution</summary><p>Their dot product is 0.6.</p></details></li>
+      <li><p><span class="tag key">key</span> Why measure ANN recall against an exact scan with identical vectors?</p><details><summary>Solution</summary><p>It isolates index error from embedding error.</p></details></li>
+      <li><p><span class="tag key">key</span> Can reranking fix a stale card that was never indexed?</p><details><summary>Solution</summary><p>No. Refresh the corpus and index, then retrieve it.</p></details></li>
+      <li><p><span class="tag key">key</span> If four of five queries retrieve evidence and three supported answers are produced, compute evidence recall and supported accuracy.</p><details><summary>Solution</summary><p>They are 4/5 and 3/5. Conditional success among retrieved cases is 3/4.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What happens if you always concatenate the whole catalogue?</p><details><summary>Solution</summary><p>Candidate recall rises, but reader distraction and context cost may increase; test supported accuracy under equal prompts.</p></details></li>
+      <li><p><span class="tag deep">deep</span> How would a paraphrase test expose fragile retrieval?</p><details><summary>Solution</summary><p>Keep evidence and desired answers fixed, vary the query wording, then compare ranks for the same evidence IDs.</p></details></li>
+    </ol>
+  </section>
+</article>

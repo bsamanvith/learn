@@ -1,0 +1,54 @@
+<header class="lesson-head">
+  <h1>What can a compressed movie still show?</h1>
+  <p class="lede">A four-frame movie contains a bright tile moving one square per frame. Spatial compression saves tokens, but two distinct tile positions can acquire exactly the same latent code.</p>
+</header>
+<article class="lesson">
+  <section id="latent">
+    <h2>Budget for the codec first</h2>
+    <p>A latent diffusion pipeline encodes a frame, learns a denoiser on its latent grid, and decodes the result. <Ref to="ml/generative/vaes">Autoencoders</Ref> determine which fine details survive this bottleneck. Run clean frames through the codec before evaluating the denoiser. Lost position within a pooled cell is already ambiguous before noise is added.</p>
+  </section>
+  <section id="dit">
+    <h2>Count transformer tokens</h2>
+    <p>A DiT divides a latent grid into patches and applies a <Ref to="ml/arch/transformer">transformer</Ref>. For a square image of width W, spatial compression f and latent patch width p, the token count is $[W/(fp)]^2$ when divisible. Full attention has a quadratic pair count. Wall-clock cost also depends on channel widths, depth and the decoder.</p>
+  </section>
+  <section id="conditioning">
+    <h2>Condition each denoising step</h2>
+    <p>Time embeddings specify noise level. Text, labels or prior frames can enter through attention or adaptive modulation. Classifier-free guidance combines conditional and unconditional estimates as in <Ref to="ml/generative/score-and-guidance">guided sampling</Ref>. Measure prompt adherence and variety separately as guidance changes.</p>
+  </section>
+  <section id="video">
+    <h2>Preserve identity across time</h2>
+    <p>Flattening all frames into space-time tokens allows joint attention but can make its pair count large. Factorised spatial and temporal attention reduce that cost. Framewise scores miss flicker and reversed motion. A synthetic moving dot supplies known displacement, identities and frame order for evaluating temporal coherence.</p>
+  </section>
+  <section id="distillation">
+    <h2>Shorten the sampler separately</h2>
+    <p>Distillation can replace several solver steps with fewer learned updates. This changes sampling cost, while the codec fixes spatial information loss. For generative dynamics defined by velocity fields see <Ref to="ml/generative/flow-matching">flow matching</Ref>. Evaluate fixed-seed trajectories, temporal consistency and throughput under the same codec.</p>
+  </section>
+  <section id="code"><h2>Track a dot before and after pooling</h2>
+<p>The decoder places each dot at the midpoint of its encoded cell. We report mean absolute position error and the reconstructed signed displacements.</p>
+<pre><code>positions = [0, 1, 2, 3]
+for factor in (1, 2, 4):
+    codes = [x // factor for x in positions]
+    decoded = [cell * factor + (factor - 1) / 2 for cell in codes]
+    error = sum(abs(x-y) for x, y in zip(positions, decoded)) / len(positions)
+    steps = [b-a for a, b in zip(decoded, decoded[1:])]
+    tokens = len(positions) * (8 // factor)**2
+    print(f"factor={factor} tokens={tokens} error={error:.2f} motion={steps}")
+
+# factor=1 tokens=256 error=0.00 motion=[1.0, 1.0, 1.0]
+# factor=2 tokens=64 error=0.50 motion=[0.0, 2.0, 0.0]
+# factor=4 tokens=16 error=1.00 motion=[0.0, 0.0, 0.0]
+</code></pre>
+<p>At factor two the reconstructed dot pauses and jumps. At factor four the entire motion disappears despite the smallest token count.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> An 8×8 frame is pooled by two in both axes. Count latents.</p><details><summary>Solution</summary><p>There are 4×4=16 cells.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Four such frames use joint attention. How many ordered token pairs?</p><details><summary>Solution</summary><p>There are 64 tokens and 4096 ordered pairs before masking.</p></details></li>
+      <li><p><span class="tag key">key</span> Where does x=5 land under integer pooling by two?</p><details><summary>Solution</summary><p>It falls in cell 2, which covers pixel coordinates 4 and 5.</p></details></li>
+      <li><p><span class="tag key">key</span> Why does decoding x=4 and x=5 to the same point not contradict determinism?</p><details><summary>Solution</summary><p>The encoder mapped both to the same latent. A deterministic decoder must give one result for that code.</p></details></li>
+      <li><p><span class="tag key">key</span> Compare displacements for [0,1,2] and [2,1,0].</p><details><summary>Solution</summary><p>The first has (+1,+1), the second (−1,−1), though frame sets coincide.</p></details></li>
+      <li><p><span class="tag deep">deep</span> If frame count doubles at fixed resolution, how does full joint attention scale?</p><details><summary>Solution</summary><p>The token count doubles and the ordered pair count quadruples.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Design a test that distinguishes codec error from dynamics error.</p><details><summary>Solution</summary><p>Measure position on clean codec reconstructions, then compare generated motion against that achievable baseline using the same decoder.</p></details></li>
+    </ol>
+  </section>
+</article>

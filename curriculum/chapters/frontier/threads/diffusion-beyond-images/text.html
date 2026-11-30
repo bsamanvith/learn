@@ -1,0 +1,54 @@
+<header class="lesson-head">
+  <h1>Diffusion beyond images</h1>
+  <p class="lede">A dot in a silent toy movie moves either left for four steps or right for four steps. Every individual direction is equally common. Sample each frame independently and most resulting movies change direction halfway through.</p>
+</header>
+<article class="lesson">
+  <section id="video">
+    <h2>Learn the joint distribution across time</h2>
+    <p>Video Diffusion Models extend denoising to a sequence of frames with temporal interactions. The <Ref to="ml/generative/latent-and-video-diffusion">latent and video diffusion chapter</Ref> explains why compression can reduce computation. A compressed representation still has to preserve the dependencies that make a moving object persist. Matching each frame’s image distribution alone allows a different object or motion at every time.</p>
+    <p>Consider a binary trajectory that chooses one sign and repeats it for $T$ steps. It has two valid trajectories. A sampler that independently chooses each sign matches every position’s marginal but generates a valid trajectory with probability $2^{1-T}$. This is a distributional counterexample, independent of the neural architecture. Use it to ask what the temporal denoiser must learn.</p>
+  </section>
+  <section id="science">
+    <h2>Respect the geometry of a candidate</h2>
+    <p>A fractional crystal coordinate lives on a periodic cell. If a point at 0.98 moves forward by 0.05, its new coordinate is 0.03. A Euclidean loss on the recorded coordinates sees separation 0.95. A periodic displacement measures 0.05. Giving a generator the wrong geometry asks it to learn an artificial discontinuity at the cell boundary.</p>
+    <p>Compare a proposed structure before and after a change of origin. Distances and scalar material properties should agree. Where a coordinate field is predicted, the field should transform consistently with the inputs. The <a href="/frontier/threads/ai-for-science/">AI for science reading line</a> tests a related symmetry in a crystal lattice.</p>
+  </section>
+  <section id="discrete">
+    <h2>Choose a corruption kernel for symbols</h2>
+    <p>A categorical symbol cannot literally take a small Gaussian step while remaining a symbol. A discrete forward process instead specifies transition probabilities. For an absorbing mask, an unmasked symbol becomes a mask with probability $b$ at a step and stays masked thereafter. After $t$ steps it survives unmasked with probability $(1-b)^t$. D3PM describes several choices of transition structure.</p>
+    <p>A reverse model predicts compatible clean symbols or reverse transitions using the current sequence. Predicting many masked positions together can shorten a sampling schedule, but independent commitments can disagree on a shared constraint. In the toy movie, revealing one trustworthy direction determines all the others. The code uses noisy binary observations to calculate that dependence exactly.</p>
+  </section>
+  <section id="control">
+    <h2>Sample a coherent action sequence</h2>
+    <p>Diffusion Policy represents a distribution over action sequences conditioned on observations. In a simulated cursor task, going left around a dot and going right around it may both succeed. Averaging their first moves can keep the cursor stationary. A sampled sequence can commit consistently to one route. Replanning after observing the cursor gives the next prediction a corrected starting point.</p>
+    <p>A <Ref to="ml/generative/flow-matching">flow-matching</Ref> model learns a velocity field along a chosen probability path, another way to transport simple samples to structured outputs. For either method evaluate complete trajectories and the effect of new observations. A realistic video alone supplies no guarantee of a correct action-conditioned transition.</p>
+  </section>
+  <section id="code"><h2>Enumerate conditional agreement</h2>
+<p>Give one shared fair direction to the whole trajectory. Read each sign through an independent 20% flip channel. Compare sampling one posterior direction for the trajectory with sampling the same posterior marginal separately for each move.</p>
+<pre><code>for observations in ("RRLL", "RRRL", "RRRR"):
+    right = observations.count("R")
+    left = len(observations)-right
+    lr = 0.8**right * 0.2**left
+    ll = 0.2**right * 0.8**left
+    p = lr/(lr+ll)
+    coherent = p**4 + (1-p)**4
+    print(f"{observations}  P(right)={p:.4f}  "
+          f"independent coherent={coherent:.4f}  joint coherent=1.0000")
+
+# RRLL  P(right)=0.5000  independent coherent=0.1250  joint coherent=1.0000
+# RRRL  P(right)=0.9412  independent coherent=0.7847  joint coherent=1.0000
+# RRRR  P(right)=0.9961  independent coherent=0.9845  joint coherent=1.0000
+</code></pre>
+<p>With two observations of each sign, the posterior direction is still fair. A joint draw is always coherent. Four independent draws from its marginal agree only 12.5% of the time. With strong evidence the two samplers look closer, so ambiguous observations are a more diagnostic test.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Find independent coherence for T = 6 with no observations.</p><details><summary>Solution</summary><p>There are two coherent outcomes out of 64, giving 1/32.</p></details></li>
+      <li><p><span class="tag key">key</span> For posterior right probability p derive independent coherence.</p><details><summary>Solution</summary><p>All T draws must be right or all left. These disjoint events give pᵀ + (1−p)ᵀ.</p></details></li>
+      <li><p><span class="tag core">core</span> What is the probability an unmasked token remains visible after three steps with b = 0.2?</p><details><summary>Solution</summary><p>0.8³ = 0.512.</p></details></li>
+      <li><p><span class="tag code">code</span> Set the flip rate to 0.5. How does the observed string affect the result?</p><details><summary>Solution</summary><p>Both directions assign the same likelihood to every string. The posterior stays one half, independent coherence stays one eighth for four moves.</p></details></li>
+      <li><p><span class="tag core">core</span> Describe a test for origin dependence in a generated crystal structure.</p><details><summary>Solution</summary><p>Translate all fractional coordinates by the same amount modulo one. Compare the candidate’s pair distances and predicted scalar properties under both representations.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Why does the independent sampler minimise coherence at p = 1/2 for T greater than one?</p><details><summary>Solution</summary><p>The symmetric convex function pᵀ + (1−p)ᵀ has derivative zero at one half and positive second derivative in the open interval.</p></details></li>
+    </ol>
+  </section>
+</article>

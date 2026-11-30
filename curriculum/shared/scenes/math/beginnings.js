@@ -31,7 +31,7 @@
       curve(k, A, x => 0.5 + 1 / Math.sqrt(10 ** x), 0, lx, C.ink, 1.3, { dash: [5, 4] });
       curve(k, A, x => 0.5 - 1 / Math.sqrt(10 ** x), 0, lx, C.ink, 1.3, { dash: [5, 4] });
       runs.forEach((pts, r) => path(k, A, pts, r ? alpha(C.data, 0.6) : C.accent, r ? 1.4 : 2.2));
-      label(k, "running fraction of heads · ±1/√n dashed", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "fraction of heads · ±1/√n dashed", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       // Right: typical error against n, many runs, with the 1/(2√n) law.
       const B = boxIn(b, 1, 4, -3, 0, 40, 18, 12, 38);
       axes(k, B, { xs: [1, 2, 3, 4], ys: [-3, -2, -1, 0], fx: pow10, fy: v => (v ? `10^${v}` : "1"), xl: "flips n", grid: true });
@@ -51,7 +51,7 @@
       curve(k, A, () => 10, 2, 6, C.accent, 2.2);
       path(k, A, pts.map(([x, y]) => [x, Math.max(0, Math.min(30, y))]), alpha(C.data, 0.8), 1.6);
       L.dot(k, A.X(lx), A.Y(10), 6, C.accent, C.panel, 2);
-      label(k, "excess heads: expected (orange), one run", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "excess heads · expected / one run", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       const B = boxIn(b, 2, 6, 0.5, 0.6, 46, 18, 12, 38);
       axes(k, B, { xs: [2, 3, 4, 5, 6], ys: [0.5, 0.55, 0.6], fx: pow10, fy: v => fmt(v, 2), xl: "flips after the first 100", grid: true });
       curve(k, B, x => 0.5 + 10 / (100 + 10 ** x), 2, 6, C.accent, 2.2);
@@ -67,7 +67,7 @@
       bars(k, A, [0, 1, 2], [pr, q, s], 0.6, i => (i === 2 ? (Math.abs(s - 1) < 0.005 ? C.data : C.accent) : alpha(C.data, 0.7)));
       curve(k, A, () => 1, -0.5, 2.5, C.ink, 1.4, { dash: [5, 4] });
       ["rain", "no rain", "total"].forEach((t, i) => label(k, t, A.X(i), A.Y(0) + 14, { align: "center", size: 10, color: C.muted }));
-      label(k, "your prices for £1 tickets · coherent = 1", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "£1 ticket prices · fair total = 1", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       // Right: your net result in each world, when a bookie trades both tickets with you at your prices.
       const sell = s > 1, net = sell ? 1 - s : s - 1, B = boxIn(b, -0.5, 1.5, -0.5, 0.5, 46, 18, 12, 38);
       axes(k, B, { xs: [], ys: [-0.5, 0, 0.5], fy: v => fmt(v, 2), grid: true });
@@ -151,7 +151,7 @@
       const xt = []; for (let v = 0; v <= Math.floor(lx); v++) xt.push(v);
       axes(k, A, { xs: xt, ys: [0, 1 / 3, 0.5, 2 / 3, 1], fx: pow10, fy: v => fmt(v, 2), xl: "games (log scale)", grid: true });
       path(k, A, sw, C.accent, 2.2); path(k, A, rnd, C.data, 2);
-      label(k, "switch wins: knowing host orange, lucky blue", A.left + 4, A.top - 4, { size: 11, color: C.muted });
+      label(k, "switch wins · knowing / random host", A.left + 4, A.top - 4, { size: 11, color: C.muted });
       const B = boxIn(b, -0.5, 1.5, 0, 1, 40, 18, 12, 38);
       axes(k, B, { xs: [], ys: [0, 1 / 3, 0.5, 2 / 3, 1], fy: v => fmt(v, 2), grid: true });
       bars(k, B, [0, 1], [w1 / N, n2 ? w2 / n2 : 0], 0.5, i => (i ? C.data : C.accent));
@@ -168,7 +168,7 @@
       const kinds = [...Array(nTP).fill(0), ...Array(nS - nTP).fill(1), ...Array(nFP).fill(2), ...Array(1000 - nS - nFP).fill(3)];
       for (let i = kinds.length - 1; i > 0; i--) { const j = Math.floor(g() * (i + 1)); [kinds[i], kinds[j]] = [kinds[j], kinds[i]]; }
       kinds.forEach((t, i) => { k.fillStyle = [C.accent, C.ink, alpha(C.data, 0.85), alpha(C.muted, 0.15)][t]; k.fillRect(a.x + 5 + (i % cols) * cw + 1, a.y + 22 + Math.floor(i / cols) * ch + 1, cw - 2, ch - 2); });
-      label(k, "1000 people · ill and positive orange · healthy positive blue", a.x + 4, a.y + 12, { size: 11, color: C.muted });
+      label(k, "positives · ill orange, healthy blue", a.x + 4, a.y + 12, { size: 11, color: C.muted });
       const B = boxIn(b, -3, -0.7, 0, 1, 40, 18, 12, 38);
       axes(k, B, { xs: [-3, -2, -1], ys: [0, 0.5, 1], fx: v => `${fmt(100 * 10 ** v, v < -2 ? 1 : 0)}%`, fy: v => fmt(v, 1), xl: "how common the disease is", grid: true });
       curve(k, B, x => ppv(10 ** x), -3, -0.7, C.accent, 2.2, { n: 200 });
@@ -183,7 +183,7 @@
       let best = 0, bs = 0, cur = 0; seq.forEach((v, i) => { cur = v ? cur + 1 : 0; if (cur > best) { best = cur; bs = i - cur + 1; } });
       const cols = 20, cw = (a.w - 10) / cols, ch = Math.min(cw, (a.h - 34) / Math.ceil(n / cols));
       seq.forEach((v, i) => { const inRun = i >= bs && i < bs + best; k.fillStyle = inRun ? C.accent : v ? alpha(C.data, 0.75) : alpha(C.muted, 0.15); k.fillRect(a.x + 5 + (i % cols) * cw + 1, a.y + 22 + Math.floor(i / cols) * ch + 1, cw - 2, ch - 2); });
-      label(k, `heads blue · longest run of heads orange (${best})`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
+      label(k, `heads blue · longest run orange (${best})`, a.x + 4, a.y + 12, { size: 11, color: C.muted });
       const B = boxIn(b, 0, 200, 0, 1, 40, 18, 12, 38);
       axes(k, B, { xs: [0, 50, 100, 150, 200], ys: [0, 0.5, 1], fx: v => fmt(v, 0), fy: v => fmt(v, 1), xl: "flips", grid: true });
       [[4, alpha(C.muted, 0.7)], [5, C.data], [6, C.accent]].forEach(([r, col]) => curve(k, B, m => 1 - noRun(Math.round(m), r), 0, 200, col, r === 6 ? 2.4 : 1.6, { n: 100 }));

@@ -1,4 +1,4 @@
-# 0.3 Your intuition is broken (on purpose)
+# Your intuition is broken (on purpose)
 
 Humans are superb at many things. Probability is not one of them. That's not an insult. It's
 the reason this subject is fun: almost every chapter has an answer that feels wrong and
@@ -24,13 +24,13 @@ Write down your gut answer to each of these **before** reading on. Don't calcula
 
 | # | Most people guess | Answer | Why the gut fails | Explained in |
 |---|---|---|---|---|
-| 1 | ~5% | **50.7%** | We think about people (23) instead of **pairs** (253) | 1.3 |
-| 2 | "doesn't matter, 50–50" | **switch: 2/3** | The host's choice is *constrained*, so it carries information | 2.5 |
-| 3 | "gets small as n grows" | **36.8% ≈ 1/e**, for *any* large n | Two effects cancel almost exactly | 1.5 |
-| 4 | ~5% | **54.6%** | True randomness is streakier than we imagine | Exercise 0.3.8 |
-| 5 | 90% | **≈ 9.2%** | We ignore the **base rate**: healthy people vastly outnumber sick ones | 2.2 |
-| 6 | 1/2 | **1/3** | "At least one is a girl" is less informative than it sounds | 2.1 |
-| 7 | "about 0" | **exactly 1** (for any deck size) | Linearity of expectation doesn't care about dependence | 3.5 |
+| 1 | ~5% | **50.7%** | We think about people (23) instead of **pairs** (253) | [counting](/math/probability/counting/) |
+| 2 | "doesn't matter, 50–50" | **switch: 2/3** | The host's choice is *constrained*, so it carries information | [conditional probability](/math/probability/conditional-probability/) |
+| 3 | "gets small as n grows" | **36.8% ≈ 1/e**, for *any* large n | Two effects cancel almost exactly | [inclusion–exclusion](/math/probability/inclusion-exclusion/) |
+| 4 | ~5% | **54.6%** | True randomness is streakier than we imagine | [Why streaks are common](/math/probability/intuition/#p-8) |
+| 5 | 90% | **≈ 9.2%** | We ignore the **base rate**: healthy people vastly outnumber sick ones | [conditional probability and Bayes’ rule](/math/probability/conditional-probability/) |
+| 6 | 1/2 | **1/3** | "At least one is a girl" is less informative than it sounds | [conditioning](/math/probability/conditional-probability/) |
+| 7 | "about 0" | **exactly 1** (for any deck size) | Linearity of expectation doesn't care about dependence | [indicator variables](/math/probability/random-variables/) |
 
 Look at the "why" column. The failures fall into a few families:
 
@@ -38,7 +38,7 @@ Look at the "why" column. The failures fall into a few families:
 - **Ignoring how information was produced.** A host who must avoid the prize tells you more than one who opens a door at random. (Monty Hall, two children)
 - **Ignoring base rates.** A small error rate applied to a huge group beats a high hit rate applied to a tiny group. (Medical test)
 - **Expecting randomness to look "even".** Real random sequences clump. Human-made fake ones alternate too much. (Streaks)
-- **Treating unequal cases as equal.** d'Alembert's and Leibniz's mistake (0.2). Not in this list, but behind many of them.
+- **Treating unequal cases as equal.** d'Alembert's and Leibniz's mistake ([the history of chance](/math/probability/history/)). Not in this list, but behind many of them.
 
 Psychologists Amos Tversky and Daniel Kahneman catalogued these patterns in the 1970s. One of
 them they called the **"law of small numbers"**: the belief that small samples should look
@@ -50,7 +50,7 @@ Since intuition fails, we need a referee. Ours is the **Monte Carlo simulation**
 
 > A **simulation** estimates $P(A)$ by (1) writing a program that performs one random trial of
 > the experiment, (2) repeating it $N$ times, and (3) reporting the fraction of trials in which
-> $A$ happened. By 0.1, the answer is within about $\pm 1/\sqrt N$ of the truth.
+> $A$ happened. By the [sampling-error estimate](/math/probability/meanings/), the answer is within about $\pm 1/\sqrt N$ of the truth.
 
 A simulation **doesn't need you to be clever.** It needs you to be *precise* about the
 experiment. That turns out to be the hard part. See the pitfall in §8.
@@ -102,7 +102,7 @@ print(sum(one_trial() for _ in range(N)) / ___)
 <details><summary>Check</summary>
 
 `randint(1, 6)`, `range(4)`, `6 in rolls`, and divide by `N`. You'll get ≈ 0.518. The exact value is
-$1 - (5/6)^4 \approx 0.5177$ (Chapter 1.3). That's a small edge, enough to make de Méré money over many evenings.
+$1 - (5/6)^4 \approx 0.5177$ ([counting](/math/probability/counting/)). That's a small edge, enough to make de Méré money over many evenings.
 </details>
 
 ## 6. Quick checks
@@ -122,9 +122,9 @@ $1 - (5/6)^4 \approx 0.5177$ (Chapter 1.3). That's a small edge, enough to make 
 
 These habits run through the whole book.
 
-1. **Write down the sample space.** List the outcomes, or describe them precisely. Most paradoxes vanish here. (Chapter 1.1)
-2. **Check the outcomes are equally likely before counting.** Label everything that could be told apart: first and second child, red and blue die. (Chapters 0.2 and 1.3)
-3. **Ask how the information was produced.** "At least one is a girl" depends on *how* you learned it. A host who knows where the prize is behaves differently from one who doesn't. (Part 2)
+1. **Write down the sample space.** List the outcomes, or describe them precisely. Most paradoxes vanish here. ([sample spaces](/math/probability/sample-spaces/))
+2. **Check the outcomes are equally likely before counting.** Label everything that could be told apart: first and second child, red and blue die. ([the history of chance](/math/probability/history/) and [counting](/math/probability/counting/))
+3. **Ask how the information was produced.** "At least one is a girl" depends on *how* you learned it. A host who knows where the prize is behaves differently from one who doesn't. ([conditioning](/math/probability/conditional-probability/))
 4. **Simulate, then prove.** The simulation tells you *what* is true. The proof tells you *why*. Neither is finished without the other.
 
 And a fifth, for checking any answer:

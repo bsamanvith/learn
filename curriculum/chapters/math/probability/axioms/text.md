@@ -1,6 +1,6 @@
-# 1.2 The axioms of probability
+# The axioms of probability
 
-In 0.1, three philosophies argued about what probability *means*. Kolmogorov's 1933 move was to
+In [three meanings of probability](/math/probability/meanings/), three philosophies argued about what probability *means*. Kolmogorov's 1933 move was to
 stop arguing: write down the **rules** every sensible notion of probability obeys, and derive
 everything from those. There are three rules. From them we'll prove the complement rule,
 inclusion–exclusion, the union bound, and a surprise about "random integers".
@@ -30,7 +30,7 @@ Area already obeys the rules we want:
 > square. Watch $P(A) + P(B)$ overshoot $P(A \cup B)$ by exactly the purple overlap. Throw darts
 > to *estimate* the area by frequency. Then add a third circle.
 
-Compare with 0.1: these are the same three properties that relative frequencies had. Area,
+Compare with [three meanings of probability](/math/probability/meanings/): these are the same three properties that relative frequencies had. Area,
 frequency and coherent belief all obey them. So we make them the axioms.
 
 ## 3. Definition: Kolmogorov's axioms
@@ -51,7 +51,7 @@ book, up to and including martingales, is a consequence of these three lines.
 > **Small print, for later.** For uncountable $\Omega$ (like the unit square), it turns out we
 > *can't* assign a probability to every subset without contradiction. We have to restrict to a
 > well-behaved family of events called a **σ-algebra**. Every set you'll ever meet naturally is in
-> it. Chapter 8.1–8.2 tells the story. Until then, "event" means "any reasonable subset".
+> it. See [why not every set can be an event](/math/probability/measure-theory/). Until then, "event" means "any reasonable subset".
 
 ### Two ways to build a probability space
 
@@ -62,7 +62,7 @@ P(A) = \frac{|A|}{|\Omega|}.
 $$
 
 This satisfies the axioms (check: sizes are $\ge 0$, $|\Omega|/|\Omega| = 1$, and the sizes of disjoint sets add).
-So the classical view is one special case of the axioms. Chapter 1.3 is about computing $|A|$.
+So the classical view is one special case of the axioms. [Counting](/math/probability/counting/) gives us ways to compute $|A|$.
 
 **Countable, with weights.** If $\Omega = \{\omega_1, \omega_2, \dots\}$, pick weights $p_i \ge 0$ with $\sum_i p_i = 1$, and set
 $P(A) = \sum_{\omega_i \in A} p_i$. This satisfies the axioms, and every probability on a countable set looks like this.
@@ -179,7 +179,7 @@ and $\bigcup_n A_n = \bigcup_n R_n$. By countable additivity,
 $P(\bigcup A_n) = \sum_{n=1}^\infty P(R_n) = \lim_{N\to\infty} \sum_{n=1}^N P(R_n) = \lim_N P(A_N)$. ∎
 
 This is exactly why Axiom 3 asks for *countable* additivity and not just finite additivity: it lets
-probabilities pass through limits. That's essential for Parts 6–8. Example: $P(\text{a head eventually}) = \lim_n P(\text{a head within } n \text{ flips}) = \lim_n (1 - 2^{-n}) = 1$.
+probabilities pass through limits. That's essential for [limit theorems](/math/probability/limit-theorems/) and [measure theory](/math/probability/measure-theory/). Example: $P(\text{a head eventually}) = \lim_n P(\text{a head within } n \text{ flips}) = \lim_n (1 - 2^{-n}) = 1$.
 
 ### There is no "random positive integer"
 
@@ -202,12 +202,12 @@ inclusion–exclusion on random circles in the unit square by throwing darts, an
 
 ## 12. Connections
 
-- **← 0.1 <Ref to="math/probability/meanings">what probability means</Ref>:** the axioms are the frequency rules (and the Dutch book rules).
-- **← 1.1 <Ref to="math/probability/sample-spaces">sample spaces and events</Ref>:** events and set operations are what $P$ acts on.
-- **→ 1.3 <a href="/math/probability/counting/">counting</a>:** in the equally likely case, probability is counting.
-- **→ 1.5 <a href="/math/probability/inclusion-exclusion/">inclusion–exclusion</a>:** the full formula for $n$ events.
-- **→ 2.1:** conditional probability is a new probability measure that also satisfies these axioms.
-- **→ 8.1–8.2:** σ-algebras and why not every set can be an event.
+- **← <Ref to="math/probability/meanings">what probability means</Ref>:** the axioms are the frequency rules (and the Dutch book rules).
+- **← <Ref to="math/probability/sample-spaces">sample spaces and events</Ref>:** events and set operations are what $P$ acts on.
+- **→ <a href="/math/probability/counting/">counting</a>:** in the equally likely case, probability is counting.
+- **→ <a href="/math/probability/inclusion-exclusion/">inclusion–exclusion</a>:** the full formula for $n$ events.
+- **→ [Conditional probability](/math/probability/conditional-probability/):** conditioning gives a new probability measure that also satisfies these axioms.
+- **→ [measure theory](/math/probability/measure-theory/):** σ-algebras and why not every set can be an event.
 
 ## Further reading
 

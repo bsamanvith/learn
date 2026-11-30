@@ -1,4 +1,4 @@
-# 1.4 Story proofs
+# Story proofs
 
 Some identities are easy to *check* but feel like magic. Grinding through factorials
 confirms them without explaining them. A **story proof** explains them: show that both sides
@@ -80,7 +80,7 @@ In the widget, the "maths students" are the first $t$ steps of the route and the
 - Choose the team, then its captain: $\binom nk \cdot k$.
 - Choose the captain first ($n$ ways), then the other $k - 1$ members from the remaining $n - 1$: $n\binom{n-1}{k-1}$. ∎
 
-(You already did this with $n = 8$, $k = 3$ in Exercise 1.3.3.)
+(You already did this with $n = 8$, $k = 3$ in [A committee with a chair](/math/probability/counting/#p-3).)
 
 ## 5. Faded example: the hockey stick
 
@@ -148,13 +148,13 @@ $$
 $$
 
 and $(x_1 + \cdots + x_r)^n = \sum \binom{n}{k_1, \dots, k_r} x_1^{k_1}\cdots x_r^{k_r}$, by the same choose-from-each-bracket story.
-(MISSISSIPPI from 1.3 is the split of 11 positions into groups of sizes 1, 4, 4, 2.)
+(MISSISSIPPI from [counting](/math/probability/counting/) is the split of 11 positions into groups of sizes 1, 4, 4, 2.)
 
 ### Why probabilists care
 
 - $\binom nk / 2^n$ is the probability of exactly $k$ heads in $n$ fair flips. The row sum $2^n$ is exactly the statement that these probabilities add to 1.
-- Vandermonde, divided by $\binom{m+n}{k}$, says the **hypergeometric** probabilities add to 1 (Chapter 3.2).
-- The team-captain identity gives the average number of heads in $n$ flips: $\sum_k k\binom nk / 2^n = n 2^{n-1}/2^n = n/2$ (Exercise 1.4.6). This is our first **expectation** (Chapter 3.3).
+- Vandermonde, divided by $\binom{m+n}{k}$, says the **hypergeometric** probabilities add to 1 ([random variables](/math/probability/random-variables/)).
+- The team-captain identity gives the average number of heads in $n$ flips: $\sum_k k\binom nk / 2^n = n 2^{n-1}/2^n = n/2$ ([Average number of heads](/math/probability/story-proofs/#p-6)). This is our first **[expectation](/math/probability/random-variables/)**.
 
 ## 8. Pitfalls
 

@@ -617,7 +617,7 @@
     const S = { axis: "middle", tilt: 0.03, t: 0 };
     const moments = [1, 2, 3], axisIndex = { least: 0, middle: 1, greatest: 2 };
     const dt = 0.02, duration = 24;
-    let samples;
+    let samples, points;
     function derivative(w) {
       const [a, b, c] = w;
       return [-b * c, a * c, -a * b / 3];
@@ -632,6 +632,12 @@
         const k3 = derivative(displaced(w, k2, dt / 2)), k4 = derivative(displaced(w, k3, dt));
         w = w.map((v, j) => v + dt * (k1[j] + 2*k2[j] + 2*k3[j] + k4[j]) / 6);
         samples.push(w);
+      }
+      const j = axisIndex[S.axis];
+      points = [];
+      for (let i = 0; i < samples.length; i += 4) {
+        const momentum = samples[i].map((v, n) => v * moments[n]);
+        points.push([i * dt, momentum[j] / Math.hypot(...momentum)]);
       }
     }
     knobs(root, S, 2);
@@ -657,13 +663,8 @@
       dot(k,cx+dx,cy+dy,7,C.accent);
       dot(k,cx-dx,cy-dy,6,C.data);
       label(k,"marked body axis",P.a.x+8,P.a.y+P.a.h-14,{size:12});
-      const B = boxIn(P.b, 0,duration,-1.15,1.15,46,24,16,38);
+      const B = boxIn(P.b, 0,duration,-1.15,1.45,46,24,16,38);
       axes(k,B,{xs:[0,6,12,18,24],ys:[-1,0,1],xl:"time",yl:"cos(inclination)"});
-      const points = [];
-      for(let i=0;i<samples.length;i+=4){
-        const Lbody=samples[i].map((v,n)=>v*moments[n]);
-        points.push([i*dt,Lbody[j]/Math.hypot(...Lbody)]);
-      }
       path(k,B,points,C.data,2);
       dot(k,B.X(S.t),B.Y(cosine),5,C.accent);
       out.textContent = "Time " + fmt(S.t,2) + " · marked " + S.axis + " axis · angle to fixed angular momentum " + fmt(Math.acos(cosine)*180/Math.PI,1) + "°";

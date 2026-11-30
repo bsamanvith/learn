@@ -119,4 +119,41 @@
   L.register("physics-hydrogen-radius",hydrogenRadius);
   L.register("physics-hydrogen-radius-lab",hydrogenRadius);
 
+
+  const exchangeHole=experiment({kind:"antisymmetric",mode:2,probe:0.35},(k,W,H,s,out)=>{
+    const orbital=(n,x)=>Math.SQRT2*Math.sin(n*Math.PI*x);
+    const a=orbital(1,s.probe), b=orbital(s.mode,s.probe), marginal=(a*a+b*b)/2;
+    const density=x=>{
+      const ab=a*orbital(s.mode,x), ba=b*orbital(1,x);
+      if(s.kind==="incoherent") return (ab*ab+ba*ba)/(2*marginal);
+      return (ab+(s.kind==="symmetric"?ba:-ba))**2/(2*marginal);
+    };
+    const B=L.box(0,1,0,4.45,43,25,W-63,H-70);
+    axes(k,B,{xs:[0,0.5,1],ys:[0,1,2,3,4],xl:"second detection position",yl:"conditional density"});
+    path(k,B,samples(0,1,251,density),C.data,2.5);
+    path(k,B,[[s.probe,0],[s.probe,4]],C.accent,1.3,[4,3]);
+    dot(k,B.X(s.probe),B.Y(density(s.probe)),3.6,C.accent);
+    out.textContent="Mode pair 1 and "+s.mode+" · first detection at "+fmt(s.probe,2)+
+      " · conditional density there = "+fmt(density(s.probe),3);
+  });
+  L.register("physics-exchange-hole",exchangeHole);
+  L.register("physics-exchange-hole-lab",exchangeHole);
+
+
+  const measurementRecord=experiment({weight:0.5,phase:0,observable:"joint"},(k,W,H,s,out)=>{
+    const p=s.weight, joint=s.observable==="joint", a=s.phase*Math.PI/180;
+    const coherent=joint?0.5+Math.sqrt(p*(1-p))*Math.cos(a):p;
+    const mixed=joint?0.5:p;
+    const B=L.box(0,2,0,1.2,44,25,W-64,H-72);
+    axes(k,B,{xs:[],ys:[0,0.5,1],yl:joint?"probability of even X parity":"probability of pointer zero"});
+    for(const [i,v,name,color] of [[0,coherent,"unitary record",C.data],[1,mixed,"dephased record",C.accent]]) {
+      k.fillStyle=color;k.fillRect(B.X(i+0.22),B.Y(v),B.X(0.78)-B.X(0.22),Math.max(1,B.Y(0)-B.Y(v)));
+      label(k,name,B.X(i+0.5),B.Y(0)+17,{align:"center",color:C.ink,size:11});
+    }
+    out.textContent=(joint?"Joint X parity":"Pointer Z")+" · coherent "+fmt(coherent,3)+" · dephased "+fmt(mixed,3)+
+      " · initial branch weight p = "+fmt(p,2);
+  });
+  L.register("physics-measurement-record",measurementRecord);
+  L.register("physics-measurement-record-lab",measurementRecord);
+
 })();

@@ -66,4 +66,76 @@
   L.register("physics-group-packet",groupPacket);
   L.register("physics-group-packet-lab",groupPacket);
 
+
+
+  const fringeVisibility = experiment({delay:1,ratio:1}, (k,W,H,s,out)=>{
+    const coherence = Math.exp(-(s.delay**2)/2);
+    const contrast = 2*Math.sqrt(s.ratio)*coherence/(1+s.ratio);
+    const B = L.box(0,3,0,2.32,49,26,W-70,H-70);
+    axes(k,B,{xs:[0,1,2,3],ys:[0,1,2],xl:"phase scan (turns)",yl:"relative intensity"});
+    path(k,B,[[0,1],[3,1]],C.muted,1.2,[4,4]);
+    path(k,B,samples(0,3,361,x=>1+contrast*Math.cos(2*Math.PI*x)),C.data,2.5);
+    dot(k,B.X(1),B.Y(1+contrast),4,C.accent);
+    dot(k,B.X(1.5),B.Y(1-contrast),4,C.accent);
+    out.textContent = "Degree of coherence "+fmt(coherence,3)+" · fringe visibility "+fmt(contrast,3)+
+      " · minimum "+fmt(1-contrast,3)+" · maximum "+fmt(1+contrast,3);
+  });
+  L.register("physics-fringe-visibility",fringeVisibility);
+  L.register("physics-fringe-visibility-lab",fringeVisibility);
+
+
+
+  const wavefrontTrain = experiment({mach:0.4, age:5}, (k,W,H,s,out)=>{
+    const cx = W*0.72, cy = H*0.48;
+    const unit = Math.min((W-24)/24,(H-60)/13);
+    k.save();
+    k.beginPath(); k.rect(8,20,W-16,H-45); k.clip();
+    for(let age=s.age;age>=1;age--){
+      k.beginPath(); k.strokeStyle=C.data; k.lineWidth=1.7;
+      k.arc(cx-s.mach*age*unit,cy,age*unit,0,2*Math.PI); k.stroke();
+      dot(k,cx-s.mach*age*unit,cy,2.5,C.muted);
+    }
+    if(s.mach>1){
+      const x = s.age*(-s.mach+1/s.mach);
+      const y = s.age*Math.sqrt(1-1/s.mach**2);
+      k.strokeStyle=C.accent; k.lineWidth=2; k.setLineDash([5,3]);
+      for (const sign of [-1,1]){
+        k.beginPath(); k.moveTo(cx,cy); k.lineTo(cx+x*unit,cy+sign*y*unit); k.stroke();
+      }
+    }
+    k.restore();
+    dot(k,cx,cy,5,C.accent);
+    label(k,"source now",cx+6,cy-8,{size:11});
+    label(k,"Old pulses expand from their emission points",W/2,H-8,{align:"center",size:W<360?9:11});
+    const observation = s.mach < 1 ? "forward f/f₀ "+fmt(1/(1-s.mach),3)+" · rear f/f₀ "+fmt(1/(1+s.mach),3) :
+      (s.mach===1 ? "forward fronts coincide in this ideal geometry" : "cone half-angle "+fmt(Math.asin(1/s.mach)*180/Math.PI,2)+"°");
+    out.textContent = "Source speed / wave speed "+fmt(s.mach,2)+" · "+observation;
+  });
+  L.register("physics-wavefront-train",wavefrontTrain);
+  L.register("physics-wavefront-train-lab",wavefrontTrain);
+
+
+
+  const opticalTransfer = experiment({cutoff:1, freq:1.5, view:"chart"}, (k,W,H,s,out)=>{
+    const response = f=>Math.max(0,1-Math.abs(f)/(2*s.cutoff));
+    const mtf = response(s.freq);
+    if(s.view==="chart"){
+      const B=L.box(-1,1,0,2.15,47,26,W-68,H-70);
+      axes(k,B,{xs:[-1,0,1],ys:[0,1,2],xl:"image position",yl:"relative intensity"});
+      const chart=x=>Math.cos(2*Math.PI*s.freq*x);
+      path(k,B,samples(-1,1,361,x=>1+0.8*chart(x)),C.muted,1.5,[5,3]);
+      path(k,B,samples(-1,1,361,x=>1+0.8*mtf*chart(x)),C.data,2.4);
+    } else {
+      const hi=Math.max(3.4,2.3*s.cutoff);
+      const B=L.box(0,hi,0,1.15,47,26,W-68,H-70);
+      axes(k,B,{xs:[0,s.cutoff,2*s.cutoff],ys:[0,0.5,1],fx:v=>fmt(v,1),xl:"spatial frequency",yl:"contrast transfer"});
+      path(k,B,[[0,1],[2*s.cutoff,0],[hi,0]],C.data,2.4);
+      dot(k,B.X(s.freq),B.Y(mtf),5,C.accent);
+    }
+    out.textContent="Dashed: object · solid: image (chart view) · transfer "+fmt(mtf,3)+
+      " · input contrast 0.800 · output contrast "+fmt(0.8*mtf,3);
+  });
+  L.register("physics-optical-transfer",opticalTransfer);
+  L.register("physics-optical-transfer-lab",opticalTransfer);
+
 })();

@@ -44,14 +44,14 @@ print(f"1. e = {e}: angular momentum varies by {Lz.max() - Lz.min():.1e}; area s
 p = Lz[0] ** 2  # semi-latus rectum L^2 / k
 th = np.arctan2(R[:, 1], R[:, 0])
 print(f"2. orbit vs r = p / (1 + e cos theta) with p = L^2/k = {p:.4f}: max |r - conic| = {np.max(abs(rad - p / (1 + e * np.cos(th)))):.1e}")
-print("   third law, T measured by the time between perihelion passages:")
+print("   third law, T measured between upward crossings of the x axis:")
 for E in (-0.8, -0.5, -0.3, -0.2):
     a = -1 / (2 * E)
     r0 = np.array([a * 0.5, 0.0]); sp = np.sqrt(2 * (E + 1 / (a * 0.5)))
     R, V = leapfrog(r0, np.array([0.0, sp]), kep, 1e-3, int(2.2 * 2 * np.pi * a ** 1.5 / 1e-3))
     y = R[:, 1]
     cross = [i for i in range(1, len(y)) if y[i - 1] < 0 <= y[i]]
-    T = cross[0] * 1e-3 + 1e-3 * (-y[cross[0] - 1]) / (y[cross[0]] - y[cross[0] - 1])
+    T = (cross[0] - 1) * 1e-3 + 1e-3 * (-y[cross[0] - 1]) / (y[cross[0]] - y[cross[0] - 1])
     print(f"   E = {E:+.2f}: a = {a:.3f}, T = {T:.4f}, T^2/a^3 = {T * T / a ** 3:.4f} (4 pi^2 = {4 * np.pi ** 2:.4f})")
 
 # 3. Effective potential and apsidal angles for F = -r^n (power-law force), near-circular orbits.

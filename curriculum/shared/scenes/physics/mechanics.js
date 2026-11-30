@@ -435,10 +435,10 @@
     wire(root, S, { reset, pause: pauser(S) }); reset();
     const area = (a, b) => { let A = 0; for (let i = a; i < b; i++) A += 0.5 * Math.abs(pts[i][0] * pts[i + 1][1] - pts[i][1] * pts[i + 1][0]); return A; };
     function draw(dt) {
-      if (!S.paused && !reduced()) { acc += Math.min(dt, 50) / 1000 * N / 6; const n = Math.floor(acc); acc -= n; idx = (idx + n) % N; }
+      if (!S.paused && !reduced()) { acc += clamp(dt, 0, 50) / 1000 * N / 6; const n = Math.floor(acc); acc -= n; idx = (idx + n) % N; }
       const { k, W, H } = shape(cv, 0.5, 0.95), e = S.ecc;
       const span = 1 + e + 0.15, bw = 2 * span, bh = 2 * Math.sqrt(1 - e * e) + 0.4;
-      const sc = Math.min((W - 40) / bw, (H - 40) / bh), cx = W / 2 + (e) * sc * 0, ox = W / 2 - (-(1 + e) + span) * sc + span * sc - span * sc;
+      const sc = Math.min((W - 40) / bw, (H - 40) / bh);
       const X = x => W / 2 + (x + e) * sc, Y = y => H / 2 - y * sc;
       const cur = Math.floor(idx / (N / NS));
       for (let j = 0; j < NS; j++) {
@@ -459,9 +459,9 @@
 
   // ---------- the effective potential ----------
   const LAWS = {
-    kepler: { name: "F = −1/r² (Kepler)", U: r => -1 / r, F: r => 1 / (r * r), E0: -0.3, rmax: 6 },
-    steep: { name: "F = −1/r^2.3", U: r => -Math.pow(r, -1.3) / 1.3, F: r => Math.pow(r, -2.3), E0: -0.35, rmax: 6 },
-    spring: { name: "F = −r (Hooke)", U: r => r * r / 2, F: r => r, E0: 1.4, rmax: 3 },
+    kepler: { name: "F = −1/r² (Kepler)", n: -2, U: r => -1 / r, F: r => 1 / (r * r), E0: -0.3, rmax: 6 },
+    steep: { name: "F = −1/r^2.3", n: -2.3, U: r => -Math.pow(r, -1.3) / 1.3, F: r => Math.pow(r, -2.3), E0: -0.35, rmax: 6 },
+    spring: { name: "F = −r (Hooke)", n: 1, U: r => r * r / 2, F: r => r, E0: 1.4, rmax: 3 },
   };
   L.register("orb-effpot", root => {
     const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
@@ -469,11 +469,27 @@
     let st, trail, acc = 0, rmin, rmax, Umin, Eused;
     const Ueff = r => LAWS[S.law].U(r) + S.Lm * S.Lm / (2 * r * r);
     function turning() {
-      const g = LAWS[S.law]; let best = 1e9, rb = 1;
-      for (let i = 1; i <= 4000; i++) { const r = 0.02 + g.rmax * i / 4000, u = Ueff(r); if (u < best) { best = u; rb = r; } }
-      Umin = best; Eused = Math.max(S.E, Umin + 1e-3);
-      const bis = (a, b) => { for (let i = 0; i < 80; i++) { const m = (a + b) / 2; (Ueff(a) - Eused) * (Ueff(m) - Eused) <= 0 ? b = m : a = m; } return (a + b) / 2; };
-      rmin = bis(0.005, rb); rmax = Ueff(50) > Eused ? bis(rb, 50) : Infinity;
+      const law = LAWS[S.law];
+      const rc = S.Lm ** (2 / (law.n + 3));
+      Umin = Ueff(rc);
+      Eused = Math.max(S.E, Umin);
+      if (Eused - Umin < 1e-12) { rmin = rmax = rc; return; }
+      function root(a, b) {
+        const rising = a >= rc;
+        for (let i = 0; i < 60; i++) {
+          const mid = (a + b) / 2;
+          if ((Ueff(mid) < Eused) === rising) a = mid;
+          else b = mid;
+        }
+        return (a + b) / 2;
+      }
+      rmin = root(0, rc);
+      rmax = Infinity;
+      if (S.law === "spring" || Eused < 0) {
+        let outer = 2 * rc;
+        while (Ueff(outer) < Eused) outer *= 2;
+        rmax = root(rc, outer);
+      }
     }
     function reset() { turning(); st = [rmin, 0, 0, S.Lm / rmin]; trail = [[st[0], st[1]]]; acc = 0; }
     knobs(root, S, 2);
@@ -485,9 +501,9 @@
     function draw(dt) {
       const g = LAWS[S.law], h = 0.002;
       const accf = (x, y) => { const r = Math.hypot(x, y), f = g.F(r) / r; return [-f * x, -f * y]; };
-      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2.5; let n = Math.floor(acc / h); acc -= n * h; if (reduced() && trail.length < 2) n = 20000;
+      if (!S.paused) { acc += clamp(dt, 0, 50) / 1000 * 2.5; let n = Math.floor(acc / h); acc -= n * h; if (reduced() && trail.length < 2) n = 20000;
         for (let i = 0; i < n; i++) { st = kepStep(st, h, accf); if (i % 10 === 0) { trail.push([st[0], st[1]]); if (trail.length > 3000) trail.shift(); } }
-        if (Math.hypot(st[0], st[1]) > g.rmax * 1.3) reset(); }
+        if (!Number.isFinite(rmax) && Math.hypot(st[0], st[1]) > g.rmax * 1.3) reset(); }
       const P = panes(cv, { frac: 0.5, wide: 0.5, narrow: 1.6 }), { k } = P;
       // left: U_eff(r)
       const lo = Math.min(Umin - 0.15 * Math.abs(Umin) - 0.1, Eused - 0.2), hi = Math.max(Eused + 0.4, Umin + 1);
@@ -500,13 +516,14 @@
       const r = Math.hypot(st[0], st[1]); dot(k, B.X(Math.min(r, g.rmax)), B.Y(Ueff(r)), 6, C.accent, C.panel, 1.5);
       legend(k, [["U_eff", C.data], ["U", alpha(C.muted, 0.8), [4, 3]], ["L²/2r²", alpha(C.data, 0.5), [2, 3]]], B.left + 4, P.a.y + 10);
       // right: the orbit
-      const A = sqBox(P.b, -g.rmax / 1.6, g.rmax / 1.6, -g.rmax / 1.6, g.rmax / 1.6, 16);
+      const extent = Number.isFinite(rmax) ? 1.12 * rmax : g.rmax * 1.3;
+      const A = sqBox(P.b, -extent, extent, -extent, extent, 16);
       k.save(); k.beginPath(); k.rect(A.left, A.top, A.width, A.height); k.clip();
       if (isFinite(rmax)) { k.strokeStyle = alpha(C.line, 0.9); k.setLineDash([3, 4]); k.lineWidth = 1; [rmin, rmax].forEach(rr => { k.beginPath(); k.arc(A.X(0), A.Y(0), rr * (A.X(1) - A.X(0)), 0, 2 * Math.PI); k.stroke(); }); k.setLineDash([]); }
       path(k, A, trail, alpha(C.accent, 0.8), 1.4);
       k.restore();
       dot(k, A.X(0), A.Y(0), 5, C.ink); dot(k, A.X(st[0]), A.Y(st[1]), 5.5, C.accent, C.panel, 1.5);
-      const kind = !isFinite(rmax) ? "unbound: one turning point, the body escapes" : Eused - Umin < 2e-3 ? "circular: E sits at the bottom of U_eff" : `bound between r = ${fmt(rmin, 2)} and ${fmt(rmax, 2)}`;
+      const kind = !isFinite(rmax) ? "unbound: one turning point, the body escapes" : rmin === rmax ? "circular: E sits at the bottom of U_eff" : `bound between r = ${fmt(rmin, 2)} and ${fmt(rmax, 2)}`;
       const closed = S.law === "steep" && isFinite(rmax) ? " · the orbit does not close: the radial and angular periods differ, so the ellipse precesses" : S.law !== "steep" && isFinite(rmax) ? " · the orbit closes: Kepler and Hooke are the only power laws where every bound orbit does (Bertrand)" : "";
       out.innerHTML = `${g.name} · L = <b>${fmt(S.Lm, 2)}</b>, E = <b>${fmt(Eused, 3)}</b>${Eused > S.E + 1e-9 ? " (raised to the minimum of U_eff)" : ""} · ${kind}${closed}`;
     }
@@ -524,7 +541,7 @@
     wire(root, S, { reset, pause: pauser(S) }); reset();
     function draw(dt) {
       const h = 0.003, m1 = 1, m2 = S.q, M = m1 + m2;
-      if (!S.paused) { acc += Math.min(dt, 50) / 1000 * 2; let n = Math.floor(acc / h); acc -= n * h;
+      if (!S.paused) { acc += clamp(dt, 0, 50) / 1000 * 2; let n = Math.floor(acc / h); acc -= n * h;
         for (let i = 0; i < n; i++) { st = kepStep(st, h, inv2); t += h; if (i % 4 === 0) { tr1.push([-m2 / M * st[0], -m2 / M * st[1]]); tr2.push([m1 / M * st[0], m1 / M * st[1]]); if (tr1.length > 900) { tr1.shift(); tr2.shift(); } } } }
       const { k, W, H } = shape(cv, 0.5, 0.9);
       const A = sqBox({ x: 0, y: 0, w: W, h: H }, -1.75, 1.15, -1.45, 1.45, 18);
@@ -574,7 +591,7 @@
       let s = 0; for (let i = 0; i < 6; i++) s = Math.max(s, Math.abs(A[i] - B[i])); sepMax = s;
     }
     function draw(dt) {
-      if (!S.paused && t < 80) { acc += Math.min(dt, 50) / 1000 * 1.2; while (acc > 0.02) { acc -= 0.02; advance(0.02); } }
+      if (!S.paused && t < 80) { acc += clamp(dt, 0, 50) / 1000 * 1.2; while (acc > 0.02) { acc -= 0.02; advance(0.02); } }
       const { k, W, H } = shape(cv, 0.6, 1.0), b = NB[S.cfg].box;
       const Ab = sqBox({ x: 0, y: 0, w: W, h: H }, -b, b, -b, b, 14);
       k.save(); k.beginPath(); k.rect(0, 0, W, H); k.clip();
@@ -593,4 +610,67 @@
   }
   L.register("orb-threebody", root => nbScene(root, { init: { cfg: "eight" } }));
   L.register("orb-lab", root => nbScene(root, { init: { cfg: "pyth" } }));
+
+  // The components of a fixed angular momentum in the rotating principal-axis frame.
+  function racket(root) {
+    const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
+    const S = { axis: "middle", tilt: 0.03, t: 0 };
+    const moments = [1, 2, 3], axisIndex = { least: 0, middle: 1, greatest: 2 };
+    const dt = 0.02, duration = 24;
+    let samples, points;
+    function derivative(w) {
+      const [a, b, c] = w;
+      return [-b * c, a * c, -a * b / 3];
+    }
+    function displaced(w, k, dt) { return w.map((v, i) => v + dt * k[i]); }
+    function reset() {
+      let w = [S.tilt, S.tilt, S.tilt];
+      w[axisIndex[S.axis]] = 1;
+      samples = [w];
+      for (let i = 0; i < Math.round(duration / dt); i++) {
+        const k1 = derivative(w), k2 = derivative(displaced(w, k1, dt / 2));
+        const k3 = derivative(displaced(w, k2, dt / 2)), k4 = derivative(displaced(w, k3, dt));
+        w = w.map((v, j) => v + dt * (k1[j] + 2*k2[j] + 2*k3[j] + k4[j]) / 6);
+        samples.push(w);
+      }
+      const j = axisIndex[S.axis];
+      points = [];
+      for (let i = 0; i < samples.length; i += 4) {
+        const momentum = samples[i].map((v, n) => v * moments[n]);
+        points.push([i * dt, momentum[j] / Math.hypot(...momentum)]);
+      }
+    }
+    knobs(root, S, 2);
+    wire(root, S, {}, reset);
+    root.querySelector('input[data-k="tilt"]').addEventListener("input", reset);
+    reset();
+    function draw() {
+      const j = axisIndex[S.axis], w = samples[Math.round(S.t / dt)];
+      const l = w.map((v, i) => moments[i] * v);
+      const norm = Math.hypot(...l);
+      // Project the selected principal axis into a meridian containing the fixed L.
+      // This view discards the azimuth about L and keeps the true inclination.
+      const cosine = Math.max(-1, Math.min(1, l[j] / norm));
+      const sine = Math.sqrt(1 - cosine * cosine);
+      const P = panes(cv, { frac: 0.38, wide: 0.44, narrow: 1.12 }), { k } = P;
+      const cx = P.a.x + P.a.w/2, cy = P.a.y + P.a.h/2;
+      const radius = 0.31 * Math.min(P.a.w, P.a.h);
+      arrow(k,cx,cy+radius,cx,cy-radius-12,C.ink,1.5,[3,3]);
+      label(k,"fixed L",cx+8,cy-radius-9,{size:12});
+      const dx = radius*sine, dy = -radius*cosine;
+      k.strokeStyle=C.muted; k.lineWidth=5; k.beginPath();
+      k.moveTo(cx-dx,cy-dy); k.lineTo(cx+dx,cy+dy); k.stroke();
+      dot(k,cx+dx,cy+dy,7,C.accent);
+      dot(k,cx-dx,cy-dy,6,C.data);
+      label(k,"marked body axis",P.a.x+8,P.a.y+P.a.h-14,{size:12});
+      const B = boxIn(P.b, 0,duration,-1.15,1.45,46,24,16,38);
+      axes(k,B,{xs:[0,6,12,18,24],ys:[-1,0,1],xl:"time",yl:"cos(inclination)"});
+      path(k,B,points,C.data,2);
+      dot(k,B.X(S.t),B.Y(cosine),5,C.accent);
+      out.textContent = "Time " + fmt(S.t,2) + " · marked " + S.axis + " axis · angle to fixed angular momentum " + fmt(Math.acos(cosine)*180/Math.PI,1) + "°";
+    }
+    return { el:root, tick:draw };
+  }
+  L.register("rigid-racket", racket);
+  L.register("rigid-spin-lab", racket);
 })();

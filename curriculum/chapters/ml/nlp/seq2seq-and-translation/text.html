@@ -1,0 +1,164 @@
+<header class="lesson-head">
+  <div class="eyebrow">Natural language processing</div>
+  <h1>Sequence-to-sequence models and machine translation</h1>
+  <p class="lede">An encoder reads a sentence, a decoder writes the translation, and attention lets the decoder look back, the path from statistical MT to the Transformer.</p>
+</header>
+
+<article class="lesson">
+<section id="hook"><h2>Where should the decoder look?</h2>
+<p>In “European Economic Area”, the noun arrives last. French starts the corresponding phrase with <i>zone</i>. A dictionary provides plausible words for every input and still leaves the first output word unresolved. A translator must decide both what to say and when to say it.</p></section>
+
+<section id="statistical-machine-translation">
+  <h2>Statistical machine translation</h2>
+<p>Suppose we observe German words $f$ and seek an English sentence $e$. Bayes’ rule ranks candidates by $p(f\mid e)p(e)$. The language model rewards fluent English. The channel model asks how naturally those English words could have produced the German evidence. A fluent sentence that drops a name should lose probability in the channel.</p>
+<p>In IBM Model 1 each German position chooses one English position uniformly, including position zero for a NULL word, then draws its word from that position’s lexical table. “Das Haus” paired with “the house” gives ambiguous evidence. Add “das Buch” paired with “the book” and the shared articles become easier to identify. EM alternates assigning fractional alignment counts and normalising each English word’s column.</p>
+<p>Independent word choices cannot recognise a phrase such as “of course”. Phrase-based systems instead extract contiguous phrase pairs consistent with word alignments. A decoder combines phrase scores, a target language model and a reordering cost, while tracking which source positions have been covered.</p>
+<figure class="plate" data-scene="ibm-em"><div class="stage"><canvas aria-label="Lexical table and log-likelihood"></canvas>
+<label>EM iteration <input type="range" data-k="it" min="0" max="30" value="3" step="1"><output data-out="it"></output></label>
+<div class="readout" data-role="readout" aria-live="polite"></div></div></figure>
+</section>
+
+<section id="encoder-decoder-rnns">
+  <h2>Encoder–decoder RNNs</h2>
+<p>A recurrent encoder updates a state after each source token. A decoder initialised from the last state predicts a distribution over target tokens. Multiplying these distributions gives $p(y\mid x)=\prod_t p(y_t\mid y_{\lt t},x)$, including an end token. Teacher forcing supplies the reference prefix during training. At inference an early error becomes part of the input to all later predictions.</p>
+<p>A width-$B$ beam extends each surviving prefix, adds the new log-probability and retains the best $B$ candidates. In the figure, the prefix “ba” has probability $0.4\times0.7=0.28$. Two prefixes starting with “a” each score 0.30, yet “ba” has a continuation with probability 0.95. Compare widths two and three. A wider beam can improve the model score while leaving translation quality unchanged.</p>
+<figure class="plate" data-scene="beam-search"><div class="stage"><canvas aria-label="Prefix search tree"></canvas>
+<label>Beam width <input type="range" data-k="beam" min="1" max="4" value="1" step="1"><output data-out="beam"></output></label>
+<div class="readout" data-role="readout" aria-live="polite"></div></div></figure>
+</section>
+
+<section id="attention-for-translation">
+  <h2>Attention for translation</h2>
+<p>At output step $t$, compare decoder state $s$ with every encoder state $h_i$. Bahdanau’s additive score uses a learned vector applied to $\tanh(W_s s+W_h h_i)$. Luong’s multiplicative variant can use $s^\top W h_i$. Softmax over the source positions gives weights $\alpha_{ti}$ and the context $c_t=\sum_i\alpha_{ti} h_i$. The decoder can revisit a name several steps after it was read.</p>
+<p>In the toy task each adjacent pair swaps places and each word changes according to a fixed dictionary. At length 16 the fixed-vector model gets 0.205 word accuracy, while the attention model gets 1.000. These numbers measure access to positions in this synthetic task. Subword units learned by byte-pair merging address a different problem, representing rare names from familiar pieces. Back-translation adds training pairs by translating authentic target-language sentences into synthetic source sentences.</p>
+</section>
+
+<section id="evaluation">
+  <h2>Evaluation</h2>
+<p>BLEU clips each candidate n-gram count to its maximum reference count, pools counts across a corpus, and takes the geometric mean of precisions for orders one through four. For total candidate length $c$ and effective reference length $r$, the brevity penalty is $\min(1,\exp(1-r/c))$ when $c>0$. The lab uses a single reference and unsmoothed sentence scores. An exact four-word prefix of a ten-word reference earns full precision at every order and still scores only $e^{-1.5}\approx0.223$.</p>
+<p>chrF measures character n-gram overlap using both precision and recall, giving partial credit for shared stems. A learned evaluator such as reference-based COMET uses source, translation and reference representations fitted to human judgements. Inspect a meaning-changing noun substitution beside a harmless paraphrase. Sparse overlap punishes the paraphrase, while a high-overlap substitution can preserve every word except the fact that matters.</p>
+</section>
+
+<section id="ibm-model-1">
+  <h2>Rigour · summing over hidden alignments</h2>
+<p>Fix the sentence lengths. Each alignment $a=(a_1,\ldots,a_m)$ chooses independently from $0,\ldots,l$. Expanding the product below picks precisely one term per target position. Every possible alignment appears once, including choices of NULL.</p>
+<div class="eq">$$p(f\mid e,m)=\prod_{j=1}^{m}\frac{\sum_{i=0}^{l}t(f_j\mid e_i)}{l+1}=\frac{\sum_a\prod_j t(f_j\mid e_{a_j})}{(l+1)^m}.$$</div>
+<p>The log-likelihood sums logarithms of nonnegative affine functions of the table. On the positive-likelihood domain each term has directional second derivative $-(u^\top d)^2/(u^\top t)^2$, with $u$ the vector of source-word multiplicities for this observation. It is therefore concave over the product of column simplices. Tied co-occurrence patterns can leave an entire face of maximisers.</p>
+<p>The posterior responsibility for source position $i$ is its table entry divided by the sum of entries for this target token. Jensen’s inequality gives a lower bound tight at those responsibilities. Normalising the accumulated counts maximises that bound, so likelihood increases or stays fixed. With positive initial mass on all observed pairs, EM converges in likelihood to a global maximum for this mixture-weight objective. A zero entry can otherwise lock out a required alignment. Concavity guarantees global optimality at a constrained stationary point, without identifying a unique dictionary.</p>
+</section>
+
+<section id="code">
+<h2>Code from scratch</h2>
+<p>Run the NumPy experiment to fit the lexical table, compare translation scores and learn a pair-swapping dictionary at three input lengths. Compare the final four attention rows with the permutation the decoder must learn.</p>
+<pre><code>import numpy as np
+from collections import Counter
+import math
+
+rng = np.random.default_rng(0)
+
+# 1. IBM Model 1, trained by EM on a tiny German-English corpus. t[f][e] = P(foreign word f | English word e).
+corpus = [("das haus", "the house"), ("das buch", "the book"), ("ein buch", "a book"), ("ein haus", "a house"),
+          ("das kleine haus", "the small house"), ("ein kleines buch", "a small book")]
+pairs = [(f.split(), ["NULL"] + e.split()) for f, e in corpus]
+F = sorted({w for f, _ in pairs for w in f}); E = sorted({w for _, e in pairs for w in e})
+t = {f: {e: 1 / len(F) for e in E} for f in F}                       # uniform start
+for it in range(1, 31):
+    count = {f: Counter() for f in F}; total = Counter(); ll = 0.0
+    for f, e in pairs:
+        for fw in f:
+            z = sum(t[fw][ew] for ew in e); ll += math.log(z / len(e))
+            for ew in e:                                              # posterior P(f_j aligned to e_i)
+                count[fw][ew] += t[fw][ew] / z; total[ew] += t[fw][ew] / z
+    t = {f: {e: count[f][e] / total[e] if total[e] else 0 for e in E} for f in F}
+    if it in (1, 2, 5, 30):
+        print(f"EM iteration {it:2d}: pre-update log-likelihood {ll:8.3f}   t(haus|house) {t['haus']['house']:.3f}   t(das|the) {t['das']['the']:.3f}")
+f, e = pairs[4]
+print("best alignment of 'das kleine haus':", ", ".join(f"{fw}-&gt;{max(e, key=lambda ew: t[fw][ew])}" for fw in f))
+
+# 2. BLEU from scratch: geometric mean of clipped n-gram precisions (n = 1..4) times a brevity penalty.
+def bleu(hyp, ref, N=4):
+    hyp, ref = hyp.split(), ref.split(); logp = 0
+    for n in range(1, N + 1):
+        h = Counter(tuple(hyp[i:i + n]) for i in range(len(hyp) - n + 1)); r = Counter(tuple(ref[i:i + n]) for i in range(len(ref) - n + 1))
+        match = sum(min(c, r[g]) for g, c in h.items())
+        if not match:
+            return 0.0
+        logp += math.log(match / sum(h.values())) / N
+    bp = min(1.0, math.exp(1 - len(ref) / len(hyp)))
+    return bp * math.exp(logp)
+ref = "the cat is sitting on the mat in the sun"
+for hyp in ["the cat is sitting on the mat in the sun", "the cat sits on the mat in the sun", "in the sun the cat is sitting on the mat",
+            "the the the the the the the the the", "the cat is sitting"]:
+    print(f"BLEU {bleu(hyp, ref):.3f}   {hyp}")
+
+# 3. The bottleneck. Toy translation: every source word maps to a target word, and each adjacent (adjective, noun)
+#    pair is swapped, as English -&gt; French. Model A squeezes the sentence into one d-dimensional vector; model B
+#    lets each output position attend over the encoder states. Same d, trained the same way.
+V, d = 24, 16
+perm = rng.permutation(V)
+def batch(n, L):
+    X = rng.integers(0, V, (n, L)); Y = perm[X]
+    Y = Y.reshape(n, L // 2, 2)[:, :, ::-1].reshape(n, L)            # swap each adjacent pair
+    return X, Y
+def softmax(Z):
+    Z = Z - Z.max(-1, keepdims=True); P = np.exp(Z); return P / P.sum(-1, keepdims=True)
+def adam_step(ps, gs, st, t, lr=0.01):
+    for i, (p, g) in enumerate(zip(ps, gs)):
+        m, v = st.get(i, (0, 0)); m = 0.9 * m + 0.1 * g; v = 0.999 * v + 0.001 * g * g; st[i] = (m, v)
+        p -= lr * m / (1 - 0.9 ** t) / (np.sqrt(v / (1 - 0.999 ** t)) + 1e-8)
+def train(L, attention, steps=1500, n=64):
+    r = np.random.default_rng(1)
+    Emb = r.standard_normal((V, d)) * 0.3; P = r.standard_normal((L, d)) * 0.3; Q = r.standard_normal((L, d)) * 0.3
+    M = r.standard_normal((L, d, d)) / np.sqrt(d * L); Wo = r.standard_normal((L, d, V)) * 0.3; W = r.standard_normal((d, V)) * 0.3
+    params = [Emb, P, Q, W] if attention else [Emb, M, Wo]; st = {}
+    def forward(X):
+        H = Emb[X] + P[None]                                          # (n, L, d) encoder states
+        if attention:
+            A = softmax(np.einsum("nid,kd-&gt;nki", H, Q))               # (n, L_out, L_in) attention weights
+            Cx = np.einsum("nki,nid-&gt;nkd", A, H); return H, A, Cx, Cx @ W
+        z = np.einsum("nid,ide-&gt;ne", Emb[X], M)                       # one vector for the whole sentence
+        return None, None, z, np.einsum("nd,kdv-&gt;nkv", z, Wo)
+    for t in range(1, steps + 1):
+        X, Y = batch(n, L); H, A, Cx, logits = forward(X)
+        G = softmax(logits); G[np.arange(n)[:, None], np.arange(L)[None], Y] -= 1; G /= n * L
+        if attention:
+            gW = np.einsum("nkd,nkv-&gt;dv", Cx, G); gC = G @ W.T
+            gA = np.einsum("nkd,nid-&gt;nki", gC, H); gH = np.einsum("nki,nkd-&gt;nid", A, gC)
+            gS = A * (gA - (gA * A).sum(-1, keepdims=True))           # softmax backward
+            gQ = np.einsum("nki,nid-&gt;kd", gS, H); gH += np.einsum("nki,kd-&gt;nid", gS, Q)
+            gE = np.zeros_like(Emb); np.add.at(gE, X, gH)
+            adam_step(params, [gE, gH.sum(0), gQ, gW], st, t)
+        else:
+            gWo = np.einsum("nd,nkv-&gt;kdv", Cx, G); gz = np.einsum("nkv,kdv-&gt;nd", G, Wo)
+            gM = np.einsum("nid,ne-&gt;ide", Emb[X], gz); gEx = np.einsum("ne,ide-&gt;nid", gz, M)
+            gE = np.zeros_like(Emb); np.add.at(gE, X, gEx)
+            adam_step(params, [gE, gM, gWo], st, t)
+    X, Y = batch(2000, L); _, A, _, logits = forward(X)
+    return np.mean(logits.argmax(-1) == Y), A
+for L in (4, 8, 16):
+    accA, _ = train(L, False); accB, A = train(L, True)
+    print(f"length {L:2d}: word accuracy, one {d}-dim vector {accA:.3f}   with attention {accB:.3f}")
+print("attention of output positions 0-3 (rows) over input positions 0-3, length 16:")
+print(np.round(A[:, :4, :4].mean(0), 2))
+
+# EM iteration  1: pre-update log-likelihood  -25.085   t(haus|house) 0.440   t(das|the) 0.440
+# EM iteration  2: pre-update log-likelihood  -19.267   t(haus|house) 0.583   t(das|the) 0.583
+# EM iteration  5: pre-update log-likelihood  -16.688   t(haus|house) 0.864   t(das|the) 0.864
+# EM iteration 30: pre-update log-likelihood  -15.816   t(haus|house) 1.000   t(das|the) 1.000
+# best alignment of 'das kleine haus': das-&gt;the, kleine-&gt;small, haus-&gt;house
+# BLEU 1.000   the cat is sitting on the mat in the sun
+# BLEU 0.591   the cat sits on the mat in the sun
+# BLEU 0.786   in the sun the cat is sitting on the mat
+# BLEU 0.000   the the the the the the the the the
+# BLEU 0.223   the cat is sitting
+# length  4: word accuracy, one 16-dim vector 1.000   with attention 1.000
+# length  8: word accuracy, one 16-dim vector 0.958   with attention 1.000
+# length 16: word accuracy, one 16-dim vector 0.205   with attention 1.000
+# attention of output positions 0-3 (rows) over input positions 0-3, length 16:
+# [[0.   0.98 0.   0.  ]
+#  [0.98 0.   0.   0.  ]
+#  [0.   0.   0.   0.98]
+#  [0.   0.   0.98 0.  ]]</code></pre>
+</section>
+<p class="meta">Related chapters · <Ref to="ml/arch/rnns">Recurrent networks</Ref> · <Ref to="ml/arch/attention">Attention</Ref></p>
+</article>

@@ -1,0 +1,66 @@
+<header class="lesson-head">
+  <h1>Learned world models and imagined policy gradients</h1>
+  <p class="lede">A simulated cursor learns to stop at position one. Its internal simulator retains a little too much velocity-like state on each step. Can a reward gradient through that simulator point in precisely the wrong direction?</p>
+</header>
+<article class="lesson">
+  <section id="latent-dynamics-models">
+    <h2>Infer the starting state before predicting its future</h2>
+    <p>Learned world models often separate an observation encoder from a latent transition. A <Ref to="ml/generative/vaes">variational latent model</Ref> can combine a predictive prior with an observation-conditioned posterior. A recurrent state can carry information absent from one frame. Reconstruction, reward and continuation predictions supply different learning signals.</p>
+    <p>Use a scalar memory $x_{t+1}=a x_t+u_t$ as a known latent system, with $x_0=0$. Imagine an actor that emits the constant action $u_t=\theta$. The model uses coefficient $\hat a$ in place of $a$. This controlled example removes encoder error so that we can isolate the policy gradient’s dependence on the transition.</p>
+  </section>
+  <section id="learning-in-imagination">
+    <h2>Differentiate through a rollout</h2>
+    <p>After $H$ steps the terminal state equals $\theta S_H(a)$ with $S_H(a)=\sum_{j=0}^{H-1}a^j$. Give a terminal reward $J=-(x_H-1)^2$. By the chain rule $\partial J/\partial\theta=2(1-\theta S_H)S_H$. A latent imagination learner can estimate an actor objective from many simulated trajectories. Dreamer uses a richer stochastic state and value targets, while our formula is exact for this tiny deterministic system.</p>
+    <p>If the real terminal cursor falls left of one and the model places it right of one, the two gradients have opposite signs. Evaluate a proposed actor update in the actual simulator. More imagined rollouts reduce sampling noise but cannot fix a biased transition. The <Ref to="frontier/threads/world-models">frontier reading chapter</Ref> shows another consequence of biased dynamics in discrete route choice.</p>
+  </section>
+  <section id="muzeros-value-equivalent-models">
+    <h2>Predict enough for planning</h2>
+    <p>A useful planning representation can discard visual details while preserving the rewards and values of relevant action sequences. MuZero trains a representation, recurrent dynamics and predictions used in search. The <Ref to="rl/planning/model-based-and-mcts">model-based planning chapter</Ref> explains why search needs action-conditioned consequences.</p>
+    <p>If two rendered cursors differ only in colour and colour changes neither transitions nor rewards, a single latent position can serve both. If one colour instead marks a different retention coefficient, collapsing the two makes their multi-step gradients indistinguishable to the model. Value equivalence depends on the policies, value functions and horizons being considered.</p>
+  </section>
+  <section id="video-world-models">
+    <h2>Validate controllability and learning signal</h2>
+    <p>A video predictor can produce plausible cursor frames even if it gets action sensitivity slightly wrong. Evaluate both the multi-step state error and a finite-difference slope after changing the action. The first measures where a trajectory lands and the second measures how the predicted result changes under a policy intervention.</p>
+    <p>In a longer task, compare an actor trained inside the learned model with one evaluated from matched real initial states, and re-collect data when the new policy visits unfamiliar regions. A visually sharp rollout and a correct reward gradient address different requirements. The experiment below gives a diagnostic you can calculate without relying on appearance.</p>
+  </section>
+  <section id="code"><h2>Compare the true and imagined gradients</h2>
+<p>The real cursor retains 0.75 of its previous position. The model retains 0.90. Roll out both directly and compare analytic gradients with a finite-difference check.</p>
+<pre><code>def rollout(a, action, horizon):
+    x = 0
+    for _ in range(horizon):
+        x = a*x + action
+    return x
+
+theta = 0.2
+for horizon in (1, 4, 8, 16):
+    row = []
+    for a in (0.75, 0.9):
+        x = rollout(a, theta, horizon)
+        gain = sum(a**j for j in range(horizon))
+        grad = 2*(1-x)*gain
+        def objective(u):
+            return -(rollout(a,u,horizon)-1)**2
+        fd = (objective(theta+1e-5)-objective(theta-1e-5))/2e-5
+        assert abs(fd-grad) &lt; 1e-7
+        row.append(f"x={x:.3f}, gradient={grad:+.3f}")
+    print(f"H={horizon:2d}  real {row[0]}  model {row[1]}")
+
+# H= 1  real x=0.200, gradient=+1.600  model x=0.200, gradient=+1.600
+# H= 4  real x=0.547, gradient=+2.478  model x=0.688, gradient=+2.147
+# H= 8  real x=0.720, gradient=+2.016  model x=1.139, gradient=-1.584
+# H=16  real x=0.792, gradient=+1.647  model x=1.629, gradient=-10.255
+</code></pre>
+<p>At one step the systems agree because the starting state is zero. At eight steps the real cursor remains short of one while the model overshoots. The model now recommends a reduction in θ even though the real reward would improve with a small increase.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> At a = 0.75, θ = 0.2 and H = 2 compute the terminal position.</p><details><summary>Solution</summary><p>0.2 + 0.75 × 0.2 = 0.35.</p></details></li>
+      <li><p><span class="tag key">key</span> Derive the optimal constant action for a fixed horizon.</p><details><summary>Solution</summary><p>The maximum reward zero is reached when θ S_H = 1, so θ* = 1/S_H for positive gain.</p></details></li>
+      <li><p><span class="tag core">core</span> Find the limiting optimum as H grows for 0 ≤ a < 1.</p><details><summary>Solution</summary><p>The geometric sum tends to 1/(1−a), so θ* tends to 1−a.</p></details></li>
+      <li><p><span class="tag code">code</span> Set the model coefficient equal to the real one. What differences remain in this experiment?</p><details><summary>Solution</summary><p>None besides roundoff. Starting state, action and reward are also identical.</p></details></li>
+      <li><p><span class="tag core">core</span> Which starting state makes a one-step observation informative about a given known action?</p><details><summary>Solution</summary><p>Any nonzero x. Then a = (x′−u)/x in the noiseless system.</p></details></li>
+      <li><p><span class="tag core">core</span> Suppose the model predicts the exact trajectory but a target position of 1.5 instead of one. Can the actor gradient still differ?</p><details><summary>Solution</summary><p>Yes. The reward derivative with respect to the terminal state changes even if the dynamics Jacobian is exact.</p></details></li>
+      <li><p><span class="tag hard">hard</span> Show that at H = 8 and θ = 0.2 the two gradients differ in sign without numerically differentiating.</p><details><summary>Solution</summary><p>The real gain is below its limiting value 4, so the real endpoint is below 0.8. The model gain is (1−0.9⁸)/0.1 > 5, so its endpoint exceeds one. Both gains are positive, giving opposite signs.</p></details></li>
+    </ol>
+  </section>
+</article>

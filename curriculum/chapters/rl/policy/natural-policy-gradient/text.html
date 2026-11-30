@@ -1,0 +1,58 @@
+<header class="lesson-head">
+  <h1>Measure a policy step in probability space</h1>
+  <p class="lede">Two learners start with the same fair coin and the same reward. Merely changing the units of the logit makes one ordinary gradient step move much farther.</p>
+</header>
+<article class="lesson">
+  <section id="parameterisation-dependence">
+    <h2>Change the units of the logit</h2>
+    <p>Let action one pay 1 and action zero pay 0. The objective is $J=p$, where $p=\sigma(c\theta)$ and $c>0$. From <Ref to="rl/policy/policy-gradients">policy gradients</Ref>, the derivative is $g=c p(1-p)$. A Euclidean step of size $\eta g$ induces a logit change of $\eta c^2p(1-p)$: converting units twice has changed the policy update.</p>
+  </section>
+  <section id="the-fisher-information-of-a">
+    <h2>Measure a local change in distribution</h2>
+    <p>The score for a sampled bit $a$ is $c(a-p)$. Its expected square gives the scalar Fisher information $F=c^2p(1-p)$. Locally the KL divergence from the old policy to its perturbed version is $F(\Delta\theta)^2/2$ plus higher-order terms. In larger policies average over the chosen state visitation distribution as well. <Ref to="math/functional/information-geometry">Information geometry</Ref> explains this metric.</p>
+  </section>
+  <section id="natural-gradient">
+    <h2>Solve a linear system</h2>
+    <p>The steepest local improvement for a KL budget points along $F^{-1}g$ whenever the metric is invertible. Here it equals $1/c$. Multiplying by $c$ to recover the logit direction gives 1 for every scale. Use a linear solve in larger systems and treat redundant parameter directions explicitly. Damping can stabilise a solve but changes its metric. <Ref to="rl/policy/trust-regions-and-ppo">Trust regions</Ref> use an explicit local budget.</p>
+  </section>
+  <section id="compatible-features">
+    <h2>Fit an advantage in score coordinates</h2>
+    <p>Fit an advantage by weighted least squares using the score as its feature. The normal equations read $Fw=\mathbb E[\nabla\log\pi\,A]=g$ under the same weighting. In the coin task $A(a)=a-p$, so the coefficient $1/c$ fits exactly. Arbitrary neural critics or different state weights need not obey these normal equations.</p>
+  </section>
+  <section id="code"><h2>Compare the coins after one update</h2>
+<p>Start at zero logit, take an ordinary and a natural step in each coordinate, and compute the actual forward KL from the fair coin.</p>
+<pre><code>from math import exp, log
+
+def sigmoid(x):
+    return 1 / (1 + exp(-x))
+
+for scale in (1, 2, 4):
+    p = 0.5
+    gradient = scale * p * (1 - p)
+    fisher = scale**2 * p * (1 - p)
+    for name, direction in (("ordinary", gradient), ("natural", gradient / fisher)):
+        q = sigmoid(scale * 0.5 * direction)
+        kl = p * log(p / q) + (1 - p) * log((1 - p) / (1 - q))
+        print(f"scale={scale} {name:8} p={q:.4f} KL={kl:.4f}")
+
+# scale=1 ordinary p=0.5312 KL=0.0020
+# scale=1 natural  p=0.6225 KL=0.0309
+# scale=2 ordinary p=0.6225 KL=0.0309
+# scale=2 natural  p=0.6225 KL=0.0309
+# scale=4 ordinary p=0.8808 KL=0.4338
+# scale=4 natural  p=0.6225 KL=0.0309
+</code></pre>
+<p>All three natural updates produce the same new coin and the same measured KL. For ordinary steps, identical learning rates hide very different changes in action probabilities.</p>
+  </section>
+  <section id="exercises"><h2>Exercises</h2>
+    <ol class="problems">
+      <li><p><span class="tag warm-up">warm-up</span> Find J when p=0.3.</p><details><summary>Solution</summary><p>Only action one pays and it occurs with probability 0.3, so J=0.3.</p></details></li>
+      <li><p><span class="tag warm-up">warm-up</span> Find the score when a=0, p=0.3 and c=2.</p><details><summary>Solution</summary><p>It is 2(0−0.3)=−0.6.</p></details></li>
+      <li><p><span class="tag key">key</span> Compute F and g for c=4, p=½.</p><details><summary>Solution</summary><p>F=16/4=4 and g=4/4=1, so the natural coordinate step is ¼.</p></details></li>
+      <li><p><span class="tag key">key</span> Predict the logit displacement for learning rate 0.2 and that natural direction.</p><details><summary>Solution</summary><p>It is 4 × 0.2 × ¼ = 0.2.</p></details></li>
+      <li><p><span class="tag key">key</span> Fit a score-based advantage at c=4.</p><details><summary>Solution</summary><p>The feature is 4(a−p). Coefficient ¼ exactly recovers a−p.</p></details></li>
+      <li><p><span class="tag deep">deep</span> What happens near a deterministic coin?</p><details><summary>Solution</summary><p>F and g approach zero. Their analytic ratio stays 1/c in the interior, but estimating or dividing tiny numbers is poorly conditioned.</p></details></li>
+      <li><p><span class="tag deep">deep</span> Does this example prove exact finite-step invariance for arbitrary nonlinear coordinates?</p><details><summary>Solution</summary><p>No. The coordinate transformation here is linear. A general natural gradient transforms as a tangent vector, while finite coordinate addition introduces higher-order differences.</p></details></li>
+    </ol>
+  </section>
+</article>

@@ -376,4 +376,93 @@
     }
     return { el: root, tick(dt) { draw(dt); } };
   });
+  function solutionTrace(root, solve) {
+    const canvas=root.querySelector("canvas"), input=root.querySelector("input");
+    const readout=root.querySelector("[data-role=readout]");
+    let result;
+    function update() {
+      result=solve(Number(input.value));
+      readout.textContent=result.message;
+    }
+    input.addEventListener("input",update);update();
+    return {el:root,tick() {
+      const {k,W,H}=L.shape(canvas,0.45,0.81);
+      const B=L.box(...result.limits,49,24,W-67,H-67);
+      axes(k,B,{xs:result.xt,ys:result.yt,xl:result.xlabel,grid:true});
+      label(k,result.ylabel,B.left,B.top-10,{size:12});
+      result.curves.forEach((pts,i)=>path(k,B,pts,i?C.data:C.accent,2,i?[5,3]:null));
+    }};
+  }
+  const series=(length,fn)=>Array.from({length},(_,i)=>fn(i));
+
+  L.register("resonant-drive",root=>solutionTrace(root,w=>{
+    const solution=t=>Math.abs(w-1)<1e-9 ? t*Math.sin(t)/2 : (Math.cos(w*t)-Math.cos(t))/(1-w*w);
+    const pts=series(801,i=>[i/20,solution(i/20)]);
+    return {limits:[0,40,-21,21],xt:[0,20,40],yt:[-20,0,20],xlabel:"time",ylabel:"displacement from rest",curves:[pts],
+      message:"Drive frequency "+w.toFixed(2)+" · natural frequency 1 · x(5π/2) = "+solution(5*Math.PI/2).toFixed(4)};
+  }));
+  L.register("logistic-orbit",root=>solutionTrace(root,r=>{
+    let x=0.217,logSum=0,singular=false;
+    const next=()=>{x=r*x*(1-x);};
+    for(let i=0;i<1000;i++)next();
+    const pts=[];
+    for(let i=0;i<5000;i++){
+      const slope=Math.abs(r*(1-2*x));
+      if(slope===0)singular=true;else logSum+=Math.log(slope);
+      if(i<64)pts.push([i,x]);
+      next();
+    }
+    return {limits:[0,63,0,1],xt:[0,20,40,60],yt:[0,0.5,1],xlabel:"iteration after settling",ylabel:"population fraction",curves:[pts],
+      message:"r = "+r.toFixed(2)+" · finite-time Lyapunov estimate "+(singular?"−∞":(logSum/5000).toFixed(4))+" · 5,000 measured updates"};
+  }));
+  L.register("string-eigenmodes",root=>solutionTrace(root,m=>{
+    const rank=2*m-1;
+    const u=x=>{let sum=0;for(let k=1;k<=rank;k+=2)sum+=4*Math.sin(k*Math.PI*x)/(k*Math.PI)**3;return sum;};
+    // Plot the error itself so increasingly accurate shapes stay distinguishable.
+    const error=series(201,i=>{const x=i/200;return [x,u(x)-x*(1-x)/2];});
+    const extent=Math.max(...error.map(p=>Math.abs(p[1])));
+    return {limits:[0,1,-extent*1.1,extent*1.1],xt:[0,0.5,1],yt:[0],xlabel:"position",ylabel:"truncation error (rescaled)",curves:[error],
+      message:"Largest mode "+rank+" · midpoint displacement "+u(.5).toFixed(8)+" · sampled max error "+extent.toExponential(3)};
+  }));
+  L.register("burgers-waves",root=>solutionTrace(root,t=>({
+    limits:[-2,3,-0.15,2.2],xt:[-2,0,2],yt:[0,1,2],xlabel:"position",ylabel:"conserved quantity",
+    curves:[[[-2,2],[t,2],[t,0],[3,0]],[[-2,0],[0,0],[2*t,2],[3,2]]],
+    message:"Time "+t.toFixed(2)+" · solid: compressive shock at x = "+t.toFixed(2)+" · dashed: expanding fan ends at x = "+(2*t).toFixed(2)
+  })));
+  L.register("harmonic-square",root=>solutionTrace(root,sweeps=>{
+    const n=8;
+    let u=series(n+1,j=>series(n+1,i=>j===n && i>0 && i<n?1:0));
+    for(let t=0;t<sweeps;t++){
+      const v=u.map(row=>row.slice());
+      for(let j=1;j<n;j++)for(let i=1;i<n;i++)v[j][i]=(u[j-1][i]+u[j+1][i]+u[j][i-1]+u[j][i+1])/4;
+      u=v;
+    }
+    return {limits:[0,1,0,1],xt:[0,0.5,1],yt:[0,0.5,1],xlabel:"height y",ylabel:"temperature along centre column",
+      curves:[series(n+1,j=>[j/n,u[j][n/2]])],message:sweeps+" Jacobi sweeps · centre "+u[4][4].toFixed(8)+" · exact equilibrium centre 0.25"};
+  }));
+  L.register("diffusion-growth",root=>solutionTrace(root,D=>{
+    const growth=q=>{
+      const tr=-2-(1+D)*q, det=1+(3*D-1)*q+D*q*q;
+      return (tr+Math.sqrt(Math.max(0,tr*tr-4*det)))/2;
+    };
+    const pts=series(201,i=>[i/5,growth(i/5)]);
+    const best=pts.reduce((a,b)=>b[1]>a[1]?b:a);
+    return {limits:[0,40,Math.min(-1.2,growth(40)),0.8],xt:[0,20,40],yt:[-1,0],xlabel:"squared wavenumber",ylabel:"largest real growth rate",
+      curves:[pts,[[0,0],[40,0]]],message:"First diffusivity "+D.toFixed(2)+" · fastest plotted mode q = "+best[0].toFixed(1)+" · rate "+best[1].toFixed(4)+" · dashed: neutral stability"};
+  }));
+  L.register("rotation-average",root=>solutionTrace(root,power=>{
+    const horizon=2**power;
+    function means(a){
+      let x=.02,hits=0;const pts=[];
+      for(let n=1;n<=horizon;n++){
+        if(x<.2)hits++;
+        x=(x+a)%1;
+        if(n>=4&&(n<=64||n%4===0))pts.push([Math.log2(n),hits/n]);
+      }
+      return pts;
+    }
+    const irrational=means((Math.sqrt(5)-1)/2),rational=means(.25);
+    return {limits:[2,power,0,0.5],xt:[2,power],yt:[0,.2,.5],xlabel:"log₂ sample count",ylabel:"fraction in [0, 0.2)",
+      curves:[irrational,rational],message:horizon+" samples · irrational rotation "+irrational.at(-1)[1].toFixed(6)+" · dashed: quarter rotation "+rational.at(-1)[1].toFixed(6)+" · spatial mean 0.2"};
+  }));
 })();

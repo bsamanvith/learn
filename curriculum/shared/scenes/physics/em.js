@@ -96,4 +96,89 @@
   L.register("physics-charge-pair",chargePair);
   L.register("physics-charge-pair-lab",chargePair);
 
+
+  const steppedWire=experiment({area:0.5,drive:0.1,clamp:"current"},(k,W,H,s,out)=>{
+    const r1=0.5, r2=0.5/s.area;
+    const current=s.clamp==="current" ? s.drive : s.drive/(r1+r2);
+    const total=current*(r1+r2), mid=current*r2;
+    const B=L.box(0,1,0,total*1.18,46,30,W-65,H-76);
+    axes(k,B,{xs:[0,0.5,1],ys:[0,total/2,total],fy:y=>fmt(y,3),xl:"position / m",yl:"potential / V"});
+    path(k,B,[[0,total],[0.5,mid]],C.data,2.5);
+    path(k,B,[[0.5,mid],[1,0]],C.accent,2.5);
+    dot(k,B.X(0.5),B.Y(mid),3.5,C.ink);
+    out.textContent=(s.clamp==="current"?"Current drive in A":"Voltage drive in V")+
+      " · I = "+fmt(current,3)+" A · drop = "+fmt(total,3)+" V · right / left power = "+fmt(1/s.area,2);
+  });
+  L.register("physics-stepped-wire",steppedWire);
+  L.register("physics-stepped-wire-lab",steppedWire);
+
+
+  const dielectricStack=experiment({fraction:0.5,kappa:4,clamp:"charge",view:"field"},(k,W,H,s,out)=>{
+    const f=s.fraction, cap=1/(1-f+f/s.kappa), d=s.clamp==="charge"?1:cap;
+    const inside=d/s.kappa, voltage=d/cap, fieldView=s.view==="field";
+    const hi=fieldView?d:voltage, B=L.box(0,1,0,1.26*hi,46,28,W-65,H-72);
+    k.save(); k.fillStyle=C.data; k.globalAlpha=0.10;
+    k.fillRect(B.X(0),B.top,B.X(f)-B.X(0),B.height); k.restore();
+    axes(k,B,{xs:[0,0.5,1],ys:[0,hi/2,hi],fy:y=>fmt(y,2),xl:"position / plate spacing",yl:fieldView?"field / vacuum reference":"potential / reference voltage"});
+    if(fieldView) {
+      path(k,B,[[0,inside],[f,inside]],C.data,2.5);
+      path(k,B,[[f,d],[1,d]],C.accent,2.5);
+      path(k,B,[[f,inside],[f,d]],C.muted,1,[3,3]);
+    } else {
+      path(k,B,[[0,voltage],[f,d*(1-f)]],C.data,2.5);
+      path(k,B,[[f,d*(1-f)],[1,0]],C.accent,2.5);
+    }
+    out.textContent="Shaded: dielectric · Q/Q₀ = "+fmt(d,3)+" · V/V₀ = "+fmt(voltage,3)+
+      " · C/C₀ = "+fmt(cap,3)+" · positive bound interface charge / reference = "+fmt(d-inside,3);
+  });
+  L.register("physics-dielectric-stack",dielectricStack);
+  L.register("physics-dielectric-stack-lab",dielectricStack);
+
+
+  function imagePotential(x,z,h) {
+    return 1/Math.hypot(x,z-h)-1/Math.hypot(x,z+h);
+  }
+
+  function planeContours(h) {
+    // At each height the potential decreases monotonically with radius.
+    return [0.15,0.3,0.6,1.2,2.4].map(level=>{
+      const left=[],right=[];
+      for(let j=1;j<=180;j++) {
+        const z=3*j/180;
+        if(imagePotential(0,z,h)<level) continue;
+        let lo=0,hi=12;
+        for(let m=0;m<26;m++) {
+          const mid=(lo+hi)/2;
+          if(imagePotential(mid,z,h)>level) lo=mid; else hi=mid;
+        }
+        right.push([hi,z]); left.push([-hi,z]);
+      }
+      return [left,right];
+    });
+  }
+
+  const groundedPlane=experiment({height:1,radius:1,view:"potential"},(k,W,H,s,out)=>{
+    const h=s.height, r=s.radius;
+    if(s.view==="potential") {
+      const B=L.box(-3,3,0,3,41,25,W-59,H-67);
+      axes(k,B,{xs:[-3,0,3],ys:[0,1,2,3],xl:"horizontal position",yl:"height"});
+      if(s.previous!==h) {s.contours=planeContours(h); s.previous=h;}
+      for(const branches of s.contours)
+        for(const pts of branches) path(k,B,pts,C.data,1.4);
+      path(k,B,[[-3,0],[3,0]],C.ink,2);
+      path(k,B,[[-r,0.025],[r,0.025]],C.accent,3);
+      dot(k,B.X(0),B.Y(h),4.5,C.accent);
+    } else {
+      const B=L.box(0,3,0,1.08,43,25,W-62,H-69);
+      axes(k,B,{xs:[0,1,2,3],ys:[0,0.5,1],xl:"disk radius",yl:"induced charge fraction"});
+      const fraction=x=>1-h/Math.hypot(h,x);
+      path(k,B,samples(0,3,181,fraction),C.data,2.2);
+      dot(k,B.X(r),B.Y(fraction(r)),4,C.accent);
+    }
+    out.textContent="Grounded plane · fraction of total induced charge inside disk = "+
+      fmt(1-h/Math.hypot(h,r),3)+" · attractive force magnitude = "+fmt(1/(4*h*h),3)+" (k = q = 1)";
+  });
+  L.register("physics-grounded-plane",groundedPlane);
+  L.register("physics-grounded-plane-lab",groundedPlane);
+
 })();

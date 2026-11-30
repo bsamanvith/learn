@@ -41,22 +41,22 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-023 | done | `rl/policy/deterministic-policy-gradients` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
 | gen6-024 | done | `rl/foundations/reward-design` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
 | gen6-025 | done | `rl/foundations/pomdps` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #154 |
-| gen6-026 | open | `ml/generative/autoregressive-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-027 | open | `ml/generative/normalising-flows` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-028 | open | `ml/generative/energy-based-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-029 | open | `ml/generative/latent-and-video-diffusion` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-030 | open | `ml/generative/consistency-and-distillation` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-031 | open | `ml/generative/discrete-diffusion` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-032 | open | `ml/generative/evaluating-generative-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
-| gen6-033 | in-progress | `ml/llm/retrieval` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-034 | in-progress | `ml/llm/long-context` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-035 | in-progress | `ml/llm/agents-and-tools` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-036 | in-progress | `ml/llm/multimodal` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-037 | in-progress | `ml/llm/code-and-math-models` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-038 | in-progress | `ml/llm/hallucination-and-factuality` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-039 | in-progress | `ml/llm/synthetic-data` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-040 | in-progress | `ml/interp/attribution-methods` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-041 | in-progress | `ml/interp/causal-interventions` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-042 | in-progress | `ml/interp/steering` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
+| gen6-026 | done | `ml/generative/autoregressive-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-027 | done | `ml/generative/normalising-flows` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-028 | done | `ml/generative/energy-based-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-029 | done | `ml/generative/latent-and-video-diffusion` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-030 | done | `ml/generative/consistency-and-distillation` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-031 | done | `ml/generative/discrete-diffusion` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-032 | done | `ml/generative/evaluating-generative-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #156 |
+| gen6-033 | done | `ml/llm/retrieval` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-034 | done | `ml/llm/long-context` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-035 | done | `ml/llm/agents-and-tools` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-036 | done | `ml/llm/multimodal` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-037 | done | `ml/llm/code-and-math-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-038 | done | `ml/llm/hallucination-and-factuality` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-039 | done | `ml/llm/synthetic-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-040 | done | `ml/interp/attribution-methods` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-041 | done | `ml/interp/causal-interventions` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
+| gen6-042 | done | `ml/interp/steering` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
 | gen6-043 | done | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #144 |
 | gen6-044 | open | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | Not started; follow principles/problem-books.md. | 2026-11-30 | none |  |

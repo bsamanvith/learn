@@ -71,8 +71,10 @@ targets need, the next three to study, and the notes tagged `project:<slug>`. `m
 - **Your data**: `export_my_data` (JSON, or notes as Markdown files) and `delete_my_account`.
 - **Exams are honour-system.** Rubrics are public in the repo; the server only hands them over after the
   answers are recorded.
-- The graph is read from the published site (`GRAPH_BASE_URL`), cached for 5 minutes. A cron job every
-  10 minutes refreshes the full-text index, re-reading only chapters whose `hash` changed.
+- The graph is read from the published site (`GRAPH_BASE_URL`), cached for 5 minutes.
+- **Lesson search uses no database.** The site build writes a ready-made BM25 index to `graph/search/`
+  (`meta.json` plus word shards `t/<xx>.json`). A query fetches only the shards for its words. D1 holds
+  learner data only, and there is no cron job.
 
 ## Run it locally
 
@@ -82,7 +84,7 @@ From the repo root: `pnpm install`. Then in `mcp/`:
 cp .dev.vars.example .dev.vars        # DEV_LOGIN=bsamanvith lets you sign in without GitHub, locally only
 pnpm db:migrate:local                 # create the local database
 pnpm dev                              # http://localhost:8787
-pnpm test                             # 20 tests, in Cloudflare's runtime
+pnpm test                             # 22 tests, in Cloudflare's runtime
 pnpm typecheck
 ```
 
@@ -130,14 +132,14 @@ The page at `/me/signed-in/` exchanges the code (PKCE) at `<Worker URL>/token` w
 ## Layout
 
 ```
-src/index.ts            Worker entry: OAuth provider in front, cron
+src/index.ts            Worker entry: OAuth provider in front
 src/auth/handler.ts     home page, consent page, GitHub round trip, not-invited page
 src/mcp.ts              builds the MCP server per request (stateless), resources, prompts
 src/tools/*.ts          the tools, one file per group
 src/store/              D1 access: users + invites, and the per-learner UserStore
-src/graph/              reads the published graph; planner adapter over @learn/graph; search sync
+src/graph/              reads the published graph; planner adapter over @learn/graph; lesson search
 src/api/routes.ts       JSON API for the site
 migrations/             D1 schema
 fixtures/graph.ts       small graph for dev and tests
-test/                   planner, isolation, every tool, profile and projects, sign-in round trip, search sync
+test/                   planner, isolation, every tool, profile and projects, sign-in round trip, search
 ```

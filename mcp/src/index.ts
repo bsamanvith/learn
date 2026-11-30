@@ -7,7 +7,6 @@ import { allowedOrigin, api } from './api/routes';
 import { defaultHandler } from './auth/handler';
 import type { Env, Props } from './env';
 import { graphSource } from './graph/source';
-import { syncContent } from './graph/sync';
 import { handleMcp } from './mcp';
 import { UserStore } from './store/user-store';
 import { getUser } from './store/users';
@@ -92,12 +91,5 @@ function getProvider(env: Env) {
 export default {
   fetch(request: Request, env: Env, ctx: ExecutionContext) {
     return getProvider(env).fetch(request, env, ctx);
-  },
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(
-      syncContent(env)
-        .then((r) => console.log('content sync', r))
-        .catch((e) => console.error('content sync failed', e)),
-    );
   },
 } satisfies ExportedHandler<Env>;

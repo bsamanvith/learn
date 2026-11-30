@@ -6,3 +6,4 @@ export * from "./graph.ts";
 export * from "./planner.ts";
 export * from "./curriculum.ts";
 export * from "./validate.ts";
+export * from "./search.ts";

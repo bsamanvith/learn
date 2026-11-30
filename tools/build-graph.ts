@@ -4,13 +4,17 @@
 //   <out>/chapters/<id>.json     one chapter in full: topics, edges both ways, checks, references, text extracts
 //   <out>/papers/<id>.json       one paper card
 //   <out>/exams/<id>.json        one exam with its question bank and rubrics
+//   <out>/search/meta.json       the search documents (chapters, topics, problems): id, kind, chapter, title
+//   <out>/search/t/<xx>.json     a ready-made BM25 index, split by the first two characters of each word:
+//                                word -> [[doc, score], ...]. The MCP server fetches only the shards a
+//                                query needs, so search costs no database reads and almost no CPU.
 // The default <out> is site/public/graph, so the site serves it at /graph/.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  buildIndex, indexChapter,
+  buildIndex, buildSearchIndex, indexChapter, type SearchDoc,
   type ChapterDetail, type ChapterSource, type Curriculum, type GraphIndex, type ChapterProblem,
 } from "@learn/graph";
 import { ROOT, isMain, loadCurriculum } from "./lib/load.ts";
@@ -73,6 +77,16 @@ export function chapterDetail(c: Curriculum, ch: ChapterSource, index: GraphInde
   };
 }
 
+const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n).replace(/\s+\S*$/, "")} …` : text);
+
+export function searchDocs(d: ChapterDetail): SearchDoc[] {
+  const x = (d.extract ?? {}) as Record<string, string>;
+  const docs: SearchDoc[] = [[d.id, "chapter", d.id, d.title, clip([d.idea, x.intro ?? ""].join("\n"), 1200)]];
+  for (const t of d.topics) docs.push([`${d.id}#${t.anchor}`, "topic", d.id, t.title, clip([t.statement, x[t.anchor] ?? ""].join("\n"), 1200)]);
+  for (const p of d.problems ?? []) docs.push([p.id, "problem", d.id, `${d.title}: ${p.level} problem`, clip(p.prompt, 600)]);
+  return docs;
+}
+
 export function writeGraph(out: string, problemsFor?: ProblemSource) {
   const { curriculum, issues } = loadCurriculum();
   const bad = issues.filter((i) => i.level === "error");
@@ -84,12 +98,21 @@ export function writeGraph(out: string, problemsFor?: ProblemSource) {
     writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data));
   };
   const rows = new Map(index.chapters.map((r) => [r.id, r]));
+  const search = new Map<string, SearchDoc[]>();
   for (const ch of curriculum.chapters) {
-    const json = JSON.stringify(chapterDetail(curriculum, ch, index, problemsFor));
+    const detail = chapterDetail(curriculum, ch, index, problemsFor);
+    const json = JSON.stringify(detail);
+    const subject = ch.record.id.split("/")[0];
+    if (!search.has(subject)) search.set(subject, []);
+    search.get(subject)!.push(...searchDocs(detail));
     rows.get(ch.record.id)!.hash = createHash("sha256").update(json).digest("hex").slice(0, 12);
     write(path.join(out, "chapters", `${ch.record.id}.json`), json);
   }
   write(path.join(out, "index.json"), index);
+  const allDocs = [...search].sort(([a], [b]) => a.localeCompare(b)).flatMap(([, docs]) => docs);
+  const { meta, shards } = buildSearchIndex(allDocs, index.version);
+  write(path.join(out, "search", "meta.json"), meta);
+  for (const [key, terms] of shards) write(path.join(out, "search", "t", `${key}.json`), terms);
   for (const p of curriculum.papers) { const { file: _f, ...paper } = p; write(path.join(out, "papers", `${p.id}.json`), paper); }
   for (const x of curriculum.exams) { const { file: _f, ...exam } = x; write(path.join(out, "exams", `${x.id}.json`), exam); }
   return { index, chapters: curriculum.chapters.length };

@@ -59,4 +59,4 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-041 | done | `ml/interp/causal-interventions` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
 | gen6-042 | done | `ml/interp/steering` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #158 |
 | gen6-043 | done | `ml/generative/{diffusion,vaes,score-and-guidance,gans}, ml/llm/{in-context-learning-and-reasoning,alignment,pretraining-and-scaling,efficiency} text.html` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #144 |
-| gen6-044 | in-progress | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | Not started; follow principles/problem-books.md. | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
+| gen6-044 | done | `exam banks for ml/generative, ml/llm, ml/interp, rl/**` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #159 |

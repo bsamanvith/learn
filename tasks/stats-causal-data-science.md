@@ -33,7 +33,7 @@ The areas are `math/statistics` (new stubs only), `math/causal` and `computing/d
 
 | id | chapter | status | next step | date |
 |---|---|---|---|---|
-| SCD-01 | math/statistics/probabilistic-programming | in-progress | `sims/ppl.py` is written and runs (see results below); write chapter.yaml (refs: gelman-bda3, Stan/PyMC papers, Betancourt HMC), text.md, tour.html with two scenes (e.g. funnel + HMC trajectory; prior predictive), checks.yaml, exercises | 2026-11-30 |
+| SCD-01 | math/statistics/probabilistic-programming | open (paused, partial work on main) | `sims/ppl.py` is written and runs (see results below); write chapter.yaml (refs: gelman-bda3, Stan/PyMC papers, Betancourt HMC), text.md, tour.html with two scenes (e.g. funnel + HMC trajectory; prior predictive), checks.yaml, exercises | 2026-11-30 |
 | SCD-02 | math/statistics/statistics-and-ml | open | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 |
 | SCD-03 | math/causal/causal-graphs | open | write the whole chapter | 2026-11-30 |
 | SCD-04 | math/causal/experimental-design | open | write the whole chapter | 2026-11-30 |

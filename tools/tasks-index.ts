@@ -65,6 +65,7 @@ export function parseWorkstream(file: string, text: string): Workstream {
   const fileDate = /updated:?\**\s*(\d{4}-\d{2}-\d{2})/i.exec(text)?.[1];
   let heading = "";
   let section: Task | null = null;
+  let lastKey = ""; // a key with an empty value takes its first indented sub-bullet
   let header: string[] | null = null;
   const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((c) => c.trim());
   for (const line of lines) {
@@ -93,8 +94,11 @@ export function parseWorkstream(file: string, text: string): Workstream {
       continue;
     }
     const kv = /^- (?:\*\*)?([A-Za-z][A-Za-z -]*?)(?::\*\*|\*\*:|:)\s*(.*)$/.exec(line);
+    const sub = /^\s+[-*] (.*)$/.exec(line);
+    if (sub && section && lastKey && section.fields[lastKey] === "") section.fields[lastKey] = plain(sub[1]);
     if (kv && section) {
       const k = key(kv[1]);
+      lastKey = k;
       if (k === "status" && !ws.tasks.includes(section)) ws.tasks.push(section);
       if (!(k in section.fields)) section.fields[k] = plain(kv[2]);
     }

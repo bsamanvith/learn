@@ -21,17 +21,17 @@ How to pick up a task: set its status to in-progress with the date and your thre
 | gen6-003 | done | `frontier/threads/reasoning-and-test-time` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #137 |
 | gen6-004 | done | `frontier/threads/long-context-and-memory` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
 | gen6-005 | done | `frontier/threads/efficient-inference` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #141 |
-| gen6-006 | open | `frontier/threads/world-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-007 | open | `frontier/threads/agents` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-008 | open | `frontier/threads/alignment-and-safety` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-009 | open | `frontier/threads/scaling-and-data` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | none |  |
-| gen6-010 | in-progress | `frontier/threads/ai-for-science` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-011 | in-progress | `frontier/threads/ai-for-mathematics` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-012 | in-progress | `frontier/threads/diffusion-beyond-images` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-013 | in-progress | `frontier/threads/embodied-ai` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-014 | in-progress | `frontier/threads/multimodal-foundation-models` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-015 | in-progress | `frontier/threads/interpretability` | Write the full chapter from the stub (tour, text with real code output, playground, checks, exercises, verified references/videos/fun facts).  | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
-| gen6-016 | in-progress | `frontier/reading/how-to-read-a-paper` | Write the full chapter from the stub. | 2026-11-30 | Write generative models, LLMs, RL and frontier |  |
+| gen6-006 | done | `frontier/threads/world-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-007 | done | `frontier/threads/agents` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-008 | done | `frontier/threads/alignment-and-safety` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-009 | done | `frontier/threads/scaling-and-data` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #145 |
+| gen6-010 | done | `frontier/threads/ai-for-science` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-011 | done | `frontier/threads/ai-for-mathematics` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-012 | done | `frontier/threads/diffusion-beyond-images` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-013 | done | `frontier/threads/embodied-ai` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-014 | done | `frontier/threads/multimodal-foundation-models` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-015 | done | `frontier/threads/interpretability` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
+| gen6-016 | done | `frontier/reading/how-to-read-a-paper` | none | 2026-11-30 | Write generative models, LLMs, RL and frontier | #150 |
 | gen6-017 | open | `rl/value/rainbow-and-distributional` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-018 | open | `rl/value/eligibility-traces` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |
 | gen6-019 | open | `rl/value/function-approximation-theory` | Write the full chapter from the stub (same finish standard as the written RL chapters, e.g. rl/frontier/exploration). | 2026-11-30 | none |  |

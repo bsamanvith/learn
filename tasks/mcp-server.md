@@ -3,23 +3,29 @@
 Owner thread: "Build the learn MCP server". Live at https://learn-mcp.darkknight-saman.workers.dev
 (Cloudflare Worker `learn-mcp`, D1 `learn`, KV `OAUTH_KV`). Deploys run from Samanvith's Mac with
 `npx -y wrangler@latest …` in `/tmp/learn-mcp-deploy/mcp`, and need Samanvith's own written go-ahead.
-All code is merged on main. Nothing is left uncommitted.
+Lesson search uses a prebuilt index published with the site (no database); D1 holds only learner data.
 
 Updated: 2026-11-30
 
 ## Tasks
 
 ### mcp-1: Deploy the D1 read fix
-- **Status:** open (blocked on Samanvith's go-ahead, written in the MCP server thread)
-- **Files:** `mcp/src/graph/sync.ts`, `mcp/migrations/0003_cheap_sync.sql` (merged in PR #108, 23595ad)
-- **Why:** on 2026-11-29 the 10-minute search-index cron used up D1's free 5M rows-read-per-day limit.
-  `DELETE FROM content_fts WHERE chapter = ?` scanned the whole FTS table (about 3,000 rows) on each of
-  1,925 runs. The live Worker still runs the old code, so it will burn reads again whenever the site republishes.
-- **Next step:** in `/tmp/learn-mcp-deploy/mcp` (already on 23595ad), run `npx -y wrangler@latest deploy`,
-  then `npx -y wrangler@latest d1 migrations apply learn --remote`. The migration needs the daily limit to
-  have reset (00:00 UTC).
-- **Done when:** `wrangler d1 insights learn --sort-by reads` over a day shows no query above ~10k rows read,
-  and `search` returns hits after the index rebuilds (about 20 cron runs).
+- **Status:** done
+- **Updated:** 2026-11-30
+- **PR:** #108, deployed 2026-11-30 07:10 UTC (Worker 9c71309b, migration 0003). Superseded by mcp-6.
+- **Next step:** none
+
+### mcp-6: Move lesson search out of D1
+- **Status:** in-progress
+- **Owner:** Build the learn MCP server
+- **Updated:** 2026-11-30
+- **Files:** `packages/graph/src/search.ts`, `tools/build-graph.ts` (writes `graph/search/meta.json` and
+  `graph/search/t/<xx>.json`), `mcp/src/graph/search.ts`, `mcp/migrations/0004_drop_search_tables.sql`,
+  `mcp/wrangler.jsonc` (cron removed)
+- **Why:** Samanvith chose it on 2026-11-30, so that D1 holds only learner data and no job copies content.
+- **Next step:** after the PR merges and Pages has published `graph/search/`, deploy from the Mac:
+  `npx -y wrangler@latest deploy`, then `npx -y wrangler@latest d1 migrations apply learn --remote`. Check
+  that `search` returns hits and that `d1 insights` shows no content queries.
 
 ### mcp-2: Confirm the first real learner journey
 - **Status:** open

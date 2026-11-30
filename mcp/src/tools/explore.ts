@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import { chapterOf, explainDependency, resolveId, view } from '../graph/planner';
 import type { GraphIndex, IndexChapter } from '../graph/types';
-import { ftsQuery } from '../store/user-store';
+import { searchText } from '../graph/search';
 import { UserError } from '../util';
 import { type Ctx, guard, knownTarget, ok, pageUrl, type Register, requireChapter } from './context';
 
@@ -58,20 +58,12 @@ export async function searchAll(ctx: Ctx, query: string, kinds: string[] | undef
       if (s) add({ id: `paper:${p.id}`, kind: 'paper', title: p.title, url: p.arxiv ? `https://arxiv.org/abs/${p.arxiv}` : `${ctx.env.SITE_URL}/papers/${p.id}/`, snippet: p.arxiv ? `arXiv:${p.arxiv}` : '', score: s });
     }
   }
-  // Full-text over chapter text and problems (filled by the sync job).
+  // Full-text over chapter text, topics and problems: the site's prebuilt search index, no database.
   if (want('chapter') || want('topic') || want('problem')) {
-    try {
-      const { results } = await ctx.env.DB.prepare(
-        `SELECT id, kind, title, snippet(content_fts, 4, '', '', ' … ', 16) AS snip, bm25(content_fts) AS rank FROM content_fts WHERE content_fts MATCH ? ORDER BY rank LIMIT 30`,
-      )
-        .bind(ftsQuery(query))
-        .all<{ id: string; kind: string; title: string; snip: string; rank: number }>();
-      for (const r of results) {
-        if (!want(r.kind)) continue;
-        add({ id: r.id, kind: r.kind, title: r.title, url: pageUrl(ctx.env, r.id.split('/p')[0]), snippet: r.snip, score: Math.max(1, -r.rank) });
-      }
-    } catch (e) {
-      console.warn('content search failed', e);
+    for (const r of await searchText(ctx.graph, query, 30).catch(() => [])) {
+      if (!want(r.kind)) continue;
+      const row = index.chapters.find((c) => c.id === r.chapter);
+      add({ id: r.id, kind: r.kind, title: r.kind === 'topic' ? `${r.title} (${row?.title ?? r.chapter})` : r.title, url: pageUrl(ctx.env, r.kind === 'problem' ? r.chapter : r.id), snippet: row?.idea ?? '', score: Math.max(1, r.score) });
     }
   }
   if (ctx.store && want('note')) {

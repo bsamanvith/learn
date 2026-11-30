@@ -31,9 +31,9 @@ describe("task ledger", () => {
   });
 
   it("reports malformed tasks", () => {
-    const ws = parseWorkstream("bad.md", "# Bad\n\n## B-1 X\n- status: finished\n- owner: none\n\n## B-1 Y\n- status: done\n- owner: a\n- next: none\n- updated: 2026-11-30\n");
-    expect(ws.errors.join("\n")).toMatch(/status "finished"/);
-    expect(ws.errors.join("\n")).toMatch(/B-1 is missing next/);
+    const ws = parseWorkstream("bad.md", "# Bad\n\n## B-1 X\n- status: bogus\n- owner: none\n\n## B-1 Y\n- status: done\n- owner: a\n- next: none\n- updated: 2026-11-30\n");
+    expect(ws.errors.join("\n")).toMatch(/status "bogus"/);
+    expect(ws.warnings.join("\n")).toMatch(/B-1 has no next step/);
     expect(ws.errors.join("\n")).toMatch(/duplicate task id B-1/);
   });
 
@@ -58,6 +58,34 @@ describe("task ledger", () => {
     expect(ws.tasks.map((t) => [t.id, t.title, t.fields.owner])).toEqual([
       ["llm-01", "ml/a", "none"],
       ["llm-04", "ml/b", "none"],
+    ]);
+  });
+
+  it("reads bold-key sections and done tables without a status column", () => {
+    const md = `# Workstream: Demo
+
+Updated: 2026-11-30
+
+### mcp-1: Deploy it
+- **Status:** open (blocked on Samanvith's go-ahead)
+- **Next step:** run wrangler
+
+### mcp-4: A rule
+- **Status:** ongoing rule
+
+## Done
+
+| id | chapters | PR | date |
+|---|---|---|---|
+| b1 | a, b | #14 | 2026-11-29 |
+`;
+    const ws = parseWorkstream("d.md", md);
+    expect(ws.errors).toEqual([]);
+    expect(ws.title).toBe("Demo");
+    expect(ws.tasks.map((t) => [t.id, t.fields.status, t.fields.updated])).toEqual([
+      ["mcp-1", "blocked", "2026-11-30"],
+      ["mcp-4", "open", "2026-11-30"],
+      ["b1", "done", "2026-11-29"],
     ]);
   });
 });

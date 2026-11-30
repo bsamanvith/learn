@@ -7,7 +7,7 @@ stops part-way writes down what's left here, so the next one can pick it up, fin
 - [INDEX.md](INDEX.md) lists every workstream with its counts and every task that isn't done.
   It's generated: run `pnpm tasks` after changing a workstream file and commit both.
   On a merge conflict in INDEX.md, take either side and run `pnpm tasks` again.
-- CI runs `pnpm tasks --check`, which fails on a malformed task (missing field, bad status, duplicate id).
+- CI runs `pnpm tasks --check`, which fails on an unknown status or a duplicate id and warns about missing fields.
 
 ## Format
 
@@ -27,9 +27,11 @@ What this workstream is, in a sentence or two. Where the code lives.
 Optional free text: context, links, what was tried.
 ```
 
-A table works too, for short tasks: any Markdown table whose header has `id` and `status` columns
-is read one task per row (`next step` or `next`, `updated`, and optionally `owner`, `title`/`chapter`,
-`files`, `pr`). Other headings and tables in the file are just notes.
+Other shapes are read too, so existing files don't need rewriting: `###` headings, `<ID>: <title>`,
+bold keys (`- **Status:** …`), and Markdown tables with an `id` column (one task per row; `status`,
+`next step`, `date`/`updated`, `owner`, `pr` columns). A table with no `status` column under a "Done"
+heading is read as done tasks. Statuses like `ongoing` or `open (blocked on …)` are mapped to the four
+below. `pnpm tasks --check` fails only on an unknown status or a duplicate id; gaps are warnings.
 
 | Field | Required | Meaning |
 |---|---|---|

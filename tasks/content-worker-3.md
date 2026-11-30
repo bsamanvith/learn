@@ -11,11 +11,11 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | id | status | chapter | next step | updated | owner | pr |
 |---|---|---|---|---|---|---|
 | cw3-01 | in-progress | math/discrete/probabilistic-method | Done: `sims/probmethod.py`, `tour.html`, `chapter.yaml` (status `draft`), `threshold-lab` scene in `curriculum/shared/scenes/math/discrete.js`. Next: write `text.md` from the sim output, `checks.yaml` (12+ items), `problems/exercises.md` (14 items, at least 2 proofs and 1 code exercise), then set status `written` and screenshot the lab. | 2026-11-30 | Content worker 3 |  |
-| cw3-02 | open | math/discrete/expanders | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-03 | open | math/discrete/graph-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-02 | in-progress | math/discrete/expanders | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-03 | in-progress | math/discrete/graph-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
 | cw3-04 | in-progress | math/discrete/ramsey-and-extremal | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
-| cw3-05 | open | math/discrete/matchings-and-flows | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-06 | open | math/discrete/boolean-functions | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-05 | in-progress | math/discrete/matchings-and-flows | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
+| cw3-06 | in-progress | math/discrete/boolean-functions | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | Content worker 3 |  |
 | cw3-07 | open | math/functional/banach-spaces | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-08 | open | math/functional/operators-and-spectra | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-09 | open | math/functional/distributions-and-sobolev | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

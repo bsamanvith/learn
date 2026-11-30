@@ -16,16 +16,11 @@ Updated: 2026-11-30
 - **Next step:** none
 
 ### mcp-6: Move lesson search out of D1
-- **Status:** in-progress (deployed; one cleanup step left)
-- **Owner:** Build the learn MCP server
+- **Status:** done
 - **Updated:** 2026-11-30
-- **PR:** #121 (5851abe), deployed 2026-11-30 ~08:10 UTC, Worker e37475de, no cron. Search verified live
-  ("bellman equation" returns rl/foundations/mdps-and-bellman).
-- **Files:** `packages/graph/src/search.ts`, `tools/build-graph.ts`, `mcp/src/graph/search.ts`,
-  `mcp/migrations/0004_drop_search_tables.sql`, `mcp/wrangler.jsonc`
-- **Next step:** migration 0004 (drops the unused content_fts, content_rows, content_meta, graph_sync tables,
-  ~3 MB, no learner data) needs Samanvith's typed OK in the MCP server thread. Then from the Mac:
-  `cd /tmp/learn-mcp-deploy/mcp && npx -y wrangler@latest d1 migrations apply learn --remote`, and mark done.
+- **PR:** #121 (5851abe), deployed 2026-11-30 ~08:10 UTC, Worker e37475de, no cron. Migration 0004 applied
+  08:15 UTC: old search tables dropped, D1 5.05 MB -> 238 kB, learner tables intact. Search verified live.
+- **Next step:** none
 
 ### mcp-2: Confirm the first real learner journey
 - **Status:** open

@@ -2,9 +2,9 @@
 
 Workstream owned by the thread "Write math: optimisation and beyond". It covers the chapters under `curriculum/chapters/math/{optimisation,ode,functional,discrete}`.
 
-**Status:** work resumed on 2026-11-30. Claims and completion records appear below.
+All 28 tasks in this ledger are complete. The publication table links each batch to its chapter content and pull request.
 
-**Done so far (merged):** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
+**Earlier work:** batches 1–4, 18 chapters (PRs #25, #33, #83, #93), including gd-rates, lagrange-and-kkt, momentum-and-adam, second-order-methods, duality, stochastic-approximation, odes-and-flows, sdes-and-ito, fokker-planck, stability-and-phase-portraits, pde-basics, hilbert-spaces, kernels-and-rkhs, manifolds, information-geometry, generating-functions and spectral-graph-theory.
 
 ## Tasks
 
@@ -31,15 +31,26 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-19 | done | math/optimisation/semidefinite-programming | none | 2026-11-30 | Content worker 3 | #148 |
 | cw3-20 | done | math/optimisation/black-box-optimisation | none | 2026-11-30 | Content worker 3 | #148 |
 | cw3-21 | done | math/optimisation/optimal-control | none | 2026-11-30 | Content worker 3 | #148 |
-| cw3-22 | open | math/ode/linear-odes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-23 | open | math/ode/bifurcations-and-chaos | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-24 | open | math/ode/sturm-liouville | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-25 | open | math/ode/characteristics-and-conservation-laws | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-26 | open | math/ode/elliptic-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-27 | open | math/ode/nonlinear-pdes | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-28 | open | math/ode/ergodic-theory | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-22 | done | math/ode/linear-odes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-23 | done | math/ode/bifurcations-and-chaos | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-24 | done | math/ode/sturm-liouville | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-25 | done | math/ode/characteristics-and-conservation-laws | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-26 | done | math/ode/elliptic-pdes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-27 | done | math/ode/nonlinear-pdes | none | 2026-11-30 | Content worker 3 | #152 |
+| cw3-28 | done | math/ode/ergodic-theory | none | 2026-11-30 | Content worker 3 | #152 |
 
-Suggested order: finish cw3-01, then the rest of math/discrete (cw3-02 to cw3-06), then math/functional, then optimisation and ODEs. Do ramsey-and-extremal before or with the probabilistic method's final pass, because the probabilistic method requires it.
+## Publication and verification
+
+Each batch ran its Python experiments and the curriculum validator. The labs were exercised in Chromium at 390 px and 1,200 px in light and dark themes.
+
+| Ledger IDs | Chapter content commit | Pull request |
+|---|---|---|
+| cw3-01, cw3-04 | [20e9654](https://github.com/bsamanvith/learn/commit/20e9654) | [#133](https://github.com/bsamanvith/learn/pull/133) |
+| cw3-02, cw3-03, cw3-05, cw3-06 | [96afa5a](https://github.com/bsamanvith/learn/commit/96afa5a) | [#140](https://github.com/bsamanvith/learn/pull/140) |
+| cw3-07–cw3-10 | [7e4e91a](https://github.com/bsamanvith/learn/commit/7e4e91a) | [#143](https://github.com/bsamanvith/learn/pull/143) |
+| cw3-11–cw3-16 | [4052e87](https://github.com/bsamanvith/learn/commit/4052e87) | [#146](https://github.com/bsamanvith/learn/pull/146) |
+| cw3-17–cw3-21 | [8f4251a](https://github.com/bsamanvith/learn/commit/8f4251a) | [#148](https://github.com/bsamanvith/learn/pull/148) |
+| cw3-22–cw3-28 | [d8e5960](https://github.com/bsamanvith/learn/commit/d8e5960) | [#152](https://github.com/bsamanvith/learn/pull/152) |
 
 ## What "written" means for a chapter here
 

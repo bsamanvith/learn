@@ -419,4 +419,34 @@
   L.register("physics-speckle-contrast",speckleContrast);
   L.register("physics-speckle-contrast-lab",speckleContrast);
 
+
+  function pluckExtension(x,a) {
+    const wrapped=((x%2)+2)%2, folded=Math.min(wrapped,2-wrapped);
+    return (wrapped<=1?1:-1)*Math.min(folded/a,(1-folded)/(1-a));
+  }
+
+  const pluckedString=experiment({pluck:0.33,time:0,view:"motion"},(k,W,H,s,out)=>{
+    const a=s.pluck, t=s.time;
+    if(s.view==="motion") {
+      const B=L.box(0,1,-1.12,1.15,43,26,W-63,H-70);
+      axes(k,B,{xs:[0,0.5,1],ys:[-1,0,1],xl:"position / length",yl:"displacement / initial height"});
+      path(k,B,samples(0,1,301,x=>pluckExtension(x,a)),C.muted,1,[4,3]);
+      path(k,B,samples(0,1,501,x=>(pluckExtension(x-t,a)+pluckExtension(x+t,a))/2),C.data,2.4);
+      dot(k,B.X(0),B.Y(0),3.4,C.ink); dot(k,B.X(1),B.Y(0),3.4,C.ink);
+      out.textContent="Time = "+fmt(t,2)+" length / wave speed · solid: current string · dashed: initial pluck";
+    } else {
+      const B=L.box(0,9,-1,1,43,26,W-63,H-70);
+      axes(k,B,{xs:[2,4,6,8],ys:[-1,0,1],xl:"harmonic number",yl:"signed modal displacement"});
+      for(let n=1;n<=8;n++) {
+        const initial=2*Math.sin(n*Math.PI*a)/(a*(1-a)*(n*Math.PI)**2);
+        const value=initial*Math.cos(n*Math.PI*t);
+        path(k,B,[[n,0],[n,value]],C.data,2.5);
+        dot(k,B.X(n),B.Y(value),3.4,C.accent);
+      }
+      out.textContent="Eight mode coordinates at time "+fmt(t,2)+" · pluck position = "+fmt(a,2)+" of the length";
+    }
+  });
+  L.register("physics-plucked-string",pluckedString);
+  L.register("physics-plucked-string-lab",pluckedString);
+
 })();

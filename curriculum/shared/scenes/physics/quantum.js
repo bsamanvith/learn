@@ -286,4 +286,30 @@
   });
   L.register("physics-rotation-kernel",rotationKernel);
   L.register("physics-rotation-kernel-lab",rotationKernel);
+
+  const photoelectricLine=experiment({work:2,frequency:600,intensity:1},(k,W,H,s,out)=>{
+    const h=0.004135667696923859,f0=s.work/h,v=h*s.frequency-s.work;
+    const B=L.box(0,1100,0,3.35,44,24,W-64,H-72);
+    axes(k,B,{xs:[0,500,1000],ys:[0,1,2,3],xl:"frequency / THz",yl:"stopping voltage / V"});
+    path(k,B,[[f0,0],[1100,1100*h-s.work]],C.data,2.4);
+    dot(k,B.X(f0),B.Y(0),4,C.data);
+    if(v>=0) dot(k,B.X(s.frequency),B.Y(v),4.5,C.accent);
+    out.textContent="Threshold "+fmt(f0,1)+" THz · "+(v>0?"stopping voltage "+fmt(v,3)+" V · relative electron rate "+fmt(s.intensity*600/s.frequency,2):"no positive-energy emission");
+  });
+  L.register("physics-photoelectric-line",photoelectricLine);
+  L.register("physics-photoelectric-line-lab",photoelectricLine);
+
+  const diracBranches=experiment({p:1,view:"energy"},(k,W,H,s,out)=>{
+    const a=s.p,e=Math.hypot(1,a),energy=s.view==="energy";
+    const B=L.box(-3,3,energy?-3.45:-1.16,energy?3.45:1.16,45,24,W-66,H-74);
+    axes(k,B,{xs:[-3,0,3],ys:energy?[-3,0,3]:[-1,0,1],xl:"p / mc",yl:energy?"E / mc²":"group velocity / c"});
+    for(const sign of [-1,1]){
+      const y=x=>sign*(energy?Math.hypot(1,x):x/Math.hypot(1,x));
+      path(k,B,samples(-3,3,161,y),sign>0?C.data:C.accent,2.2);
+      dot(k,B.X(a),B.Y(y(a)),3.6,sign>0?C.data:C.accent);
+    }
+    out.textContent="Positive branch E / mc² "+fmt(e,4)+" · v / c "+fmt(a/e,4)+" · lower-component weight "+fmt((1-1/e)/2,4);
+  });
+  L.register("physics-dirac-branches",diracBranches);
+  L.register("physics-dirac-branches-lab",diracBranches);
 })();

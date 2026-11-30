@@ -476,4 +476,33 @@
   }
   L.register("thermal-gas-modes",gasModes);
   L.register("thermal-gas-lab",gasModes);
+
+  function informationEngine(root) {
+    const S={left:0.5,error:0.1};
+    const cv=root.querySelector("canvas"),out=root.querySelector("[data-role=readout]");
+    knobs(root,S,2);
+    const entropy=p=>p<=0 || p>=1?0:-p*Math.log(p)-(1-p)*Math.log1p(-p);
+    function values(p,e){
+      const record=p*(1-e)+(1-p)*e;
+      return [entropy(record)-entropy(e),entropy(record),record];
+    }
+    function draw(){
+      const {k,W,H}=shape(cv,0.46,0.85);
+      const B=L.box(0,0.5,0,0.84,42,28,W-62,H-68);
+      axes(k,B,{xs:[0,0.25,0.5],ys:[0,0.35,0.7],xl:"readout error",yl:"energy / (kB T)"});
+      const gain=[],cost=[];
+      for(let i=0;i<=100;i++){
+        const e=i/200,[work,reset]=values(S.left,e);
+        gain.push([e,work]);cost.push([e,reset]);
+      }
+      path(k,B,cost,C.muted,1.5,[5,3]);path(k,B,gain,C.data,2.3);
+      const [work,reset,record]=values(S.left,S.error);
+      dot(k,B.X(S.error),B.Y(work),5,C.accent);
+      out.textContent="Feedback work / (kB T) "+fmt(work,4)+" · independent reset bound "+fmt(reset,4)+
+        " (dashed) · record reports left with probability "+fmt(record,3)+". Work is averaged over both sides and both reports.";
+    }
+    return {el:root,tick:draw};
+  }
+  L.register("thermal-feedback",informationEngine);
+  L.register("thermal-demon-lab",informationEngine);
 })();

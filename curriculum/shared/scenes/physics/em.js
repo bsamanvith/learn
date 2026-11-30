@@ -304,4 +304,55 @@
   L.register("physics-polarization-ellipse",polarizationEllipse);
   L.register("physics-polarization-ellipse-lab",polarizationEllipse);
 
+
+  const wireField=experiment({hole:0,radius:0.75},(k,W,H,s,out)=>{
+    const a=s.hole, b=r=>r<=a?0:Math.min(1,(r*r-a*a)/(1-a*a))/r;
+    const B=L.box(0,3,0,1.23,45,26,W-67,H-70);
+    k.save(); k.fillStyle=C.data; k.globalAlpha=0.10;
+    k.fillRect(B.X(a),B.top,B.X(1)-B.X(a),B.height); k.restore();
+    axes(k,B,{xs:[0,1,2,3],ys:[0,0.5,1],xl:"radius / outer radius",yl:"azimuthal field / surface field"});
+    path(k,B,samples(0,3,301,b),C.data,2.4);
+    dot(k,B.X(s.radius),B.Y(b(s.radius)),4,C.accent);
+    out.textContent="Shaded region carries uniform current density · B/B(surface) = "+fmt(b(s.radius),3)+
+      " · enclosed current fraction = "+fmt(s.radius*b(s.radius),3);
+  });
+  L.register("physics-wire-field",wireField);
+  L.register("physics-wire-field-lab",wireField);
+
+
+  function momentBranch(h,scale,rising) {
+    let sum=0;
+    for(let i=0;i<=100;i++) {
+      const threshold=scale*(0.15+0.7*i/100);
+      sum+=rising?(h>=threshold?1:-1):(h<=-threshold?-1:1);
+    }
+    return sum/101;
+  }
+
+  const momentLoop=experiment({material:"domains",scale:1,probe:0},(k,W,H,s,out)=>{
+    const domains=s.material==="domains", B=L.box(-1.5,1.5,-1.12,1.28,45,25,W-66,H-68);
+    axes(k,B,{xs:[-1,0,1],ys:[-1,0,1],xl:"scaled applied field",yl:"scaled magnetization"});
+    if(domains) {
+      if(s.lastScale!==s.scale) {
+        s.curves=[true,false].map(rising=>samples(-1.5,1.5,301,h=>momentBranch(h,s.scale,rising)));
+        s.lastScale=s.scale;
+      }
+      for(const rising of [true,false]) {
+        const value=h=>momentBranch(h,s.scale,rising);
+        path(k,B,s.curves[rising?0:1],rising?C.data:C.accent,2,rising?[]:[4,3]);
+        dot(k,B.X(s.probe),B.Y(value(s.probe)),3.5,rising?C.data:C.accent);
+      }
+      out.textContent="Major loop · solid: increasing H · dashed: decreasing H · probe M↑ = "+
+        fmt(momentBranch(s.probe,s.scale,true),2)+" · M↓ = "+fmt(momentBranch(s.probe,s.scale,false),2);
+    } else {
+      const value=h=>Math.tanh(h/s.scale);
+      path(k,B,samples(-1.5,1.5,201,value),C.data,2.4);
+      dot(k,B.X(s.probe),B.Y(value(s.probe)),4,C.accent);
+      out.textContent="Independent equilibrium moments · scale is temperature · M = "+fmt(value(s.probe),3)+
+        " · zero-field slope = "+fmt(1/s.scale,3);
+    }
+  });
+  L.register("physics-moment-loop",momentLoop);
+  L.register("physics-moment-loop-lab",momentLoop);
+
 })();

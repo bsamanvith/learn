@@ -9,7 +9,7 @@ Workstream: physics chapters in `curriculum/chapters/physics/**`. Written by the
 | id | status | what (chapter ids / files) | next step | updated | owner | pr |
 | --- | --- | --- | --- | --- | --- | --- |
 | PHY-001 | done | `physics/mechanics/orbits` | none | 2026-11-30 | Physics ledger | [#127](https://github.com/bsamanvith/learn/pull/127) |
-| PHY-002 | open | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 |
+| PHY-002 | in-progress | `physics/mechanics/rigid-bodies` | Write the chapter. Must show the tennis-racket (intermediate-axis) instability in a live figure. | 2026-11-30 | Physics ledger | |
 | PHY-003 | open | `physics/mechanics/dimensional-analysis` | Write the chapter (Buckingham π, scaling laws, scaling in ML). | 2026-11-30 |
 | PHY-004 | open | `physics/stochastic/time-reversal` | Write the chapter (detailed balance, fluctuation theorems, time reversal of diffusions as used in diffusion models). | 2026-11-30 |
 | PHY-005 | open | Thermodynamics and statistical mechanics (part 1): `physics/thermal/blackbody-radiation`, `physics/thermal/ensembles`, `physics/thermal/entropy-and-arrow-of-time`, `physics/thermal/heat-engines`, `physics/thermal/ideal-gas` | Write each chapter from stub to written (see the checklist below). | 2026-11-30 |

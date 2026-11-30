@@ -34,10 +34,10 @@ The areas are `math/statistics` (new stubs only), `math/causal` and `computing/d
 | id | chapter | status | next step | date | owner | pr |
 |---|---|---|---|---|---|---|
 | SCD-01 | math/statistics/probabilistic-programming | done | none | 2026-11-30 | Statistics and causal inference | #132 |
-| SCD-02 | math/statistics/statistics-and-ml | open | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 | none | — |
-| SCD-03 | math/causal/causal-graphs | open | write the whole chapter | 2026-11-30 | none | — |
-| SCD-04 | math/causal/experimental-design | open | write the whole chapter | 2026-11-30 | none | — |
-| SCD-05 | math/causal/observational-methods | open | write the whole chapter; survey-sampling links here (Horvitz–Thompson = IPW) | 2026-11-30 | none | — |
+| SCD-02 | math/statistics/statistics-and-ml | in-progress | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 | Statistics and causal inference | — |
+| SCD-03 | math/causal/causal-graphs | in-progress | write the whole chapter | 2026-11-30 | Statistics and causal inference | — |
+| SCD-04 | math/causal/experimental-design | in-progress | write the whole chapter | 2026-11-30 | Statistics and causal inference | — |
+| SCD-05 | math/causal/observational-methods | in-progress | write the whole chapter; survey-sampling links here (Horvitz–Thompson = IPW) | 2026-11-30 | Statistics and causal inference | — |
 | SCD-06 | math/causal/ab-testing | open | write the whole chapter | 2026-11-30 | none | — |
 | SCD-07 | math/causal/causal-discovery | open | write the whole chapter | 2026-11-30 | none | — |
 | SCD-08 | math/causal/causal-ml | open | write the whole chapter | 2026-11-30 | none | — |

@@ -20,12 +20,12 @@ Workstream owned by the thread "Write math: optimisation and beyond". It covers 
 | cw3-08 | done | math/functional/operators-and-spectra | none | 2026-11-30 | Content worker 3 | #143 |
 | cw3-09 | done | math/functional/distributions-and-sobolev | none | 2026-11-30 | Content worker 3 | #143 |
 | cw3-10 | done | math/functional/optimal-transport | none | 2026-11-30 | Content worker 3 | #143 |
-| cw3-11 | open | math/optimisation/convex-analysis | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-12 | open | math/optimisation/proximal-methods | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-13 | open | math/optimisation/mirror-descent | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-14 | open | math/optimisation/online-convex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-15 | open | math/optimisation/nonconvex-optimisation | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
-| cw3-16 | open | math/optimisation/minimax-and-games | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
+| cw3-11 | done | math/optimisation/convex-analysis | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-12 | done | math/optimisation/proximal-methods | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-13 | done | math/optimisation/mirror-descent | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-14 | done | math/optimisation/online-convex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-15 | done | math/optimisation/nonconvex-optimisation | none | 2026-11-30 | Content worker 3 | #146 |
+| cw3-16 | done | math/optimisation/minimax-and-games | none | 2026-11-30 | Content worker 3 | #146 |
 | cw3-17 | open | math/optimisation/linear-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-18 | open | math/optimisation/integer-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |
 | cw3-19 | open | math/optimisation/semidefinite-programming | Write the full chapter from its stub; see the conventions below. | 2026-11-30 | none |  |

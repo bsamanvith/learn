@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { parseWorkstream, renderIndex } from "../tasks-index.ts";
+
+const good = `# Demo
+Intro.
+
+## D-1 Do a thing
+- status: in-progress
+- owner: Some thread
+- next: Write it | then test
+- updated: 2026-11-30
+
+## D-2 Done thing
+- status: done
+- owner: none
+- next: none
+- updated: 2026-11-29
+- pr: #1
+`;
+
+describe("task ledger", () => {
+  it("parses tasks and renders counts", () => {
+    const ws = parseWorkstream("demo.md", good);
+    expect(ws.errors).toEqual([]);
+    expect(ws.title).toBe("Demo");
+    expect(ws.tasks.map((t) => t.id)).toEqual(["D-1", "D-2"]);
+    const index = renderIndex([ws]);
+    expect(index).toContain("| [Demo](demo.md) | 0 | 1 | 0 | 1 | 2026-11-30 |");
+    expect(index).toContain("Write it \\| then test");
+    expect(index).not.toContain("Done thing");
+  });
+
+  it("reports malformed tasks", () => {
+    const ws = parseWorkstream("bad.md", "# Bad\n\n## B-1 X\n- status: finished\n- owner: none\n\n## B-1 Y\n- status: done\n- owner: a\n- next: none\n- updated: 2026-11-30\n");
+    expect(ws.errors.join("\n")).toMatch(/status "finished"/);
+    expect(ws.errors.join("\n")).toMatch(/missing "- next:"/);
+    expect(ws.errors.join("\n")).toMatch(/duplicate task id B-1/);
+    expect(ws.errors.join("\n")).toMatch(/done but has no "- pr:"/);
+  });
+});

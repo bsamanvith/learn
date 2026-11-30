@@ -13,6 +13,7 @@ Run from the repo root after one `pnpm install`. They read `curriculum/` (see
 | `pnpm validate` | `validate.ts` | Checks ids, edges, cycles and completeness; exits 1 on an error |
 | `pnpm graph` | `build-graph.ts` | Writes `site/public/graph/index.json` and one JSON file per chapter, paper and exam |
 | `pnpm new chapter <id>` | `new.ts` | Scaffolds a chapter folder with a `chapter.yaml` template |
+| `pnpm tasks` | `tasks-index.ts` | Regenerates `tasks/INDEX.md` from the workstream files (`--check` only validates them; CI runs that). See [tasks/README.md](../tasks/README.md) |
 | `pnpm test` | `test/` | Tests for the tools and for `packages/graph` |
 
 `tsx` runs the `.ts` files directly, so there is no compile step.

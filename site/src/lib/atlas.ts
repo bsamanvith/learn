@@ -14,7 +14,8 @@ export type AtlasSubject = { id: string; t: string; c: string };
 export type AtlasData = { subjects: AtlasSubject[]; areas: AtlasArea[]; chapters: AtlasChapter[]; edges: [string, string][]; depth: Record<string, number>; cols: number };
 
 // Columns on the Map: chapter depth (longest prerequisite chain) bucketed into this many steps.
-export const MAP_COLS = 6;
+export const MAP_COLS = 3;
+export const AREAS_PER_PAGE = MAP_COLS * 2;
 
 let cached: AtlasData | undefined;
 export function atlasData(): AtlasData {
@@ -58,14 +59,13 @@ export function atlasData(): AtlasData {
       })(),
     });
   }
-  // Columns per lane: sort a subject's areas by depth and deal them into up to MAP_COLS balanced columns,
-  // so a lane is wide and short and each column builds on the ones to its left.
+  // Keep study order across page boundaries and across rows within each page.
+  const ordered: AtlasArea[] = [];
   for (const s of live) {
     const lane = out.filter((a) => a.s === s.id).sort((x, y) => x.col - y.col || (rank.get(x.chapters[0]) ?? 0) - (rank.get(y.chapters[0]) ?? 0));
-    const cols = Math.min(MAP_COLS, lane.length);
-    lane.forEach((a, i) => { a.col = Math.floor((i * cols) / lane.length); });
+    lane.forEach((a, i) => { a.col = i % MAP_COLS; });
+    ordered.push(...lane);
   }
-  out.sort((x, y) => x.col - y.col || (rank.get(x.chapters[0]) ?? 0) - (rank.get(y.chapters[0]) ?? 0));
-  cached = { subjects: live.map((s) => ({ id: s.id, t: s.title, c: s.colour })), areas: out, chapters, edges, depth, cols: MAP_COLS };
+  cached = { subjects: live.map((s) => ({ id: s.id, t: s.title, c: s.colour })), areas: ordered, chapters, edges, depth, cols: MAP_COLS };
   return cached;
 }

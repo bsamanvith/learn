@@ -15,9 +15,9 @@ and set it to `done` with the PR link when that PR merges. Add new rows at the e
 | ui-03 | done | `site/src/scripts/atlas.ts` (All chapters) | none | 2026-11-30 | Site UI ledger | #128 |
 | ui-04 | done | Map cards in `site/src/pages/atlas.astro` | none | 2026-11-30 | Site UI ledger | #128 |
 | ui-05 | done | `site/src/scripts/atlas.ts` (All chapters, desktop) | none | 2026-11-30 | Site UI ledger | #128 |
-| ui-06 | done | `site/src/components/ChapterPage.astro`, `site/src/styles/learn.css` | none | 2026-11-30 | Site UI ledger | #170 |
-| ui-07 | done | `curriculum/chapters/**/*.html` | none | 2026-11-30 | Site UI ledger | #170 |
-| ui-08 | open | `site/visual/pages.json` | For each new page type, add a representative route. Script each new control and assert its visible result. | 2026-11-30 | none | #170 |
+| ui-06 | done | `site/src/components/ChapterPage.astro`, `site/src/styles/learn.css` | none | 2026-12-02 | Site UI ledger | #170 |
+| ui-07 | done | `curriculum/chapters/**/*.html` | none | 2026-12-02 | Site UI ledger | #170 |
+| ui-08 | open | `site/visual/pages.json` | For each new page type, add a representative route. Script each new control and assert its visible result. | 2026-12-02 | none | #170 |
 
 ### Atlas verification · [#128](https://github.com/bsamanvith/learn/pull/128)
 
@@ -27,4 +27,4 @@ Subjects open into six-area pages. Cards fit their contents. The chapter index f
 
 Short inline formulae stay together on desktop and phone. Long formulae can wrap at KaTeX breakpoints. The validator reports the file and line for a raw less-than followed by a letter in chapter HTML maths. It caught the unescaped index comparison in the Bonferroni inequality.
 
-The visual manifest covers the playground filter, standalone lab, problem-book directory, chapter and book simulation pages, and expired sign-in callback. The runner checks HTTP status and exercises the Atlas filters, pager and sticky step jump. Keep ui-08 open for future page types and controls.
+The visual manifest covers the playground filter, standalone lab, problem-book directory, chapter and book simulation pages, and expired sign-in callback. The published-course case follows the bundled Moon course from the catalog, opens an answer and advances its phase animation. The runner checks HTTP status and exercises the Atlas filters, pager and sticky step jump. Keep ui-08 open for future page types and controls.

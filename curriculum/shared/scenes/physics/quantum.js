@@ -312,4 +312,17 @@
   });
   L.register("physics-dirac-branches",diracBranches);
   L.register("physics-dirac-branches-lab",diracBranches);
+
+  const partialWaveFan=experiment({ds:45,dp:25},(k,W,H,s,out)=>{
+    const d=s.ds*Math.PI/180,f=s.dp*Math.PI/180;
+    const a=Math.sin(d)*Math.cos(d),b=Math.sin(d)**2,c=3*Math.sin(f)*Math.cos(f),e=3*Math.sin(f)**2;
+    const intensity=mu=>(a+c*mu)**2+(b+e*mu)**2;
+    const B=L.box(-1,1,0,Math.max(1,intensity(-1),intensity(1))*1.17,46,24,W-68,H-74);
+    axes(k,B,{xs:[-1,0,1],ys:[0],xl:"cos θ",yl:"k² dσ/dΩ"});
+    path(k,B,samples(-1,1,151,intensity),C.data,2.5);
+    dot(k,B.X(1),B.Y(intensity(1)),4,C.accent);
+    out.textContent="k² σ = "+fmt(4*Math.PI*(b+e),3)+" · forward "+fmt(intensity(1),3)+" · backward "+fmt(intensity(-1),3);
+  });
+  L.register("physics-partial-wave-fan",partialWaveFan);
+  L.register("physics-partial-wave-fan-lab",partialWaveFan);
 })();

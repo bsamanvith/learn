@@ -53,6 +53,14 @@ The page anatomy, and three reference chapters that show it complete, are in
 [principles/page-anatomy.md](principles/page-anatomy.md).
 The curriculum's data format is described in [curriculum/README.md](curriculum/README.md).
 
+## Generate and publish courses
+
+The library also supports courses published at runtime. A topic can become a JSON draft with
+lesson text, diagrams, animated steps and retrieval checks. The publisher writes versioned
+lessons and media to S3 and exports the catalog from SQLite. New courses appear when readers
+reload the site. The bundled **Reading the Moon** course demonstrates the format.
+[Generation, local preview and S3 setup](tools/courses/README.md)
+
 ## Publishing
 
 `.github/workflows/pages.yml` builds the site on every push to `main` and publishes it to

@@ -212,4 +212,78 @@
   L.register("physics-level-shifts",levelShifts);
   L.register("physics-level-shifts-lab",levelShifts);
 
+
+  const searchRotation=experiment({qubits:4,marked:1,steps:2},(k,W,H,s,out)=>{
+    const N=2**s.qubits,M=s.marked,a=Math.asin(Math.sqrt(M/N)),r=s.steps;
+    const prob=j=>Math.sin((2*j+1)*a)**2;
+    const B=L.box(-0.45,8.45,0,1.15,43,24,W-62,H-72);
+    axes(k,B,{xs:[0,2,4,6,8],ys:[0,0.5,1],xl:"oracle calls",yl:"success probability"});
+    for(let j=0;j<=8;j++){
+      k.fillStyle=j===r?C.accent:C.data;
+      k.fillRect(B.X(j-0.25),B.Y(prob(j)),B.X(0.5)-B.X(0),Math.max(1,B.Y(0)-B.Y(prob(j))));
+    }
+    out.textContent="N = "+N+" · marked = "+M+" · calls = "+r+" · success = "+fmt(prob(r),4);
+  });
+  L.register("physics-search-rotation",searchRotation);
+  L.register("physics-search-rotation-lab",searchRotation);
+
+  const paritySyndrome=experiment({mask:2,rate:0.1},(k,W,H,s,out)=>{
+    const m=s.mask,p=s.rate,a=(m>>2)&1,b=(m>>1)&1,c=m&1;
+    const par=[a^b,b^c],fix=[0,1,4,2][2*par[0]+par[1]];
+    const B=L.box(0,3,0,1,22,26,W-44,H-60);
+    for(let j=0;j<3;j++){
+      const bit=1<<(2-j),x=B.X(j+0.5);
+      dot(k,x,B.Y(0.63),14,(m&bit)?C.accent:C.data);
+      label(k,"q"+(j+1),x,B.Y(0.63)+30,{color:C.ink,align:"center"});
+      label(k,fix===bit?"apply X":"leave",x,B.Y(0.20),{color:C.ink,align:"center"});
+    }
+    out.textContent="Syndrome "+par.join("")+" · "+((m^fix)?"logical X":"recovered")+" · ensemble P(logical X) = "+fmt(3*p*p-2*p*p*p,4);
+  });
+  L.register("physics-parity-syndrome",paritySyndrome);
+  L.register("physics-parity-syndrome-lab",paritySyndrome);
+
+  const coherentPacket=experiment({radius:1,angle:0,view:"position"},(k,W,H,s,out)=>{
+    const r=s.radius,t=s.angle*Math.PI/180,q=Math.sqrt(2)*r*Math.cos(t),p=-Math.sqrt(2)*r*Math.sin(t);
+    if(s.view==="position"){
+      const B=L.box(-6,6,0,0.66,44,26,W-63,H-74);
+      axes(k,B,{xs:[-4,0,4],ys:[0,0.5],xl:"q",yl:"position density"});
+      path(k,B,samples(-6,6,181,x=>Math.exp(-((x-q)**2))/Math.sqrt(Math.PI)),C.data,2.5);
+      dot(k,B.X(q),B.Y(1/Math.sqrt(Math.PI)),4,C.accent);
+    }else{
+      const B=L.box(-0.6,14.6,0,1.08,44,26,W-63,H-74);
+      axes(k,B,{xs:[0,4,8,12],ys:[0,0.5,1],xl:"occupation n",yl:"number probability"});
+      let prob=Math.exp(-r*r);
+      for(let n=0;n<15;n++){
+        k.fillStyle=C.data;k.fillRect(B.X(n-0.3),B.Y(prob),B.X(0.6)-B.X(0),Math.max(1,B.Y(0)-B.Y(prob)));prob*=r*r/(n+1);
+      }
+    }
+    out.textContent="Mean q "+fmt(q,3)+" · mean p "+fmt(p,3)+" · Var(q) = 0.500 · mean energy / ℏω "+fmt(r*r+0.5,3);
+  });
+  L.register("physics-coherent-packet",coherentPacket);
+  L.register("physics-coherent-packet-lab",coherentPacket);
+
+  const erasureRegister=experiment({erasure:0.25,weight:0.5},(k,W,H,s,out)=>{
+    const h=p=>p>0&&p<1?-p*Math.log2(p)-(1-p)*Math.log2(1-p):0;
+    const e=s.erasure,info=h(s.weight),bob=h(e)+(1-e)*info,env=h(e)+e*info;
+    const B=L.box(0,2,0,1.76,43,25,W-65,H-74);
+    axes(k,B,{xs:[],ys:[0,0.5,1,1.5],yl:"entropy / bits"});
+    for(const [j,v,n,col] of [[0,bob,"receiver",C.data],[1,env,"environment",C.accent]]){
+      k.fillStyle=col;k.fillRect(B.X(j+0.2),B.Y(v),B.X(0.6)-B.X(0),Math.max(1,B.Y(0)-B.Y(v)));
+      label(k,n,B.X(j+0.5),B.Y(0)+17,{color:C.ink,align:"center"});
+    }
+    out.textContent="S(B) "+fmt(bob,3)+" · S(E) "+fmt(env,3)+" · coherent information "+fmt(bob-env,3)+" bits";
+  });
+  L.register("physics-erasure-register",erasureRegister);
+  L.register("physics-erasure-register-lab",erasureRegister);
+
+  const rotationKernel=experiment({angle:45,view:"kernel"},(k,W,H,s,out)=>{
+    const t=s.angle*Math.PI/180, kernel=s.view==="kernel", fn=x=>kernel?(1+Math.cos(x-t))/2:Math.cos(x+t);
+    const B=L.box(-Math.PI,Math.PI,kernel?-0.08:-1.2,1.2,43,24,W-62,H-74);
+    axes(k,B,{xs:[-3,0,3],ys:kernel?[0,0.5,1]:[-1,0,1],xl:"input angle x / rad",yl:kernel?"squared overlap":"readout and derivative"});
+    path(k,B,samples(-Math.PI,Math.PI,181,fn),C.data,2.4);
+    if(!kernel) path(k,B,samples(-Math.PI,Math.PI,181,x=>-Math.sin(x+t)),C.accent,1.8,[4,3]);
+    out.textContent=kernel?"Kernel at x = 0: "+fmt(fn(0),3)+" · classical feature dimension 3":"At x = 0: mean Z "+fmt(fn(0),3)+" · shift-rule gradient "+fmt(-Math.sin(t),3);
+  });
+  L.register("physics-rotation-kernel",rotationKernel);
+  L.register("physics-rotation-kernel-lab",rotationKernel);
 })();

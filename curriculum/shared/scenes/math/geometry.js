@@ -1181,6 +1181,33 @@
     return { el: root, tick() { draw(); } };
   });
 
+  // Barycentric coordinates as signed areas of the three subtriangles.
+  L.register("geo-signed-areas", root => {
+    const cv = root.querySelector("canvas");
+    const horizontal = root.querySelector('[data-position="x"]');
+    const vertical = root.querySelector('[data-position="y"]');
+    const readout = root.querySelector('[data-role="readout"]');
+    const corners = [[-2, -1], [2, -1], [0, 2]];
+    const colours = [C.accent, C.data, C.good];
+    const total = triArea(...corners);
+    function draw() {
+      const { k, p } = full(cv);
+      const box = sq(p, 0, 0.25, 2.65);
+      const point = [horizontal.valueAsNumber, vertical.valueAsNumber];
+      const weights = corners.map((_, i) => {
+        const b = corners[(i + 1) % 3], c = corners[(i + 2) % 3];
+        poly(k, box, [point, b, c], alpha(colours[i], 0.16), colours[i], 1.4);
+        return triArea(point, b, c) / total;
+      });
+      poly(k, box, corners, null, C.ink, 1.8);
+      corners.forEach((corner, i) => ptLabel(k, box, corner, ["A", "B", "C"][i], C.ink));
+      dot(k, ...box.P(point), 5, C.ink);
+      ptLabel(k, box, point, "P", C.ink, -16, -6);
+      readout.textContent = "Weights at A, B, C: " + weights.map(f2).join(", ");
+    }
+    return { el: root, tick: draw };
+  });
+
   // ---------- projective techniques: cross-ratio, poles and polars, Pascal ----------
   // cross-ratio (A, B; C, D) = (CA/CB)/(DA/DB) for four collinear points, with signed lengths
   const crossR = (A, Bp, Cp, D) => { const d = sub(Bp, A), t = X => dotp(sub(X, A), d) / dotp(d, d), a = 0, b = 1, c = t(Cp), e = t(D); return ((c - a) / (c - b)) / ((e - a) / (e - b)); };
@@ -1224,12 +1251,12 @@
         // a secant through P and T
         const v = unit(sub(T, P)), bq = dotp(v, P), disc = bq * bq - (d * d - R * R);
         line(k, B, P, T, alpha(C.data, 0.8), 1.4);
-        let ctext = "the blue line through P misses the circle; drag T.";
+        let ctext = "The blue line through P misses the circle; drag T.";
         if (disc > 1e-6) {
           const X = add(P, mul(v, -bq - Math.sqrt(disc))), Y = add(P, mul(v, -bq + Math.sqrt(disc))), Z = lineX(P, T, Ps, add(Ps, n));
           [[X, "X"], [Y, "Y"]].forEach(([q, l]) => { dot(k, ...B.P(q), 5, C.data); ptLabel(k, B, q, l, C.data, -16, -8); });
-          if (Z) { dot(k, ...B.P(Z), 5.5, C.bad); ptLabel(k, B, Z, "Z", C.bad); ctext = `the blue line meets the circle at X, Y and the polar at Z, and (X, Y; P, Z) = <b>${f2(crossR(X, Y, P, Z))}</b>: P and Z are <b>harmonic conjugates</b> with respect to X, Y.`; }
-          else ctext = "the blue line is parallel to the polar: Z is at infinity, and P is the midpoint of XY.";
+          if (Z) { dot(k, ...B.P(Z), 5.5, C.bad); ptLabel(k, B, Z, "Z", C.bad); ctext = `The blue line meets the circle at X, Y and the polar at Z, and (X, Y; P, Z) = <b>${f2(crossR(X, Y, P, Z))}</b>: P and Z are <b>harmonic conjugates</b> with respect to X, Y.`; }
+          else ctext = "The blue line is parallel to the polar: Z is at infinity, and P is the midpoint of XY.";
         }
         k.restore();
         handle(k, B, P, C.accent); ptLabel(k, B, P, "P", C.accent); handle(k, B, T, C.data); ptLabel(k, B, T, "T", C.data);
@@ -1238,7 +1265,11 @@
         const { H1, H2, H3, H4, H5, H6 } = S.pts, hs = [H1, H2, H3, H4, H5, H6], nm = ["A", "B", "C", "D", "E", "F"];
         circ(k, B, [0, 0], R, alpha(C.muted, 0.9), 1.4);
         for (let i = 0; i < 6; i++) line(k, B, hs[i], hs[(i + 1) % 6], alpha(C.muted, 0.5), 1, [4, 4]);
-        poly(k, B, hs, alpha(C.data, 0.06), C.ink, 1.8);
+        // An inscribed polygon is simple when its labels follow the circle once in either direction.
+        const angles = hs.map(([x, y]) => Math.atan2(y, x));
+        const descents = angles.filter((angle, i) => angle > angles[(i + 1) % angles.length]).length;
+        const inOrder = new Set(angles).size === hs.length && (descents === 1 || descents === hs.length - 1);
+        poly(k, B, hs, inOrder ? alpha(C.data, 0.06) : null, C.ink, 1.8);
         const X = lineX(H1, H2, H4, H5), Y = lineX(H2, H3, H5, H6), Z = lineX(H3, H4, H6, H1);
         const pts = [X, Y, Z].filter(Boolean);
         if (pts.length >= 2) line(k, B, pts[0], pts[1], C.bad, 2.4);

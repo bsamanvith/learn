@@ -23,15 +23,19 @@ Updated: 2026-11-30
 - **Next step:** none
 
 ### mcp-2: Confirm the first real learner journey
-- **Status:** open
-- **Next step:** Samanvith connects `…/mcp` in Claude (reconnect to pick up the new tools), says
-  "set me up on learn", adds a note on a chapter and asks for a plan. Fix anything that fails.
-- **Done when:** onboarding, a note and a plan all work for a real signed-in user.
+- **Status:** blocked
+- **Owner:** Samanvith
+- **Updated:** 2026-11-30
+- **PR:** #124
+- **Next step:** Samanvith has deferred the live account check. When resumed, confirm onboarding, a saved chapter note and a plan with a real signed-in learner through the Claude connector.
+- **Local verification:** The local Worker accepted an invited fixture learner via OAuth and PKCE. Using the protected MCP HTTP transport, the learner finished onboarding, saved and retrieved a chapter note, generated a six-chapter plan using their preferred order, and saved it as the active plan. All 23 MCP tests passed against local bindings (`pnpm -C mcp test`).
 
 ### mcp-3: Usage guard rails on Cloudflare
-- **Status:** open (needs Samanvith in the Cloudflare dashboard)
-- **Next step:** set a usage notification for D1 rows read (Notifications → D1 / Workers usage), if the
-  free plan offers one. Decide whether to stay on the free plan.
+- **Status:** done
+- **Updated:** 2026-11-30
+- **PR:** #124
+- **Next step:** none
+- **Decision:** Samanvith chose Workers Free. Cloudflare automatically emails the account when D1 reaches its free daily row read or write limit. The configurable Usage Based Billing alert requires Professional or higher on an eligible pay-as-you-go account. [D1 daily limit notifications](https://developers.cloudflare.com/changelog/post/2026-09-01-d1-free-tier-limit-enforcement/) · [Billing alert eligibility](https://developers.cloudflare.com/notifications/notification-available/#usage-based-billing)
 
 ### mcp-4: Keep the tool list stable
 - **Status:** open (ongoing rule)
@@ -40,10 +44,13 @@ Updated: 2026-11-30
   new chat or a connector reconnect. Prefer adding options to existing tools, and batch new tools into rare releases.
 
 ### mcp-5: Site pages for profile and projects
-- **Status:** open (site work, owned by the site/curriculum threads)
-- **Files:** read API already live: `GET /mcp/api/profile`, `/mcp/api/projects`, `/mcp/api/projects/:id`
-- **Next step:** a `/me/` page that shows the profile and projects. Edits stay in MCP tools unless a
-  `PATCH /mcp/api/profile` is added.
+- **Status:** done
+- **Owner:** Learner profile and projects
+- **Updated:** 2026-11-30
+- **PR:** #124
+- **Files:** `site/src/pages/me/index.astro`, `site/src/scripts/account.ts`, `site/src/layouts/Base.astro`
+- **Next step:** none
+- **Verification:** The protected profile and project list render in the browser. Phone and desktop checks covered populated and empty fixture accounts, errors, retry, sign-out and expired sessions. The signed-out page passed the light and dark visual checks.
 
 ## Done
 - PR #8: the server (36 tools, OAuth with GitHub, D1), deployed 2026-11-29.

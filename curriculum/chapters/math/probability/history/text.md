@@ -1,4 +1,4 @@
-# 0.2 A short history of chance
+# A short history of chance
 
 People have gambled with dice for at least 5,000 years. Yet the mathematics of chance is
 younger than the telescope. For most of history, nobody thought randomness had rules. This
@@ -44,8 +44,7 @@ first printed book on probability:
 > then its fair value is $p_1 x_1 + p_2 x_2 + \cdots$.
 
 Today we call this the **expected value**. For the interrupted game, A's fair share is
-$\frac34 \cdot 64 + \frac14 \cdot 0 = 48$. Expected value comes back as a main character in
-Chapter 3.3.
+$\frac34 \cdot 64 + \frac14 \cdot 0 = 48$. The chapter on [random variables and expectation](/math/probability/random-variables/) develops this idea.
 
 ## 4. Worked example: two methods, one answer
 
@@ -73,8 +72,7 @@ A wins in 3 of 4, so $P(A) = 3/4$.
 - So $v(2,2) = \tfrac12 \cdot 1 + \tfrac12 \cdot 0 = \tfrac12$, and
   $v(2,1) = \tfrac12 \cdot 1 + \tfrac12 \cdot v(2,2) = \tfrac34$.
 
-Fermat **counts**, and becomes the counting of Part 1. Pascal **conditions on the next step**, and
-becomes "first-step analysis", one of the most powerful tools in the book (Chapters 2.4 and 7.1).
+Fermat uses [counting](/math/probability/counting/). Pascal [conditions on the next step](/math/probability/conditional-probability/), a technique called first-step analysis that we’ll use again in [Markov chains](/math/probability/markov-chains/).
 
 ## 5. Faded example
 
@@ -122,14 +120,14 @@ $m$ imagined rounds.
 
 The extra rounds after the real finish don't change who got there first. ∎
 
-So, using the counting from Chapter 1.3,
+So, using [the rule for counting sequences](/math/probability/counting/),
 
 $$
 P(\text{A wins}) = \sum_{k=i}^{i+j-1} \binom{i+j-1}{k}\, p^k (1-p)^{i+j-1-k}.
 $$
 
 Pascal's recursion $v = p \cdot v_{\text{right}} + (1-p)\cdot v_{\text{up}}$ gives the same numbers.
-Each square of the widget's grid is the weighted average of its two neighbours. Exercise 0.2.9 asks
+Each square of the widget's grid is the weighted average of its two neighbours. [Why the two methods agree](/math/probability/history/#p-9) asks
 you to show the two methods must agree.
 
 ### Galileo and the three dice (c. 1620)
@@ -163,9 +161,9 @@ $P(10) = 27/216 = 0.125$. The gamblers had noticed a difference of less than 1%.
 | 1812–14 | Pierre-Simon Laplace | *Théorie analytique des probabilités*, which pulls it all together. Probability as "common sense reduced to calculation". |
 | 1889 | Joseph Bertrand | *Calcul des probabilités*: paradoxes showing "random" needs a precise definition. |
 | 1900 | David Hilbert | His 6th problem asks for axioms for probability (and physics). |
-| 1933 | Andrey Kolmogorov | *Grundbegriffe*: probability built on measure theory. The modern foundation (Chapters 1.2 and 8.x). |
+| 1933 | Andrey Kolmogorov | *Grundbegriffe*: probability built on measure theory. The modern foundation ([the probability axioms](/math/probability/axioms/) and [measure theory](/math/probability/measure-theory/)). |
 | 1946–53 | Ulam, von Neumann, Metropolis | **Monte Carlo** methods at Los Alamos: answer probability questions by simulating. |
-| 1948 | Claude Shannon | Information theory: entropy as the measure of uncertainty (Chapter 9.1). |
+| 1948 | Claude Shannon | Information theory: [entropy](/math/information/entropy-and-kl/) as the measure of uncertainty. |
 
 ## 8. Pitfall: d'Alembert's three cases
 
@@ -173,7 +171,7 @@ Jean d'Alembert, a great mathematician, wrote in 1754 that the chance of **at le
 two tosses** is 2/3. His reasoning: there are three cases. Heads on the first toss (so stop),
 tails then heads, or tails then tails. Two of the three contain a head.
 
-The mistake is the same one as Leibniz's (Exercise 0.1.5) and the gamblers' before Galileo: **the cases
+The mistake is the same one as [Leibniz's](/math/probability/meanings/#p-5) and the gamblers' before Galileo: **the cases
 aren't equally likely.** "Heads on the first toss" covers two equally likely outcomes, HH and HT.
 List all four (HH, HT, TH, TT), and three contain a head: $3/4$.
 

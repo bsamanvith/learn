@@ -1,4 +1,4 @@
-# 0.1 Three meanings of "probability"
+# Three meanings of "probability"
 
 > *"Probability is the most important concept in modern science, especially as nobody has
 > the slightest notion what it means."* — attributed to Bertrand Russell
@@ -31,7 +31,7 @@ P(\text{good}) = \frac{k}{N}.
 $$
 
 A die has 6 faces, 3 are even, so $P(\text{even}) = 3/6$. This is the view behind all of
-Part 1's counting.
+[counting](/math/probability/counting/).
 
 **What's wrong with it:** "equally likely" means "equally probable", so the definition is
 circular. And it can't handle a loaded die, or anything without a natural list of
@@ -62,7 +62,7 @@ consider fair for a ticket that pays \$1 if $A$ happens.
 
 This view handles the cup and the forecast without fuss. Before you peek, the die under the
 cup is 1/6 *for you*. After you peek, it's 0 or 1. Different people with different
-information can rationally hold different probabilities. Part 2's Bayes' rule is the
+information can rationally hold different probabilities. [Bayes’ rule](/math/probability/conditional-probability/) is the
 machinery for **updating** beliefs when evidence arrives.
 
 **What's wrong with it:** isn't science supposed to be objective? If probability lives in
@@ -94,7 +94,7 @@ Now look at what $f_n$ always does, whatever the experiment:
 2. $f_n(\Omega) = 1$, where $\Omega$ ("omega") is the event "something happens".
 3. If $A$ and $B$ can't happen together, then $f_n(A \text{ or } B) = f_n(A) + f_n(B)$.
 
-**Keep these three in mind.** In Chapter 1.2 they become the three **axioms of
+**Keep these three in mind.** In [the probability axioms](/math/probability/axioms/) they become the three **axioms of
 probability**. Kolmogorov's axioms are just the rules frequencies obey anyway.
 
 ## 4. Worked example: frequencies from 60 rolls
@@ -118,11 +118,11 @@ $f(\text{even or 1}) = (36 + 8)/60 = 44/60$, and $f(\text{even}) + f(1) = 36/60 
 **(d)** "Even" and "at least 5" *can* both happen (a 6 is in both). Here
 $f(\text{even}) + f(\text{at least 5}) = 56/60$, but $f(\text{even or at least 5}) = (11+12+7+13)/60 = 43/60$.
 The 13 sixes were counted twice: $56 - 13 = 43$. ✓ That's inclusion–exclusion, which we
-meet properly in 1.2.
+meet properly in [the probability axioms](/math/probability/axioms/).
 
 **(e)** Is the die fair? Classical says each face should show $60/6 = 10$ times. We got
 between 7 and 13. Is that suspicious? With only 60 rolls, wiggles of about
-$\sqrt{60 \cdot \tfrac16 \cdot \tfrac56} \approx 2.9$ are normal (Part 6 explains why), so no.
+$\sqrt{60 \cdot \tfrac16 \cdot \tfrac56} \approx 2.9$ are normal ([the limit theorems chapter](/math/probability/limit-theorems/) explains why), so no.
 
 ## 5. Faded example: turning odds into probabilities
 
@@ -176,7 +176,7 @@ You lose \$0.20, guaranteed.
 and only if they satisfy the same three rules as relative frequencies. So the subjective
 view arrives at the same rules by a completely different road.
 
-We prove the "$P(A) + P(A^c) = 1$" piece in Exercise 0.1.11.
+We prove the "$P(A) + P(A^c) = 1$" piece in [Coherence forces the rules](/math/probability/meanings/#p-11).
 
 ### How fast frequencies settle (preview)
 
@@ -191,16 +191,16 @@ $$
 to within about $\pm 1/\sqrt N$, for 95% of runs. 10,000 trials gives about ±0.01, and
 1,000,000 trials gives about ±0.001. To get one more decimal place, you need **100 times** more trials.
 
-(Proved in Part 6 as the law of large numbers and the central limit theorem.)
+(Proved in [the limit theorems chapter](/math/probability/limit-theorems/) as the law of large numbers and the central limit theorem.)
 
 ### One set of rules, several meanings
 
-In 1933 Kolmogorov wrote down axioms for probability (Chapter 1.2) without saying what
+In 1933 Kolmogorov wrote down [axioms for probability](/math/probability/axioms/) without saying what
 probability *means*. The mathematics only needs the rules. So:
 
-- We use **counting** (classical) when outcomes are symmetric: Part 1.
+- We use [counting](/math/probability/counting/) (classical) when outcomes are symmetric.
 - We use **frequencies** for intuition and for simulation: everywhere.
-- We use **beliefs** when we update on evidence: Part 2 and Bayesian statistics.
+- We use **beliefs** when we update on evidence: [conditioning](/math/probability/conditional-probability/) and Bayesian statistics.
 
 ## 8. Pitfall: the gambler's fallacy
 

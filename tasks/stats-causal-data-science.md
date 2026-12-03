@@ -31,28 +31,28 @@ The areas are `math/statistics` (new stubs only), `math/causal` and `computing/d
 
 ## Tasks
 
-| id | chapter | status | next step | date |
-|---|---|---|---|---|
-| SCD-01 | math/statistics/probabilistic-programming | open (paused, partial work on main) | `sims/ppl.py` is written and runs (see results below); write chapter.yaml (refs: gelman-bda3, Stan/PyMC papers, Betancourt HMC), text.md, tour.html with two scenes (e.g. funnel + HMC trajectory; prior predictive), checks.yaml, exercises | 2026-11-30 |
-| SCD-02 | math/statistics/statistics-and-ml | open | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 |
-| SCD-03 | math/causal/causal-graphs | open | write the whole chapter | 2026-11-30 |
-| SCD-04 | math/causal/experimental-design | open | write the whole chapter | 2026-11-30 |
-| SCD-05 | math/causal/observational-methods | open | write the whole chapter; survey-sampling links here (Horvitz–Thompson = IPW) | 2026-11-30 |
-| SCD-06 | math/causal/ab-testing | open | write the whole chapter | 2026-11-30 |
-| SCD-07 | math/causal/causal-discovery | open | write the whole chapter | 2026-11-30 |
-| SCD-08 | math/causal/causal-ml | open | write the whole chapter | 2026-11-30 |
-| SCD-09 | computing/data-science/big-data-processing | open | write the whole chapter | 2026-11-30 |
-| SCD-10 | computing/data-science/data-ethics-and-privacy | open | write the whole chapter | 2026-11-30 |
-| SCD-11 | computing/data-science/data-pipelines | open | write the whole chapter | 2026-11-30 |
-| SCD-12 | computing/data-science/data-visualisation | open | write the whole chapter | 2026-11-30 |
-| SCD-13 | computing/data-science/data-wrangling | open | write the whole chapter | 2026-11-30 |
-| SCD-14 | computing/data-science/exploratory-data-analysis | open | write the whole chapter | 2026-11-30 |
-| SCD-15 | computing/data-science/feature-engineering | open | write the whole chapter | 2026-11-30 |
-| SCD-16 | computing/data-science/mlops | open | write the whole chapter | 2026-11-30 |
-| SCD-17 | computing/data-science/reproducibility | open | write the whole chapter | 2026-11-30 |
-| SCD-18 | computing/data-science/sql-for-analysis | open | write the whole chapter | 2026-11-30 |
+| id | chapter | status | next step | date | owner | pr |
+|---|---|---|---|---|---|---|
+| SCD-01 | math/statistics/probabilistic-programming | done | none | 2026-11-30 | Statistics and causal inference | #132 |
+| SCD-02 | math/statistics/statistics-and-ml | open | write the whole chapter; requires model-selection, helps ml/classical/generalisation; cite breiman-two-cultures | 2026-11-30 | none | — |
+| SCD-03 | math/causal/causal-graphs | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-04 | math/causal/experimental-design | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-05 | math/causal/observational-methods | open | write the whole chapter; survey-sampling links here (Horvitz–Thompson = IPW) | 2026-11-30 | none | — |
+| SCD-06 | math/causal/ab-testing | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-07 | math/causal/causal-discovery | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-08 | math/causal/causal-ml | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-09 | computing/data-science/big-data-processing | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-10 | computing/data-science/data-ethics-and-privacy | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-11 | computing/data-science/data-pipelines | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-12 | computing/data-science/data-visualisation | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-13 | computing/data-science/data-wrangling | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-14 | computing/data-science/exploratory-data-analysis | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-15 | computing/data-science/feature-engineering | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-16 | computing/data-science/mlops | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-17 | computing/data-science/reproducibility | open | write the whole chapter | 2026-11-30 | none | — |
+| SCD-18 | computing/data-science/sql-for-analysis | open | write the whole chapter | 2026-11-30 | none | — |
 
-Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five.
+Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five. Drafts for SCD-02 through SCD-05 are on [the inference and design branch](https://github.com/bsamanvith/learn/tree/codex/scd-inference-design). Verify the latest build and rendered figures before opening the PR.
 
 ### SCD-01 simulation results (`sims/ppl.py`, already run)
 
@@ -72,3 +72,5 @@ Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five
 | non-centred | 0 | 2,064 | 0.98 |
 
 **Logistic-regression prior predictive check** (5 predictors): the share of prior predictive probabilities below 0.01 or above 0.99 is 0.84 with prior sd 10, 0.41 with sd 2.5 and 0.05 with sd 1.
+
+SCD-01 verification ([PR #132](https://github.com/bsamanvith/learn/pull/132), [chapter commit](https://github.com/bsamanvith/learn/commit/51bc784)). The simulation, validator, unit tests, type checks and build passed. All seven slides were rendered at 390 and 1440 pixels in both themes and both figure controls changed their readouts. The centred school fit on this Mac produced 62 divergences and approximate log-scale ESS 128. The earlier run above used the same model and yielded different numerical trajectories.

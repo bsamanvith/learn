@@ -1,0 +1,155 @@
+---
+import Base from "../../layouts/Base.astro";
+import { SITE } from "../../scripts/account";
+---
+<Base title="My profile · learn" description="Your learning profile and projects." trail={[{ label: "My profile" }]}>
+  <main class="shelf learner-profile">
+    <header class="shelf-head" style="--subject:var(--accent)">
+      <h1>My profile</h1>
+      <p class="lede" role="status" data-message></p>
+    </header>
+    <noscript>Enable JavaScript to sign in and see your profile and projects.</noscript>
+    <div class="actions">
+      <button type="button" class="btn primary" data-sign-in hidden>Sign in with GitHub</button>
+      <a class="btn" href={SITE + "/me/"} data-published hidden>Open the published site</a>
+      <button type="button" class="btn" data-retry hidden>Try again</button>
+      <button type="button" class="btn" data-sign-out hidden>Sign out</button>
+    </div>
+    <section data-details hidden>
+      <h2>Learning profile</h2>
+      <div data-profile></div>
+      <h2>Projects</h2>
+      <div data-projects></div>
+    </section>
+  </main>
+</Base>
+<style is:global>
+  .learner-profile { max-width: 54rem; gap: 1.5rem; overflow-wrap: anywhere; }
+  .learner-profile [hidden], .site-nav [data-profile-link][hidden] { display: none; }
+  .learner-profile h2 { margin: 1.75rem 0 .75rem; }
+  .learner-profile dl { margin: 0; }
+  .learner-profile dl > div { display: grid; grid-template-columns: minmax(7rem, 28%) 1fr; gap: .75rem; padding: .5rem 0; border-bottom: 1px solid var(--rule); }
+  .learner-profile dt { color: var(--soft); }
+  .learner-profile dd { margin: 0; white-space: pre-line; }
+  .learner-profile article { border-top: 1px solid var(--rule); padding: 1rem 0; }
+  .learner-profile article h3, .learner-profile article p { margin: 0 0 .65rem; }
+  .learner-profile .btn { cursor: pointer; }
+</style>
+<script>
+  import { api, canSignIn, signIn, signedIn, signOut } from "../../scripts/account";
+  import type { Profile, Project } from "../../../../mcp/src/store/user-store";
+
+  const main = document.querySelector<HTMLElement>(".learner-profile")!;
+  const get = (name: string) => main.querySelector<HTMLElement>("[data-" + name + "]")!;
+  const message = get("message");
+  const profile = get("profile");
+  const projects = get("projects");
+  const details = get("details");
+  let version = 0;
+
+  function element(tag: string, value: string) {
+    const el = document.createElement(tag);
+    el.textContent = value;
+    return el;
+  }
+
+  function field(dl: HTMLElement, name: string, value?: string | null) {
+    if (!value) return;
+    const row = document.createElement("div");
+    row.append(element("dt", name), element("dd", value));
+    dl.append(row);
+  }
+
+  function showProfile(p: Profile | null) {
+    const fields = document.createElement("dl");
+    if (p) {
+      field(fields, "Name", p.display_name);
+      field(fields, "About", p.about);
+      field(fields, "Goals", p.goals);
+      field(fields, "Focus", p.focus.map(({ id, why }) => why ? id + " — " + why : id).join("\n"));
+      const schedule = [p.minutes_per_day && p.minutes_per_day + " minutes per day", p.days_per_week && p.days_per_week + " days per week", p.timezone];
+      field(fields, "Schedule", schedule.filter(Boolean).join(" · "));
+      for (const [label, values] of [["Background", p.background], ["Preferences", p.prefs]] as const) {
+        const items = Object.entries(values).filter(([, value]) => value != null);
+        field(fields, label, items.map(([key, value]) => key.replaceAll("_", " ") + ": " + value).join("\n"));
+      }
+    }
+    profile.replaceChildren(fields.childElementCount ? fields : element("p", "Your profile is empty. Ask your connected assistant to set you up on learn."));
+  }
+
+  function showProject(p: Project) {
+    const article = document.createElement("article");
+    article.append(element("h3", p.title));
+    if (p.summary) article.append(element("p", p.summary));
+    const fields = document.createElement("dl");
+    field(fields, "Status", p.status);
+    field(fields, "Kind", p.kind);
+    field(fields, "Due", p.due);
+    field(fields, "Learning targets", p.targets.join("\n"));
+    field(fields, "Tools", p.tools.join(", "));
+    article.append(fields);
+    const links = document.createElement("ul");
+    for (const link of p.links) {
+      let url: URL;
+      try { url = new URL(link.url); } catch { continue; }
+      if (!["https:", "http:"].includes(url.protocol)) continue;
+      const a = document.createElement("a");
+      a.href = url.href;
+      a.textContent = link.title || url.hostname;
+      a.referrerPolicy = "no-referrer";
+      const li = document.createElement("li");
+      li.append(a);
+      links.append(li);
+    }
+    if (links.childElementCount) article.append(links);
+    return article;
+  }
+
+  function clear() {
+    version++;
+    details.hidden = true;
+    profile.replaceChildren();
+    projects.replaceChildren();
+  }
+
+  async function render() {
+    clear();
+    const run = version;
+    const active = signedIn();
+    get("sign-in").hidden = active || !canSignIn();
+    get("published").hidden = active || canSignIn();
+    get("sign-out").hidden = !active;
+    get("retry").hidden = true;
+    if (!active) {
+      message.textContent = canSignIn() ? "Sign in to see your learning profile and projects." : "Sign in on the published site to see your learning profile and projects.";
+      return;
+    }
+    message.textContent = "Loading your profile…";
+    try {
+      const data = await api<{ login: string; profile: Profile | null }>("/profile");
+      if (!data || run !== version || !signedIn()) return;
+      const list = await api<{ projects: Project[] }>("/projects?archived=1");
+      if (!list || run !== version || !signedIn()) return;
+      showProfile(data.profile);
+      projects.replaceChildren(...list.projects.map(showProject));
+      if (!list.projects.length) projects.append(element("p", "You have no projects yet. Ask your connected assistant to create one."));
+      message.textContent = "Signed in as @" + data.login;
+      details.hidden = false;
+    } catch {
+      if (run !== version || !signedIn()) return;
+      message.textContent = "Your profile and projects couldn’t be loaded.";
+      get("retry").hidden = false;
+    }
+  }
+
+  get("sign-in").addEventListener("click", signIn);
+  get("sign-out").addEventListener("click", signOut);
+  get("retry").addEventListener("click", render);
+  document.addEventListener("learn:account", render);
+  window.addEventListener("storage", (event) => {
+    if (event.key === "learn-auth" || event.key === null) render();
+  });
+  window.addEventListener("pagehide", clear);
+  window.addEventListener("pageshow", (event) => { if (event.persisted) render(); });
+  render();
+</script>

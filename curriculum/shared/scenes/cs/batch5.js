@@ -63,7 +63,7 @@
       const ones = bits.reduce((s, x) => s + x, 0), fp = Math.pow(ones / m, kk);
       dot(k, X(n), Y(fp), 5, C.accent, null);
       const kopt = Math.max(1, Math.round(m / Math.max(1, n) * Math.LN2));
-      out.innerHTML = `n = <b>${n}</b> words in m = ${m} bits with k = ${kk} hashes · ${ones} bits set · false-positive probability now <b>${(100 * fp).toFixed(1)}%</b> (formula (1 − e<sup>−kn/m</sup>)<sup>k</sup> = ${(100 * Math.pow(1 - Math.exp(-kk * n / m), kk)).toFixed(1)}%)` +
+      out.innerHTML = `n = <b>${n}</b> words in m = ${m} bits with k = ${kk} hashes · ${ones} bits set · estimated false-positive probability now <b>${(100 * fp).toFixed(1)}%</b> (formula (1 − e<sup>−kn/m</sup>)<sup>k</sup> = ${(100 * Math.pow(1 - Math.exp(-kk * n / m), kk)).toFixed(1)}%)` +
         (S.last ? ` · ${S.last.kind === "add" ? `added “${S.last.w}”: set bits ${S.last.b.join(", ")}` : `asked for “${S.last.w}”, never added: bits ${S.last.b.join(", ")} → ${S.last.hit ? "<b>all set: a false positive</b>" : "some bit is 0: correctly “no”"}`}` : "") +
         ` · best k for this n ≈ ${kopt}`;
     }
@@ -75,13 +75,15 @@
     const cv = root.querySelector("canvas"), out = root.querySelector("[data-role=readout]");
     const S = { alg: root.dataset.alg || "mg", i: 0, play: false, seed: 1 };
     const U = 40, N = 800, KMG = 7, D = 3, W = 12;
-    let stream = [];
+    let stream = [], cached = null;
     function makeStream() {
+      cached = null;
       const r = rng(S.seed * 131 + 7), w = Array.from({ length: U }, (_, j) => 1 / Math.pow(j + 1, 1.15)), tot = w.reduce((s, x) => s + x, 0);
       const perm = Array.from({ length: U }, (_, j) => j); for (let j = U - 1; j > 0; j--) { const t = Math.floor(r() * (j + 1)); [perm[j], perm[t]] = [perm[t], perm[j]]; }
       stream = Array.from({ length: N }, () => { let u = r() * tot, j = 0; while (u > w[j]) { u -= w[j]; j++; } return perm[Math.min(j, U - 1)]; });
     }
     function state(t) {
+      if (cached && cached.t === t) return cached;
       const tr = new Array(U).fill(0), mg = new Map(), cm = Array.from({ length: D }, () => new Array(W).fill(0));
       for (let s = 0; s < t; s++) {
         const x = stream[s]; tr[x]++;
@@ -89,12 +91,13 @@
         for (let d = 0; d < D; d++) cm[d][hash("i" + x, d) % W]++;
       }
       const est = x => S.alg === "mg" ? (mg.get(x) || 0) : Math.min(...Array.from({ length: D }, (_, d) => cm[d][hash("i" + x, d) % W]));
-      return { tr, mg, cm, est };
+      cached = { t, tr, mg, cm, est };
+      return cached;
     }
     const tick = clock(root, S, () => N, 12);
     wire(root, S, {
       play: () => { if (S.i >= N) S.i = 0; S.play = !S.play; setPlay(root, S.play); },
-      step: () => { S.play = false; setPlay(root, false); S.i = Math.min(N, S.i + 50); },
+      step: () => { S.play = false; setPlay(root, false); S.i = Math.min(N, (S.i >= N ? 0 : S.i) + 50); },
       shuffle: () => { S.seed++; makeStream(); S.i = 0; S.play = true; setPlay(root, true); },
     }, () => {});
     makeStream(); S.i = N;
@@ -103,7 +106,7 @@
       const P = panes(cv, { frac: 0.6, wide: 0.42, narrow: 1.2 }), k = P.k, a = P.a, b = P.b, st = state(S.i), n = S.i;
       const top = Array.from({ length: U }, (_, j) => j).sort((x, y) => st.tr[y] - st.tr[x]).slice(0, 14);
       const mx = Math.max(10, ...st.tr, ...top.map(st.est)), bw = (a.w - 40) / top.length, Y = v => a.y + a.h - 24 - v / mx * (a.h - 48);
-      label(k, "true counts (bars) and estimates (marks), top items", a.x + 2, a.y + 12, { size: 11 });
+      label(k, "Top counts: bars · estimates: marks", a.x + 2, a.y + 12, { size: 11 });
       seg(k, a.x + 30, Y(0), a.x + a.w, Y(0), alpha(C.ink, 0.4), 1);
       top.forEach((x, j) => {
         const cx = a.x + 34 + j * bw; k.fillStyle = alpha(C.data, 0.55); k.fillRect(cx + 2, Y(st.tr[x]), bw - 4, Y(0) - Y(st.tr[x]));
@@ -114,7 +117,7 @@
       if (S.alg === "mg") {
         label(k, `Misra–Gries: ${KMG} counters`, b.x + 2, b.y + 12, { size: 11 });
         const items = [...st.mg].sort((p, q) => q[1] - p[1]), rh = Math.min(26, (b.h - 30) / KMG);
-        for (let j = 0; j < KMG; j++) { const it = items[j]; cell(k, b.x + 4, b.y + 22 + j * rh, 46, rh - 4, alpha(C.ink, 0.06), alpha(C.ink, 0.2), it ? "item " + it[0] : "—", C.ink, 10); if (it) { const w = (b.w - 70) * it[1] / Math.max(1, items[0][1]); k.fillStyle = alpha(C.accent, 0.7); k.fillRect(b.x + 56, b.y + 22 + j * rh + 2, w, rh - 8); label(k, String(it[1]), b.x + 60 + w, b.y + 22 + j * rh + rh / 2, { base: "middle", size: 10 }); } }
+        for (let j = 0; j < KMG; j++) { const it = items[j]; cell(k, b.x + 4, b.y + 22 + j * rh, 46, rh - 4, alpha(C.ink, 0.06), alpha(C.ink, 0.2), it ? "item " + it[0] : "—", C.ink, 10); if (it) { const w = (b.w - 84) * it[1] / Math.max(1, items[0][1]); k.fillStyle = alpha(C.accent, 0.7); k.fillRect(b.x + 56, b.y + 22 + j * rh + 2, w, rh - 8); label(k, String(it[1]), b.x + 58 + w, b.y + 22 + j * rh + rh / 2, { base: "middle", size: 10 }); } }
       } else {
         label(k, `count–min: ${D} rows × ${W} counters`, b.x + 2, b.y + 12, { size: 11 });
         const cw = (b.w - 8) / W, ch = Math.min(34, (b.h - 30) / D), mxc = Math.max(1, ...st.cm.flat());
@@ -123,7 +126,7 @@
       let maxErr = 0; for (let x = 0; x < U; x++) maxErr = Math.max(maxErr, Math.abs(st.est(x) - st.tr[x]));
       out.innerHTML = `${n} of ${N} items read · ` + (S.alg === "mg"
         ? `Misra–Gries never overestimates, and undercounts by at most n/(k+1) = ${(n / (KMG + 1)).toFixed(0)}; largest error now <b>${maxErr}</b>. Any item with more than n/(k+1) occurrences must hold a counter.`
-        : `count–min never underestimates; with width w the error is at most about e·n/w = ${(Math.E * n / W).toFixed(0)} with probability 1 − e<sup>−d</sup>; largest error now <b>${maxErr}</b>`) + ` · memory: ${S.alg === "mg" ? KMG + " counters" : D * W + " counters"} for ${U} distinct items`;
+        : `count–min never underestimates; for a fixed key with independent uniform row hashes, error ≤ e·n/w = ${(Math.E * n / W).toFixed(0)} with probability at least 1 − e<sup>−d</sup>; largest error now <b>${maxErr}</b>`) + ` · memory: ${S.alg === "mg" ? KMG + " counters" : D * W + " counters"} for ${U} distinct items`;
     }
     return { el: root, tick(dt) { draw(dt); } };
   });
@@ -148,7 +151,7 @@
     const tick = clock(root, S, () => frames.length, 700);
     wire(root, S, {
       play: () => { if (S.i >= frames.length) S.i = 0; S.play = !S.play; setPlay(root, S.play); },
-      step: () => { S.play = false; setPlay(root, false); if (S.i < frames.length) S.i++; },
+      step: () => { S.play = false; setPlay(root, false); S.i = S.i >= frames.length ? 1 : S.i + 1; },
       pattern: () => { S.pat++; solve(); S.i = 0; S.play = true; setPlay(root, true); },
     }, () => { S.pat = 0; solve(); S.i = 0; S.play = true; setPlay(root, true); });
     solve(); S.i = frames.length;
@@ -156,14 +159,14 @@
       tick(dt);
       const nr = narrowOf(cv), n = T.length, { k, W, H } = fit(cv, nr ? 1.15 : 0.5);
       const fr = S.i ? frames[S.i - 1] : null, rh = Math.min(26, (H - 30) / n), cw = Math.min(nr ? 20 : 24, (W - 150) / n);
-      const x0 = nr ? 64 : 96, y0 = 22;
-      label(k, "i", 14, 14, { size: 10 }); label(k, "SA[i]", 32, 14, { size: 10 }); label(k, "LCP", x0 - 34, 14, { size: 10 }); label(k, "suffix", x0, 14, { size: 10 });
+      const x0 = nr ? 86 : 104, y0 = 22;
+      label(k, "i", 12, 14, { size: 10, align: "center" }); label(k, "SA[i]", 39, 14, { size: 10, align: "center" }); label(k, "LCP", x0 - 18, 14, { size: 10, align: "center" }); label(k, "suffix", x0, 14, { size: 10 });
       for (let i = 0; i < n; i++) {
         const y = y0 + i * rh, inRange = fr && !fr.done && i >= fr.lo && i < fr.hi, isMid = fr && !fr.done && i === fr.mid, hit = fr && fr.done && i >= fr.first && i < fr.last;
         if (hit || inRange) { k.fillStyle = hit ? alpha(C.accent, 0.18) : alpha(C.data, 0.08); k.fillRect(0, y, W, rh - 1); }
-        label(k, String(i), 18, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
-        label(k, String(sa[i]), 44, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
-        label(k, String(lcp[i]), x0 - 24, y + rh / 2 + 1, { base: "middle", size: 10, align: "center", color: C.muted });
+        label(k, String(i), 12, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
+        label(k, String(sa[i]), 39, y + rh / 2 + 1, { base: "middle", size: 10, align: "center" });
+        label(k, String(lcp[i]), x0 - 18, y + rh / 2 + 1, { base: "middle", size: 10, align: "center", color: C.muted });
         const suf = T.slice(sa[i]);
         for (let j = 0; j < suf.length; j++) {
           const match = (hit || isMid) && j < P.length && suf[j] === P[j];
@@ -172,7 +175,7 @@
         if (isMid) label(k, "◀ mid", x0 + suf.length * cw + 6, y + rh / 2 + 1, { base: "middle", size: 10, color: C.ink });
       }
       const occ = fr && fr.done ? sa.slice(fr.first, fr.last).sort((a, b) => a - b) : [];
-      out.innerHTML = `text “${T}” (n = ${n}), pattern “<b>${P}</b>” · ` + (!fr ? "press Play to search" : fr.done ? `rows ${fr.first}–${fr.last - 1}: <b>${fr.last - fr.first}</b> occurrence${fr.last - fr.first === 1 ? "" : "s"}, at positions ${occ.join(", ") || "none"} · ${frames.length - 1} comparisons, each O(m): O(m log n)` : `binary search for the ${fr.which} suffix starting with “${P}”: range [${fr.lo}, ${fr.hi}), comparing row ${fr.mid}`) + " · grey: shared prefix with the row above (the LCP)";
+      out.innerHTML = `text “${T}” (n = ${n}), pattern “<b>${P}</b>” · ` + (!fr ? "press Play to search" : fr.done ? `row interval [${fr.first}, ${fr.last}): <b>${fr.last - fr.first}</b> occurrence${fr.last - fr.first === 1 ? "" : "s"}, at positions ${occ.join(", ") || "none"} · ${frames.length - 1} comparisons, each O(m): O(m log n)` : `binary search for the ${fr.which} suffix starting with “${P}”: range [${fr.lo}, ${fr.hi}), comparing row ${fr.mid}`) + " · grey: shared prefix with the row above (the LCP)";
     }
     return { el: root, tick(dt) { draw(dt); } };
   });
@@ -198,7 +201,7 @@
     const tick = clock(root, S, () => levels.length - 1, 900);
     wire(root, S, {
       play: () => { if (S.i >= levels.length - 1) S.i = 0; S.play = !S.play; setPlay(root, S.play); },
-      step: () => { S.play = false; setPlay(root, false); if (S.i < levels.length - 1) S.i++; },
+      step: () => { S.play = false; setPlay(root, false); S.i = S.i >= levels.length - 1 ? 0 : S.i + 1; },
       reset: () => { S.play = false; setPlay(root, false); S.i = 0; },
     }, () => { solve(); S.i = 0; S.play = true; setPlay(root, true); });
     solve(); S.i = levels.length - 1;

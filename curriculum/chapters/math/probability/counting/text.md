@@ -1,4 +1,4 @@
-# 1.3 Naive probability and counting
+# Naive probability and counting
 
 When all outcomes are equally likely, probability is counting: $P(A) = |A|/|\Omega|$. That sounds
 easy. It isn't, because the numbers get astronomically large almost immediately, and because there are
@@ -166,7 +166,7 @@ $$
 n! \approx \sqrt{2\pi n}\,\left(\frac{n}{e}\right)^n.
 $$
 
-It's 1.7% off at $n = 5$, 0.8% at $n = 10$, and 0.16% at $n = 52$. The relative error shrinks like $1/(12n)$. We'll prove it, using the CLT, in Part 6.
+It's 1.7% off at $n = 5$, 0.8% at $n = 10$, and 0.16% at $n = 52$. The relative error shrinks like $1/(12n)$. The [central limit theorem](/math/probability/limit-theorems/) explains the leading normal approximation.
 
 ## 8. Pitfalls
 

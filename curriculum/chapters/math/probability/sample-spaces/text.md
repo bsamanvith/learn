@@ -1,4 +1,4 @@
-# 1.1 Sample spaces and events
+# Sample spaces and events
 
 Every probability question hides a set of possible outcomes. Most mistakes come from never
 writing it down. This chapter gives the language: **sample spaces**, **events**, and the set
@@ -134,7 +134,7 @@ $$
 A \cap (B \cup C) = (A \cap B) \cup (A \cap C), \qquad A \cup (B \cap C) = (A \cup B) \cap (A \cup C).
 $$
 
-These are like $a(b+c) = ab + ac$, except here it works both ways round. (Exercise 1.1.11.)
+These are like $a(b+c) = ab + ac$, except here it works both ways round. ([Distributive law](/math/probability/sample-spaces/#p-11).)
 
 ### Splitting an event with a partition
 
@@ -145,7 +145,7 @@ A = (A \cap B) \cup (A \cap B^c), \quad \text{and the two pieces are disjoint}.
 $$
 
 More generally, if $B_1, \dots, B_n$ partition $\Omega$, then $A = \bigcup_i (A \cap B_i)$ with disjoint pieces.
-This innocent identity becomes the **law of total probability** in Chapter 2.2, one of the most-used tools in the subject.
+This innocent identity becomes the **law of total probability** in [conditional probability and Bayes’ rule](/math/probability/conditional-probability/), one of the most-used tools in the subject.
 
 ### Indicators: events as 0/1 numbers
 
@@ -159,8 +159,8 @@ $$
 $$
 
 Check the last one in each of the four cases (in both, only $A$, only $B$, neither). Indicators turn
-proofs about sets into algebra. They are the engine of inclusion–exclusion (1.5) and of
-expectation tricks (3.3).
+proofs about sets into algebra. They are the engine of [inclusion–exclusion](/math/probability/inclusion-exclusion/) and of
+[expectation tricks](/math/probability/random-variables/).
 
 ### Infinitely many events (a glimpse of depth)
 
@@ -171,7 +171,7 @@ Flip a coin forever, and let $H_n$ = "flip $n$ is heads".
 - "**Infinitely many** heads" $= \bigcap_{n \ge 1} \bigcup_{m \ge n} H_m$: for every $n$, there's a head at some $m \ge n$.
 
 That last construction is called $\limsup H_n$. It is the main character of the Borel–Cantelli
-lemmas (Chapter 8.5). Countable unions and intersections are why the axioms (1.2) need to handle
+lemmas ([almost-sure convergence](/math/probability/modes-of-convergence/)). Countable unions and intersections are why [the axioms](/math/probability/axioms/) need to handle
 infinitely many events.
 
 ### Choosing a sample space
@@ -179,14 +179,14 @@ infinitely many events.
 The same experiment has many valid sample spaces. Two guidelines:
 
 1. **Fine enough to answer the question.** "Number of heads" can't tell you whether the first flip was heads.
-2. **Equally likely if you plan to count.** Ordered sequences of coins or dice are. Totals and patterns usually aren't (0.2).
+2. **Equally likely if you plan to count.** Ordered sequences of coins or dice are. Totals and patterns usually aren't ([the history of chance](/math/probability/history/)).
 
 A coarser sample space isn't *wrong*. Student A's $\{0,1,2,3\}$ is fine, provided you assign
 probabilities $\frac18, \frac38, \frac38, \frac18$ instead of $\frac14$ each.
 
 ## 8. Pitfalls
 
-- **"Disjoint" is not "independent".** Disjoint events are extremely *dependent*: if one happens, the other certainly doesn't. (More in 2.3.)
+- **"Disjoint" is not "independent".** Disjoint events are extremely *dependent*: if one happens, the other certainly doesn't. (More in [independence](/math/probability/conditional-probability/).)
 - **Exclusive "or".** "A or B" includes both. If you mean "exactly one", say $A \triangle B$.
 - **Outcome vs event.** The outcome is $6$. The event is $\{6\}$. $P$ is applied to events: $P(\{6\})$, which everybody writes as $P(6)$ anyway.
 - **Unequal outcomes counted as equal.** Student A's mistake, d'Alembert's mistake, Leibniz's mistake.

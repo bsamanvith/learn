@@ -11,16 +11,16 @@ Workstream owned by the thread "Build out LLM inference, efficiency and training
 
 ## Tasks
 
-| id | status | chapter | next step | updated |
-|---|---|---|---|---|
-| llm-01 | done | ml/llm/training/supervised-fine-tuning | Merged with this ledger (batch 8). | 2026-11-30 |
-| llm-02 | done | ml/llm/training/lora-and-peft | Merged with this ledger (batch 8). | 2026-11-30 |
-| llm-03 | done | ml/llm/training/reward-models | Merged with this ledger (batch 8). | 2026-11-30 |
-| llm-04 | open | ml/llm/preference-optimisation | Write the full chapter from its stub: RLHF objective with KL, its closed-form optimum, DPO derivation from Bradley–Terry, IPO/KTO/SimPO/ORPO as variants, online vs offline, reward hacking. Link back to `ml/llm/training/reward-models` (it already has a helps edge to this chapter). Do not rewrite the overview `ml/llm/alignment`. | 2026-11-30 |
-| llm-05 | open | ml/llm/training/rl-with-verifiable-rewards | Write the full chapter from its stub: policy gradient for LLMs, PPO clipping, GRPO group baselines and their bias, Dr GRPO / DAPO fixes, verifiers, pass@k vs pass@1, entropy collapse. `reward-models` already has a helps edge here; `rl/frontier/rl-for-llms` is the overview (don't rewrite it). | 2026-11-30 |
-| llm-06 | open | ml/llm/training/reasoning-training | Write the full chapter from its stub: STaR / rejection-sampling fine-tuning, long-CoT distillation (R1-style), process vs outcome rewards, length control. `ml/llm/reasoning-models` (not ours) already covers the pass@N power law, the majority plateau and the best-of-N verifier peak, so link to it rather than repeat. | 2026-11-30 |
-| llm-07 | open | ml/llm/evaluation | Write the full chapter from its stub: benchmark error bars (binomial and clustered SEs), paired comparisons, contamination, LLM-as-judge biases, Elo/Bradley–Terry arenas, pass@k unbiased estimator. `reward-models` already has a helps edge here. | 2026-11-30 |
-| llm-08 | open | courses/llm-training-lifecycle | After llm-04 to llm-07 land, check the course order and that every chapter in it is `written`. | 2026-11-30 |
+| id | status | chapter | next step | updated | owner | pr |
+|---|---|---|---|---|---|---|
+| llm-01 | done | ml/llm/training/supervised-fine-tuning | Merged with this ledger (batch 8). | 2026-11-30 | none | |
+| llm-02 | done | ml/llm/training/lora-and-peft | Merged with this ledger (batch 8). | 2026-11-30 | none | |
+| llm-03 | done | ml/llm/training/reward-models | Merged with this ledger (batch 8). | 2026-11-30 | none | |
+| llm-04 | done | ml/llm/preference-optimisation | none | 2026-11-30 | LLM training and frontier | #134 |
+| llm-05 | done | ml/llm/training/rl-with-verifiable-rewards | none | 2026-11-30 | LLM training and frontier | #134 |
+| llm-06 | done | ml/llm/training/reasoning-training | none | 2026-11-30 | LLM training and frontier | #134 |
+| llm-07 | open | ml/llm/evaluation | Finish rendered-page verification and open a PR from [the evaluation branch](https://github.com/bsamanvith/learn/tree/codex/llm-evaluation-course), which already contains the lesson. `reward-models` already has a helps edge here. | 2026-11-30 | none | |
+| llm-08 | open | courses/llm-training-lifecycle | After llm-04 to llm-07 land, check the course order and that every chapter in it is `written`. | 2026-11-30 | none | |
 
 Suggested order: llm-04, llm-05, llm-06, llm-07, then llm-08 (one batch of three, then one).
 

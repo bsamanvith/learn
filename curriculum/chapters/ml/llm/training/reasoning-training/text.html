@@ -1,0 +1,40 @@
+<header class="lesson-head">
+  <h1>Training a model on worked solutions</h1>
+  <p class="lede">A correct final answer can come from sound reasoning or a lucky guess. Follow both through a rejection filter, a student model and a decision about how long to think.</p>
+  <p class="meta">Builds on <Ref to="ml/llm/training/rl-with-verifiable-rewards">rl with verifiable rewards</Ref>, <Ref to="ml/llm/distillation">distillation</Ref>, <Ref to="ml/llm/inference/test-time-compute">test time compute</Ref>.</p>
+</header>
+
+<article class="lesson">
+  <section id="self-taught-reasoning">
+    <h2>Rigour: what passes a rejection filter?</h2>
+    <p>A student checks a calendar puzzle by counting weeks. Another guesses a weekday. Sometimes both finish with the right answer. If the training set keeps every trace with a correct ending, how many saved traces come from counting? Let a trace $z$ include the written work and answer. A generator proposes it with probability $q(z\mid x)$, and a checker accepts with probability $a(z,x)$.</p>
+    <p><b>Proposition 1.</b> Among independent proposals on a fixed prompt, the distribution conditional on acceptance is proportional to $q(z\mid x)a(z,x)$, provided that the acceptance probability is positive. <i>Proof.</i> The joint probability of a trace and acceptance is the product of proposal probability and conditional acceptance probability. Divide by the sum of these products over traces. Maximum-likelihood training on the accepted sample projects this conditional distribution onto the student model family. Finite samples, model capacity and optimisation affect that projection.</p>
+    <p>Suppose counting and guessing each have proposal probability one half and success probabilities $0.8$ and $0.2$. Overall half the attempts pass; among the survivors, four fifths used counting. Perfectly copying this mixture would raise fresh accuracy to $0.68$ if each strategy's success rate stayed fixed. Some lucky guesses remain. A strategy absent from the proposal has no route into this dataset.</p>
+    <p>STaR seeds its generator with worked examples, samples explanations, then attempts a rationalisation conditioned on the known answer for problems it missed. Successful examples train another round. The answer hint makes the second proposal distribution different. Remove that hint from the student input and evaluate on new puzzles where only the question is available.</p>
+  </section>
+
+  <section id="r1-zero">
+    <h2>What can an outcome reward discover?</h2>
+    <p>In DeepSeek-R1-Zero the writer sampled solutions, a rule-based system scored answer accuracy and formatting, and GRPO updated the base model. The authors observed longer outputs and instances of checking earlier steps during training. These are observations about that run. A longer visible explanation alone supplies no evidence that an intermediate claim is valid.</p>
+    <p>An outcome reward is cheap if the final answer can be checked. A process reward evaluates intermediate steps, so a trace with a lucky endpoint can receive negative feedback where the error first appears. A process judge costs labels or a reliable automatic oracle; an unconventional but sound proof can receive an undeserved penalty. On the calendar puzzle, verify the intermediate day-count relation as well as the final weekday to tell two kinds of success apart.</p>
+  </section>
+
+  <section id="the-r1-pipeline">
+    <h2>Read a staged training recipe</h2>
+    <p>DeepSeek-R1 adds a cold-start supervised stage to establish readable solution formats. Reasoning-oriented RL then explores from that starting point. The resulting model supplies reasoning examples through rejection sampling. The authors combine selected reasoning traces with other instruction data and fine-tune a base model on this mixture, then apply a final RL stage across a wider set of prompts.</p>
+    <p>Each transition changes the training signal. Sampling can discover a useful trace; filtering decides whether it becomes a target; supervised fitting makes its tokens easier to reproduce. General instruction examples preserve capabilities outside verifiable maths. To isolate the contribution of a stage, compare models at equal token budgets on held-out prompts and report the data-selection rule.</p>
+  </section>
+
+  <section id="distilling-reasoning">
+    <h2>Teach a smaller writer</h2>
+    <p>A larger teacher may generate several worked solutions. Reject invalid endings, audit intermediate steps and select varied examples. The student minimises the negative sum of log probabilities of teacher tokens given the prompt and preceding teacher tokens. At deployment the student conditions on its own previous tokens, so an early error can send it into prefixes missing from the training set.</p>
+    <p>R1 reports that its distilled smaller models benefited from teacher traces and compares distillation with direct RL in a particular experimental setting. A fair new comparison controls student initialisation, prompts and compute, reports teacher generation cost, and evaluates without teacher assistance. Rephrased problems and changed numerical values probe whether the student learned a method or a familiar verbal template.</p>
+  </section>
+
+  <section id="length-and-overthinking">
+    <h2>When should another reasoning step be worth its cost?</h2>
+    <p>Long traces can make room for error checking. They also create opportunities to replace a correct answer with a worse one. A hard cap truncates outputs, a length penalty changes the training objective, and budget forcing changes inference by controlling when a model ends its thinking. Account for the final-answer tokens when comparing budgets.</p>
+    <p><b>Proposition 2.</b> In a one-step decision with success utility one and token price $\lambda$, continuing is preferable in expectation when its conditional gain in success probability exceeds $\lambda$ times its additional tokens. <i>Proof.</i> Subtract expected utility of stopping from expected utility of continuing. Any cost already incurred cancels. If later decisions or deadlines matter, their continuation value belongs in the gain. A global length target ignores the distinction between an easy prompt and one close to a solvable impasse.</p>
+    <p>Record accuracy, truncation rate and actual token use by difficulty. For how repeated sampling and answer selection behave at inference, see the <Ref to="ml/llm/reasoning-models">reasoning models overview</Ref>.</p>
+  </section>
+</article>

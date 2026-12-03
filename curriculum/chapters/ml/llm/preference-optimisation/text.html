@@ -1,0 +1,34 @@
+<header class="lesson-head">
+  <h1>How preferences change a language model</h1>
+  <p class="lede">An editor prefers one explanation of snow to another. Work out how often a writer should generate it, starting from the editor’s votes and the writer’s original habits.</p>
+  <p class="meta">Builds on <Ref to="ml/llm/training/reward-models">reward models</Ref>, <Ref to="ml/llm/alignment">alignment</Ref>, <Ref to="ml/classical/logistic-regression">logistic regression</Ref>.</p>
+</header>
+
+<article class="lesson">
+  <section id="the-bradley-terry-model">
+    <h2>What does a comparison measure?</h2>
+    <p>Two editors compare explanations of why snow looks white. Answer A describes scattering; B calls each snowflake a tiny white mirror. On repeated independent comparisons, A wins three quarters of the time. Which probability should a trained writer assign to A? The vote share describes the editor. The answer frequency describes the writer. Connecting those quantities takes a model of both.</p>
+    <p>Fix the prompt throughout. A Bradley–Terry judge chooses A with probability $\sigma(r_A-r_B)$, where $\sigma(z)=1/(1+e^{-z})$. A win fraction of $0.75$ implies a fitted reward gap of $\log 3=1.099$ in this model. Adding the same number to both rewards leaves every vote probability unchanged. A persistent cycle among three equally well-observed pairs can contradict the scalar-reward assumption.</p>
+  </section>
+
+  <section id="deriving-dpo">
+    <h2>Rigour: from the KL objective to DPO</h2>
+    <p>Let $q$ be a frozen reference distribution over a finite response set. Restrict the policy $\pi$ to its support. With $\beta>0$, the regularised objective is expected reward minus $\beta D_{\rm KL}(\pi\Vert q)$. Divergence uses the policy as its first argument: moving probability to an answer that the reference almost never generates costs more.</p>
+    <p><b>Proposition 1.</b> Define $Z=\sum_y q(y)e^{r_y/\beta}$. The unique optimum is $\pi^*(y)=q(y)e^{r_y/\beta}/Z$. <i>Proof.</i> Substituting this expression into $\log(\pi/\pi^*)$ and averaging under $\pi$ rewrites the objective as $\beta\log Z-\beta D_{\rm KL}(\pi\Vert\pi^*)$. Nonnegativity of KL gives the upper bound, with equality exactly at $\pi^*$.</p>
+    <p><b>Proposition 2.</b> Write $h_y=\log\pi_\theta(y)-\log q(y)$. The negative log likelihood of an observed winner $w$ over loser $l$ under the implied reward is $\log(1+\exp[-\beta(h_w-h_l)])$. <i>Proof.</i> Inverting the optimal-policy equation gives $r_y=\beta h_y+\beta\log Z$. Bradley–Terry subtracts two rewards at the same prompt, cancelling the unknown normaliser. Taking minus the log sigmoid of the surviving gap gives the loss. Fitting this reparameterisation to finite, biased comparisons need not recover the true reward.</p>
+    <p>In an autoregressive implementation, sum completion-token log probabilities under teacher forcing, using the same tokenisation, response boundaries and stop-token convention for both models. Mask the prompt and padding. Subtract each frozen reference score before taking the pair difference. Evaluate the loss with a stable log-sigmoid. Reference scores can be cached for a fixed dataset.</p>
+  </section>
+
+  <section id="variants">
+    <h2>Which feedback do you actually have?</h2>
+    <p>DPO on repeated identical winners can keep lowering its loss by increasing the log-ratio gap. IPO instead regresses the gap $h_w-h_l$ toward a finite target, $1/(2\beta)$ in the usual convention. An overshoot now attracts a gradient back toward the target. KTO can train on individual desirable or undesirable completions. It compares each completion's implicit reward to a reference point estimated from KL, with separate weights for the two label types.</p>
+    <p>SimPO uses the mean token log probability as the sequence score and subtracts a target margin before the pairwise sigmoid. A frozen reference forward pass is unnecessary. ORPO joins supervised negative log likelihood on the chosen answer with a preference term comparing the odds of length-normalised sequence probabilities. The supervised term rewards modelling the chosen text even when the rejected text already has tiny probability. Length averaging changes which pairs look easy; compare two completions of the same content with different amounts of padding in prose.</p>
+  </section>
+
+  <section id="limits">
+    <h2>Where the comparisons run out</h2>
+    <p>Suppose the reference produces A only a quarter of the time. At $\beta=1$, multiplying its odds of A by three yields odds of one, hence the optimal writer emits A half the time. At $\beta=0.5$ the odds multiplier is nine and A's frequency is $0.75$. These calculations hold the underlying reward gap fixed. During training a change in $\beta$ also rescales the gradient at a fixed policy.</p>
+    <p>Offline training reuses comparisons collected from earlier writers. If all editors saw only A and B, they supplied no information about an unseen C. Its mass can change while the fitted A-to-B odds stay fixed. A shared network can also learn a shortcut, such as awarding longer explanations more probability even when the extra text is incorrect. This is a way to optimise the feedback proxy while quality falls.</p>
+    <p>An online round samples fresh responses from the updated writer, obtains new comparisons and refits. It can expose new failure modes at the cost of fresh judging and the risk that a concentrated policy offers little variety. Evaluate on held-out prompts with independent judgements, randomised presentation and a length-matched slice. Keep model-generated pairs from the same prompt together when splitting the data.</p>
+  </section>
+</article>

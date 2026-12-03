@@ -1,0 +1,57 @@
+math/causal/ab-testing
+---
+An online experiment estimates the effect of assigning a product change to a defined population over a specified period.
+A library shortens its search page. More readers click a result, yet fewer find the book they came for. Did search improve?
+Clicks measure an intermediate action. Specify the decision metric, the unit randomised, its observation window and a guardrail for outcomes a faster interface might harm.
+---
+A pre-specified primary metric fixes the outcome and denominator for an assignment comparison. | Randomise eligible readers and measure successful searches per assigned reader over a week, assigning zero to readers with no successes. Compare arm means by original assignment. A per-search ratio weights heavy users more heavily. Record latency and accessibility failures as guardrails and define how an unacceptable change affects rollout. | Why keep an assigned reader who makes no searches? | Removing them conditions on activity the new interface could itself change.
+A pre-treatment control variate can remove predictable outcome variation while preserving the expected treatment difference. | CUPED adjusts each outcome by subtracting θ times the centred baseline value. Randomisation makes the expected baseline mean difference zero. With a fixed coefficient θ = Cov(Y,X)/Var(X), residual variance is Var(Y)(1−ρ²) for the chosen reference distribution. Use earlier data or suitable estimation and uncertainty methods for fitted coefficients. | Which time period supplies a safe baseline? | Measure the covariate before assignment, so treatment cannot change it.
+Repeated fixed-horizon tests can increase the probability of a false positive. | Freeze a sample size and decision rule, or use a sequential design with stopping boundaries chosen in advance. Check sample-ratio mismatch, logging consistency and inclusion rules before interpreting an effect. A failed allocation check calls for diagnosis of assignment and measurement. | Why inspect assignment counts independently of the primary outcome? | Missing events or asymmetric enrolment can invalidate the randomised comparison.
+Interference changes the meaning of an individual-level treatment comparison when one reader’s assignment affects another reader. | Shared book inventory creates spillovers. Consider randomising branches or alternating branch-wide treatment by time block, with allowance for carryover and time trends. Analyse at the assignment level. A user experiment at partial saturation may measure a different effect from a full rollout. | What is a plausible interference path in a catalogue experiment? | Finding a scarce title can lead one reader to reserve the copy that another would have found.
+---
+What does a baseline buy?
+If a baseline and follow-up have correlation 0.8, how much variance remains after the optimal linear adjustment?
+The residual retains 36% of the original variance, under the stated one-covariate model.
+Correlation | 0 | 0.95 | 0.05 | 0.8 | 2 | Variance per reader
+Unadjusted = 100 | Adjusted = 100*(1-x*x) // At correlation ${x.toFixed(2)}, residual variance is ${(100*(1-x*x)).toFixed(2)}.
+With outcome SD 10, baseline SD 5 and correlation 0.8, the covariance is 40 and θ = 40/25 = 1.6. The residual variance is 100 − 64 = 36. Uncertainty in a treatment contrast also depends on the arm sizes.
+
+Independent looks
+How often would at least one of several independent null tests reject at the 5% level?
+Take the complement of all tests missing the threshold. Repeated looks at a cumulative experiment are dependent and require their own calibration.
+Independent tests | 1 | 20 | 1 | 5 | 0 | Probability of any false positive
+Single test = 0.05 | Across tests = 1-0.95**x // ${x} independent looks give probability ${(1-0.95**x).toFixed(3)}.
+For five independent null tests the probability of no rejection is 0.95⁵. Subtracting from one gives 0.226. This numerical example illustrates multiplicity for independent tests. It is not a formula for cumulative daily peeking.
+---
+For a fixed slope θ, write the adjusted difference as Dᵧ − θDₓ. Since randomisation precedes the baseline comparison, E[Dₓ]=0 and expectation is unchanged. Minimising Var(Y−θX) amounts to minimising Var(Y)−2θCov(X,Y)+θ²Var(X). Differentiation yields the optimal slope when Var(X)>0. A covariate collected after exposure can have a nonzero treatment difference and subtract part of the effect.
+---
+Population | Who belongs in an intention-to-treat analysis? | All eligible randomised units, grouped by assignment regardless of exposure or compliance.
+Ratio | Two users produce one success in one search and zero in nine. Compute the per-search rate. | One of ten searches succeeded, so the rate is 0.1. The mean of user-specific rates is 0.5.
+Guardrail | Give a guardrail for a faster result-ranking feature. | Measure failed accessible navigation per assigned session or reader with a prespecified denominator and permitted deterioration.
+Assignment | Why keep one reader on the same variant across devices when possible? | Switching creates contamination and complicates the unit-specific potential outcomes.
+Adjustment | Covariance is 12 and baseline variance is 9. Compute θ. | The optimal coefficient for that reference population is 12/9 = 4/3.
+Design | At correlation zero, what variance reduction should the ideal linear adjustment deliver? | Covariance is zero and the optimal coefficient vanishes. Residual variance equals original variance.
+Missing events | Only treatment clients drop slow requests from logs. What is the bias direction in recorded treatment latency? | Dropping long durations lowers its recorded mean. Assignment randomisation cannot recover unrecorded values.
+Stopping | A team stops at the first nominally significant day. Which uncertainty calculation needs revision? | Account for the stopping rule with sequential boundaries or confidence sequences. The ordinary fixed-horizon interval has no general coverage guarantee under that rule.
+Spillovers | What changes if the new search affects a shared catalogue cache? | A treated search can change latency for controls. Randomise at a cache or time-block level and account for persistence.
+Unbiased adjustment | Prove fixed-slope baseline adjustment has the same expected contrast. | Expand the adjusted contrast as Dᵧ−θDₓ. The fixed baseline values have equal expected arm means over random assignments.
+Multiplicity | Bound the error probability of k tests without independence. | By the union bound the chance of any rejection is at most the sum of the individual false-positive probabilities. Testing each at α/k controls that sum.
+Blocking | How would you randomise pre-existing high- and low-activity readers? | Assign both variants within each baseline block and weight block contrasts by the target reader shares.
+Simulate | Generate independent null tests and check the five-test probability. | Draw five independent uniforms per repetition, count repetitions with a minimum below 0.05 and compare the fraction with 1−0.95⁵.
+---
+kohavi-trustworthy | Kohavi, Tang and Xu, Trustworthy Online Controlled Experiments, metrics and guardrails | Follow a metric from assignment through the launch decision.
+imbens-rubin2015-causal | Imbens and Rubin, Causal Inference, blocks and adjustment | Derive a design-based comparison for a specified assignment unit.
+---
+A pre-experiment measurement can improve an experiment’s sensitivity even though the treatment cannot change that earlier measurement. | https://doi.org/10.1145/2433396.2433413
+---
+Check the variance calculation and compare the independent-test probability with a simulation.
+---
+import numpy as np
+
+rng = np.random.default_rng(34)
+x, noise = rng.normal(size=(2, 100_000))
+y = 10 * (0.8*x + 0.6*noise)
+print("raw and adjusted variance", y.var(), (y - 8*x).var())
+p = (rng.random((150_000, 5)).min(axis=1) < .05).mean()
+print("any rejection: simulated, exact", p, 1-.95**5)
+assert abs(p - (1-.95**5)) < .005

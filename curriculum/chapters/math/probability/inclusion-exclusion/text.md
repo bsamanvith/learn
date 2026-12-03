@@ -1,4 +1,4 @@
-# 1.5 Inclusion–exclusion in action
+# Inclusion–exclusion in action
 
 The complement trick ($1 - P(\text{none})$) is great when "none" is easy. Sometimes "none" is just
 as tangled as "at least one". Nobody gets their own hat back. No die face is missing. No number is
@@ -118,7 +118,7 @@ Let $M_j$ = "face $j$ never appears". We want $1 - P(M_1 \cup \cdots \cup M_6)$.
 
 1. $\left(\frac{6-k}{6}\right)^{10}$. 2. $\binom6k$. 3. $\approx 0.2718$.
 
-So even with 10 rolls, about 73% of the time some face is missing. This is the start of the **coupon collector** problem (Chapter 3.5).
+So even with 10 rolls, about 73% of the time some face is missing. This is the start of the **coupon collector** problem ([indicator variables](/math/probability/random-variables/)).
 The counting form, $\sum_j (-1)^j\binom nj (n-j)^k$, counts the functions from a $k$-set **onto** an $n$-set (surjections).
 </details>
 
@@ -150,10 +150,10 @@ Net count:
 $$\binom m1 - \binom m2 + \binom m3 - \cdots = 1 - \sum_{k=0}^{m}(-1)^k\binom mk = 1 - 0 = 1,$$
 
 
-using the alternating-sum identity from Chapter 1.4. An outcome in **none** of the events ($m = 0$) is counted zero times.
+using the alternating-sum identity from [story proofs](/math/probability/story-proofs/). An outcome in **none** of the events ($m = 0$) is counted zero times.
 So every outcome in the union is counted exactly once and everything else not at all, which is exactly $P(\bigcup A_i)$. ∎
 
-**Indicator proof (one line).** $\mathbb{1}_{\bigcup A_i} = 1 - \prod_i (1 - \mathbb{1}_{A_i})$. Expand the product, and take expectations (Chapter 3.3).
+**Indicator proof (one line).** $\mathbb{1}_{\bigcup A_i} = 1 - \prod_i (1 - \mathbb{1}_{A_i})$. Expand the product, and take [expectations](/math/probability/random-variables/).
 
 ### Bonferroni inequalities: stopping early
 
@@ -163,7 +163,7 @@ $$
 S_1 - S_2 \;\le\; P\Big(\bigcup A_i\Big) \;\le\; S_1, \qquad S_1 - S_2 \le P \le S_1 - S_2 + S_3, \quad \dots
 $$
 
-Stopping after a $+$ term overestimates, and stopping after a $-$ term underestimates. The union bound from 1.2 is the first of these.
+Stopping after a $+$ term overestimates, and stopping after a $-$ term underestimates. The union bound from [the probability axioms](/math/probability/axioms/) is the first of these.
 For rare events, $S_1 - S_2$ is often enough.
 
 ### How fast does the hat problem converge?
@@ -184,7 +184,7 @@ $$
 P(\text{exactly } k \text{ matches}) = \frac{1}{k!}\sum_{j=0}^{n-k}\frac{(-1)^j}{j!} \;\longrightarrow\; \frac{e^{-1}}{k!}.
 $$
 
-(Choose the $k$ matched guests, then derange the rest: $\binom nk D_{n-k}/n!$.) The limit is the **Poisson distribution with mean 1** (Chapter 3.2).
+(Choose the $k$ matched guests, then derange the rest: $\binom nk D_{n-k}/n!$.) The limit is the **Poisson distribution with mean 1** ([random variables](/math/probability/random-variables/)).
 The widget's histogram shows it. Many weakly dependent rare events, approximately Poisson: that's a theme we return to often.
 
 ### Euler's totient

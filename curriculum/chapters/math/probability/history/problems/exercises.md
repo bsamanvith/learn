@@ -1,65 +1,73 @@
-# Exercises 0.2 — A short history of chance
+# Exercises — A short history of chance
 
 🟢 warm-up · 🟡 core · 🔴 stretch · 🟣 proof · 🔁 callback · 💻 simulate. Solutions at the bottom.
 
 ---
 
-### 0.2.1 🟢 First to two
+### 1 🟢 First to two
 First to 2 wins, the score is 1–0 to A, rounds are fair, and the pot is 100 coins. Find each player's fair share.
 
-### 0.2.2 🟢 Galileo's dice, by hand
+### 2 🟢 Galileo's dice, by hand
 List all ordered triples $(x, y, z)$ of dice faces with sum 9 that start with $x = 1$, then those that start with $x = 2$.
 Use the pattern to confirm there are 25 in total. (Or count all 25 from the table in the chapter.)
 
-### 0.2.3 🟢 Fix d'Alembert
+### 3 🟢 Fix d'Alembert
 Two fair coins are tossed. Find $P(\text{at least one head})$ by listing equally likely outcomes. Then explain in one sentence
 why d'Alembert's three "cases" give the wrong answer.
 
-### 0.2.4 🟡 A bigger lead
+### 4 🟡 A bigger lead
 First to 4, score 3–1, fair rounds, pot 100. Find A's fair share using **both** Fermat's and Pascal's methods.
 
-### 0.2.5 🟡 Unequal players
+### 5 🟡 Unequal players
 First to 3, A trails 1–2, and A wins each round with probability $p = 0.6$. What is A's chance of winning? Is it more or less than
 A's chance at 2–1 *ahead* when $p = 0.5$?
 
-### 0.2.6 🟡 Fill Pascal's grid
+### 6 🟡 Fill Pascal's grid
 For first to 3 with fair rounds, compute $v(a, b)$ for every score with $a, b \in \{0, 1, 2\}$, starting from the finish and working
 backwards. Check your table against the widget. What is $v(0,0)$, and why must it be that?
 
-### 0.2.7 🔴 Three gamblers
+### 7 🔴 Three gamblers
 Three players, A, B and C, play rounds, each round won by exactly one of them with probability ⅓ each.
 A needs **1** more win, B needs **2**, C needs **2**. The first to reach their target takes the pot.
 **(a)** Find each player's fair share.
 **(b)** A friend uses Fermat's method: "At most 3 more rounds decide it. Of the $3^3 = 27$ strings, A wins in every
 string containing at least one A, which is $27 - 8 = 19$ strings." Why is $19/27$ wrong?
 
-### 0.2.8 🔴 Huygens' dice duel
+### 8 🔴 Huygens' dice duel
 A and B take turns rolling a pair of dice, with A going first. A wins if A rolls a total of **6** before B rolls a total of **7**.
 B wins if B rolls a 7 first. Find $P(\text{A wins})$. (Huygens posed this in 1657. Hint: sum a geometric series, or use
 Pascal's trick of conditioning on the first round of turns.)
 
-### 0.2.9 🟣 Why the two methods agree
+### 9 🟣 Why the two methods agree
 Let $F(i, j)$ be Fermat's formula: the probability of at least $i$ successes in $i + j - 1$ independent rounds, each a success with probability $p$.
 By conditioning on the outcome of the **first** imagined round, show that $F(i, j) = p\,F(i-1, j) + (1-p)\,F(i, j-1)$ for $i, j \ge 1$,
 with $F(0, j) = 1$ and $F(i, 0) = 0$. Conclude that Fermat's and Pascal's answers are the same.
 
-### 0.2.10 🔁 Odds on the leader *(callback to 0.1)*
+### 10 🔁 Odds on the leader *(revisit [three meanings of probability](/math/probability/meanings/))*
 In the 1654 game (first to 3, score 2–1), express A's chance of winning as odds. If a bookmaker offered "evens" on A, which side would you take?
 
-### 0.2.11 💻 Simulate three gamblers
-Simulate Exercise 0.2.7 a million times and check your answer to (a).
+### 11 💻 Simulate three gamblers
+Simulate [Three gamblers](/math/probability/history/#p-7) a million times and check your answer to (a).
+
+### 12 🟡 Divide a pot with unequal players
+
+A needs two more wins and B needs three. A wins each independent round with probability $2/5$. The pot holds 625 coins. What whole-number shares would make both players indifferent to stopping now?
+
+### 13 🔴 Learn about the players from the score
+
+For a first-to-two game, someone secretly chooses one of two coins with equal probability. One lands heads with probability $1/3$, the other with probability $2/3$. The same coin decides every round. A scores on heads and just won the first round. What is A’s fair share of a 90-coin pot? Would using the updated probability of heads as a fixed, known bias give the right split?
 
 ---
 
 ## Solutions
 
-<details><summary>0.2.1</summary>
+<details><summary>1</summary>
 
 A needs 1 win and B needs 2. B wins only by taking both of the next two rounds, with probability $\frac14$.
 A gets **75**, B gets **25**.
 </details>
 
-<details><summary>0.2.2</summary>
+<details><summary>2</summary>
 
 $x = 1$: then $y + z = 8$ with $y, z \in \{1..6\}$: $(2,6),(3,5),(4,4),(5,3),(6,2)$. That's **5**.
 $x = 2$: $y + z = 7$: six pairs, $(1,6)$ through $(6,1)$. That's **6**.
@@ -69,14 +77,14 @@ Total $5+6+5+4+3+2 = 25$. ✓
 (For sum 10: $y + z = 10 - x$ gives 4, 5, 6, 5, 4, 3, which totals 27.)
 </details>
 
-<details><summary>0.2.3</summary>
+<details><summary>3</summary>
 
 Outcomes HH, HT, TH, TT are equally likely, and three contain a head: $P = 3/4$.
 d'Alembert's case "heads first" lumps together HH and HT, so it is **twice as likely** as each of his other two cases.
 Counting unequal cases as equal is the error.
 </details>
 
-<details><summary>0.2.4</summary>
+<details><summary>4</summary>
 
 A needs 1 and B needs 3, so the game is decided within $1 + 3 - 1 = 3$ rounds.
 
@@ -87,7 +95,7 @@ A needs 1 and B needs 3, so the game is decided within $1 + 3 - 1 = 3$ rounds.
 A's share: **87.5**. B's: **12.5**.
 </details>
 
-<details><summary>0.2.5</summary>
+<details><summary>5</summary>
 
 A needs 2 wins and B needs 1, so A must win **both** of the next two rounds: $0.6^2 = 0.36$.
 
@@ -96,7 +104,7 @@ Using the formula: $m = 2 + 1 - 1 = 2$ rounds, and we need $k \ge 2$ A-wins, giv
 It is much **less** than A's 0.75 at 2–1 ahead with fair rounds. Being a better player doesn't make up for trailing so close to the finish.
 </details>
 
-<details><summary>0.2.6</summary>
+<details><summary>6</summary>
 
 Use $v(a,b) = \frac12 v(a+1,b) + \frac12 v(a,b+1)$, with $v(3,\cdot) = 1$ and $v(\cdot,3) = 0$.
 
@@ -110,7 +118,7 @@ $v(0,0) = \frac12$ by **symmetry**: at 0–0 with fair rounds the two players ar
 Also notice $v(a,b) + v(b,a) = 1$ (for example $5/16 + 11/16$), which is symmetry again.
 </details>
 
-<details><summary>0.2.7</summary>
+<details><summary>7</summary>
 
 **(a)** Condition on the first round (Pascal's method).
 - A wins it (prob ⅓): A wins.
@@ -128,7 +136,7 @@ BBA, BBx, CCA, CCx and so on. Fermat's fiction still works, but you must decide 
 Count that way: A wins in 17 of the 27 strings. ✓
 </details>
 
-<details><summary>0.2.8</summary>
+<details><summary>8</summary>
 
 With two dice: $P(\text{total } 6) = 5/36$ (from (1,5),(2,4),(3,3),(4,2),(5,1)) and $P(\text{total } 7) = 6/36$.
 
@@ -145,7 +153,7 @@ which puts you back at the start. So $x = \frac{5}{36} + \frac{930}{1296}\,x$, w
 Going first almost makes up for A's target being slightly less likely than B's.
 </details>
 
-<details><summary>0.2.9</summary>
+<details><summary>9</summary>
 
 Picture $i + j - 1$ imagined rounds and look at the first one.
 - With probability $p$ it's a success. Then we need at least $i - 1$ successes in the remaining $(i-1) + j - 1$ rounds. That probability is $F(i-1, j)$.
@@ -158,13 +166,13 @@ Pascal's $v$ satisfies the **same** recursion with the **same** boundary values,
 A recursion like this has exactly one solution: start at the boundary and fill in each value from ones already known. So $F = v$. ∎
 </details>
 
-<details><summary>0.2.10</summary>
+<details><summary>10</summary>
 
 $P(A) = 3/4$, so the odds against A are $(1/4) : (3/4) = 1$ to 3 against, or "3 to 1 on".
 At evens (1 to 1), betting on A gives expected profit $\frac34(1) - \frac14(1) = +0.5$ per \$1. **Back A.**
 </details>
 
-<details><summary>0.2.11</summary>
+<details><summary>11</summary>
 
 ```python
 import random
@@ -181,4 +189,20 @@ print({k: v / N for k, v in wins.items()}, 17 / 27, 5 / 27)
 ```
 
 You should see roughly A ≈ 0.630 and B ≈ C ≈ 0.185. Compare $17/27 \approx 0.6296$ and $5/27 \approx 0.1852$, with error about ±0.001.
+</details>
+
+<details><summary>12</summary>
+
+Imagine playing four more rounds. A takes the pot exactly when at least two are heads, with “heads” meaning an A win. The number of A wins in these imagined rounds has a binomial distribution. The chance of zero or one A win is $(3/5)^4+4(2/5)(3/5)^3=297/625$. A receives **328 coins**, and B receives **297 coins**.
+</details>
+
+<details><summary>13</summary>
+
+The first head was twice as likely under the $2/3$ coin. Starting from equal odds, that leaves posterior probabilities $2/3$ for the heads-favouring coin and $1/3$ for the other one. B can now win only by scoring twice in a row. Conditional on the coin, the flips are independent, so
+
+$$
+P(\text{B wins}\mid H)=\tfrac23(\tfrac13)^2+\tfrac13(\tfrac23)^2=\tfrac29.
+$$
+
+A gets **70 coins**, and B gets **20 coins**. The updated chance of a single tail is $4/9$. Squaring it gives $16/81$, too small for B’s chance of two tails. Both future flips share the same hidden bias. A tail on the next flip would make the tails-favouring coin more likely.
 </details>

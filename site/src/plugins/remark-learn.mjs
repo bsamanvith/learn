@@ -141,7 +141,7 @@ export default function remarkLearn({ base = "" } = {}) {
         continue;
       }
       if (isExercises && node.type === "heading" && node.depth === 3) {
-        const m = textOf(node).match(/^((?:[A-Z]+\d*\.)?\d+(?:\.\d+)+|[A-Z]+\d+\.\d+)\s*(\S+)?/);
+        const m = textOf(node).match(/^((?:[A-Z]+\d*\.)?\d+(?:\.\d+)+|[A-Z]+\d+\.\d+|\d+(?=\s))\s*(\S+)?/);
         if (m) {
           node.data = { hProperties: { id: `p-${m[1]}` } };
           problem = {

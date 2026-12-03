@@ -22,7 +22,7 @@ Status: 24 of 37 chapters written (batches 1–5, PRs #46, #55, #62, #82, #135).
 | cs-core-b5-streaming | done | `computing/algorithms/streaming-algorithms` | none | 2026-11-30 | CS core and ML computing | #135 |
 | cs-core-b5-strings | done | `computing/data-structures/strings-and-tries` | none | 2026-11-30 | CS core and ML computing | #135 |
 | cs-core-b5-parallel | done | `computing/algorithms/parallel-algorithms` | none | 2026-11-30 | CS core and ML computing | #135 |
-| cs-core-b6-theory-1 | open | `computing/theory/`: `automata-and-regular-languages`, `context-free-grammars`, `computability`, `np-completeness` | Write as batch 6. | 2026-11-30 | none | |
+| cs-core-b6-theory-1 | open | `computing/theory/`: `automata-and-regular-languages`, `context-free-grammars`, `computability`, `np-completeness` | Continue [the batch 6 branch](https://github.com/bsamanvith/learn/tree/codex/cs-core-theory-1) from the finite-automata chapter and draft scenes. Finish the remaining three chapters and validate the batch. | 2026-11-30 | none | |
 | cs-core-b7-theory-2 | open | `computing/theory/`: `complexity-classes`, `pseudorandomness`, `interactive-proofs-and-pcp`, `circuit-and-communication-complexity` | Write as batch 7. | 2026-11-30 | none | |
 | cs-core-b8-programming | open | `computing/programming/`: `functional-programming`, `object-oriented-programming`, `testing-and-debugging`, `unix-and-shell`, `version-control` | Write as batch 8. | 2026-11-30 | none | |
 | cs-core-b1-b4 | done | 20 chapters in programming, data structures and algorithms | Merged in PRs #46, #55, #62, #82. | 2026-11-29 | none | |

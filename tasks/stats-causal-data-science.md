@@ -52,7 +52,7 @@ The areas are `math/statistics` (new stubs only), `math/causal` and `computing/d
 | SCD-17 | computing/data-science/reproducibility | open | write the whole chapter | 2026-11-30 | none | — |
 | SCD-18 | computing/data-science/sql-for-analysis | open | write the whole chapter | 2026-11-30 | none | — |
 
-Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five.
+Plan: write SCD-01 to SCD-05 as batch 10, then the rest in batches of about five. Drafts for SCD-02 through SCD-05 are on [the inference and design branch](https://github.com/bsamanvith/learn/tree/codex/scd-inference-design). Verify the latest build and rendered figures before opening the PR.
 
 ### SCD-01 simulation results (`sims/ppl.py`, already run)
 

@@ -325,4 +325,21 @@
   });
   L.register("physics-partial-wave-fan",partialWaveFan);
   L.register("physics-partial-wave-fan-lab",partialWaveFan);
+
+  const boxBeats=experiment({weight:0.5,phase:0,mode:"density"},(k,W,H,s,out)=>{
+    const p=s.weight,b=Math.sqrt(p*(1-p)),t=s.phase*Math.PI/180,density=s.mode==="density";
+    const basis=(n,x)=>Math.SQRT2*Math.sin(n*Math.PI*x);
+    const F=x=>{
+      const u=basis(1,x),v=basis(2,x);
+      if(density) return p*u*u+(1-p)*v*v+2*b*u*v*Math.cos(t);
+      return b*Math.sin(t)*(v*Math.SQRT2*Math.PI*Math.cos(Math.PI*x)-u*Math.SQRT2*2*Math.PI*Math.cos(2*Math.PI*x));
+    };
+    const B=L.box(0,1,density?-0.1:-7, density?4.2:7,43,24,W-65,H-72);
+    axes(k,B,{xs:[0,0.5,1],ys:density?[0,2,4]:[-6,0,6],xl:"position / L",yl:density?"L × density":"current × mL²/ℏ"});
+    path(k,B,samples(0,1,181,F),C.data,2.5);
+    const mean=0.5-32*b*Math.cos(t)/(9*Math.PI**2);
+    out.textContent="Mean x / L "+fmt(mean,4)+" · P(E₁) "+fmt(p,2)+" · P(E₂) "+fmt(1-p,2)+" · beat phase "+fmt(s.phase,0)+"°";
+  });
+  L.register("physics-box-beats",boxBeats);
+  L.register("physics-box-beats-lab",boxBeats);
 })();

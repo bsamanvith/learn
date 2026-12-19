@@ -28,6 +28,7 @@ packages/graph/        @learn/graph: the schema, the validator rules, graph math
 tools/                 pnpm validate | graph | new; widget template, theme tokens, figure style
 mcp/                   the learn MCP server (Cloudflare Worker), for Claude and the site's sign-in
 principles/            how we teach: philosophy, page anatomy, exercises, visuals, style guide
+animations/            videos made with code: Manim (maths) and Remotion (React). See animations/README.md
 ```
 
 A chapter is one folder, and its address on the site is its id: `curriculum/chapters/math/linalg/svd/`

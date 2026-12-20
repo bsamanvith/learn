@@ -15,13 +15,14 @@ graphics. Separate from the site's interactive widgets. Agent skills: `.claude/s
 Manim `Hello` and `GradientDescent`, Remotion `TitleCard` and `LossCurve`.
 
 ## ANIM-2 Install LaTeX so Manim renders real equations
-- status: open
-- owner: Samanvith
+- status: done
+- owner: Set up local animation tools
 - files: animations/setup.sh
-- next: Run `animations/setup.sh --latex` on the Mac (TinyTeX, about 300 MB, no admin password), then `animations/doctor.sh` should show latex and dvisvgm as ok. Auto mode blocked Claude from running the installer itself.
+- next: none
 - updated: 2026-12-20
 
-Until then `tex()` in `animations/manim/scenes/palette.py` falls back to plain text, so scenes still render.
+Installed with `animations/setup.sh --latex` (TinyTeX in ~/Library/TinyTeX, TeX Live 2026). `doctor.sh` shows latex
+and dvisvgm ok, and `GradientDescent` renders with real MathTex.
 
 ## ANIM-3 Use rendered videos in chapters
 - status: open
